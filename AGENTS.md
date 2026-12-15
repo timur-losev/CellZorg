@@ -72,6 +72,25 @@ CI rejects files without one. Templates:
 One file, one method. If a file would mix ported and clean-room material,
 split it. A crate never mixes provenance categories (ARCHITECTURE §2).
 
+## 3a. Porting principle: contract vs. JVM artifact
+
+When porting Java code, first classify each construct:
+
+- **Contract** — anything observable on disk, on the wire, or through an API:
+  file layouts, SPI names, byte orders, block sizes, error shapes, scoring
+  math, iteration order. Copy these exactly, including the quirks.
+- **JVM artifact** — constructs that exist only to serve the JVM: object/array
+  pooling and buffer reuse against GC pressure, lazy clones of readers,
+  `ByteArrayDataInput` recycling, finalizer dances, thread-pool shapes driven
+  by GC pauses, boxing-avoidance contortions. Do NOT transliterate these.
+  Replace them with idiomatic Rust (ownership, slices, lifetimes) that
+  produces the same contract.
+
+When unsure which of the two you are looking at, ask: "would a byte on disk,
+on the wire, or in a response change if I did this differently?" If no, it is
+an artifact. Record non-obvious classifications in code comments at the port
+site ("JVM artifact: buffer reuse — replaced by slice borrows").
+
 ## 4. Work order protocol
 
 Your task = one FEATURE_MATRIX component (or a named slice of one) + its

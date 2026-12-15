@@ -145,10 +145,23 @@ ids, generation suffixes and CRC32 footers verified. Live confirmations:
 segments are written under codec SPI name `Elasticsearch96` (§3.1); ES uses
 soft-deletes (hard=0 on delete; `__soft_deletes` DV field); updated-generation
 `_N_<gen>.fnm` files appear alongside compound originals (fieldInfosGen).
-Next increments: postings (Lucene104PostingsFormat), stored fields
-(Lucene90 + ES Zstd modes), doc values (Lucene90). The standalone-crate
-approach holds so far; the Tantivy question is deferred to the postings/search
-increment where merge fidelity actually bites.
+**Spike result (2026-12-15), terms + postings:** the same crate now enumerates
+the terms dictionary (Lucene103 BlockTree: .tmd metadata, trie root in .tip,
+DFS over .tim blocks incl. floor chains and singleton-run stats) and decodes
+postings from .doc (group-varint remainder blocks, freq-LSB encoding,
+singleton fast path; bit-packed 256-doc full blocks are an explicit
+not-yet-implemented error). **Differential test passed**: a Java oracle
+(test-oracles/TermsDump.java, running the real ES/Lucene jars from the distro
+with a stubbed ES logging SPI) produces line-identical terms/df/ttf/postings
+for every indexed field of both segments of the ES-written shard.
+Format intel recorded: Lucene104 raised BLOCK_SIZE to 256 (was 128);
+ES wraps `_id` in its own ES87BloomFilter postings format (server/, AGPL —
+a later increment); the .tip index is a custom trie (replaced the FST in
+Lucene 10.3) and is only needed for seeks.
+Next increments: full-block FOR/PFOR decoding, positions (.pos),
+ES87BloomFilter, stored fields (Lucene90 + ES Zstd modes), doc values.
+The standalone-crate approach holds; the Tantivy fork question moves to the
+search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)
 

@@ -11,8 +11,10 @@ pub mod codec_util;
 pub mod compound;
 pub mod field_infos;
 pub mod input;
+pub mod postings;
 pub mod segment_info;
 pub mod segment_infos;
+pub mod terms;
 
 use input::ByteSliceInput;
 

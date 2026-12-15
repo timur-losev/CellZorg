@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Oracle for differential testing (TESTING.md L2/L3): prints terms+postings of
+// every indexed field of every segment, in the exact line format of our Rust
+// lucene-dump, using the real Lucene/Elasticsearch jars from the ES distro.
+//
+// Compile/run with the ES-bundled JDK and ES lib jars on the classpath:
+//   jdk/bin/javac -cp "lib/*" TermsDump.java
+//   jdk/bin/java  -cp "lib/*;." TermsDump <index-dir>
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.nio.file.Paths;
+import org.apache.lucene.index.*;
+import org.apache.lucene.search.DocIdSetIterator;
+import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.util.BytesRef;
+import org.elasticsearch.logging.Level;
+import org.elasticsearch.logging.Logger;
+import org.elasticsearch.logging.internal.spi.LoggerFactory;
+
+public class TermsDump {
+
+  /** ES codec classes expect ES's logging SPI, which only the ES server
+   *  bootstrap wires up. Outside the server, install a no-op factory. */
+  static void stubEsLogging() {
+    InvocationHandler noop = (proxy, method, a) -> {
+      Class<?> r = method.getReturnType();
+      if (r == boolean.class) return false;
+      if (r == String.class) return "noop";
+      return null;
+    };
+    Logger logger = (Logger) Proxy.newProxyInstance(
+        TermsDump.class.getClassLoader(), new Class<?>[] {Logger.class}, noop);
+    LoggerFactory.setInstance(new LoggerFactory() {
+      @Override public Logger getLogger(String name) { return logger; }
+      @Override public Logger getLogger(Class<?> clazz) { return logger; }
+      @Override public void setRootLevel(Level level) {}
+      @Override public Level getRootLevel() { return Level.INFO; }
+    });
+  }
+
+  public static void main(String[] args) throws Exception {
+    stubEsLogging();
+    try (FSDirectory dir = FSDirectory.open(Paths.get(args[0]));
+         DirectoryReader reader = DirectoryReader.open(dir)) {
+      for (LeafReaderContext ctx : reader.leaves()) {
+        LeafReader leaf = ctx.reader();
+        SegmentReader sr = (SegmentReader) leaf;
+        System.out.println("segment " + sr.getSegmentName());
+        for (FieldInfo fi : leaf.getFieldInfos()) {
+          if (fi.getIndexOptions() == IndexOptions.NONE) continue;
+          if (fi.name.equals("_id")) continue; // ES87BloomFilter: not in Rust spike yet
+          Terms terms = leaf.terms(fi.name);
+          if (terms == null) continue;
+          System.out.println("terms of " + fi.name
+              + ": " + terms.size()
+              + " terms, sumDocFreq=" + terms.getSumDocFreq()
+              + ", sumTTF=" + terms.getSumTotalTermFreq()
+              + ", docCount=" + terms.getDocCount());
+          TermsEnum te = terms.iterator();
+          BytesRef t;
+          boolean withFreq = fi.getIndexOptions() != IndexOptions.DOCS;
+          while ((t = te.next()) != null) {
+            StringBuilder sb = new StringBuilder();
+            PostingsEnum pe = te.postings(null, withFreq ? PostingsEnum.FREQS : PostingsEnum.NONE);
+            int d;
+            while ((d = pe.nextDoc()) != DocIdSetIterator.NO_MORE_DOCS) {
+              if (sb.length() > 0) sb.append(' ');
+              sb.append(d);
+              if (withFreq) sb.append(':').append(pe.freq());
+            }
+            System.out.println("  " + t.utf8ToString()
+                + " df=" + te.docFreq()
+                + " ttf=" + te.totalTermFreq()
+                + " -> [" + sb + "]");
+          }
+        }
+      }
+    }
+  }
+}

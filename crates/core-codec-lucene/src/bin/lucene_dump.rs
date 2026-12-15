@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use core_codec_lucene::{compound, field_infos, segment_info, segment_infos};
+use core_codec_lucene::field_infos::IndexOptions;
+use core_codec_lucene::{compound, field_infos, postings, segment_info, segment_infos, terms};
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| usage());
@@ -100,6 +101,79 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 extras.join(" ")
             );
         }
+
+        // Terms + postings per indexed field, grouped by per-field format suffix
+        let mut by_suffix: BTreeMap<String, Vec<&field_infos::FieldInfo>> = BTreeMap::new();
+        for f in &fields {
+            if f.index_options == IndexOptions::None {
+                continue;
+            }
+            let format = f.attributes.get("PerFieldPostingsFormat.format");
+            let suffix = f.attributes.get("PerFieldPostingsFormat.suffix");
+            if let (Some(fmt), Some(sfx)) = (format, suffix) {
+                if fmt == "Lucene104" {
+                    by_suffix.entry(format!("{fmt}_{sfx}")).or_default().push(f);
+                } else {
+                    println!(
+                        "  (skipping field {}: postings format {} not implemented in spike)",
+                        f.name, fmt
+                    );
+                }
+            } else {
+                println!("  (field {} has no per-field postings attributes)", f.name);
+            }
+        }
+
+        for (suffix, flds) in &by_suffix {
+            let tmd = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tmd"), si.is_compound_file, &sci.id)?;
+            let tim = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tim"), si.is_compound_file, &sci.id)?;
+            let tip = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tip"), si.is_compound_file, &sci.id)?;
+            let doc = load_virtual_file(dir, &sci.name, &format!("_{suffix}.doc"), si.is_compound_file, &sci.id)?;
+            let doc_payload = postings::check_doc_file(&doc, &sci.id, suffix)?;
+
+            let lookup = |num: i32| {
+                fields.iter().find(|f| f.number == num).map(|f| f.index_options)
+            };
+            let metas = terms::read_terms_meta(&tmd, &sci.id, suffix, &lookup)?;
+
+            for meta in &metas {
+                let Some(info) = flds.iter().find(|f| f.number == meta.field_number) else {
+                    continue; // field handled by this format but not selected
+                };
+                println!(
+                    "\nterms of {:<12} [{}]: {} terms, sumDocFreq={}, sumTTF={}, docCount={}",
+                    info.name, suffix, meta.num_terms, meta.sum_doc_freq,
+                    meta.sum_total_term_freq, meta.doc_count
+                );
+                let root_fp = terms::trie_root_block_fp(&tip, meta)?;
+                let mut entries = Vec::new();
+                terms::enumerate_terms(&tim, root_fp, info, &mut entries)?;
+                if entries.len() as i64 != meta.num_terms {
+                    return Err(format!(
+                        "term count mismatch for {}: enumerated {}, .tmd says {}",
+                        info.name, entries.len(), meta.num_terms
+                    ).into());
+                }
+                for e in entries.iter().take(50) {
+                    let plist = postings::read_postings(doc_payload, info, &e.state)?;
+                    let docs: Vec<String> = plist
+                        .iter()
+                        .map(|(d, f)| if info.index_options == IndexOptions::Docs {
+                            d.to_string()
+                        } else {
+                            format!("{d}:{f}")
+                        })
+                        .collect();
+                    println!(
+                        "  {:<24} df={:<3} ttf={:<4} -> [{}]",
+                        printable(&e.term), e.doc_freq, e.total_term_freq, docs.join(" ")
+                    );
+                }
+                if entries.len() > 50 {
+                    println!("  ... {} more terms", entries.len() - 50);
+                }
+            }
+        }
     }
     println!("\nOK: all headers, ids, suffixes and CRC32 footers verified.");
     Ok(())
@@ -133,4 +207,13 @@ fn load_virtual_file(
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Terms are arbitrary bytes (_id is binary); print ASCII-safe.
+fn printable(term: &[u8]) -> String {
+    if term.iter().all(|b| (0x20..0x7f).contains(b)) {
+        String::from_utf8_lossy(term).into_owned()
+    } else {
+        format!("0x{}", hex(term))
+    }
 }

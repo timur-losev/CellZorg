@@ -26,6 +26,14 @@ impl<'a> ByteSliceInput<'a> {
         self.pos
     }
 
+    pub fn seek(&mut self, pos: usize) -> Result<()> {
+        if pos > self.buf.len() {
+            return Err(CorruptIndex::msg(pos, "seek past end of file"));
+        }
+        self.pos = pos;
+        Ok(())
+    }
+
     pub fn remaining(&self) -> usize {
         self.buf.len() - self.pos
     }
