@@ -1,0 +1,18 @@
+# Pinned read-only source mirrors (reproducible; see FEATURE_MATRIX.yaml sources: and AGENTS.md §8)
+/sources/
+
+# Rust build artifacts
+/target/
+**/target/
+Cargo.lock.orig
+
+# Editor / OS noise
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Local scratch
+/scratch/
+*.log

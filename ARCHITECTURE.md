@@ -1,0 +1,164 @@
+# ARCHITECTURE — subsystem design
+
+Status: draft v0.1 (2026-12-15). Companion to MASTER_SPEC.md; component-level
+source strategies live in FEATURE_MATRIX.yaml. Nothing here is implemented yet;
+this is the blueprint the port follows.
+
+## 1. Layer diagram
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Client surface                                                 │
+│  ┌──────────────────────────┐  ┌─────────────────────────────┐  │
+│  │ REST API                 │  │ Transport API               │  │
+│  │ HTTP/1.1+2 · JSON/NDJSON │  │ ES binary protocol (9.x     │  │
+│  │ CBOR/SMILE/YAML bodies   │  │ wire versions, handshake,   │  │
+│  │ 8.x compat headers       │  │ serialization = StreamIO)   │  │
+│  └────────────┬─────────────┘  └──────────────┬──────────────┘  │
+├───────────────┴───────────────────────────────┴─────────────────┤
+│  Compatibility core (direct-port-agpl from server/)             │
+│  mappings · Query DSL AST · search phases · aggregations ·      │
+│  ingest pipelines · cluster state · index/shard lifecycle ·     │
+│  snapshots · settings · task management · Painless VM           │
+├─────────────────────────────────────────────────────────────────┤
+│  Unified search engine                                          │
+│  Tantivy-derived core + Lucene-compatibility extensions         │
+│  ┌──────────────────────────┐  ┌─────────────────────────────┐  │
+│  │ Lucene codec (M0)        │  │ Native codec (M6)           │  │
+│  │ bit-compatible 10.x      │  │ optimized, Rust-only        │  │
+│  │ segments, N-2 backward   │  │ clusters                    │  │
+│  └──────────────────────────┘  └─────────────────────────────┘  │
+├─────────────────────────────────────────────────────────────────┤
+│  Platform subsystems (port-from-opensearch / clean-room)        │
+│  security · ILM/SLM · CCR · async-search · SQL · inference ·    │
+│  ES|QL (M5, consider DataFusion) · spatial · monitoring         │
+├─────────────────────────────────────────────────────────────────┤
+│  Runtime: tokio · object-store-abstracted repositories ·        │
+│  mmap/direct-IO storage · OpenTelemetry/Prometheus native       │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Crate layout (workspace)
+
+| Crate | Mirrors (provenance) | Contents |
+|---|---|---|
+| `core-codec-lucene` | lucene (Apache) + bearing as prior art | Lucene 10.x segment read/write, backward codecs (xpack old-lucene-versions is Apache — direct port) |
+| `core-engine` | tantivy (MIT) fork/extension | postings, DocValues, stored fields, merges, vector index (HNSW + quantization) |
+| `es-data` | server/ (AGPL) | mappings, field types, analysis chain, synthetic source |
+| `es-query` | server/ (AGPL) | Query DSL parse → AST → engine queries; rewrite/caching semantics |
+| `es-aggs` | server/ (AGPL) + clean-room analytics | agg framework, buckets/metrics/pipeline |
+| `es-ingest` | modules/ (AGPL) | pipelines, processors, geoip |
+| `painless` | modules/lang-painless (AGPL) | lexer/compiler/VM; whitelist-compatible stdlib |
+| `es-cluster` | server/ (AGPL) | coordination (ES's own algorithm — NOT generic Raft: joins, publication, voting configs, master election), cluster state diffs |
+| `es-transport` | server/ (AGPL) | binary protocol framing, StreamInput/StreamOutput serialization registry, version negotiation |
+| `es-rest` | server/ + rest-api-spec (AGPL) | endpoint registry generated from elasticsearch-specification (Apache) |
+| `es-snapshots` | server/ (AGPL) | repository formats (fs/S3/azure/gcs), restore of original ES snapshots |
+| `plat-security` | opensearch-security (Apache) | realms, RBAC, API keys, DLS/FLS; ES-shaped REST surface on top |
+| `plat-ilm`, `plat-ccr`, `plat-async`, `plat-sql`, `plat-inference`, `plat-spatial` | respective OpenSearch repos (Apache) | see FEATURE_MATRIX |
+| `esql` | clean-room | parser/planner/executor; evaluate DataFusion as execution backend |
+| `server-bin` | — | node binary, config, bootstrap, CLI parity |
+
+Rule: one crate never mixes provenance categories; the license gate runs per
+crate. Clean-room crates build in isolation and cannot depend on research
+artifacts other than published specs.
+
+## 3. Critical design decisions
+
+### 3.1 Lucene format is the contract, Tantivy is an implementation detail
+
+Tantivy's native format is NOT Lucene's. Compatibility Mode therefore needs a
+codec layer that reads and writes genuine Lucene 10.x segments (postings,
+DocValues, stored fields, norms, points/BKD, KNN vectors, live docs, segment
+infos, compound files). Where Tantivy's abstractions can't express Lucene
+semantics (e.g., per-segment self-describing codecs, index sorting nuances,
+soft-deletes), we extend or bypass Tantivy rather than bend the format.
+Prior art: `bearing` crate (alpha, codec modules lucene90–103) proves
+feasibility; Rucene shows the porting pitfalls.
+
+**Pinned target (resolved 2026-12-15 from sources):** ES 9.6.0 bundles
+**Lucene 10.5.2**. Crucially, ES does not write with the vanilla Lucene codec:
+`index.codec=default` resolves to ES's own codec, SPI name **"Elasticsearch96"**
+(`server/.../index/codec/Elasticsearch96Codec.java`, AGPL-portable), which
+wraps `Lucene104Codec` but substitutes Elasticsearch-custom per-field formats
+(ElasticsearchStoredFieldsFormat with Zstd modes, ES postings/doc-values/vector
+formats selected by `PerFieldMapperCodec`, synthetic `_id` support). Therefore
+`core-codec-lucene` must implement BOTH the vanilla Lucene 10.x format family
+AND the ES-custom codec family under their exact SPI names — a segment written
+by a Java node names its codec, and a Rust node must resolve it, and vice
+versa. All ES-custom formats live in `server/` (triple-licensed → direct port).
+
+### 3.2 Cluster coordination: port, don't substitute
+
+ES's coordination (Zen2-descendant: term/voting configurations, two-phase
+cluster-state publication, lag detection, join validation) is wire-visible to
+Java nodes. Mixed clusters and rolling upgrades (MASTER_SPEC §7) are only
+possible by porting `server/src/.../cluster/coordination` faithfully,
+including its quirks. Generic Raft libraries (openraft etc.) are banned for
+Compatibility Mode.
+
+### 3.3 Transport serialization registry
+
+Every TransportRequest/Response in ES serializes via hand-written
+StreamInput/StreamOutput code keyed by TransportVersion. The port generates a
+Rust mirror of this registry from the AGPL sources, with golden-bytes tests
+captured from a live Java node (per-version corpora). This is the single
+largest mechanical-port surface and the most automatable.
+
+### 3.4 Threading and memory model
+
+- tokio for network and coordination; dedicated rayon-style pools for search
+  and merge (mirrors ES's threadpool taxonomy, which is API-visible via
+  `_nodes/stats` — names and shapes preserved, values honest).
+- No GC: circuit-breaker APIs report real allocator stats (jemalloc/mimalloc
+  epochs) mapped into ES's breaker response shapes.
+- mmap by default like Lucene's MMapDirectory; hybrid direct-IO for merges.
+
+### 3.5 Scripting
+
+Painless ports directly (modules/lang-painless is AGPL-portable): ANTLR
+grammar → Rust lexer/parser, compile to a register VM first (JIT later if
+benchmarks demand). The whitelist (painless-spec JSON files) is data —
+ported verbatim so script compatibility is testable mechanically.
+
+### 3.6 ES|QL isolation (M5)
+
+Clean-room: grammar and semantics from public docs + elasticsearch-specification
++ black-box differential tests against live ES. The execution engine decision
+(own vectorized executor vs. DataFusion) is deferred until M1 provides real
+data structures to benchmark against. No code or structure from x-pack/esql.
+
+## 4. Build-vs-extend decision for Tantivy
+
+Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked
+Tantivy internals, (b) standalone codec crate feeding a thin engine trait.
+Decision criteria: segment-merge fidelity, per-field codec dispatch, API
+stability under our fork. FEATURE_MATRIX stays agnostic; crates `core-engine`
+and `core-codec-lucene` encode whichever wins.
+
+## 5. Differential-testing architecture (the development loop)
+
+```
+ elasticsearch-specification (Apache) ─┐
+ ES REST YAML tests (AGPL)            ─┤→ generated conformance suite
+ captured golden bytes (transport)    ─┘        │
+                                                ▼
+                live ES 9.6.0  ◄── same input ──►  Rust node
+                     │                                │
+                     └────────── diff engine ─────────┘
+                        (normalized JSON / bytes / scores with ulp tolerance)
+```
+
+Every component's "done" = its slice of the conformance suite is green and its
+FEATURE_MATRIX entry flips `verified: true` (field added by the test runner,
+not by humans). The compatibility dashboard renders straight from the matrix.
+
+## 6. Agent workflow constraints (normative)
+
+1. An implementing agent's input = FEATURE_MATRIX entry + allowed source paths
+   + the conformance tests for that component. Nothing else.
+2. ELv2 paths are mounted read-only in research contexts only; implementation
+   contexts physically lack them (separate checkouts).
+3. Ported files carry provenance headers (MASTER_SPEC §5); CI rejects files
+   without one.
+4. Any unsupported parameter or behavior gap discovered mid-port is recorded
+   as an explicit error path + matrix note, never silently dropped.
