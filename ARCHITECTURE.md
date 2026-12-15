@@ -170,9 +170,14 @@ level1 skip entries at 8,192-doc boundaries, and consumption of pos-skip
 metadata for positional fields. ForUtil's layout is SIMD-lane collapsed
 (8/16/32-bit lanes packed by whole-register shifts) — the generated per-bpv
 Java decoders are a JVM/SIMD artifact; the layout itself is the contract.
-Next increments: positions (.pos), ES87BloomFilter, stored fields
-(Lucene90 + ES Zstd modes), doc values. The standalone-crate approach holds;
-the Tantivy fork question moves to the search/merge increment.
+**Spike result (2026-12-15), positions:** .pos decoding implemented (PFOR
+blocks of 256 position deltas spanning doc boundaries, vint tail; the
+payload/offset tail variants are explicit errors for now) and verified
+hash-identical to the Java oracle on three corpora, including a generated one
+with ttf=20,000 (78 full PFOR position blocks, bpv>0, varied per-doc freqs).
+Next increments: ES87BloomFilter, stored fields (Lucene90 + ES Zstd modes),
+doc values, payload/offset position tails. The standalone-crate approach
+holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)
 

@@ -12,6 +12,7 @@ pub mod compound;
 pub mod field_infos;
 pub mod for_util;
 pub mod input;
+pub mod positions;
 pub mod postings;
 pub mod segment_info;
 pub mod segment_infos;

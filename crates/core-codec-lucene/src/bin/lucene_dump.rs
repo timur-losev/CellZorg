@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
-use core_codec_lucene::{compound, field_infos, postings, segment_info, segment_infos, terms};
+use core_codec_lucene::{
+    compound, field_infos, positions, postings, segment_info, segment_infos, terms,
+};
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| usage());
@@ -130,6 +132,20 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let tip = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tip"), si.is_compound_file, &sci.id)?;
             let doc = load_virtual_file(dir, &sci.name, &format!("_{suffix}.doc"), si.is_compound_file, &sci.id)?;
             let doc_payload = postings::check_doc_file(&doc, &sci.id, suffix)?;
+            let has_positional_field = flds.iter().any(|f| {
+                matches!(
+                    f.index_options,
+                    IndexOptions::DocsAndFreqsAndPositions
+                        | IndexOptions::DocsAndFreqsAndPositionsAndOffsets
+                )
+            });
+            let pos = if has_positional_field {
+                let p = load_virtual_file(dir, &sci.name, &format!("_{suffix}.pos"), si.is_compound_file, &sci.id)?;
+                positions::check_pos_file(&p, &sci.id, suffix)?;
+                Some(p)
+            } else {
+                None
+            };
 
             let lookup = |num: i32| {
                 fields.iter().find(|f| f.number == num).map(|f| f.index_options)
@@ -156,12 +172,28 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 for e in entries.iter().take(50) {
                     let plist = postings::read_postings(doc_payload, info, &e.state)?;
+                    let is_positional = matches!(
+                        info.index_options,
+                        IndexOptions::DocsAndFreqsAndPositions
+                            | IndexOptions::DocsAndFreqsAndPositionsAndOffsets
+                    );
+                    let pos_lists = if is_positional {
+                        let pos_file = pos.as_deref().ok_or("positional field but no .pos file")?;
+                        Some(positions::read_positions(pos_file, info, &e.state, &plist)?)
+                    } else {
+                        None
+                    };
                     let docs: Vec<String> = plist
                         .iter()
-                        .map(|(d, f)| if info.index_options == IndexOptions::Docs {
-                            d.to_string()
-                        } else {
-                            format!("{d}:{f}")
+                        .enumerate()
+                        .map(|(i, (d, f))| match &pos_lists {
+                            Some(pl) => {
+                                let ps: Vec<String> =
+                                    pl[i].iter().map(|p| p.to_string()).collect();
+                                format!("{d}:{f}@{}", ps.join(","))
+                            }
+                            None if info.index_options == IndexOptions::Docs => d.to_string(),
+                            None => format!("{d}:{f}"),
                         })
                         .collect();
                     println!(

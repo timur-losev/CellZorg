@@ -60,14 +60,24 @@ public class TermsDump {
           TermsEnum te = terms.iterator();
           BytesRef t;
           boolean withFreq = fi.getIndexOptions() != IndexOptions.DOCS;
+          boolean withPos =
+              fi.getIndexOptions().compareTo(IndexOptions.DOCS_AND_FREQS_AND_POSITIONS) >= 0;
           while ((t = te.next()) != null) {
             StringBuilder sb = new StringBuilder();
-            PostingsEnum pe = te.postings(null, withFreq ? PostingsEnum.FREQS : PostingsEnum.NONE);
+            PostingsEnum pe = te.postings(null,
+                withPos ? PostingsEnum.POSITIONS : withFreq ? PostingsEnum.FREQS : PostingsEnum.NONE);
             int d;
             while ((d = pe.nextDoc()) != DocIdSetIterator.NO_MORE_DOCS) {
               if (sb.length() > 0) sb.append(' ');
               sb.append(d);
               if (withFreq) sb.append(':').append(pe.freq());
+              if (withPos) {
+                sb.append('@');
+                for (int j = 0; j < pe.freq(); j++) {
+                  if (j > 0) sb.append(',');
+                  sb.append(pe.nextPosition());
+                }
+              }
             }
             System.out.println("  " + t.utf8ToString()
                 + " df=" + te.docFreq()
