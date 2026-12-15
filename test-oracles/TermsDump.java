@@ -62,6 +62,20 @@ public class TermsDump {
         LeafReader leaf = ctx.reader();
         SegmentReader sr = (SegmentReader) leaf;
         System.out.println("segment " + sr.getSegmentName());
+
+        // Stored fields, mirroring the Rust dump's "doc N: name=value" lines.
+        StoredFields stored = leaf.storedFields();
+        for (int i = 0; i < leaf.maxDoc(); i++) {
+          StringBuilder sb = new StringBuilder();
+          for (IndexableField f : stored.document(i).getFields()) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(f.name()).append('=');
+            if (f.binaryValue() != null) sb.append(printable(f.binaryValue()));
+            else if (f.stringValue() != null) sb.append(f.stringValue());
+            else if (f.numericValue() != null) sb.append(f.numericValue());
+          }
+          System.out.println("doc " + i + ": " + sb);
+        }
         for (FieldInfo fi : leaf.getFieldInfos()) {
           if (fi.getIndexOptions() == IndexOptions.NONE) continue;
           Terms terms = leaf.terms(fi.name);

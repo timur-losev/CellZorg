@@ -16,6 +16,7 @@ pub mod input;
 pub mod positions;
 pub mod postings;
 pub mod segment_info;
+pub mod stored_fields;
 pub mod segment_infos;
 pub mod terms;
 

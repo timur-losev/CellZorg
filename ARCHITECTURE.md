@@ -182,8 +182,19 @@ filter pointers) and .bfi filters parse; _id terms route through the delegate
 MurmurHash3-128/x64 port (seed 104729, 7 probes from one hash) is validated by
 a zero-false-negative check over every enumerated _id term. All four corpora
 now diff line-identical against the Java oracle including binary _id terms.
-Next increments: stored fields (Lucene90 + ES Zstd modes), doc values,
-payload/offset position tails. The standalone-crate approach
+**Spike result (2026-12-15), stored fields:** Lucene90 compressing format
+(ES mode LUCENE / BEST_SPEED) reads end-to-end: .fdm (chunkSize; header
+versions differ per file: Meta=1, Idx=0, Data=1), .fdt chunk walk (docBase,
+token, StoredFieldsInts-packed field counts and lengths), LZ4-with-preset-dict
+decompression (the dict is the chunk's own first bytes; each block
+decompresses against the dict, not prior blocks), and full document
+deserialization (string/binary/ZInt/TLong/ZFloat/ZDouble). All 30k+ documents
+of the four corpora (incl. _source JSON and deletion tombstones) are
+line-identical to the Java oracle. Not yet exercised on real data: sliced
+chunks (docs > 2x chunkSize); not implemented (honest errors):
+BEST_COMPRESSION deflate, ES Zstd814 modes.
+Next increments: doc values, ES Zstd814 stored fields, payload/offset
+position tails, deflate stored fields. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

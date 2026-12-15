@@ -9,7 +9,8 @@ use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
 use core_codec_lucene::{
-    bloom_filter, compound, field_infos, positions, postings, segment_info, segment_infos, terms,
+    bloom_filter, compound, field_infos, positions, postings, segment_info, segment_infos,
+    stored_fields, terms,
 };
 
 /// Bloom validation data attached to a delegate work item.
@@ -109,6 +110,39 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 f.index_options,
                 extras.join(" ")
             );
+        }
+
+        // Stored fields: walk .fdt chunks sequentially, print every document.
+        {
+            let fdm = load_virtual_file(dir, &sci.name, ".fdm", si.is_compound_file, &sci.id)?;
+            let chunk_size = stored_fields::read_meta(&fdm, &sci.id)?;
+            let fdx = load_virtual_file(dir, &sci.name, ".fdx", si.is_compound_file, &sci.id)?;
+            stored_fields::check_index_file(&fdx, &sci.id)?;
+            let fdt = load_virtual_file(dir, &sci.name, ".fdt", si.is_compound_file, &sci.id)?;
+            let docs = stored_fields::read_all_documents(&fdt, &sci.id, chunk_size, si.max_doc)?;
+            println!("stored docs : {} (chunkSize {chunk_size})", docs.len());
+            for (doc_id, doc) in docs.iter().enumerate() {
+                let rendered: Vec<String> = doc
+                    .iter()
+                    .map(|sf| {
+                        let name = fields
+                            .iter()
+                            .find(|f| f.number == sf.field_number)
+                            .map(|f| f.name.as_str())
+                            .unwrap_or("?");
+                        let value = match &sf.value {
+                            stored_fields::StoredValue::Str(s) => s.clone(),
+                            stored_fields::StoredValue::Binary(b) => printable(b),
+                            stored_fields::StoredValue::Int(v) => v.to_string(),
+                            stored_fields::StoredValue::Long(v) => v.to_string(),
+                            stored_fields::StoredValue::Float(v) => format!("{v:?}"),
+                            stored_fields::StoredValue::Double(v) => format!("{v:?}"),
+                        };
+                        format!("{name}={value}")
+                    })
+                    .collect();
+                println!("doc {doc_id}: {}", rendered.join(" "));
+            }
         }
 
         // Terms + postings per indexed field, grouped by per-field format suffix.
