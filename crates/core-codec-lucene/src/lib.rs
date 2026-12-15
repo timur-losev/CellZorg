@@ -10,6 +10,7 @@
 pub mod codec_util;
 pub mod compound;
 pub mod field_infos;
+pub mod for_util;
 pub mod input;
 pub mod postings;
 pub mod segment_info;

@@ -51,6 +51,11 @@ impl<'a> ByteSliceInput<'a> {
         Ok(self.read_bytes(1)?[0])
     }
 
+    pub fn read_le_i16(&mut self) -> Result<i16> {
+        let b = self.read_bytes(2)?;
+        Ok(i16::from_le_bytes([b[0], b[1]]))
+    }
+
     pub fn read_le_u32(&mut self) -> Result<u32> {
         let b = self.read_bytes(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))

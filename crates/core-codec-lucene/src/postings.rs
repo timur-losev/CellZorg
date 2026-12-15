@@ -109,8 +109,35 @@ pub fn check_doc_file<'a>(
     Ok(doc)
 }
 
-/// Decode (docID, freq) pairs for one term. Supports docFreq < BLOCK_SIZE
-/// (group-varint remainder) and the docFreq == 1 singleton fast path.
+pub const LEVEL1_FACTOR: i32 = 32;
+pub const LEVEL1_NUM_DOCS: i32 = LEVEL1_FACTOR * BLOCK_SIZE; // 8192
+
+/// Lucene104PostingsWriter.writeVInt15 inverse: LE i16; sign bit = continuation.
+fn read_vint15(input: &mut ByteSliceInput) -> Result<i32> {
+    let s = input.read_le_i16()?;
+    if s >= 0 {
+        Ok(s as i32)
+    } else {
+        Ok(((s & 0x7FFF) as i32) | (input.read_vint()? << 15))
+    }
+}
+
+fn read_vlong15(input: &mut ByteSliceInput) -> Result<i64> {
+    let s = input.read_le_i16()?;
+    if s >= 0 {
+        Ok(s as i64)
+    } else {
+        Ok(((s & 0x7FFF) as i64) | (input.read_vlong()? << 15))
+    }
+}
+
+fn subsumes_offsets(o: IndexOptions) -> bool {
+    matches!(o, IndexOptions::DocsAndFreqsAndPositionsAndOffsets)
+}
+
+/// Decode ALL (docID, freq) pairs for one term, sequentially. Handles the
+/// singleton fast path, group-varint remainder blocks, bit-packed/dense/bitset
+/// 256-doc full blocks, and level0/level1 skip data interleaved in .doc.
 pub fn read_postings(
     doc_file: &[u8],
     info: &FieldInfo,
@@ -120,36 +147,134 @@ pub fn read_postings(
         let freq = state.total_term_freq.max(1) as i32;
         return Ok(vec![(state.singleton_doc_id, freq)]);
     }
-    if state.doc_freq >= BLOCK_SIZE {
-        return Err(CorruptIndex::msg(
-            0,
-            format!(
-                "docFreq {} >= BLOCK_SIZE: packed-block decoding not implemented in spike",
-                state.doc_freq
-            ),
-        ));
-    }
+    let index_has_freq = has_freqs(info.index_options);
+    let index_has_pos = subsumes_positions(info.index_options);
+    let index_has_pay = subsumes_offsets(info.index_options) || info.store_payloads;
+
     let mut input = ByteSliceInput::new(doc_file);
     input.seek(state.doc_start_fp as usize)?;
 
-    let n = state.doc_freq as usize;
-    let mut deltas = vec![0i32; n];
-    read_group_vints(&mut input, &mut deltas)?;
+    let doc_freq = state.doc_freq;
+    let mut out: Vec<(i32, i32)> = Vec::with_capacity(doc_freq as usize);
+    let mut prev_doc = -1i32;
+    let mut docs_consumed = 0i32;
 
-    let index_has_freq = has_freqs(info.index_options);
-    let mut out = Vec::with_capacity(n);
-    let mut doc = -1i32; // prevDocID starts at -1
-    for d in deltas {
-        let (delta, freq) = if index_has_freq {
-            let freq_bit = d & 1;
-            let delta = (d as u32 >> 1) as i32;
-            let freq = if freq_bit == 1 { 1 } else { input.read_vint()? };
-            (delta, freq)
+    let mut doc_buffer = [0u32; crate::for_util::BLOCK_SIZE];
+    let mut freq_buffer = [0u32; crate::for_util::BLOCK_SIZE];
+
+    while docs_consumed < doc_freq {
+        // Level 1 skip entry at every 8192-doc boundary, present only while
+        // at least LEVEL1_NUM_DOCS docs remain (skipLevel1To).
+        if doc_freq >= LEVEL1_NUM_DOCS
+            && docs_consumed % LEVEL1_NUM_DOCS == 0
+            && doc_freq - docs_consumed >= LEVEL1_NUM_DOCS
+        {
+            input.read_vint()?; // level1 docDelta
+            input.read_vlong()?; // level1Len
+            if index_has_freq {
+                input.read_le_i16()?; // skip1 inner length
+                let num_impact_bytes = input.read_le_i16()?;
+                input.read_bytes(num_impact_bytes.max(0) as usize)?;
+                if index_has_pos {
+                    input.read_vlong()?; // posFP delta
+                    input.read_u8()?; // posBufferUpto
+                    if index_has_pay {
+                        input.read_vlong()?;
+                        input.read_vint()?;
+                    }
+                }
+            }
+        }
+
+        let docs_left = doc_freq - docs_consumed;
+        if docs_left >= BLOCK_SIZE {
+            // Full block, preceded by its level0 skip entry.
+            input.read_vlong()?; // numSkipBytes
+            read_vint15(&mut input)?; // block docDelta (we track docs ourselves)
+            read_vlong15(&mut input)?; // blockLength
+            if index_has_freq {
+                let num_impact_bytes = input.read_vint()?;
+                input.read_bytes(num_impact_bytes.max(0) as usize)?;
+                if index_has_pos {
+                    input.read_vlong()?;
+                    input.read_u8()?;
+                    if index_has_pay {
+                        input.read_vlong()?;
+                        input.read_vint()?;
+                    }
+                }
+            }
+            // refillFullBlock
+            let encoding = input.read_u8()? as i8;
+            if std::env::var_os("CODEC_DEBUG").is_some() {
+                eprintln!("full block: encoding byte = {encoding} (>0 FOR bpv, 0 dense, <0 bitset longs)");
+            }
+            if encoding > 0 {
+                crate::for_util::decode(&mut input, encoding as u32, &mut doc_buffer)?;
+                let mut d = prev_doc;
+                for v in doc_buffer.iter_mut() {
+                    d += *v as i32;
+                    *v = d as u32;
+                }
+            } else if encoding == 0 {
+                // all 256 docs consecutive
+                for (i, v) in doc_buffer.iter_mut().enumerate() {
+                    *v = (prev_doc + 1 + i as i32) as u32;
+                }
+            } else {
+                // bit set of docRange bits, base = prevDoc + 1
+                let num_longs = (-(encoding as i32)) as usize;
+                let base = prev_doc + 1;
+                let mut n = 0;
+                for w in 0..num_longs {
+                    let mut word = input.read_le_i64()? as u64;
+                    while word != 0 {
+                        let bit = word.trailing_zeros();
+                        if n < crate::for_util::BLOCK_SIZE {
+                            doc_buffer[n] = (base + (w as i32) * 64 + bit as i32) as u32;
+                        }
+                        n += 1;
+                        word &= word - 1;
+                    }
+                }
+                if n != crate::for_util::BLOCK_SIZE {
+                    return Err(CorruptIndex::msg(
+                        input.position(),
+                        format!("bitset block has {n} bits set, expected 256"),
+                    ));
+                }
+            }
+            if index_has_freq {
+                crate::for_util::pfor_decode(&mut input, &mut freq_buffer)?;
+            } else {
+                freq_buffer.fill(1);
+            }
+            for i in 0..crate::for_util::BLOCK_SIZE {
+                out.push((doc_buffer[i] as i32, freq_buffer[i] as i32));
+            }
+            prev_doc = doc_buffer[crate::for_util::BLOCK_SIZE - 1] as i32;
+            docs_consumed += BLOCK_SIZE;
         } else {
-            (d, 1)
-        };
-        doc += delta;
-        out.push((doc, freq));
+            // remainder: group-varint deltas, freq in LSB
+            let n = docs_left as usize;
+            let mut deltas = vec![0i32; n];
+            read_group_vints(&mut input, &mut deltas)?;
+            let mut doc = prev_doc;
+            for d in deltas {
+                let (delta, freq) = if index_has_freq {
+                    let freq_bit = d & 1;
+                    let delta = (d as u32 >> 1) as i32;
+                    let freq = if freq_bit == 1 { 1 } else { input.read_vint()? };
+                    (delta, freq)
+                } else {
+                    (d, 1)
+                };
+                doc += delta;
+                out.push((doc, freq));
+            }
+            prev_doc = doc;
+            docs_consumed = doc_freq;
+        }
     }
     Ok(out)
 }

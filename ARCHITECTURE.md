@@ -158,10 +158,21 @@ Format intel recorded: Lucene104 raised BLOCK_SIZE to 256 (was 128);
 ES wraps `_id` in its own ES87BloomFilter postings format (server/, AGPL —
 a later increment); the .tip index is a custom trie (replaced the FST in
 Lucene 10.3) and is only needed for seeks.
-Next increments: full-block FOR/PFOR decoding, positions (.pos),
-ES87BloomFilter, stored fields (Lucene90 + ES Zstd modes), doc values.
-The standalone-crate approach holds; the Tantivy fork question moves to the
-search/merge increment.
+
+**Spike result (2026-12-15), packed FOR blocks:** full 256-doc block decoding
+is implemented and differentially verified on two generated 10,000-doc
+ES-written corpora (hash-identical postings vs. the Java oracle). Covered on
+real data: all three block encodings (FOR bit-packed deltas — generic decode
+written as the exact inverse of Lucene's generic encode, round-trip tested
+for bpv 1–32; dense byte-0; unary bitset), PFOR freq blocks (bpv>0 with patch
+exceptions and the all-equal fast path), level0 skip entries (vint15/vlong15),
+level1 skip entries at 8,192-doc boundaries, and consumption of pos-skip
+metadata for positional fields. ForUtil's layout is SIMD-lane collapsed
+(8/16/32-bit lanes packed by whole-register shifts) — the generated per-bpv
+Java decoders are a JVM/SIMD artifact; the layout itself is the contract.
+Next increments: positions (.pos), ES87BloomFilter, stored fields
+(Lucene90 + ES Zstd modes), doc values. The standalone-crate approach holds;
+the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)
 
