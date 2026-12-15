@@ -206,7 +206,24 @@ Java oracle across terms/postings, stored docs, and 178k doc-values lines
 (incl. a 10k-term dictionary, multi-valued ord sets and sparse DISI).
 Remaining codec read increments: ES Zstd814 stored fields, deflate stored
 fields, payload/offset position tails, points (BKD), norms, term vectors,
-KNN vectors. The standalone-crate approach
+KNN vectors.
+
+**Spike result (2026-12-15), segment WRITING:** segment_writer.rs produces a
+complete one-segment vanilla-Lucene104 index (segments_N, .si, .fnm,
+BlockTree terms as a single root leaf block with a childless trie root,
+.doc group-varint postings with singleton inlining, .psm, LZ4-preset-dict
+stored-field chunks as valid literal-only streams, .fdx/.fdm via ported
+DirectMonotonicWriter/DirectWriter with read padding). Validation:
+**Lucene CheckIndex -level 3 with assertions passes** ("No problems were
+detected"); Java reads it line-identically to the Rust reader; and a Java
+IndexWriter APPENDs a document and **force-merges the Rust segment into a new
+one** — the strictest write-compat test (COMPATIBILITY 2.4). Format intel:
+TrieBuilder pads each field's trie with 8 zero bytes for readLong
+over-reading; Java's LZ4.decompress is a do-while that consumes one token
+byte even for empty input (our reader had diverged — fixed). Writer limits
+are explicit panics: <=1023 docs, docFreq<256, DOCS-only fields, no dv.
+Next write increments: freqs/positions, full blocks, doc values, multi-block
+terms dicts with a real trie, the Elasticsearch96 codec family. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

@@ -20,9 +20,8 @@ pub fn decompress(
     if dest.len() < d_off + decompressed_len {
         dest.resize(d_off + decompressed_len, 0);
     }
-    if decompressed_len == 0 {
-        return Ok(());
-    }
+    // NOTE: Java's LZ4.decompress is a do-while — even for decompressed_len 0
+    // it consumes one token byte (an empty stream is one 0x00 token).
     let dest_end = d_off + decompressed_len;
     let mut d = d_off;
     loop {

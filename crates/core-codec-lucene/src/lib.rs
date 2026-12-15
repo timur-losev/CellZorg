@@ -15,11 +15,13 @@ pub mod field_infos;
 pub mod for_util;
 pub mod input;
 pub mod lz4;
+pub mod output;
 pub mod positions;
 pub mod postings;
 pub mod segment_info;
 pub mod stored_fields;
 pub mod segment_infos;
+pub mod segment_writer;
 pub mod terms;
 
 use input::ByteSliceInput;
