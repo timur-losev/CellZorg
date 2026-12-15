@@ -39,6 +39,21 @@ public class TermsDump {
     });
   }
 
+  /** Mirror of the Rust dump's term printing: printable ASCII, else 0x-hex. */
+  static String printable(BytesRef t) {
+    boolean ascii = true;
+    for (int i = 0; i < t.length; i++) {
+      int b = t.bytes[t.offset + i] & 0xFF;
+      if (b < 0x20 || b >= 0x7f) { ascii = false; break; }
+    }
+    if (ascii) return t.utf8ToString();
+    StringBuilder sb = new StringBuilder("0x");
+    for (int i = 0; i < t.length; i++) {
+      sb.append(String.format("%02x", t.bytes[t.offset + i] & 0xFF));
+    }
+    return sb.toString();
+  }
+
   public static void main(String[] args) throws Exception {
     stubEsLogging();
     try (FSDirectory dir = FSDirectory.open(Paths.get(args[0]));
@@ -49,7 +64,6 @@ public class TermsDump {
         System.out.println("segment " + sr.getSegmentName());
         for (FieldInfo fi : leaf.getFieldInfos()) {
           if (fi.getIndexOptions() == IndexOptions.NONE) continue;
-          if (fi.name.equals("_id")) continue; // ES87BloomFilter: not in Rust spike yet
           Terms terms = leaf.terms(fi.name);
           if (terms == null) continue;
           System.out.println("terms of " + fi.name
@@ -79,7 +93,7 @@ public class TermsDump {
                 }
               }
             }
-            System.out.println("  " + t.utf8ToString()
+            System.out.println("  " + printable(t)
                 + " df=" + te.docFreq()
                 + " ttf=" + te.totalTermFreq()
                 + " -> [" + sb + "]");

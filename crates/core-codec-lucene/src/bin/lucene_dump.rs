@@ -9,8 +9,15 @@ use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
 use core_codec_lucene::{
-    compound, field_infos, positions, postings, segment_info, segment_infos, terms,
+    bloom_filter, compound, field_infos, positions, postings, segment_info, segment_infos, terms,
 };
+
+/// Bloom validation data attached to a delegate work item.
+struct BloomCheck {
+    bfi: Vec<u8>,
+    filters: Vec<bloom_filter::BloomFilterMeta>,
+    raw_suffix: String,
+}
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| usage());
@@ -104,8 +111,11 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
 
-        // Terms + postings per indexed field, grouped by per-field format suffix
-        let mut by_suffix: BTreeMap<String, Vec<&field_infos::FieldInfo>> = BTreeMap::new();
+        // Terms + postings per indexed field, grouped by per-field format suffix.
+        // Work items: (lucene104 suffix, fields, optional bloom (.bfi, filters)).
+        let mut work: BTreeMap<String, (Vec<&field_infos::FieldInfo>, Option<BloomCheck>)> =
+            BTreeMap::new();
+        let mut bloom_suffixes: Vec<(String, Vec<&field_infos::FieldInfo>)> = Vec::new();
         for f in &fields {
             if f.index_options == IndexOptions::None {
                 continue;
@@ -113,20 +123,75 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let format = f.attributes.get("PerFieldPostingsFormat.format");
             let suffix = f.attributes.get("PerFieldPostingsFormat.suffix");
             if let (Some(fmt), Some(sfx)) = (format, suffix) {
-                if fmt == "Lucene104" {
-                    by_suffix.entry(format!("{fmt}_{sfx}")).or_default().push(f);
-                } else {
-                    println!(
+                match fmt.as_str() {
+                    "Lucene104" => {
+                        work.entry(format!("{fmt}_{sfx}")).or_default().0.push(f);
+                    }
+                    "ES87BloomFilter" => {
+                        let key = format!("{fmt}_{sfx}");
+                        match bloom_suffixes.iter_mut().find(|(k, _)| *k == key) {
+                            Some((_, v)) => v.push(f),
+                            None => bloom_suffixes.push((key, vec![f])),
+                        }
+                    }
+                    other => println!(
                         "  (skipping field {}: postings format {} not implemented in spike)",
-                        f.name, fmt
-                    );
+                        f.name, other
+                    ),
                 }
             } else {
                 println!("  (field {} has no per-field postings attributes)", f.name);
             }
         }
 
-        for (suffix, flds) in &by_suffix {
+        // Resolve bloom-wrapped fields to their delegate format/suffix.
+        for (bloom_suffix, bloom_fields) in &bloom_suffixes {
+            let bfm = load_virtual_file(dir, &sci.name, &format!("_{bloom_suffix}.bfm"), si.is_compound_file, &sci.id)?;
+            let meta = bloom_filter::read_meta(&bfm, &sci.id, bloom_suffix)?;
+            let bfi = load_virtual_file(dir, &sci.name, &format!("_{bloom_suffix}.bfi"), si.is_compound_file, &sci.id)?;
+            bloom_filter::check_index_file(&bfi, &sci.id, bloom_suffix, meta.index_file_length)?;
+            println!(
+                "bloom [{}]: {} delegate group(s), {} filter(s)",
+                bloom_suffix,
+                meta.groups.len(),
+                meta.filters.len()
+            );
+            for group in &meta.groups {
+                if group.postings_format != "Lucene104" {
+                    println!(
+                        "  (skipping bloom delegate format {}: not implemented)",
+                        group.postings_format
+                    );
+                    continue;
+                }
+                let delegate_key = format!("Lucene104_bloom_{}", group.suffix);
+                let entry = work.entry(delegate_key).or_default();
+                for f in bloom_fields {
+                    if group.field_numbers.contains(&f.number) {
+                        entry.0.push(f);
+                    }
+                }
+                entry.1 = Some(BloomCheck {
+                    bfi: bfi.clone(),
+                    filters: meta
+                        .filters
+                        .iter()
+                        .map(|flt| bloom_filter::BloomFilterMeta {
+                            field_number: flt.field_number,
+                            start_fp: flt.start_fp,
+                            size: flt.size,
+                        })
+                        .collect(),
+                    raw_suffix: group.suffix.clone(),
+                });
+            }
+        }
+
+        for (key, (flds, bloom)) in &work {
+            let suffix: &str = match bloom {
+                Some(b) => &b.raw_suffix,
+                None => key,
+            };
             let tmd = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tmd"), si.is_compound_file, &sci.id)?;
             let tim = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tim"), si.is_compound_file, &sci.id)?;
             let tip = load_virtual_file(dir, &sci.name, &format!("_{suffix}.tip"), si.is_compound_file, &sci.id)?;
@@ -170,7 +235,29 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         info.name, entries.len(), meta.num_terms
                     ).into());
                 }
-                for e in entries.iter().take(50) {
+                if let Some(b) = bloom {
+                    if let Some(flt) =
+                        b.filters.iter().find(|flt| flt.field_number == info.number)
+                    {
+                        let mut positive = 0usize;
+                        for e in &entries {
+                            if bloom_filter::may_contain(&b.bfi, flt, &e.term)? {
+                                positive += 1;
+                            }
+                        }
+                        println!(
+                            "bloom check {}: {}/{} enumerated terms positive (false negatives would be a bug)",
+                            info.name, positive, entries.len()
+                        );
+                        if positive != entries.len() {
+                            return Err(format!(
+                                "bloom filter false negative for field {}",
+                                info.name
+                            ).into());
+                        }
+                    }
+                }
+                for e in entries.iter() {
                     let plist = postings::read_postings(doc_payload, info, &e.state)?;
                     let is_positional = matches!(
                         info.index_options,
@@ -200,9 +287,6 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         "  {:<24} df={:<3} ttf={:<4} -> [{}]",
                         printable(&e.term), e.doc_freq, e.total_term_freq, docs.join(" ")
                     );
-                }
-                if entries.len() > 50 {
-                    println!("  ... {} more terms", entries.len() - 50);
                 }
             }
         }

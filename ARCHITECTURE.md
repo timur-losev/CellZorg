@@ -175,8 +175,15 @@ blocks of 256 position deltas spanning doc boundaries, vint tail; the
 payload/offset tail variants are explicit errors for now) and verified
 hash-identical to the Java oracle on three corpora, including a generated one
 with ttf=20,000 (78 full PFOR position blocks, bpv>0, varied per-doc freqs).
-Next increments: ES87BloomFilter, stored fields (Lucene90 + ES Zstd modes),
-doc values, payload/offset position tails. The standalone-crate approach
+**Spike result (2026-12-15), ES87BloomFilter:** first direct AGPL port from
+elastic/elasticsearch server/ code. .bfm meta (delegate groups + per-field
+filter pointers) and .bfi filters parse; _id terms route through the delegate
+(Lucene104 under its own segment suffix) into the existing readers; the
+MurmurHash3-128/x64 port (seed 104729, 7 probes from one hash) is validated by
+a zero-false-negative check over every enumerated _id term. All four corpora
+now diff line-identical against the Java oracle including binary _id terms.
+Next increments: stored fields (Lucene90 + ES Zstd modes), doc values,
+payload/offset position tails. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)
