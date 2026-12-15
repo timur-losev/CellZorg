@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: apache/lucene releases/lucene/10.5.2
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99SegmentInfoFormat.java
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+//
+// .si file. Codec name on disk is "Lucene90SegmentInfo" (unchanged since 9.0);
+// body ints are little-endian (Lucene 9+ DataInput).
+
+use std::collections::BTreeMap;
+
+use crate::codec_util::{self, ID_LENGTH};
+use crate::input::ByteSliceInput;
+use crate::{CorruptIndex, LuceneVersion, Result};
+
+pub const CODEC_NAME: &str = "Lucene90SegmentInfo";
+pub const VERSION_START: i32 = 0;
+pub const VERSION_CURRENT: i32 = 0;
+
+#[derive(Debug)]
+pub struct SegmentInfo {
+    pub version: LuceneVersion,
+    pub min_version: Option<LuceneVersion>,
+    pub max_doc: i32,
+    pub is_compound_file: bool,
+    pub has_blocks: bool,
+    pub diagnostics: BTreeMap<String, String>,
+    pub files: Vec<String>,
+    pub attributes: BTreeMap<String, String>,
+    pub num_sort_fields: i32,
+}
+
+/// Lucene99SegmentInfoFormat.read over a fully loaded .si file.
+pub fn read(file: &[u8], segment_id: &[u8; ID_LENGTH]) -> Result<SegmentInfo> {
+    codec_util::check_footer(file)?;
+    let mut input = ByteSliceInput::new(file);
+    codec_util::check_index_header(
+        &mut input,
+        CODEC_NAME,
+        VERSION_START,
+        VERSION_CURRENT,
+        Some(segment_id),
+        "",
+    )?;
+
+    let version = LuceneVersion {
+        major: input.read_le_i32()?,
+        minor: input.read_le_i32()?,
+        bugfix: input.read_le_i32()?,
+    };
+    let min_version = match input.read_u8()? {
+        0 => None,
+        1 => Some(LuceneVersion {
+            major: input.read_le_i32()?,
+            minor: input.read_le_i32()?,
+            bugfix: input.read_le_i32()?,
+        }),
+        b => return Err(CorruptIndex::msg(input.position(), format!("illegal bool {b}"))),
+    };
+    let max_doc = input.read_le_i32()?;
+    if max_doc < 0 {
+        return Err(CorruptIndex::msg(input.position(), "negative docCount"));
+    }
+    let is_compound_file = input.read_u8()? == 1;
+    let has_blocks = input.read_u8()? == 1;
+    let diagnostics = input.read_map_of_strings()?;
+    let files = input.read_set_of_strings()?;
+    let attributes = input.read_map_of_strings()?;
+    let num_sort_fields = input.read_vint()?;
+    if num_sort_fields < 0 {
+        return Err(CorruptIndex::msg(input.position(), "invalid index sort field count"));
+    }
+    if num_sort_fields > 0 {
+        // Spike limitation: SortFieldProvider SPI not ported yet. Honest error
+        // only if a caller needs the sort; metadata read still succeeds.
+    }
+
+    Ok(SegmentInfo {
+        version,
+        min_version,
+        max_doc,
+        is_compound_file,
+        has_blocks,
+        diagnostics,
+        files,
+        attributes,
+        num_sort_fields,
+    })
+}

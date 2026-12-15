@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: apache/lucene releases/lucene/10.5.2 (per-module provenance in each file)
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+//
+// M0 spike: read index METADATA written by Lucene 10.5.2 / Elasticsearch 9.6.0:
+// segments_N commit, per-segment .si, .fnm field infos, .cfe compound entries.
+// Postings/stored-fields/doc-values readers are the next increment.
+
+pub mod codec_util;
+pub mod compound;
+pub mod field_infos;
+pub mod input;
+pub mod segment_info;
+pub mod segment_infos;
+
+use input::ByteSliceInput;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuceneVersion {
+    pub major: i32,
+    pub minor: i32,
+    pub bugfix: i32,
+}
+
+impl LuceneVersion {
+    pub fn from_vints(input: &mut ByteSliceInput) -> Result<Self> {
+        Ok(Self {
+            major: input.read_vint()?,
+            minor: input.read_vint()?,
+            bugfix: input.read_vint()?,
+        })
+    }
+}
+
+impl std::fmt::Display for LuceneVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.bugfix)
+    }
+}
+
+#[derive(Debug)]
+pub struct CorruptIndex {
+    pub position: usize,
+    pub message: String,
+}
+
+impl CorruptIndex {
+    pub fn msg(position: usize, message: impl Into<String>) -> Self {
+        Self { position, message: message.into() }
+    }
+    pub fn eof(position: usize, wanted: usize, len: usize) -> Self {
+        Self::msg(position, format!("unexpected EOF: need {wanted} bytes at {position}, file len {len}"))
+    }
+}
+
+impl std::fmt::Display for CorruptIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "corrupt index at byte {}: {}", self.position, self.message)
+    }
+}
+
+impl std::error::Error for CorruptIndex {}
+
+pub type Result<T> = std::result::Result<T, CorruptIndex>;

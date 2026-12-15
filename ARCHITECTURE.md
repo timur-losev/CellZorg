@@ -135,6 +135,21 @@ Decision criteria: segment-merge fidelity, per-field codec dispatch, API
 stability under our fork. FEATURE_MATRIX stays agnostic; crates `core-engine`
 and `core-codec-lucene` encode whichever wins.
 
+**Spike result (2026-12-15), metadata layer:** `crates/core-codec-lucene`
+(standalone, no Tantivy dependency) reads a real shard written by a live
+Elasticsearch 9.6.0 node: `segments_N` commit (format 10, incl. ES user data —
+translog uuid, seq_no checkpoints), per-segment `.si`
+(Lucene90SegmentInfo), `.fnm` (Lucene94FieldInfos, incl. points/dense_vector/
+soft-deletes flags), and `.cfe/.cfs` compound container, with all index-header
+ids, generation suffixes and CRC32 footers verified. Live confirmations:
+segments are written under codec SPI name `Elasticsearch96` (§3.1); ES uses
+soft-deletes (hard=0 on delete; `__soft_deletes` DV field); updated-generation
+`_N_<gen>.fnm` files appear alongside compound originals (fieldInfosGen).
+Next increments: postings (Lucene104PostingsFormat), stored fields
+(Lucene90 + ES Zstd modes), doc values (Lucene90). The standalone-crate
+approach holds so far; the Tantivy question is deferred to the postings/search
+increment where merge fidelity actually bites.
+
 ## 5. Differential-testing architecture (the development loop)
 
 ```

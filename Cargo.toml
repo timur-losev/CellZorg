@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/core-codec-lucene"]
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-only"
+rust-version = "1.85"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
