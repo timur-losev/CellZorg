@@ -230,13 +230,25 @@ fn visit_block(
         let is_leaf = code_l & 0x04 != 0;
         let num_suffix_bytes = (code_l as u64 >> 3) as usize;
         let compression = code_l & 0x03;
-        if compression != 0 {
-            return Err(CorruptIndex::msg(
-                input.position(),
-                format!("suffix compression algorithm {compression} not implemented in spike (0=none only)"),
-            ));
-        }
-        let suffix_bytes = input.read_bytes(num_suffix_bytes)?.to_vec();
+        let suffix_bytes: Vec<u8> = match compression {
+            0 => input.read_bytes(num_suffix_bytes)?.to_vec(),
+            1 => {
+                let mut out = Vec::new();
+                crate::lz4::lowercase_ascii_decompress(&mut input, num_suffix_bytes, &mut out)?;
+                out
+            }
+            2 => {
+                let mut out = Vec::new();
+                crate::lz4::decompress(&mut input, num_suffix_bytes, &mut out, 0)?;
+                out
+            }
+            c => {
+                return Err(CorruptIndex::msg(
+                    input.position(),
+                    format!("illegal suffix compression algorithm {c}"),
+                ))
+            }
+        };
 
         let mut num_suffix_length_bytes = input.read_vint()?;
         let all_equal = num_suffix_length_bytes & 1 != 0;

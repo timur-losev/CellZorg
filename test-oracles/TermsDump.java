@@ -63,6 +63,55 @@ public class TermsDump {
         SegmentReader sr = (SegmentReader) leaf;
         System.out.println("segment " + sr.getSegmentName());
 
+        // Doc values, mirroring the Rust dump's "dv <name> doc <id>: v1,v2" lines.
+        for (FieldInfo fi : leaf.getFieldInfos()) {
+          switch (fi.getDocValuesType()) {
+            case NUMERIC -> {
+              NumericDocValues v = leaf.getNumericDocValues(fi.name);
+              for (int d = v.nextDoc(); d != DocIdSetIterator.NO_MORE_DOCS; d = v.nextDoc()) {
+                System.out.println("dv " + fi.name + " doc " + d + ": " + v.longValue());
+              }
+            }
+            case SORTED_NUMERIC -> {
+              SortedNumericDocValues v = leaf.getSortedNumericDocValues(fi.name);
+              for (int d = v.nextDoc(); d != DocIdSetIterator.NO_MORE_DOCS; d = v.nextDoc()) {
+                StringBuilder sb = new StringBuilder();
+                for (int k = 0; k < v.docValueCount(); k++) {
+                  if (k > 0) sb.append(',');
+                  sb.append(v.nextValue());
+                }
+                System.out.println("dv " + fi.name + " doc " + d + ": " + sb);
+              }
+            }
+            case SORTED -> {
+              SortedDocValues v = leaf.getSortedDocValues(fi.name);
+              for (int d = v.nextDoc(); d != DocIdSetIterator.NO_MORE_DOCS; d = v.nextDoc()) {
+                System.out.println(
+                    "dv " + fi.name + " doc " + d + ": " + printable(v.lookupOrd(v.ordValue())));
+              }
+            }
+            case SORTED_SET -> {
+              SortedSetDocValues v = leaf.getSortedSetDocValues(fi.name);
+              for (int d = v.nextDoc(); d != DocIdSetIterator.NO_MORE_DOCS; d = v.nextDoc()) {
+                StringBuilder sb = new StringBuilder();
+                for (int k = 0; k < v.docValueCount(); k++) {
+                  if (k > 0) sb.append(',');
+                  sb.append(printable(v.lookupOrd(v.nextOrd())));
+                }
+                System.out.println("dv " + fi.name + " doc " + d + ": " + sb);
+              }
+            }
+            case BINARY -> {
+              BinaryDocValues v = leaf.getBinaryDocValues(fi.name);
+              for (int d = v.nextDoc(); d != DocIdSetIterator.NO_MORE_DOCS; d = v.nextDoc()) {
+                System.out.println(
+                    "dv " + fi.name + " doc " + d + ": " + printable(v.binaryValue()));
+              }
+            }
+            case NONE -> {}
+          }
+        }
+
         // Stored fields, mirroring the Rust dump's "doc N: name=value" lines.
         StoredFields stored = leaf.storedFields();
         for (int i = 0; i < leaf.maxDoc(); i++) {

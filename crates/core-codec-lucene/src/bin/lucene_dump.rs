@@ -9,8 +9,8 @@ use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
 use core_codec_lucene::{
-    bloom_filter, compound, field_infos, positions, postings, segment_info, segment_infos,
-    stored_fields, terms,
+    bloom_filter, compound, doc_values, field_infos, positions, postings, segment_info,
+    segment_infos, stored_fields, terms,
 };
 
 /// Bloom validation data attached to a delegate work item.
@@ -83,8 +83,18 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         println!("files       : {}", si.files.join(" "));
 
         // Field infos: either <seg>.fnm on disk, or inside <seg>.cfs via <seg>.cfe
-        let fnm = load_virtual_file(dir, &sci.name, ".fnm", si.is_compound_file, &sci.id)?;
-        let fields = field_infos::read(&fnm, &sci.id, "")?;
+        // Updated field infos (soft-deletes / DV updates) live in gen'd .fnm
+        // files outside the compound, with the gen (base36) as header suffix.
+        let (fnm, fnm_suffix) = if sci.field_infos_gen != -1 {
+            let g = to_base36(sci.field_infos_gen as u64);
+            (std::fs::read(dir.join(format!("{}_{g}.fnm", sci.name)))?, g)
+        } else {
+            (
+                load_virtual_file(dir, &sci.name, ".fnm", si.is_compound_file, &sci.id)?,
+                String::new(),
+            )
+        };
+        let fields = field_infos::read(&fnm, &sci.id, &fnm_suffix)?;
         println!("fields      : {}", fields.len());
         for f in &fields {
             let mut extras: Vec<String> = Vec::new();
@@ -142,6 +152,58 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .collect();
                 println!("doc {doc_id}: {}", rendered.join(" "));
+            }
+        }
+
+        // Doc values: group fields by (dvGen, per-field format, suffix).
+        {
+            let mut dv_groups: BTreeMap<(i64, String), Vec<&field_infos::FieldInfo>> =
+                BTreeMap::new();
+            for f in &fields {
+                if f.doc_values == field_infos::DocValuesType::None {
+                    continue;
+                }
+                let fmt = f.attributes.get("PerFieldDocValuesFormat.format");
+                let sfx = f.attributes.get("PerFieldDocValuesFormat.suffix");
+                match (fmt, sfx) {
+                    (Some(fmt), Some(sfx)) if fmt == "Lucene90" => {
+                        dv_groups
+                            .entry((f.dv_gen, format!("{fmt}_{sfx}")))
+                            .or_default()
+                            .push(f);
+                    }
+                    (Some(fmt), _) => println!(
+                        "  (skipping dv field {}: format {} not implemented)",
+                        f.name, fmt
+                    ),
+                    _ => println!("  (dv field {} has no per-field attributes)", f.name),
+                }
+            }
+            for ((gen, suffix), dv_fields) in &dv_groups {
+                // gen'd DV updates live outside the compound file, and their
+                // index-header suffix is "<gen36>_<format>_<suffix>".
+                let (dvm, dvd, header_suffix) = if *gen == -1 {
+                    (
+                        load_virtual_file(dir, &sci.name, &format!("_{suffix}.dvm"), si.is_compound_file, &sci.id)?,
+                        load_virtual_file(dir, &sci.name, &format!("_{suffix}.dvd"), si.is_compound_file, &sci.id)?,
+                        suffix.clone(),
+                    )
+                } else {
+                    let g = to_base36(*gen as u64);
+                    (
+                        std::fs::read(dir.join(format!("{}_{g}_{suffix}.dvm", sci.name)))?,
+                        std::fs::read(dir.join(format!("{}_{g}_{suffix}.dvd", sci.name)))?,
+                        format!("{g}_{suffix}"),
+                    )
+                };
+                let entries = doc_values::read_meta(&dvm, &sci.id, &header_suffix, &fields)?;
+                doc_values::check_data_file(&dvd, &sci.id, &header_suffix)?;
+                for f in dv_fields {
+                    let entry = entries.get(&f.number).ok_or_else(|| {
+                        format!("dv entry for field {} missing in _{suffix}", f.name)
+                    })?;
+                    dump_dv_field(&dvd, f, entry, si.max_doc)?;
+                }
             }
         }
 
@@ -357,6 +419,147 @@ fn load_virtual_file(
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn to_base36(mut n: u64) -> String {
+    if n == 0 {
+        return "0".into();
+    }
+    const D: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(D[(n % 36) as usize]);
+        n /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).expect("ascii")
+}
+
+/// Print one doc-values field: "dv <name> doc <id>: v1,v2".
+fn dump_dv_field(
+    dvd: &[u8],
+    f: &field_infos::FieldInfo,
+    entry: &doc_values::DvEntry,
+    max_doc: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use doc_values::{all_terms, docs_with_field, monotonic_get, DvEntry, NumericValues};
+
+    let emit = |doc: i32, vals: Vec<String>| {
+        println!("dv {} doc {}: {}", f.name, doc, vals.join(","));
+    };
+    // resolve the docID list; None = dense
+    let dense_range: Vec<i32>;
+    match entry {
+        DvEntry::Numeric(e) => {
+            let docs = docs_with_field(
+                dvd, e.docs_with_field_offset, e.docs_with_field_length,
+                e.dense_rank_power, e.num_values,
+            )?;
+            let docs = match &docs {
+                None => { dense_range = (0..max_doc).collect(); &dense_range }
+                Some(v) => v,
+            };
+            let mut values = NumericValues::new(dvd, e);
+            for (j, d) in docs.iter().enumerate() {
+                emit(*d, vec![values.get(j as u64)?.to_string()]);
+            }
+        }
+        DvEntry::SortedNumeric(sn) => {
+            dump_sorted_numeric(dvd, f, sn, max_doc, |doc, vals| {
+                emit(doc, vals.iter().map(|v| v.to_string()).collect())
+            })?;
+        }
+        DvEntry::Sorted(se) => {
+            let terms = all_terms(dvd, &se.terms)?;
+            let docs = docs_with_field(
+                dvd, se.ords.docs_with_field_offset, se.ords.docs_with_field_length,
+                se.ords.dense_rank_power, se.ords.num_values,
+            )?;
+            let docs = match &docs {
+                None => { dense_range = (0..max_doc).collect(); &dense_range }
+                Some(v) => v,
+            };
+            let mut ords = NumericValues::new(dvd, &se.ords);
+            for (j, d) in docs.iter().enumerate() {
+                let ord = ords.get(j as u64)?;
+                emit(*d, vec![printable(&terms[ord as usize])]);
+            }
+        }
+        DvEntry::SortedSet(ss) => {
+            if let Some(se) = &ss.single {
+                return dump_dv_field(dvd, f, &DvEntry::Sorted(se.clone()), max_doc);
+            }
+            let (sn, td) = ss.multi.as_ref().expect("single or multi");
+            let terms = all_terms(dvd, td)?;
+            dump_sorted_numeric(dvd, f, sn, max_doc, |doc, vals| {
+                emit(doc, vals.iter().map(|o| printable(&terms[*o as usize])).collect())
+            })?;
+        }
+        DvEntry::Binary(be) => {
+            let docs = docs_with_field(
+                dvd, be.docs_with_field_offset, be.docs_with_field_length,
+                be.dense_rank_power, be.num_docs_with_field as u64,
+            )?;
+            let docs = match &docs {
+                None => { dense_range = (0..max_doc).collect(); &dense_range }
+                Some(v) => v,
+            };
+            for (j, d) in docs.iter().enumerate() {
+                let (start, end) = match &be.addresses {
+                    Some((off, meta)) => (
+                        monotonic_get(meta, &dvd[*off as usize..], j as u64)? as usize,
+                        monotonic_get(meta, &dvd[*off as usize..], j as u64 + 1)? as usize,
+                    ),
+                    None => {
+                        let l = be.min_length as usize;
+                        (j * l, (j + 1) * l)
+                    }
+                };
+                let base = be.data_offset as usize;
+                emit(*d, vec![printable(&dvd[base + start..base + end])]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Shared SORTED_NUMERIC walk: calls sink(doc, values-as-i64).
+fn dump_sorted_numeric(
+    dvd: &[u8],
+    _f: &field_infos::FieldInfo,
+    sn: &doc_values::SortedNumericEntry,
+    max_doc: i32,
+    mut sink: impl FnMut(i32, &[i64]),
+) -> Result<(), Box<dyn std::error::Error>> {
+    use doc_values::{docs_with_field, monotonic_get, NumericValues};
+    let docs = docs_with_field(
+        dvd,
+        sn.numeric.docs_with_field_offset,
+        sn.numeric.docs_with_field_length,
+        sn.numeric.dense_rank_power,
+        sn.num_docs_with_field as u64,
+    )?;
+    let dense_range: Vec<i32>;
+    let docs = match &docs {
+        None => { dense_range = (0..max_doc).collect(); &dense_range }
+        Some(v) => v,
+    };
+    let mut values = NumericValues::new(dvd, &sn.numeric);
+    for (j, d) in docs.iter().enumerate() {
+        let (start, end) = match &sn.addresses {
+            Some((off, meta)) => (
+                monotonic_get(meta, &dvd[*off as usize..], j as u64)? as u64,
+                monotonic_get(meta, &dvd[*off as usize..], j as u64 + 1)? as u64,
+            ),
+            None => (j as u64, j as u64 + 1),
+        };
+        let mut vals = Vec::with_capacity((end - start) as usize);
+        for k in start..end {
+            vals.push(values.get(k)?);
+        }
+        sink(*d, &vals);
+    }
+    Ok(())
 }
 
 /// Terms are arbitrary bytes (_id is binary); print ASCII-safe.

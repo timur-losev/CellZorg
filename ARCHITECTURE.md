@@ -193,8 +193,20 @@ of the four corpora (incl. _source JSON and deletion tombstones) are
 line-identical to the Java oracle. Not yet exercised on real data: sliced
 chunks (docs > 2x chunkSize); not implemented (honest errors):
 BEST_COMPRESSION deflate, ES Zstd814 modes.
-Next increments: doc values, ES Zstd814 stored fields, payload/offset
-position tails, deflate stored fields. The standalone-crate approach
+**Spike result (2026-12-15), doc values:** Lucene90DocValuesFormat reads all
+five types (NUMERIC, BINARY, SORTED, SORTED_SET, SORTED_NUMERIC) with the full
+machinery: IndexedDISI doc sets (ALL/DENSE/SPARSE blocks), DirectReader
+bit-packing, DirectMonotonic addresses, gcd/table/varying-BPV numeric
+encodings, and the LZ4 prefix-compressed terms dictionary (64-term blocks).
+Also fixed on the way: gen'd field-infos (.fnm with fieldInfosGen suffix) and
+gen'd per-field DV update files (header suffix "<gen36>_<format>_<suffix>"),
+plus BlockTree suffix compression algorithms 1 (lowercase-ASCII) and 2 (LZ4)
+in the terms dictionary. Differential: five corpora line-identical with the
+Java oracle across terms/postings, stored docs, and 178k doc-values lines
+(incl. a 10k-term dictionary, multi-valued ord sets and sparse DISI).
+Remaining codec read increments: ES Zstd814 stored fields, deflate stored
+fields, payload/offset position tails, points (BKD), norms, term vectors,
+KNN vectors. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

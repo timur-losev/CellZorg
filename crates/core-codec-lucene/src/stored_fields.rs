@@ -280,79 +280,17 @@ fn lz4_with_preset_dict_decompress(
     }
 
     let mut buffer = vec![0u8; dict_length + block_length];
-    lz4_decompress(input, dict_length, &mut buffer, 0)?;
+    crate::lz4::decompress(input, dict_length, &mut buffer, 0)?;
     out.extend_from_slice(&buffer[..dict_length]);
 
     let mut produced = dict_length;
     for _ in 0..num_blocks {
         let n = (original_length - produced).min(block_length);
-        lz4_decompress(input, n, &mut buffer, dict_length)?;
+        crate::lz4::decompress(input, n, &mut buffer, dict_length)?;
         out.extend_from_slice(&buffer[dict_length..dict_length + n]);
         produced += n;
     }
     Ok(())
-}
-
-/// LZ4.decompress (block format): token = literalLen<<4 | matchLen, 0x0F
-/// escapes continue with 0xFF bytes; match offset is LE u16.
-fn lz4_decompress(
-    input: &mut ByteSliceInput,
-    decompressed_len: usize,
-    dest: &mut [u8],
-    d_off: usize,
-) -> Result<usize> {
-    if decompressed_len == 0 {
-        return Ok(d_off);
-    }
-    let dest_end = d_off + decompressed_len;
-    let mut d = d_off;
-    loop {
-        let token = input.read_u8()? as usize;
-        let mut literal_len = token >> 4;
-        if literal_len != 0 {
-            if literal_len == 0x0F {
-                loop {
-                    let len = input.read_u8()?;
-                    literal_len += len as usize;
-                    if len != 0xFF {
-                        break;
-                    }
-                }
-            }
-            let lit = input.read_bytes(literal_len)?;
-            dest[d..d + literal_len].copy_from_slice(lit);
-            d += literal_len;
-        }
-        if d >= dest_end {
-            break;
-        }
-        let match_dec = input.read_le_i16()? as u16 as usize;
-        if match_dec == 0 {
-            return Err(CorruptIndex::msg(input.position(), "LZ4 offset 0 is invalid"));
-        }
-        let mut match_len = token & 0x0F;
-        if match_len == 0x0F {
-            loop {
-                let len = input.read_u8()?;
-                match_len += len as usize;
-                if len != 0xFF {
-                    break;
-                }
-            }
-        }
-        match_len += 4; // MIN_MATCH
-        // incremental copy handles overlap
-        let mut r = d - match_dec;
-        for _ in 0..match_len {
-            dest[d] = dest[r];
-            d += 1;
-            r += 1;
-        }
-        if d >= dest_end {
-            break;
-        }
-    }
-    Ok(d)
 }
 
 /// One stored field: vlong (fieldNumber << 3 | type), then the value.
