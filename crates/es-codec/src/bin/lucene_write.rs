@@ -15,7 +15,7 @@ fn main() {
     });
     // Trie-stressing corpus: ~12k terms with clustered prefixes to force
     // multi-level blocks, floor splitting, and all trie node shapes.
-    let docs: Vec<WriteDoc> = (0..1000)
+    let docs: Vec<WriteDoc> = (0..6000)
         .map(|i| {
             let mut indexed = vec![
                 ("tag".to_string(), format!("t{:02}", i % 61)), // df ~16, < 256
@@ -52,16 +52,34 @@ fn main() {
                 indexed,
                 text: vec![("txt".to_string(), text)],
                 stored: vec![("body".to_string(), format!("stored body of document {i}"))],
-                dv_numeric: vec![
-                    ("seqno".to_string(), i as i64),
-                    ("views".to_string(), (i as i64) * 7 - 3000),
-                    ("constant".to_string(), 42),
-                ],
-                dv_keyword: vec![
-                    ("tag".to_string(), format!("t{:02}", i % 61)), // indexed + dv, like ES keyword
-                    ("color".to_string(), ["red", "green", "blue"][i % 3].to_string()),
-                    ("uniqkw".to_string(), format!("val-{i:04}-x")),
-                ],
+                dv_numeric: {
+                    let mut v = vec![
+                        ("seqno".to_string(), i as i64),
+                        ("views".to_string(), (i as i64) * 7 - 3000),
+                        ("constant".to_string(), 42),
+                    ];
+                    if i % 3 == 0 {
+                        v.push(("sparse_third".to_string(), i as i64 * 11)); // SPARSE DISI
+                    }
+                    if i % 6 != 0 {
+                        v.push(("mostly_there".to_string(), i as i64)); // DENSE DISI (5000/6000)
+                    }
+                    if i % 37 == 0 {
+                        v.push(("rare".to_string(), i as i64)); // very sparse
+                    }
+                    v
+                },
+                dv_keyword: {
+                    let mut v = vec![
+                        ("tag".to_string(), format!("t{:02}", i % 61)), // indexed + dv
+                        ("color".to_string(), ["red", "green", "blue"][i % 3].to_string()),
+                        ("uniqkw".to_string(), format!("val-{i:04}-x")),
+                    ];
+                    if i % 5 == 0 {
+                        v.push(("sparse_kw".to_string(), format!("sk{}", i % 13)));
+                    }
+                    v
+                },
             }
         })
         .collect();

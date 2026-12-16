@@ -264,8 +264,19 @@ ES over Rust-written data. core-codec-lucene's segment_writer was refactored
 into reusable public builders (fnm/postings group/stored/si/segments_N).
 Known spike limits (explicit): _seq_no written without BKD points (unused by
 these query paths), dense dv only, docFreq < 256.
-Next write increments: freqs/positions, full blocks, IndexedDISI (sparse dv),
-BKD points for _seq_no. The standalone-crate approach
+**Spike results (2026-12-16), write-path limits lifted:** (1) postings_writer
+ports Lucene104PostingsWriter — freqs (group-varint LSB trick), positions
+(PFOR blocks + tails, lastPosBlockOffset), full 256-doc blocks with level0
+skip entries and impacts (one (maxFreq, norm=1) pair while norms are
+omitted), PFOR freq blocks; pfor_encode round-trip tested. (2) IndexedDISI
+writing (SPARSE u16 / DENSE bitmap+rank / ALL blocks, terminator, jump
+table) enables sparse NUMERIC and SORTED_SET doc values. (3) Stored fields
+write multiple chunks (1024-doc / 80 KiB triggers, dirty accounting),
+lifting the 1023-doc cap. Validation at 6,000 docs: CheckIndex -level 3,
+line-identical Rust/Java reads (72k term lines incl. positions, 44k dv
+lines incl. DENSE and SPARSE DISI), Java force-merge. Remaining explicit
+limits: docFreq < 8192 (level1 skip entries unwritten), no payloads/offsets,
+no BKD points, no norms files, sliced stored chunks unwritten. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

@@ -228,64 +228,104 @@ pub fn encode_stored_doc(fields: &[(i32, StoredW)]) -> Vec<u8> {
     blob.buf
 }
 
-/// Build .fdt/.fdx/.fdm for one unsliced chunk of documents.
-/// `doc_blobs[i]` = encode_stored_doc output; `num_fields[i]` = field count.
+/// Build .fdt/.fdx/.fdm. Documents are split into chunks like Lucene:
+/// flush at 1024 docs or at 80 KiB of buffered bytes; the final partial
+/// chunk is a forced (dirty) flush. Single docs above 2x chunk size
+/// (sliced chunks) are an explicit panic.
 pub fn build_stored_files(
     seg_id: &[u8; ID_LENGTH],
     doc_blobs: &[Vec<u8>],
     num_fields: &[u32],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    const CHUNK_SIZE: u32 = 80 * 1024; // BEST_SPEED block length
-    let chunk_bytes: Vec<u8> = doc_blobs.concat();
-    assert!(chunk_bytes.len() < 2 * CHUNK_SIZE as usize, "spike writer: unsliced chunks only");
-    assert!(doc_blobs.len() > 1 && doc_blobs.len() < 1024, "spike writer: 2..1023 docs");
+    const CHUNK_SIZE: usize = 80 * 1024; // BEST_SPEED block length
+    const MAX_DOCS_PER_CHUNK: usize = 1024;
+    assert!(doc_blobs.len() > 1, "need at least two docs");
 
     let mut fdt = Output::new();
     fdt.write_index_header("Lucene90StoredFieldsFastData", 1, seg_id, "");
-    let chunk_start_fp = fdt.len();
-    fdt.write_vint(0); // docBase
-    fdt.write_vint((doc_blobs.len() as u32) << 2 | 2); // dirty (forced final flush), not sliced
-    write_stored_ints(&mut fdt, num_fields);
-    write_stored_ints(&mut fdt, &doc_blobs.iter().map(|b| b.len() as u32).collect::<Vec<_>>());
-    // LZ4WithPresetDict container: empty dict + one literal block
-    fdt.write_vint(0); // dictLength
-    fdt.write_vint(chunk_bytes.len() as u32); // blockLength
-    let mut dict_stream = Output::new();
-    output::lz4_store_literals(&mut dict_stream, &[]);
-    let mut block_stream = Output::new();
-    output::lz4_store_literals(&mut block_stream, &chunk_bytes);
-    fdt.write_vint(dict_stream.len() as u32); // compressed dict length (unused by reader)
-    fdt.write_vint(block_stream.len() as u32); // per-block compressed length
-    fdt.write_bytes(&dict_stream.buf);
-    fdt.write_bytes(&block_stream.buf);
+
+    let mut chunk_doc_counts: Vec<i64> = Vec::new();
+    let mut chunk_start_fps: Vec<i64> = Vec::new();
+    let mut num_dirty_chunks = 0u64;
+    let mut num_dirty_docs = 0u64;
+
+    let mut i = 0usize;
+    while i < doc_blobs.len() {
+        // greedily take docs until a flush trigger fires
+        let mut j = i;
+        let mut bytes = 0usize;
+        while j < doc_blobs.len() && j - i < MAX_DOCS_PER_CHUNK && bytes < CHUNK_SIZE {
+            bytes += doc_blobs[j].len();
+            j += 1;
+        }
+        let triggered = j - i >= MAX_DOCS_PER_CHUNK || bytes >= CHUNK_SIZE;
+        let dirty = !triggered; // final partial chunk = forced flush
+        if dirty {
+            num_dirty_chunks += 1;
+            num_dirty_docs += (j - i) as u64;
+        }
+        let chunk_docs = j - i;
+        let chunk_bytes: Vec<u8> = doc_blobs[i..j].concat();
+        assert!(chunk_bytes.len() < 2 * CHUNK_SIZE, "sliced chunks not supported yet");
+
+        chunk_start_fps.push(fdt.len() as i64);
+        chunk_doc_counts.push(chunk_docs as i64);
+        fdt.write_vint(i as u32); // docBase
+        fdt.write_vint((chunk_docs as u32) << 2 | if dirty { 2 } else { 0 });
+        if chunk_docs == 1 {
+            fdt.write_vint(num_fields[i]);
+            fdt.write_vint(doc_blobs[i].len() as u32);
+        } else {
+            write_stored_ints(&mut fdt, &num_fields[i..j]);
+            write_stored_ints(
+                &mut fdt,
+                &doc_blobs[i..j].iter().map(|b| b.len() as u32).collect::<Vec<_>>(),
+            );
+        }
+        // LZ4WithPresetDict container: empty dict + one literal block
+        fdt.write_vint(0); // dictLength
+        fdt.write_vint(chunk_bytes.len() as u32); // blockLength
+        let mut dict_stream = Output::new();
+        output::lz4_store_literals(&mut dict_stream, &[]);
+        let mut block_stream = Output::new();
+        output::lz4_store_literals(&mut block_stream, &chunk_bytes);
+        fdt.write_vint(dict_stream.len() as u32);
+        fdt.write_vint(block_stream.len() as u32);
+        fdt.write_bytes(&dict_stream.buf);
+        fdt.write_bytes(&block_stream.buf);
+        i = j;
+    }
     let max_pointer = fdt.len();
     fdt.write_footer();
+
+    let num_chunks = chunk_doc_counts.len();
+    let mut docs_cumulative: Vec<i64> = Vec::with_capacity(num_chunks + 1);
+    docs_cumulative.push(0);
+    for c in &chunk_doc_counts {
+        docs_cumulative.push(docs_cumulative.last().expect("non-empty") + c);
+    }
+    let mut pointers: Vec<i64> = chunk_start_fps.clone();
+    pointers.push(max_pointer as i64);
 
     let mut fdx = Output::new();
     fdx.write_index_header("Lucene90FieldsIndexIdx", 0, seg_id, "");
     let mut fdm = Output::new();
     fdm.write_index_header("Lucene90FieldsIndexMeta", 1, seg_id, "");
-    fdm.write_vint(CHUNK_SIZE);
+    fdm.write_vint(CHUNK_SIZE as u32);
     fdm.write_le_i32(doc_blobs.len() as i32); // numDocs
     fdm.write_le_i32(10); // blockShift
-    fdm.write_le_i32(2); // totalChunks + 1
+    fdm.write_le_i32((num_chunks + 1) as i32);
     fdm.write_le_i64(fdx.len() as i64);
     let base = fdx.len();
-    output::direct_monotonic_write(&mut fdm, &mut fdx, base, &[0, doc_blobs.len() as i64], 10);
+    output::direct_monotonic_write(&mut fdm, &mut fdx, base, &docs_cumulative, 10);
     fdm.write_le_i64(fdx.len() as i64);
     let base = fdx.len();
-    output::direct_monotonic_write(
-        &mut fdm,
-        &mut fdx,
-        base,
-        &[chunk_start_fp as i64, max_pointer as i64],
-        10,
-    );
+    output::direct_monotonic_write(&mut fdm, &mut fdx, base, &pointers, 10);
     fdm.write_le_i64(fdx.len() as i64);
     fdm.write_le_i64(max_pointer as i64);
-    fdm.write_vlong(1); // numChunks
-    fdm.write_vlong(1); // numDirtyChunks
-    fdm.write_vlong(doc_blobs.len() as u64); // numDirtyDocs
+    fdm.write_vlong(num_chunks as u64);
+    fdm.write_vlong(num_dirty_chunks);
+    fdm.write_vlong(num_dirty_docs);
     fdm.write_footer();
     fdx.write_footer();
     (fdt.buf, fdx.buf, fdm.buf)
@@ -487,7 +527,7 @@ struct FieldDef {
 
 /// Write a complete one-segment vanilla-Lucene104 index into `dir`.
 pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>> {
-    assert!(!docs.is_empty() && docs.len() < 1024, "spike writer: 1..1023 docs");
+    assert!(docs.len() > 1, "spike writer needs at least two docs");
     let seg = "_0";
     let seg_id = new_segment_id(0);
     let commit_id = new_segment_id(0x5A);
@@ -642,35 +682,37 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
             match f.dv {
                 DvKind::None => {}
                 DvKind::Numeric => {
-                    let mut values = Vec::with_capacity(docs.len());
-                    for d in docs {
-                        let v = d
-                            .dv_numeric
-                            .iter()
-                            .find(|(n, _)| n == &f.name)
-                            .unwrap_or_else(|| panic!("dense dv {} missing in a doc", f.name));
-                        values.push(v.1);
+                    let mut with_docs: Vec<(i32, i64)> = Vec::new();
+                    for (doc, d) in docs.iter().enumerate() {
+                        if let Some((_, v)) = d.dv_numeric.iter().find(|(n, _)| n == &f.name) {
+                            with_docs.push((doc as i32, *v));
+                        }
                     }
                     dvm.write_le_i32(f.number);
                     dvm.write_u8(0); // NUMERIC
-                    crate::dv_writer::write_numeric_dense(&mut dvm, &mut dvd, &values);
+                    if with_docs.len() == docs.len() {
+                        let values: Vec<i64> = with_docs.iter().map(|(_, v)| *v).collect();
+                        crate::dv_writer::write_numeric_dense(&mut dvm, &mut dvd, &values);
+                    } else {
+                        let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
+                        let values: Vec<i64> = with_docs.iter().map(|(_, v)| *v).collect();
+                        crate::dv_writer::write_numeric_sparse(&mut dvm, &mut dvd, &ds, &values);
+                    }
                 }
                 DvKind::SortedSet => {
-                    let mut raw: Vec<&str> = Vec::with_capacity(docs.len());
-                    for d in docs {
-                        let v = d
-                            .dv_keyword
-                            .iter()
-                            .find(|(n, _)| n == &f.name)
-                            .unwrap_or_else(|| panic!("dense dv {} missing in a doc", f.name));
-                        raw.push(&v.1);
+                    let mut with_docs: Vec<(i32, &str)> = Vec::new();
+                    for (doc, d) in docs.iter().enumerate() {
+                        if let Some((_, v)) = d.dv_keyword.iter().find(|(n, _)| n == &f.name) {
+                            with_docs.push((doc as i32, v));
+                        }
                     }
-                    let mut terms: Vec<Vec<u8>> = raw.iter().map(|s| s.as_bytes().to_vec()).collect();
+                    let mut terms: Vec<Vec<u8>> =
+                        with_docs.iter().map(|(_, s)| s.as_bytes().to_vec()).collect();
                     terms.sort();
                     terms.dedup();
-                    let ords: Vec<i64> = raw
+                    let ords: Vec<i64> = with_docs
                         .iter()
-                        .map(|s| {
+                        .map(|(_, s)| {
                             terms
                                 .binary_search_by(|t| t.as_slice().cmp(s.as_bytes()))
                                 .expect("term present") as i64
@@ -679,7 +721,14 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                     dvm.write_le_i32(f.number);
                     dvm.write_u8(3); // SORTED_SET
                     dvm.write_u8(0); // multiValued = 0 (single-valued -> SORTED entry)
-                    crate::dv_writer::write_sorted_single(&mut dvm, &mut dvd, &ords, &terms);
+                    if with_docs.len() == docs.len() {
+                        crate::dv_writer::write_sorted_single(&mut dvm, &mut dvd, &ords, &terms);
+                    } else {
+                        let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
+                        crate::dv_writer::write_sorted_single_sparse(
+                            &mut dvm, &mut dvd, &ds, &ords, &terms,
+                        );
+                    }
                 }
             }
         }

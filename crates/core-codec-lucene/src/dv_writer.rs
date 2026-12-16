@@ -25,10 +25,10 @@ pub fn write_numeric_dense(meta: &mut Output, data: &mut Output, values: &[i64])
     meta.write_le_i16(-1); // jumpTableEntryCount
     meta.write_u8(0xFF); // denseRankPower -1
     meta.write_le_i64(values.len() as i64); // numValues
-    write_packed_values(meta, data, values, false);
+    write_packed_values_pub(meta, data, values, false);
 }
 
-fn write_packed_values(meta: &mut Output, data: &mut Output, values: &[i64], ords: bool) {
+pub fn write_packed_values_pub(meta: &mut Output, data: &mut Output, values: &[i64], ords: bool) {
     let min = *values.iter().min().expect("non-empty");
     let max = *values.iter().max().expect("non-empty");
     let min = if ords { 0 } else { min };
@@ -72,15 +72,15 @@ pub fn write_sorted_single(
     meta.write_le_i16(-1);
     meta.write_u8(0xFF);
     meta.write_le_i64(ords.len() as i64);
-    write_packed_values(meta, data, ords, true);
-    write_terms_dict(meta, data, terms);
-    write_terms_index(meta, data, terms);
+    write_packed_values_pub(meta, data, ords, true);
+    write_terms_dict_pub(meta, data, terms);
+    write_terms_index_pub(meta, data, terms);
 }
 
 /// addTermsDict: 64-term blocks — first term raw (vint len + bytes), the rest
 /// prefix-coded (token = min(prefix,15) | min(suffix-1,15)<<4, escape vints)
 /// and stored as vint(uncompressedLen) + LZ4 stream (literal-only here).
-fn write_terms_dict(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
+pub fn write_terms_dict_pub(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
     meta.write_vlong(terms.len() as u64);
     meta.write_le_i32(DIRECT_MONOTONIC_BLOCK_SHIFT as i32);
 
@@ -146,7 +146,7 @@ fn write_terms_dict(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
 
 /// writeTermsIndex: every 1024th term stores its sort key (shared prefix with
 /// the previous block's last term + 1 byte); offsets via DirectMonotonic.
-fn write_terms_index(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
+pub fn write_terms_index_pub(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
     meta.write_le_i32(REVERSE_INDEX_SHIFT as i32);
     let start = data.len();
     let mask = (1u64 << REVERSE_INDEX_SHIFT) - 1;
@@ -182,4 +182,133 @@ fn write_terms_index(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
     data.write_bytes(&addr_data.buf);
     meta.write_le_i64(addr_start as i64); // termsIndexAddressesOffset
     meta.write_le_i64((data.len() - addr_start) as i64); // termsIndexAddressesLength
+}
+
+// ---------------- IndexedDISI writing ----------------
+
+/// IndexedDISI.writeBitSet: per populated 65536-doc block — SPARSE (u16 low
+/// bits, cardinality <= 4095), DENSE (rank table + 1024 LE longs) or ALL;
+/// then the 0x7FFF terminator block and the block jump table.
+/// Returns jumpTableEntryCount.
+pub fn write_disi(out: &mut Output, docs: &[i32], dense_rank_power: i8) -> i16 {
+    assert!(!docs.is_empty(), "DISI needs at least one doc");
+    let origo = out.len();
+    let mut jumps: Vec<(i32, i32)> = Vec::new();
+    let mut last_block = 0i32;
+    let mut total_cardinality = 0i32;
+
+    let mut add_jumps = |jumps: &mut Vec<(i32, i32)>, offset: i64, index: i32, start: i32, end: i32| {
+        for _ in start..end {
+            jumps.push((index, offset as i32));
+        }
+    };
+
+    let mut i = 0usize;
+    while i < docs.len() {
+        let block = docs[i] >> 16;
+        let mut j = i;
+        while j < docs.len() && docs[j] >> 16 == block {
+            j += 1;
+        }
+        let block_docs = &docs[i..j];
+        let cardinality = block_docs.len() as i32;
+        add_jumps(&mut jumps, (out.len() - origo) as i64, total_cardinality, last_block, block + 1);
+        last_block = block + 1;
+        flush_disi_block(out, block, block_docs, dense_rank_power);
+        total_cardinality += cardinality;
+        i = j;
+    }
+    add_jumps(&mut jumps, (out.len() - origo) as i64, total_cardinality, last_block, last_block + 1);
+    // terminator: block 0x7FFF with the single bit 0xFFFF
+    flush_disi_block(out, 0x7FFF, &[0x7FFF_FFFF], dense_rank_power);
+
+    let mut block_count = last_block + 1;
+    if block_count == 2 {
+        block_count = 0;
+    }
+    for (index, offset) in jumps.iter().take(block_count as usize) {
+        out.write_le_i32(*index);
+        out.write_le_i32(*offset);
+    }
+    block_count as i16
+}
+
+fn flush_disi_block(out: &mut Output, block: i32, block_docs: &[i32], dense_rank_power: i8) {
+    let cardinality = block_docs.len() as i32;
+    out.write_le_i16(block as i16);
+    out.write_le_i16((cardinality - 1) as i16);
+    if cardinality > 4095 {
+        if cardinality != 65536 {
+            // DENSE: bitmap of 1024 longs (+ optional rank)
+            let mut bits = [0u64; 1024];
+            for d in block_docs {
+                let low = (*d & 0xFFFF) as usize;
+                bits[low >> 6] |= 1u64 << (low & 63);
+            }
+            if dense_rank_power != -1 {
+                let longs_per_rank = 1usize << (dense_rank_power - 6);
+                let rank_index_shift = dense_rank_power - 7;
+                let mut rank = vec![0u8; 1024 >> rank_index_shift];
+                let mut bit_count = 0u32;
+                for (word, w) in bits.iter().enumerate() {
+                    if word & (longs_per_rank - 1) == 0 {
+                        let idx = word >> rank_index_shift;
+                        rank[idx] = (bit_count >> 8) as u8;
+                        rank[idx + 1] = (bit_count & 0xFF) as u8;
+                    }
+                    bit_count += w.count_ones();
+                }
+                out.write_bytes(&rank);
+            }
+            for w in bits {
+                out.write_le_i64(w as i64);
+            }
+        }
+        // ALL: nothing
+    } else {
+        for d in block_docs {
+            out.write_le_i16((*d & 0xFFFF) as i16);
+        }
+    }
+}
+
+/// Sparse NUMERIC field: values aligned with `docs` (ascending docIDs).
+pub fn write_numeric_sparse(
+    meta: &mut Output,
+    data: &mut Output,
+    docs: &[i32],
+    values: &[i64],
+) {
+    assert_eq!(docs.len(), values.len());
+    assert!(!docs.is_empty(), "empty dv fields not supported yet");
+    let offset = data.len();
+    meta.write_le_i64(offset as i64); // docsWithFieldOffset
+    let jump_entries = write_disi(data, docs, 9);
+    meta.write_le_i64((data.len() - offset) as i64); // docsWithFieldLength
+    meta.write_le_i16(jump_entries);
+    meta.write_u8(9); // denseRankPower
+    meta.write_le_i64(values.len() as i64); // numValues
+    write_packed_values_pub(meta, data, values, false);
+}
+
+/// Sparse single-valued SORTED (as SORTED_SET multiValued=0 body).
+pub fn write_sorted_single_sparse(
+    meta: &mut Output,
+    data: &mut Output,
+    docs: &[i32],
+    ords: &[i64],
+    terms: &[Vec<u8>],
+) {
+    assert_eq!(docs.len(), ords.len());
+    assert!(!terms.is_empty() && !ords.is_empty(), "empty dv fields not supported yet");
+    let offset = data.len();
+    meta.write_le_i64(offset as i64);
+    let jump_entries = write_disi(data, docs, 9);
+    meta.write_le_i64((data.len() - offset) as i64);
+    meta.write_le_i16(jump_entries);
+    meta.write_u8(9);
+    meta.write_le_i64(ords.len() as i64);
+    write_packed_values_pub(meta, data, ords, true);
+    write_terms_dict_pub(meta, data, terms);
+    write_terms_index_pub(meta, data, terms);
 }
