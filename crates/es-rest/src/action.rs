@@ -49,6 +49,39 @@ pub struct Node {
     pub indices: Option<Arc<IndicesService>>,
     /// read-only indices
     pub statics: BTreeMap<String, IndexEntry>,
+    pub settings: NodeSettings,
+}
+
+/// The node settings this node reads (`-E` on the command line).
+#[derive(Debug, Clone)]
+pub struct NodeSettings {
+    /// node.name; InternalSettingsPreparer defaults it to $HOSTNAME, which
+    /// the launch scripts set (from %COMPUTERNAME% on Windows)
+    pub node_name: String,
+    /// cluster.name (ClusterName.DEFAULT: "elasticsearch")
+    pub cluster_name: String,
+}
+
+impl NodeSettings {
+    /// Parse `key=value` settings. Settings this node does not implement
+    /// fail, as unknown settings fail Elasticsearch's startup.
+    pub fn parse(pairs: &[String]) -> Result<NodeSettings, String> {
+        let mut node_name = None;
+        let mut cluster_name = None;
+        for p in pairs {
+            let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
+            match k {
+                "node.name" => node_name = Some(v.to_string()),
+                "cluster.name" => cluster_name = Some(v.to_string()),
+                _ => return Err(format!("setting [{k}] is not supported yet")),
+            }
+        }
+        let host = || std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME")).unwrap_or_else(|_| "unknown".into());
+        Ok(NodeSettings {
+            node_name: node_name.unwrap_or_else(host),
+            cluster_name: cluster_name.unwrap_or_else(|| "elasticsearch".into()),
+        })
+    }
 }
 
 /// An index a request names.
@@ -61,7 +94,10 @@ impl Node {
     /// Open a node data path: the indices of its persisted cluster state
     /// are writable when this node can serve them, the others are served
     /// read-only (names, UUIDs, shard counts and mappings from `_state`).
-    pub fn from_data_path(data: &std::path::Path) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn from_data_path(
+        data: &std::path::Path,
+        settings: NodeSettings,
+    ) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
         let indices = IndicesService::open(data)?;
         indices.start_scheduler();
         let mut statics = BTreeMap::new();
@@ -79,7 +115,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics })
+        Ok(Node { indices: Some(indices), statics, settings })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -133,11 +169,17 @@ impl Node {
             Ok(r) => r,
             Err(e) => return error_response(&e),
         };
-        match self.dispatch(&mut r) {
+        let mut resp = match self.dispatch(&mut r) {
             Some(Ok(resp)) => resp,
             Some(Err(e)) => error_response(&e),
             None => no_handler(&raw_uri, &method),
+        };
+        // AbstractRestChannel: ?pretty lays out every response it builds,
+        // errors included
+        if r.pretty_requested() {
+            resp.body = crate::json::pretty(&resp.body);
         }
+        resp
     }
 
     /// RestController: match the route, bind its path parameters, run the
@@ -153,6 +195,12 @@ impl Node {
         };
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
         let handler: H = match (method.as_str(), s.as_slice()) {
+            ("GET" | "HEAD", []) => Box::new(|r| crate::root::main_action(self, r)),
+            ("GET", ["_cluster", "health"]) => Box::new(|r| crate::health::cluster_health(self, r)),
+            ("GET", ["_cluster", "health", index]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::health::cluster_health(self, r))
+            }
             ("PUT" | "POST", ["_bulk"]) => Box::new(|r| crate::documents::bulk(self, r)),
             ("PUT" | "POST", [index, "_bulk"]) => {
                 bind(r, &[("index", index)]);

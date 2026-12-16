@@ -17,11 +17,14 @@ A case is an object:
 Normalized before comparing:
   "took":N                      -> 0
   "index_uuid":"<22 chars>"     -> <uuid>   ("_na_" kept)
-  "uuid":"<22 chars>"           -> <uuid>
+  "uuid" / "cluster_uuid":"<22 chars>" -> <uuid>
+  "build_hash" / "build_date" / "build_type":"..." -> <build>  (GET /: each
+                                build describes itself)
   [name/<22 chars>]             -> [name/<uuid>]
   "_id":"<20 chars>"            -> <auto>   (only ids the server generated:
                                              test ids must not be 20 long)
   Location /x/_doc/<20 chars>   -> <auto>
+Each rule also matches the `"name" : value` layout of ?pretty output.
 
 A file whose name starts with known-divergent- is expected to differ; it
 fails when it starts matching (time to drop the DIVERGENCES row).
@@ -58,11 +61,15 @@ def call(port, case):
         return e.code, e.headers.get("Location"), e.read().decode()
 
 
+SEP = r"(\s*:\s*)"
+
+
 def norm(body):
-    body = re.sub(r'"took":\d+', '"took":0', body)
-    body = re.sub(r'"(index_uuid|uuid)":"' + UUID + '"', r'"\1":"<uuid>"', body)
+    body = re.sub(r'"took"' + SEP + r'\d+', r'"took"\g<1>0', body)
+    body = re.sub(r'"(index_uuid|uuid|cluster_uuid)"' + SEP + '"' + UUID + '"', r'"\1"\2"<uuid>"', body)
+    body = re.sub(r'"(build_hash|build_date|build_type)"' + SEP + r'"[^"]*"', r'"\1"\2"<build>"', body)
     body = re.sub(r"\[([^/\[\]\s\"]+)/" + UUID + r"\]", r"[\1/<uuid>]", body)
-    body = re.sub(r'"_id":"' + AUTO_ID + '"', '"_id":"<auto>"', body)
+    body = re.sub(r'"_id"' + SEP + '"' + AUTO_ID + '"', r'"_id"\g<1>"<auto>"', body)
     return body
 
 

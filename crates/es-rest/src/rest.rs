@@ -281,8 +281,9 @@ impl RestRequest {
     }
 
     /// AbstractRestChannel and RestController read the response-shaping
-    /// parameters before any handler runs. Their non-default values change
-    /// the response format, which this node cannot render yet.
+    /// parameters before any handler runs. `pretty` and `human` are
+    /// rendered; the other non-default values change the response format
+    /// in ways this node cannot render yet.
     pub fn read_channel_params(&self) -> Result<(), EsException> {
         if let Some(f) = self.param("format") {
             if f != "json" {
@@ -292,16 +293,25 @@ impl RestRequest {
         if self.param("filter_path").is_some() {
             return Err(EsException::not_supported("[filter_path] is not supported yet"));
         }
-        if self.param_as_bool("pretty", false)? {
-            return Err(EsException::not_supported("[pretty] responses are not supported yet"));
-        }
-        if self.param_as_bool("human", false)? {
-            return Err(EsException::not_supported("[human] responses are not supported yet"));
-        }
+        self.param_as_bool("pretty", false)?;
+        // `human` adds human-readable variants of the fields that have one;
+        // a handler with such fields reads it through human()
+        self.param_as_bool("human", false)?;
         if self.param_as_bool("error_trace", false)? {
             return Err(EsException::not_supported("[error_trace] is not supported yet"));
         }
         Ok(())
+    }
+
+    /// The channel's humanReadable flag (validated in read_channel_params).
+    pub fn human(&self) -> bool {
+        matches!(self.params.get("human").map(String::as_str), Some("" | "true"))
+    }
+
+    /// Whether the channel pretty-prints (paramAsBoolean("pretty", false);
+    /// a value that does not parse fails in read_channel_params first).
+    pub fn pretty_requested(&self) -> bool {
+        matches!(self.params.get("pretty").map(String::as_str), Some("" | "true"))
     }
 
     /// BaseRestHandler.handleRequest after prepareRequest: every query

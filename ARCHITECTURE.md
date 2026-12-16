@@ -498,6 +498,51 @@ writes incrementally).
 Next: `GET /`, `_cluster/health`, get index and get mapping; then dynamic
 mapping; then running ES's YAML REST test suite as the progress measure.
 
+**MILESTONE (2026-12-17): node identity, cluster health, and `?pretty` /
+`?human`, all byte-identical to ES.**
+
+What was added (es-rest):
+- `GET` and `HEAD /`, ported from the rest-root module.
+  - `name` and `cluster_name` come from `-E node.name=` and
+    `-E cluster.name=`. Their defaults are ES's: the host name and
+    `elasticsearch`.
+  - The version block states the 9.6.0 contract: the version number,
+    Lucene 10.5.2, wire 8.19.0 and index 8.0.0.
+  - `build_hash`, `build_date` and `build_type` describe cz's own build.
+    `build.rs` takes the first two from git. The differential masks these
+    three fields.
+  - Like ES, `GET /` pretty-prints when no `pretty` parameter is given.
+- `?pretty` follows Jackson's DefaultPrettyPrinter layout on every
+  response, errors included:
+  - two-space indents and `" : "` after field names;
+  - `{ }` and `[ ]` for empty containers;
+  - a trailing newline.
+- `?human` is accepted everywhere. Only responses that have human-readable
+  fields change.
+- `GET /_cluster/health[/{index}]` ports TransportClusterHealthAction for
+  one node:
+  - every `wait_for_*` condition, including the `>=N`, `ge(N)` and similar
+    forms of `wait_for_nodes`;
+  - `level=cluster|indices|shards`, `local`, `timeout` and
+    `master_timeout`;
+  - the 408 answer on timeout, and the strict check that a missing index
+    name causes;
+  - `active_shards_percent`, rounded HALF_UP in its human form.
+  - The `indices` map follows the iteration order of a Java HashMap.
+
+Contract findings:
+- `wait_for_active_shards` rejects every negative count, `-1` included,
+  with `shard count cannot be a negative value`. Only `all` means all
+  shards. The index-settings parser had accepted `-1`; that is fixed.
+- ES's health answer orders indices by the iteration order of a Java
+  HashMap. Where hash buckets collide, the order depends on insertion order,
+  which ES does not fix. cz inserts names in sorted order, which matches
+  every case observed.
+
+Results: `rest-root.json` 23/24 and `cluster-health.json` 40/40. The
+remaining root case is `GET /_nope?pretty`, which ES answers from the
+get-index route. Every earlier differential file is still byte-identical.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

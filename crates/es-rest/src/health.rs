@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   rest/action/admin/cluster/RestClusterHealthAction.java (fromRequest)
+//   action/admin/cluster/health/ClusterHealthRequest.java (defaults)
+//   action/admin/cluster/health/TransportClusterHealthAction.java
+//     (getWaitCount, prepareResponse, executeHealth, sendResponse, clusterHealth)
+//   action/admin/cluster/health/ClusterHealthResponse.java (toXContent, status)
+//   cluster/health/ClusterStateHealth.java, ClusterIndexHealth.java, ClusterShardHealth.java
+//   action/admin/cluster/stats/ClusterStatsLevel.java (of)
+//   action/support/ActiveShardCount.java (enoughShardsActive)
+//
+// `GET /_cluster/health[/{index}]` on a single-node cluster: every primary
+// of an index of the cluster state is on this node and active (indices
+// served read-only too), every replica is unassigned. An index is green
+// with no replicas and yellow with any; nothing relocates, initializes or
+// waits in the master's queue.
+//
+// The wait conditions are evaluated as the transport action evaluates
+// them, against the indices as they are at each check; index creation and
+// deletion are the only changes a check can observe here.
+
+use std::time::{Duration, Instant};
+
+use core_codec_lucene::java_hash::JavaHashSet;
+use es_index::errors::EsException;
+use es_index::settings::parse_active_shard_count;
+
+use crate::action::Node;
+use crate::http::Response;
+use crate::json::{java_double, string};
+use crate::rest::{java_parse_long, number_format, RestRequest};
+
+/// ClusterHealthRequest.timeout / REST_MASTER_TIMEOUT_DEFAULT
+const DEFAULT_TIMEOUT_MS: i64 = 30_000;
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Status {
+    Green = 0,
+    Yellow = 1,
+    Red = 2,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Status::Green => "green",
+            Status::Yellow => "yellow",
+            Status::Red => "red",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Cluster,
+    Indices,
+    Shards,
+}
+
+struct HealthRequest {
+    indices: Vec<String>,
+    timeout_ms: i64,
+    wait_for_status: Option<Status>,
+    wait_for_no_relocating_shards: bool,
+    wait_for_no_initializing_shards: bool,
+    /// None = ActiveShardCount.NONE, Some(-1) = ALL
+    wait_for_active_shards: Option<i32>,
+    wait_for_nodes: String,
+    level: Level,
+}
+
+/// One index of the cluster state as health sees it.
+struct IndexShards {
+    name: String,
+    shards: u32,
+    replicas: u32,
+}
+
+impl IndexShards {
+    fn status(&self) -> Status {
+        if self.replicas == 0 {
+            Status::Green
+        } else {
+            Status::Yellow
+        }
+    }
+}
+
+/// ClusterStateHealth over the resolved indices.
+struct StateHealth {
+    status: Status,
+    active_primary_shards: u64,
+    active_shards: u64,
+    unassigned_shards: u64,
+    active_shards_percent: f64,
+    indices: Vec<IndexShards>,
+}
+
+impl StateHealth {
+    fn compute(indices: Vec<IndexShards>) -> StateHealth {
+        let mut status = Status::Green;
+        let (mut primaries, mut unassigned, mut total) = (0u64, 0u64, 0u64);
+        for i in &indices {
+            primaries += i.shards as u64;
+            unassigned += i.shards as u64 * i.replicas as u64;
+            total += i.shards as u64 * (1 + i.replicas as u64);
+            status = status.max(i.status());
+        }
+        // shortcut on green
+        let active_shards_percent = if status == Status::Green { 100.0 } else { primaries as f64 / total as f64 * 100.0 };
+        StateHealth {
+            status,
+            active_primary_shards: primaries,
+            active_shards: primaries,
+            unassigned_shards: unassigned,
+            active_shards_percent,
+            indices,
+        }
+    }
+}
+
+fn enum_constant(class: &str, value: &str) -> EsException {
+    EsException::illegal_argument(format!("No enum constant org.elasticsearch.{class}.{}", value.to_uppercase()))
+}
+
+/// RestClusterHealthAction.fromRequest, in its order of reading parameters.
+fn from_request(req: &RestRequest) -> Result<HealthRequest, EsException> {
+    let indices: Vec<String> = req
+        .param("index")
+        .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
+    // the master node timeout: there is always a master here, so it only
+    // needs to be valid
+    if req.has_param("master_timeout") {
+        req.param_as_time("master_timeout")?;
+    }
+    crate::admin::reject_indices_options(req)?;
+    req.param_as_bool("local", false)?;
+    let timeout_ms = req.param_as_time("timeout")?.unwrap_or(DEFAULT_TIMEOUT_MS);
+    let wait_for_status = match req.param("wait_for_status") {
+        None => None,
+        Some(s) => Some(match s.to_uppercase().as_str() {
+            "GREEN" => Status::Green,
+            "YELLOW" => Status::Yellow,
+            "RED" => Status::Red,
+            _ => return Err(enum_constant("cluster.health.ClusterHealthStatus", &s)),
+        }),
+    };
+    let wait_for_no_relocating_shards = req.param_as_bool("wait_for_no_relocating_shards", false)?;
+    let wait_for_no_initializing_shards = req.param_as_bool("wait_for_no_initializing_shards", false)?;
+    if req.has_param("wait_for_relocating_shards") {
+        return Err(EsException::illegal_argument(
+            "wait_for_relocating_shards has been removed, use wait_for_no_relocating_shards [true/false] instead",
+        ));
+    }
+    // ActiveShardCount.DEFAULT is NONE for this request
+    let wait_for_active_shards = match req.param("wait_for_active_shards") {
+        None => None,
+        Some(s) => Some(parse_active_shard_count(&s)?).filter(|&n| n != 0),
+    };
+    let wait_for_nodes = req.param("wait_for_nodes").unwrap_or_default();
+    if let Some(p) = req.param("wait_for_events") {
+        // Priority: the master runs a task at this priority first; nothing
+        // is ever pending here, so it completes at once
+        if !matches!(p.to_uppercase().as_str(), "IMMEDIATE" | "URGENT" | "HIGH" | "NORMAL" | "LOW" | "LANGUID") {
+            return Err(enum_constant("common.Priority", &p));
+        }
+    }
+    let level = match req.param("level").as_deref() {
+        None | Some("cluster") => Level::Cluster,
+        Some("indices") => Level::Indices,
+        Some("shards") => Level::Shards,
+        Some(other) => {
+            return Err(EsException::illegal_argument(format!(
+                "level parameter must be one of [cluster] or [indices] or [shards] but was [{other}]"
+            )))
+        }
+    };
+    Ok(HealthRequest {
+        indices,
+        timeout_ms,
+        wait_for_status,
+        wait_for_no_relocating_shards,
+        wait_for_no_initializing_shards,
+        wait_for_active_shards,
+        wait_for_nodes,
+        level,
+    })
+}
+
+/// TransportClusterHealthAction.getWaitCount
+fn wait_count(r: &HealthRequest) -> usize {
+    [
+        r.wait_for_status.is_some(),
+        r.wait_for_no_relocating_shards,
+        r.wait_for_no_initializing_shards,
+        r.wait_for_active_shards.is_some(),
+        !r.wait_for_nodes.is_empty(),
+        !r.indices.is_empty(),
+    ]
+    .iter()
+    .filter(|&&b| b)
+    .count()
+}
+
+/// Every index of the cluster state: hidden and closed ones included
+/// (IndicesOptions.lenientExpandHidden).
+fn all_indices(node: &Node) -> Vec<IndexShards> {
+    let mut out: Vec<IndexShards> = Vec::new();
+    if let Some(indices) = &node.indices {
+        for svc in indices.all() {
+            out.push(IndexShards { name: svc.name().to_string(), shards: 1, replicas: svc.number_of_replicas() });
+        }
+    }
+    for (name, e) in &node.statics {
+        out.push(IndexShards { name: name.clone(), shards: e.number_of_shards, replicas: e.replicas });
+    }
+    out
+}
+
+/// The concrete indices of the request (lenient: names that do not exist
+/// are left out) and whether every name resolved (the strictExpand check
+/// of prepareResponse).
+fn resolve(node: &Node, names: &[String]) -> Result<(Vec<IndexShards>, bool), EsException> {
+    let mut all = all_indices(node);
+    if names.is_empty() || names.iter().all(|n| n == "_all") {
+        return Ok((all, true));
+    }
+    let mut out = Vec::new();
+    let mut all_found = true;
+    for name in names {
+        if name.contains('*') || name.starts_with('-') || name.starts_with('<') || name == "_all" {
+            return Err(EsException::not_supported(format!("index expression [{name}] is not supported yet")));
+        }
+        match all.iter().position(|i| &i.name == name) {
+            Some(p) => out.push(all.swap_remove(p)),
+            None => all_found = all_found && out.iter().any(|i: &IndexShards| &i.name == name),
+        }
+    }
+    Ok((out, all_found))
+}
+
+/// Integer.parseInt
+fn parse_int(s: &str) -> Result<i64, EsException> {
+    java_parse_long(s).filter(|v| i32::try_from(*v).is_ok()).ok_or_else(|| number_format(s))
+}
+
+/// prepareResponse's wait_for_nodes check against this one-node cluster.
+fn nodes_condition(expr: &str) -> Result<bool, EsException> {
+    let nodes = 1i64;
+    let inner = |s: &str, prefix: usize| parse_int(&s[prefix..s.len() - 1]);
+    Ok(if let Some(n) = expr.strip_prefix(">=") {
+        nodes >= parse_int(n)?
+    } else if expr.starts_with("ge(") {
+        nodes >= inner(expr, 3)?
+    } else if let Some(n) = expr.strip_prefix("<=") {
+        nodes <= parse_int(n)?
+    } else if expr.starts_with("le(") {
+        nodes <= inner(expr, 3)?
+    } else if let Some(n) = expr.strip_prefix('>') {
+        nodes > parse_int(n)?
+    } else if expr.starts_with("gt(") {
+        nodes > inner(expr, 3)?
+    } else if let Some(n) = expr.strip_prefix('<') {
+        nodes < parse_int(n)?
+    } else if expr.starts_with("lt(") {
+        nodes < inner(expr, 3)?
+    } else {
+        nodes == parse_int(expr)?
+    })
+}
+
+/// clusterHealth + prepareResponse: the health and how many conditions
+/// hold (a name that does not exist turns the status red).
+fn evaluate(node: &Node, r: &HealthRequest) -> Result<(StateHealth, Status, usize), EsException> {
+    let (indices, all_found) = resolve(node, &r.indices)?;
+    let health = StateHealth::compute(indices);
+    let mut status = health.status;
+    let mut ready = 0;
+    if r.wait_for_status.is_some_and(|w| status <= w) {
+        ready += 1;
+    }
+    // nothing relocates or initializes
+    ready += r.wait_for_no_relocating_shards as usize + r.wait_for_no_initializing_shards as usize;
+    if let Some(n) = r.wait_for_active_shards {
+        let ok = if n == -1 { health.unassigned_shards == 0 } else { n as u64 <= health.active_shards };
+        ready += ok as usize;
+    }
+    if !r.indices.is_empty() {
+        if all_found {
+            ready += 1;
+        } else {
+            status = Status::Red;
+        }
+    }
+    if !r.wait_for_nodes.is_empty() && nodes_condition(&r.wait_for_nodes)? {
+        ready += 1;
+    }
+    Ok((health, status, ready))
+}
+
+/// String.format("%1.1f", v): HALF_UP on the exact value of the double.
+fn format_one_decimal(v: f64) -> String {
+    let tenths = v * 10.0;
+    // a tie is exact only for values with a .x5 part a double holds exactly
+    if (tenths - tenths.trunc()).abs() == 0.5 {
+        let r = (tenths.abs().ceil() * tenths.signum()) / 10.0;
+        return format!("{r:.1}");
+    }
+    format!("{v:.1}")
+}
+
+fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealth, status: Status, timed_out: bool) -> String {
+    let human = req.human();
+    let mut s = format!(
+        concat!(
+            r#"{{"cluster_name":{},"status":"{}","timed_out":{},"number_of_nodes":1,"number_of_data_nodes":1,"#,
+            r#""active_primary_shards":{},"active_shards":{},"relocating_shards":0,"initializing_shards":0,"#,
+            r#""unassigned_shards":{},"unassigned_primary_shards":0,"delayed_unassigned_shards":0,"#,
+            r#""number_of_pending_tasks":0,"number_of_in_flight_fetch":0,"#
+        ),
+        string(&node.settings.cluster_name),
+        status.name(),
+        timed_out,
+        health.active_primary_shards,
+        health.active_shards,
+        health.unassigned_shards,
+    );
+    if human {
+        s.push_str(r#""task_max_waiting_in_queue":"0s","#);
+    }
+    s.push_str(r#""task_max_waiting_in_queue_millis":0,"#);
+    if human {
+        s.push_str(&format!(r#""active_shards_percent":"{}%","#, format_one_decimal(health.active_shards_percent)));
+    }
+    s.push_str(&format!(r#""active_shards_percent_as_number":{}"#, java_double(health.active_shards_percent)));
+    if r.level != Level::Cluster {
+        // ClusterStateHealth keeps its indices in a java.util.HashMap. Its
+        // insertion order (the project's index iteration order) is not
+        // stable in Elasticsearch, so names that share a bucket come in
+        // name order here, one of the orders Elasticsearch produces.
+        let mut names: Vec<&str> = health.indices.iter().map(|i| i.name.as_str()).collect();
+        names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        let mut set = JavaHashSet::new();
+        for n in &names {
+            set.insert(n);
+        }
+        s.push_str(r#","indices":{"#);
+        let mut first = true;
+        for name in set.iter() {
+            let i = health.indices.iter().find(|i| i.name == name).expect("inserted");
+            if !first {
+                s.push(',');
+            }
+            first = false;
+            s.push_str(&format!(
+                concat!(
+                    r#"{}:{{"status":"{}","number_of_shards":{},"number_of_replicas":{},"active_primary_shards":{},"#,
+                    r#""active_shards":{},"relocating_shards":0,"initializing_shards":0,"unassigned_shards":{},"#,
+                    r#""unassigned_primary_shards":0"#
+                ),
+                string(&i.name),
+                i.status().name(),
+                i.shards,
+                i.replicas,
+                i.shards,
+                i.shards,
+                i.shards as u64 * i.replicas as u64,
+            ));
+            if r.level == Level::Shards {
+                s.push_str(r#","shards":{"#);
+                for shard in 0..i.shards {
+                    if shard > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!(
+                        concat!(
+                            r#""{}":{{"status":"{}","primary_active":true,"active_shards":1,"relocating_shards":0,"#,
+                            r#""initializing_shards":0,"unassigned_shards":{},"unassigned_primary_shards":0}}"#
+                        ),
+                        shard,
+                        i.status().name(),
+                        i.replicas
+                    ));
+                }
+                s.push('}');
+            }
+            s.push('}');
+        }
+        s.push('}');
+    }
+    s.push('}');
+    s
+}
+
+/// RestClusterHealthAction + TransportClusterHealthAction.executeHealth.
+pub fn cluster_health(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let r = from_request(req)?;
+    req.finish_prepare()?;
+    let waits = wait_count(&r);
+    let respond = |health: &StateHealth, status: Status, timed_out: bool| {
+        let body = render(node, req, &r, health, status, timed_out);
+        // ClusterHealthResponse.status: 408 when timed out
+        Response::json(if timed_out { 408 } else { 200 }, body)
+    };
+    let (health, status, ready) = evaluate(node, &r)?;
+    if r.timeout_ms == 0 || ready == waits {
+        return Ok(respond(&health, status, ready != waits));
+    }
+    // a negative timeout waits without a deadline
+    let deadline = (r.timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(r.timeout_ms as u64));
+    loop {
+        let now = Instant::now();
+        if let Some(d) = deadline {
+            if now >= d {
+                let (health, status, _) = evaluate(node, &r)?;
+                return Ok(respond(&health, status, true));
+            }
+            std::thread::sleep(POLL_INTERVAL.min(d - now));
+        } else {
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        let (health, status, ready) = evaluate(node, &r)?;
+        if ready == waits {
+            return Ok(respond(&health, status, false));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentages_round_half_up() {
+        assert_eq!(format_one_decimal(100.0), "100.0");
+        assert_eq!(format_one_decimal(12.25), "12.3");
+        assert_eq!(format_one_decimal(12.75), "12.8");
+        assert_eq!(format_one_decimal(66.66666666666666), "66.7");
+        assert_eq!(format_one_decimal(50.0), "50.0");
+    }
+
+    #[test]
+    fn node_conditions_follow_prepare_response() {
+        assert!(nodes_condition("1").unwrap());
+        assert!(!nodes_condition("2").unwrap());
+        assert!(nodes_condition(">=1").unwrap() && nodes_condition("ge(1)").unwrap());
+        assert!(!nodes_condition(">1").unwrap() && nodes_condition("lt(2)").unwrap());
+        assert_eq!(nodes_condition("x").unwrap_err().reason, "For input string: \"x\"");
+    }
+}

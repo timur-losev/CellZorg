@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Method: original.
 //
-// Usage: cz-node <listen-addr> --data <path.data>
-//        cz-node <listen-addr> <index-name>=<shard-index-dir> ...
+// Usage: cz-node <listen-addr> --data <path.data> [-E key=value ...]
+//        cz-node <listen-addr> <index-name>=<shard-index-dir> ... [-E key=value ...]
+// -E sets a node setting (node.name, cluster.name), as on Elasticsearch's
+// command line; both `-E key=value` and `-Ekey=value` are accepted.
 // With --data the node locks the data path and leads its persisted cluster
 // state (bootstrapping one on an empty path): the indices it can serve are
 // writable (index, bulk, get, refresh, flush, delete), the others are served
@@ -13,18 +15,32 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use es_rest::action::{IndexEntry, Node};
+use es_rest::action::{IndexEntry, Node, NodeSettings};
 use es_rest::http::serve;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = Vec::new();
+    let mut settings = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.strip_prefix("-E") {
+            Some("") => settings.push(it.next().unwrap_or_default()),
+            Some(kv) => settings.push(kv.to_string()),
+            None => args.push(a),
+        }
+    }
     if args.len() < 2 {
-        eprintln!("usage: cz-node <listen-addr> --data <path.data>\n       cz-node <listen-addr> <index>=<shard-index-dir> ...");
+        eprintln!("usage: cz-node <listen-addr> --data <path.data> [-E key=value ...]\n       cz-node <listen-addr> <index>=<shard-index-dir> ... [-E key=value ...]");
         std::process::exit(2);
     }
+    let settings = NodeSettings::parse(&settings).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(78); // ExitCodes.CONFIG
+    });
+    eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
     let node = if args[1] == "--data" {
         let data = args.get(2).expect("--data <path.data>");
-        let node = Node::from_data_path(std::path::Path::new(data)).expect("read cluster state");
+        let node = Node::from_data_path(std::path::Path::new(data), settings).expect("read cluster state");
         if let Some(indices) = &node.indices {
             eprintln!("  node id {}", indices.node_id());
             for idx in indices.all() {
@@ -45,7 +61,7 @@ fn main() {
                 IndexEntry { dir: PathBuf::from(dir), kinds: None, number_of_shards: 1, replicas: 0, hidden: false },
             );
         }
-        Node { indices: None, statics: indices }
+        Node { indices: None, statics: indices, settings }
     };
     let node = Arc::new(node);
     eprintln!("cz-node listening on {}", args[0]);

@@ -51,7 +51,7 @@ pub fn body_parse_error(e: es_data::json::JsonError) -> EsException {
 }
 
 /// IndicesOptions.fromRequest: the expression-resolution options.
-fn reject_indices_options(req: &RestRequest) -> Result<(), EsException> {
+pub(crate) fn reject_indices_options(req: &RestRequest) -> Result<(), EsException> {
     for p in ["expand_wildcards", "ignore_unavailable", "allow_no_indices", "ignore_throttled"] {
         if req.param(p).is_some() {
             return Err(EsException::not_supported(format!("[{p}] is not supported yet")));

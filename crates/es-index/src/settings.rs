@@ -302,7 +302,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     Ok(out)
 }
 
-/// ActiveShardCount.parseString: None = DEFAULT, Some(-1) = ALL.
+/// ActiveShardCount.parseString of a present value: -1 = ALL ("all" only;
+/// ActiveShardCount.from refuses every negative number, -1 included).
 pub fn parse_active_shard_count(s: &str) -> Result<i32, EsException> {
     if s == "all" {
         return Ok(-1);
@@ -313,8 +314,8 @@ pub fn parse_active_shard_count(s: &str) -> Result<i32, EsException> {
             return Err(EsException::illegal_argument(format!("cannot parse ActiveShardCount[{s}]")).with_cause(number_format(s)))
         }
     };
-    if v < -1 {
-        return Err(EsException::illegal_argument(format!("shardCount cannot be negative but got {v}")));
+    if v < 0 {
+        return Err(EsException::illegal_argument("shard count cannot be a negative value"));
     }
     Ok(v)
 }

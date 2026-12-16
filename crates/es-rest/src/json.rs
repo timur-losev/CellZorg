@@ -7,6 +7,74 @@
 
 pub use es_data::java_fmt::{java_double, java_float};
 
+/// `?pretty` output: a compact JSON document laid out the way Elasticsearch's
+/// JSON generator pretty-prints (Jackson's DefaultPrettyPrinter with a
+/// two-space, LF indenter for both objects and arrays): every member and
+/// element on its own line, `" : "` after field names, `{ }` and `[ ]` for
+/// empty containers, a line feed at the end (lfAtEnd). String tokens are
+/// copied verbatim, so escaping is unchanged.
+pub fn pretty(compact: &str) -> String {
+    let b = compact.as_bytes();
+    let mut out = String::with_capacity(compact.len() * 2);
+    let mut depth = 0usize;
+    let indent = |out: &mut String, depth: usize| {
+        out.push('\n');
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+                out.push_str(&compact[start..i]);
+                continue;
+            }
+            open @ (b'{' | b'[') => {
+                let close = if open == b'{' { b'}' } else { b']' };
+                out.push(open as char);
+                if b.get(i + 1) == Some(&close) {
+                    out.push(' ');
+                    out.push(close as char);
+                    i += 2;
+                    continue;
+                }
+                depth += 1;
+                indent(&mut out, depth);
+            }
+            close @ (b'}' | b']') => {
+                depth = depth.saturating_sub(1);
+                indent(&mut out, depth);
+                out.push(close as char);
+            }
+            b',' => {
+                out.push(',');
+                indent(&mut out, depth);
+            }
+            b':' => out.push_str(" : "),
+            b' ' | b'\n' | b'\r' | b'\t' => {}
+            _ => {
+                // numbers and literals
+                let start = i;
+                while i < b.len() && !matches!(b[i], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
+                    i += 1;
+                }
+                out.push_str(&compact[start..i]);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push('\n');
+    out
+}
+
 /// JSON string literal with Jackson-style escaping.
 pub fn string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
