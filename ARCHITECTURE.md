@@ -271,7 +271,11 @@ top bits), and the compound file's size-ordered packing, whose ties follow
 a binary heap fed in java.util.HashSet order (modelled in java_hash.rs,
 including JDK 19+ `HashSet(Collection)` sizing, checked on the bundled
 JDK 27). Validation: TermsDump and field-info dumps identical; CheckIndex
--level 3 clean at 2,000 and 90,000 documents. Not byte-equal by design:
+-level 3 clean at 2,000 and 90,000 documents; at 90,000 documents (one bulk,
+one ES segment) the `.cfs` is again byte-identical: 48,875,145 bytes,
+exercising level-1 skip data, BPV_21 point doc ids, multi-block doc values
+and ~600 stored-field chunks. (Throughput note: ES indexed that bulk in 5.5 s,
+es-index-build takes ~10 s single-threaded including JSON parsing.) Not byte-equal by design:
 the `.si` diagnostics (JVM/host values and a timestamp, written by Lucene in
 a per-run random order — DIVERGENCES D-0002) and the commit point
 (segments_N user data belongs to the engine slice). Next: REST write APIs
