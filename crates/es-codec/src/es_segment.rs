@@ -86,7 +86,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 (
                     t.clone(),
                     docs.iter()
-                        .map(|d| Posting { doc: *d, freq: 1, positions: vec![] })
+                        .map(|d| Posting { doc: *d, freq: 1, positions: vec![], norm: 1 })
                         .collect(),
                 )
             })

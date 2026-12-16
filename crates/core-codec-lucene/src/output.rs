@@ -126,6 +126,11 @@ impl Output {
         self.write_be_i64(crc);
     }
 
+    /// DataOutput.writeZLong: zigzag-encoded vlong.
+    pub fn write_zlong(&mut self, v: i64) {
+        self.write_vlong(((v << 1) ^ (v >> 63)) as u64);
+    }
+
     /// Lucene104PostingsWriter.writeVInt15.
     pub fn write_vint15(&mut self, v: i32) {
         debug_assert!(v >= 0);

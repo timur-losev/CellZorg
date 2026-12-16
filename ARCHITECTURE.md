@@ -274,9 +274,14 @@ table) enables sparse NUMERIC and SORTED_SET doc values. (3) Stored fields
 write multiple chunks (1024-doc / 80 KiB triggers, dirty accounting),
 lifting the 1023-doc cap. Validation at 6,000 docs: CheckIndex -level 3,
 line-identical Rust/Java reads (72k term lines incl. positions, 44k dv
-lines incl. DENSE and SPARSE DISI), Java force-merge. Remaining explicit
-limits: docFreq < 8192 (level1 skip entries unwritten), no payloads/offsets,
-no BKD points, no norms files, sliced stored chunks unwritten. The standalone-crate approach
+lines incl. DENSE and SPARSE DISI), Java force-merge. (4) Norms (.nvm/.nvd) read AND write with the
+SmallFloat intToByte4 length encoding; text fields now keep norms by default
+and full-block impacts use real (maxFreq, min unsigned norm) pairs.
+(5) Level1 skip entries (every 32 blocks / 8192 docs) with level1 impacts,
+lifting the docFreq cap. Validation at 20,000 docs: CheckIndex -level 3,
+line-identical reads across 240k term lines / 147k dv lines / 20k norms,
+Java force-merge. Remaining explicit limits: no payloads/offsets, no BKD
+points, sliced stored chunks unwritten, dv skippers unwritten. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

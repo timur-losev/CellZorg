@@ -15,6 +15,7 @@ pub mod field_infos;
 pub mod for_util;
 pub mod input;
 pub mod lz4;
+pub mod norms;
 pub mod output;
 pub mod positions;
 pub mod postings;

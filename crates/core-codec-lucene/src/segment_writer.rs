@@ -105,6 +105,8 @@ pub fn build_postings_group(
     let mut field_terms: BTreeMap<i32, Vec<TermMeta>> = BTreeMap::new();
     let mut max_num_impacts = 0i32;
     let mut max_impact_bytes = 0i32;
+    let mut max_num_impacts_l1 = 0i32;
+    let mut max_impact_bytes_l1 = 0i32;
     for (field, input) in fields {
         let mut metas = Vec::new();
         {
@@ -115,6 +117,8 @@ pub fn build_postings_group(
             }
             max_num_impacts = max_num_impacts.max(pw.max_num_impacts_l0);
             max_impact_bytes = max_impact_bytes.max(pw.max_impact_bytes_l0);
+            max_num_impacts_l1 = max_num_impacts_l1.max(pw.max_num_impacts_l1);
+            max_impact_bytes_l1 = max_impact_bytes_l1.max(pw.max_impact_bytes_l1);
         }
         field_terms.insert(*field, metas);
     }
@@ -129,8 +133,8 @@ pub fn build_postings_group(
     psm.write_index_header("Lucene104PostingsWriterMeta", 0, seg_id, suffix);
     psm.write_le_i32(max_num_impacts);
     psm.write_le_i32(max_impact_bytes);
-    psm.write_le_i32(0); // maxNumImpactsAtLevel1 (no level1 blocks yet)
-    psm.write_le_i32(0); // maxImpactNumBytesAtLevel1
+    psm.write_le_i32(max_num_impacts_l1);
+    psm.write_le_i32(max_impact_bytes_l1);
     psm.write_le_i64(doc_len as i64);
     if let Some(pl) = pos_len {
         psm.write_le_i64(pl as i64);
@@ -583,9 +587,10 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 .push(doc_id as i32);
         }
     }
-    // text fields: whitespace tokens with positions
+    // text fields: whitespace tokens with positions; norms = SmallFloat(len)
     let mut text_postings: BTreeMap<i32, BTreeMap<Vec<u8>, Vec<crate::postings_writer::Posting>>> =
         BTreeMap::new();
+    let mut text_norms: BTreeMap<i32, Vec<(i32, i64)>> = BTreeMap::new();
     for (doc_id, d) in docs.iter().enumerate() {
         for (f, content) in &d.text {
             let num = fields.iter().find(|x| &x.name == f).expect("known field").number;
@@ -593,12 +598,19 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
             for (pos, tok) in content.split_whitespace().enumerate() {
                 per_term.entry(tok.as_bytes().to_vec()).or_default().push(pos as i32);
             }
+            let token_count: i32 = content.split_whitespace().count() as i32;
+            let norm = crate::norms::int_to_byte4(token_count) as i64;
+            text_norms
+                .entry(num)
+                .or_default()
+                .push((doc_id as i32, norm));
             for (term, positions) in per_term {
                 text_postings.entry(num).or_default().entry(term).or_default().push(
                     crate::postings_writer::Posting {
                         doc: doc_id as i32,
                         freq: positions.len() as i32,
                         positions,
+                        norm,
                     },
                 );
             }
@@ -621,6 +633,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                             doc: *d,
                             freq: 1,
                             positions: vec![],
+                            norm: 1,
                         })
                         .collect();
                     (t.clone(), ps)
@@ -739,6 +752,28 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         files.push((format!("{seg}_Lucene90_0.dvd"), dvd.buf));
     }
 
+    // ---- norms (.nvm/.nvd) for text fields ----
+    if !text_norms.is_empty() {
+        let max_doc = docs.len() as i32;
+        let norm_fields: Vec<(i32, Option<Vec<i32>>, Vec<i64>)> = text_norms
+            .iter()
+            .map(|(field, pairs)| {
+                if pairs.len() as i32 == max_doc {
+                    (*field, None, pairs.iter().map(|(_, n)| *n).collect())
+                } else {
+                    (
+                        *field,
+                        Some(pairs.iter().map(|(d, _)| *d).collect()),
+                        pairs.iter().map(|(_, n)| *n).collect(),
+                    )
+                }
+            })
+            .collect();
+        let (nvm, nvd) = crate::norms::build_norms_files(&seg_id, &norm_fields, max_doc);
+        files.push((format!("{seg}.nvm"), nvm));
+        files.push((format!("{seg}.nvd"), nvd));
+    }
+
     // ---- .fnm ----
     let specs: Vec<FieldSpec> = fields
         .iter()
@@ -763,7 +798,13 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 } else {
                     0
                 },
-                bits: if f.indexed { 0x02 } else { 0 },
+                bits: if f.positional {
+                    0x00 // text: norms kept
+                } else if f.indexed {
+                    0x02 // OMIT_NORMS
+                } else {
+                    0
+                },
                 dv_type: match f.dv {
                     DvKind::None => 0,
                     DvKind::Numeric => 1,

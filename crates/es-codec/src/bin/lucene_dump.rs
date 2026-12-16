@@ -9,7 +9,7 @@ use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
 use core_codec_lucene::{
-    compound, doc_values, field_infos, positions, postings, segment_info, segment_infos,
+    compound, doc_values, field_infos, norms, positions, postings, segment_info, segment_infos,
     stored_fields, terms,
 };
 use es_codec::bloom_filter;
@@ -153,6 +153,26 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .collect();
                 println!("doc {doc_id}: {}", rendered.join(" "));
+            }
+        }
+
+        // Norms for fields that keep them
+        if fields.iter().any(|f| {
+            f.index_options != IndexOptions::None && !f.omit_norms
+        }) {
+            let nvm = load_virtual_file(dir, &sci.name, ".nvm", si.is_compound_file, &sci.id)?;
+            let nvd = load_virtual_file(dir, &sci.name, ".nvd", si.is_compound_file, &sci.id)?;
+            norms::check_data_file(&nvd, &sci.id)?;
+            let entries = norms::read_meta(&nvm, &sci.id)?;
+            for (field, e) in &entries {
+                let name = fields
+                    .iter()
+                    .find(|f| f.number == *field)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                for (d, v) in norms::read_norms(&nvd, e, si.max_doc)? {
+                    println!("norm {name} doc {d}: {v}");
+                }
             }
         }
 

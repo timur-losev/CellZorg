@@ -8,8 +8,7 @@
 // Postings writing for DOCS / DOCS_AND_FREQS / DOCS_AND_FREQS_AND_POSITIONS:
 // group-varint tail blocks, bit-packed 256-doc full blocks with level0 skip
 // entries and impacts, PFOR freq and position blocks, singleton inlining.
-// Explicit limits: docFreq < LEVEL1_NUM_DOCS (8192, no level1 entries yet),
-// no payloads/offsets.
+// Explicit limits: no payloads/offsets.
 
 use crate::for_util;
 use crate::output::{self, Output};
@@ -31,6 +30,8 @@ pub struct Posting {
     pub doc: i32,
     pub freq: i32,
     pub positions: Vec<i32>,
+    /// norm of this doc for the field (1 when norms are omitted)
+    pub norm: i64,
 }
 
 pub struct PostingsWriter<'a> {
@@ -40,6 +41,8 @@ pub struct PostingsWriter<'a> {
     // per-segment-group accumulators for .psm
     pub max_num_impacts_l0: i32,
     pub max_impact_bytes_l0: i32,
+    pub max_num_impacts_l1: i32,
+    pub max_impact_bytes_l1: i32,
 }
 
 impl<'a> PostingsWriter<'a> {
@@ -48,13 +51,21 @@ impl<'a> PostingsWriter<'a> {
             (opts == IndexOpts::Positions) == pos_out.is_some() || pos_out.is_some(),
             "positions need a .pos output"
         );
-        Self { doc_out, pos_out, opts, max_num_impacts_l0: 0, max_impact_bytes_l0: 0 }
+        Self {
+            doc_out,
+            pos_out,
+            opts,
+            max_num_impacts_l0: 0,
+            max_impact_bytes_l0: 0,
+            max_num_impacts_l1: 0,
+            max_impact_bytes_l1: 0,
+        }
     }
 
     /// Write one term's postings; returns its BlockTermState.
     pub fn write_term(&mut self, postings: &[Posting]) -> IntBlockTermState {
         let df = postings.len() as i32;
-        assert!(df > 0 && (df as usize) < LEVEL1_NUM_DOCS, "docFreq must be in 1..8192 for now");
+        assert!(df > 0, "empty postings");
         let has_freqs = self.opts >= IndexOpts::Freqs;
         let has_pos = self.opts == IndexOpts::Positions;
         let ttf: i64 = if has_freqs {
@@ -90,6 +101,15 @@ impl<'a> PostingsWriter<'a> {
 
         let mut level0_last_doc = -1i32;
         let mut level0_last_pos_fp = pos_start_fp;
+        // level1 state (used when df >= 8192): level0 entries buffer, impacts
+        let has_level1 = postings.len() >= LEVEL1_NUM_DOCS;
+        let mut level1_buf = Output::new();
+        let mut level1_last_doc = -1i32;
+        let mut level1_last_pos_fp = pos_start_fp;
+        let mut level1_max_freq = 0i32;
+        let mut level1_min_norm = u64::MAX;
+        let mut blocks_in_level1 = 0usize;
+        let mut docs_written = 0usize;
         let mut i = 0usize;
         // full 256-doc blocks
         while postings.len() - i >= BLOCK_SIZE {
@@ -101,8 +121,22 @@ impl<'a> PostingsWriter<'a> {
                 // competitive set collapses to one (maxFreq, norm=1) impact;
                 // writeImpacts: freqDelta = freq-0-1, normDelta = 1-0-1 = 0
                 let max_freq = block.iter().map(|p| p.freq).max().expect("non-empty");
+                let min_norm = block
+                    .iter()
+                    .map(|p| p.norm as u64)
+                    .min()
+                    .expect("non-empty") as i64;
                 let mut impacts = Output::new();
-                impacts.write_vint(((max_freq - 1) as u32) << 1);
+                // writeImpacts, single pair (maxFreq, minNorm): dominates every
+                // (freq, norm) in the block. freqDelta = maxFreq-0-1;
+                // normDelta = minNorm-0-1, folded when it is 0.
+                let norm_delta = min_norm.wrapping_sub(1);
+                if norm_delta == 0 {
+                    impacts.write_vint(((max_freq - 1) as u32) << 1);
+                } else {
+                    impacts.write_vint((((max_freq - 1) as u32) << 1) | 1);
+                    impacts.write_zlong(norm_delta);
+                }
                 self.max_num_impacts_l0 = self.max_num_impacts_l0.max(1);
                 self.max_impact_bytes_l0 = self.max_impact_bytes_l0.max(impacts.len() as i32);
                 prefix.write_vlong(impacts.len());
@@ -147,12 +181,66 @@ impl<'a> PostingsWriter<'a> {
             scratch.write_vint15(block_last_doc - level0_last_doc);
             scratch.write_vlong15((prefix.len() + data.len()) as i64);
             let num_skip_bytes = scratch.len() + prefix.len();
-            self.doc_out.write_vlong(num_skip_bytes);
-            self.doc_out.write_bytes(&scratch.buf);
-            self.doc_out.write_bytes(&prefix.buf);
-            self.doc_out.write_bytes(&data.buf);
+            let sink: &mut Output = if has_level1 { &mut level1_buf } else { self.doc_out };
+            sink.write_vlong(num_skip_bytes);
+            sink.write_bytes(&scratch.buf);
+            sink.write_bytes(&prefix.buf);
+            sink.write_bytes(&data.buf);
             level0_last_doc = block_last_doc;
             i += BLOCK_SIZE;
+            docs_written += BLOCK_SIZE;
+            if has_level1 {
+                if has_freqs {
+                    let bf = block.iter().map(|p| p.freq).max().expect("non-empty");
+                    level1_max_freq = level1_max_freq.max(bf);
+                    let bn = block.iter().map(|p| p.norm as u64).min().expect("non-empty");
+                    level1_min_norm = level1_min_norm.min(bn);
+                }
+                blocks_in_level1 += 1;
+                if docs_written % LEVEL1_NUM_DOCS == 0 {
+                    // writeLevel1SkipData
+                    self.doc_out.write_vint((block_last_doc - level1_last_doc) as u32);
+                    if has_freqs {
+                        let mut impacts = Output::new();
+                        let norm_delta = (level1_min_norm as i64).wrapping_sub(1);
+                        if norm_delta == 0 {
+                            impacts.write_vint(((level1_max_freq - 1) as u32) << 1);
+                        } else {
+                            impacts.write_vint((((level1_max_freq - 1) as u32) << 1) | 1);
+                            impacts.write_zlong(norm_delta);
+                        }
+                        self.max_num_impacts_l1 = self.max_num_impacts_l1.max(1);
+                        self.max_impact_bytes_l1 =
+                            self.max_impact_bytes_l1.max(impacts.len() as i32);
+                        let mut scratch1 = Output::new();
+                        scratch1.write_bytes(&impacts.buf);
+                        if has_pos {
+                            let pos_fp = self.pos_out.as_ref().expect("pos").len();
+                            scratch1.write_vlong(pos_fp - level1_last_pos_fp);
+                            scratch1.write_u8(pos_buffer.len() as u8);
+                            level1_last_pos_fp = pos_fp;
+                        }
+                        let level1_len = 2 * 2 + scratch1.len() + level1_buf.len();
+                        self.doc_out.write_vlong(level1_len);
+                        self.doc_out.write_le_i16((scratch1.len() + 2) as i16);
+                        self.doc_out.write_le_i16(impacts.len() as i16);
+                        self.doc_out.write_bytes(&scratch1.buf);
+                    } else {
+                        self.doc_out.write_vlong(level1_buf.len());
+                    }
+                    self.doc_out.write_bytes(&level1_buf.buf);
+                    level1_buf = Output::new();
+                    level1_last_doc = block_last_doc;
+                    level1_max_freq = 0;
+                    level1_min_norm = u64::MAX;
+                    blocks_in_level1 = 0;
+                }
+            }
+        }
+        // residual buffered level0 entries (no level1 header)
+        let _ = blocks_in_level1;
+        if has_level1 && !level1_buf.is_empty() {
+            self.doc_out.write_bytes(&level1_buf.buf);
         }
         // remainder
         let tail = &postings[i..];

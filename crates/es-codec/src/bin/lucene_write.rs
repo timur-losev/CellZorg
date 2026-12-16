@@ -15,7 +15,7 @@ fn main() {
     });
     // Trie-stressing corpus: ~12k terms with clustered prefixes to force
     // multi-level blocks, floor splitting, and all trie node shapes.
-    let docs: Vec<WriteDoc> = (0..6000)
+    let docs: Vec<WriteDoc> = (0..20000)
         .map(|i| {
             let mut indexed = vec![
                 ("tag".to_string(), format!("t{:02}", i % 61)), // df ~16, < 256

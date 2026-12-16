@@ -63,6 +63,16 @@ public class TermsDump {
         SegmentReader sr = (SegmentReader) leaf;
         System.out.println("segment " + sr.getSegmentName());
 
+        // Norms, mirroring "norm <name> doc <id>: v" lines.
+        for (FieldInfo fi : leaf.getFieldInfos()) {
+          if (fi.hasNorms()) {
+            NumericDocValues n = leaf.getNormValues(fi.name);
+            for (int d = n.nextDoc(); d != DocIdSetIterator.NO_MORE_DOCS; d = n.nextDoc()) {
+              System.out.println("norm " + fi.name + " doc " + d + ": " + n.longValue());
+            }
+          }
+        }
+
         // Doc values, mirroring the Rust dump's "dv <name> doc <id>: v1,v2" lines.
         for (FieldInfo fi : leaf.getFieldInfos()) {
           switch (fi.getDocValuesType()) {
