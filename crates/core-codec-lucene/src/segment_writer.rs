@@ -386,7 +386,7 @@ pub fn build_stored_files(
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     const CHUNK_SIZE: usize = 80 * 1024; // BEST_SPEED block length
     const MAX_DOCS_PER_CHUNK: usize = 1024;
-    assert!(doc_blobs.len() > 1, "need at least two docs");
+    assert!(!doc_blobs.is_empty(), "a segment holds at least one document");
 
     let mut fdt = Output::new();
     fdt.write_index_header("Lucene90StoredFieldsFastData", 1, seg_id, "");

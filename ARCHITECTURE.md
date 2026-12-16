@@ -46,6 +46,7 @@ this is the blueprint the port follows.
 | `core-analysis-lucene` | lucene (Apache) | Lucene tokenizers and token filters (StandardTokenizer UAX#29 DFA, LowerCase, Stop, …), token-for-token identical; ES analyzer configuration lives in `es-data` |
 | `core-engine` | tantivy (MIT) fork/extension | postings, DocValues, stored fields, merges, vector index (HNSW + quantization) |
 | `es-data` | server/ (AGPL) | mappings, field types, document parsing (JSON → Lucene fields), date parsing, analysis chain, synthetic source; `es-index-build` CLI |
+| `es-index` | server/ (AGPL) | shard engine (InternalEngine, translog, version map), IndexShard, IndexService/IndicesService, index creation and settings, node environment and node/index state files |
 | `es-query` | server/ (AGPL) | Query DSL parse → AST → engine queries; rewrite/caching semantics |
 | `es-aggs` | server/ (AGPL) + clean-room analytics | agg framework, buckets/metrics/pipeline |
 | `es-ingest` | modules/ (AGPL) | pipelines, processors, geoip |
@@ -280,6 +281,67 @@ the `.si` diagnostics (JVM/host values and a timestamp, written by Lucene in
 a per-run random order — DIVERGENCES D-0002) and the commit point
 (segments_N user data belongs to the engine slice). Next: REST write APIs
 (create index / index / bulk / refresh / get) persisting ES's on-disk layout.
+
+**MILESTONE W2 (2026-12-16): a single-node write path that Elasticsearch
+cannot tell apart, over HTTP or on disk.** New crate `es-index` (AGPL, ported
+from server/) puts IndexShard, IndexService/IndicesService,
+MetadataCreateIndexService, NodeEnvironment, GatewayMetaState and
+RefreshListeners on top of the engine/translog slice:
+- Index metadata persists as state files the way ES writes them: v3 when
+  the index is created, v4 with the in-sync allocation id once the primary
+  starts, then term and version bumped at every restart.
+- The node keeps a stable id in NodeMetadata (`node-N.st`) and holds
+  `node.lock`.
+- The periodic shard tasks run on a scheduler thread: refresh every
+  `refresh_interval`, translog trim, inactivity flush.
+- `refresh=wait_for` uses refresh listeners and forces a refresh at
+  `index.max_refresh_listeners`.
+
+es-rest gains the REST layer proper. rest.rs ports BaseRestHandler's
+parameter contract: unrecognized parameters get Lucene-Levenshtein "did you
+mean" suggestions, but only from the names the handler actually read, so
+names read behind `hasParam` are never suggested. It also ports the
+body-not-consumed check, RestUtils decoding, and error rendering with ES's
+metadata order. On top of it come the handlers for create/delete index,
+index/`_create`/auto-id documents, bulk (BulkRequestParser line handling,
+error messages and BulkRequest.validate aggregation), get/head, refresh and
+flush. `_search` and `_count` now read their URL parameters in ES's exact
+order (search_params.rs).
+
+Contract findings:
+- Create-index body keys are checked in `java.util.HashMap` iteration order,
+  so which error is reported first depends on key hashing (reproduced with
+  java_hash).
+- A bulk body's JSON error is an `IllegalArgumentException` subclass, so it
+  passes through unwrapped, while other parse failures become
+  `could not parse bulk request body`.
+- An action line whose source line never arrives is dropped, not
+  reported.
+
+Results:
+- **HTTP differential:** 121/121 write-path responses are byte-identical to
+  a live ES 9.6.0. That is 48 create-index cases (settings and time-value
+  parse errors, mapping errors, invalid names, parameter errors) and 73
+  document, bulk, get, refresh and flush cases. Generated ids, uuids and
+  `took` are normalized. Search adds 151/151 (48 new parameter-order
+  cases), for 272 in total. tools/diff_http.py now sends raw NDJSON, runs
+  setup steps and compares the Location header.
+- **Disk:** a 5,000-document cz-node shard passes CheckIndex `-level 3`.
+  Copied into a live ES data directory, ES lists it under `GET /_dangling`
+  and imports it (`accept_data_loss`). ES recovers it from the existing
+  store, replays the one unflushed translog operation, and serves the same
+  `_count`, the same scores and the same realtime GET as cz-node.
+
+Still different:
+- DIVERGENCES rows D-0001 (Jackson message text), D-0004, D-0005 (deflate
+  bytes of the mapping inside the state file), D-0006 and D-0007.
+- D-0003, the `X-elastic-product` header, is escalated to the maintainer.
+- Explicit `feature_not_supported` gaps are listed in the FEATURE_MATRIX
+  `server` notes.
+
+Next: overwriting and deleting documents (soft-delete doc-values updates),
+and writing the global cluster state (PersistedClusterStateService), so that
+ES adopts cz-node data without a dangling import.
 
 ## 4. Build-vs-extend decision for Tantivy
 

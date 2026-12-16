@@ -11,3 +11,4 @@ pub mod document;
 pub mod java_fmt;
 pub mod json;
 pub mod mapping;
+pub mod mapping_source;

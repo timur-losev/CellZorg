@@ -4,13 +4,14 @@ version = "0.0.1"
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Elasticsearch-compatible REST layer: _search/_count over the Rust search runtime"
+description = "Elasticsearch-compatible REST layer: index and document APIs, _search/_count"
 
 [dependencies]
 core-analysis-lucene = { path = "../core-analysis-lucene" }
 core-codec-lucene = { path = "../core-codec-lucene" }
 es-codec = { path = "../es-codec" }
 es-data = { path = "../es-data" }
+es-index = { path = "../es-index" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [[bin]]

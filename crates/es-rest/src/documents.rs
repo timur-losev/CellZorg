@@ -1,0 +1,998 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/rest/action/document/RestIndexAction.java
+//     (CreateHandler, AutoIdHandler, parameter order)
+//   server/src/main/java/org/elasticsearch/rest/action/document/RestGetAction.java
+//   server/src/main/java/org/elasticsearch/rest/action/document/RestBulkAction.java
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines)
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkRequest.java (validate)
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkItemResponse.java, BulkResponse.java (toXContent)
+//   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java (validate, opType, autoGenerateId)
+//   server/src/main/java/org/elasticsearch/action/DocWriteRequest.java (validateSeqNoBasedCASParams, id length)
+//   server/src/main/java/org/elasticsearch/action/DocWriteResponse.java (innerToXContent, getLocation)
+//   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
+//   server/src/main/java/org/elasticsearch/action/support/WriteRequest.java (RefreshPolicy.parse)
+//   server/src/main/java/org/elasticsearch/index/VersionType.java (fromString, validateVersionForWrites)
+//   server/src/main/java/org/elasticsearch/index/SliceIndexing.java (parseRoutingOrSliceWithProvenance)
+//   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java (parseFromRestRequest)
+//   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java (require_alias message)
+//
+// Document write and read APIs: index / create / auto-id, get, bulk. A
+// single-document index request runs as a one-item bulk, as in
+// Elasticsearch. What this node cannot do yet (versioning other than
+// internal, ingest pipelines, auto-creating indices, update and delete
+// items, writes to indices of the persisted cluster state, waiting for more
+// than one active copy) is an explicit feature_not_supported error.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
+use es_data::document::string_long_value;
+use es_data::json::{parse_prefix, JVal};
+use es_index::engine::{IndexOp, IndexResult, OpType};
+use es_index::errors::EsException;
+use es_index::indices::{validate_index_name, IndexService};
+use es_index::settings::parse_active_shard_count;
+use es_index::shard::now_millis;
+use es_index::uuids::base64_uuid;
+
+use crate::action::{Node, Resolved};
+use crate::admin::body_parse_error;
+use crate::http::Response;
+use crate::json::string;
+use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
+
+/// Versions.MATCH_ANY / MATCH_DELETED
+pub const MATCH_ANY: i64 = -3;
+pub const MATCH_DELETED: i64 = -4;
+const UNASSIGNED_PRIMARY_TERM: i64 = 0;
+/// DocWriteRequest.MAX_DOCUMENT_ID_LENGTH_IN_BYTES
+const MAX_DOCUMENT_ID_LENGTH_IN_BYTES: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionType {
+    Internal,
+    External,
+    ExternalGte,
+}
+
+impl VersionType {
+    /// VersionType.fromString
+    pub fn from_string(s: &str) -> Result<VersionType, EsException> {
+        match s {
+            "internal" => Ok(VersionType::Internal),
+            "external" | "external_gt" => Ok(VersionType::External),
+            "external_gte" => Ok(VersionType::ExternalGte),
+            _ => Err(EsException::illegal_argument(format!("No version type match [{s}]"))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            VersionType::Internal => "INTERNAL",
+            VersionType::External => "EXTERNAL",
+            VersionType::ExternalGte => "EXTERNAL_GTE",
+        }
+    }
+
+    fn validate_version_for_writes(self, v: i64) -> bool {
+        match self {
+            VersionType::Internal => v > 0 || v == MATCH_ANY || v == MATCH_DELETED,
+            _ => v >= 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshPolicy {
+    None,
+    Immediate,
+    WaitUntil,
+}
+
+/// WriteRequest.RefreshPolicy.parse (absent = NONE)
+pub fn parse_refresh(v: Option<String>) -> Result<RefreshPolicy, EsException> {
+    match v.as_deref() {
+        None | Some("false") => Ok(RefreshPolicy::None),
+        Some("true") | Some("") => Ok(RefreshPolicy::Immediate),
+        Some("wait_for") => Ok(RefreshPolicy::WaitUntil),
+        Some(other) => Err(EsException::illegal_argument(format!("Unknown value for refresh: [{other}]."))),
+    }
+}
+
+/// SliceIndexing.parseRoutingOrSliceWithProvenance with the slice feature
+/// flag off.
+pub fn parse_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
+    let routing = req.param("routing");
+    if req.param("_slice").is_some() {
+        return Err(EsException::illegal_argument("request does not support [_slice]"));
+    }
+    Ok(routing)
+}
+
+/// IndexRequest.setIfSeqNo / setIfPrimaryTerm argument checks
+fn check_if_seq_no(v: i64) -> Result<i64, EsException> {
+    if v < 0 && v != UNASSIGNED_SEQ_NO {
+        return Err(EsException::illegal_argument(format!("sequence numbers must be non negative. got [{v}].")));
+    }
+    Ok(v)
+}
+
+fn check_if_primary_term(v: i64) -> Result<i64, EsException> {
+    if v < 0 {
+        return Err(EsException::illegal_argument(format!("primary term must be non negative. got [{v}]")));
+    }
+    Ok(v)
+}
+
+/// RestActions.parseVersion
+fn parse_version(req: &RestRequest) -> Result<i64, EsException> {
+    if req.has_param("version") {
+        return req.param_as_long("version", MATCH_ANY);
+    }
+    match req.header("If-Match") {
+        Some(v) => java_parse_long(v).ok_or_else(|| number_format(v)),
+        None => Ok(MATCH_ANY),
+    }
+}
+
+/// One index / create operation of a request.
+#[derive(Debug, Clone)]
+pub struct WriteItem {
+    pub index: String,
+    pub id: Option<String>,
+    pub routing: Option<String>,
+    pub create: bool,
+    pub version: i64,
+    pub version_type: VersionType,
+    pub if_seq_no: i64,
+    pub if_primary_term: i64,
+    pub pipeline: Option<String>,
+    pub require_alias: bool,
+    pub require_data_stream: bool,
+    pub list_executed_pipelines: bool,
+    pub dynamic_templates: bool,
+    pub source: Vec<u8>,
+    /// no `_index` in the action line and no default index in the path
+    index_missing: bool,
+}
+
+impl WriteItem {
+    fn new(index: String) -> WriteItem {
+        WriteItem {
+            index,
+            id: None,
+            routing: None,
+            create: false,
+            version: MATCH_ANY,
+            version_type: VersionType::Internal,
+            if_seq_no: UNASSIGNED_SEQ_NO,
+            if_primary_term: UNASSIGNED_PRIMARY_TERM,
+            pipeline: None,
+            require_alias: false,
+            require_data_stream: false,
+            list_executed_pipelines: false,
+            dynamic_templates: false,
+            source: Vec::new(),
+            index_missing: false,
+        }
+    }
+
+    fn op_name(&self) -> &'static str {
+        if self.create {
+            "create"
+        } else {
+            "index"
+        }
+    }
+
+    /// IndexRequest.validate (ReplicationRequest.validate first)
+    fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if self.index_missing {
+            errors.push("index is missing".to_string());
+        }
+        let resolved = if self.create && self.version == MATCH_ANY { MATCH_DELETED } else { self.version };
+        if self.create {
+            if self.version_type != VersionType::Internal {
+                errors.push("create operations only support internal versioning. use index instead".to_string());
+                return errors;
+            }
+            if resolved != MATCH_DELETED {
+                errors.push("create operations do not support explicit versions. use index instead".to_string());
+                return errors;
+            }
+            if self.if_seq_no != UNASSIGNED_SEQ_NO || self.if_primary_term != UNASSIGNED_PRIMARY_TERM {
+                errors.push("create operations do not support compare and set. use index instead".to_string());
+                return errors;
+            }
+        }
+        if self.id.is_none()
+            && (self.version_type != VersionType::Internal || (resolved != MATCH_DELETED && resolved != MATCH_ANY))
+        {
+            errors.push("an id must be provided if version type or value are set".to_string());
+        }
+        // DocWriteRequest.validateSeqNoBasedCASParams
+        if !self.version_type.validate_version_for_writes(self.version) {
+            errors.push(format!("illegal version value [{}] for version type [{}]", self.version, self.version_type.name()));
+        }
+        if self.version_type == VersionType::Internal && self.version != MATCH_ANY && self.version != MATCH_DELETED {
+            errors.push(
+                "internal versioning can not be used for optimistic concurrency control. Please use `if_seq_no` and `if_primary_term` instead"
+                    .to_string(),
+            );
+        }
+        if self.if_seq_no != UNASSIGNED_SEQ_NO && (self.version_type != VersionType::Internal || self.version != MATCH_ANY) {
+            errors.push("compare and write operations can not use versioning".to_string());
+        }
+        if self.if_primary_term == UNASSIGNED_PRIMARY_TERM && self.if_seq_no != UNASSIGNED_SEQ_NO {
+            errors.push("ifSeqNo is set, but primary term is [0]".to_string());
+        }
+        if self.if_primary_term != UNASSIGNED_PRIMARY_TERM && self.if_seq_no == UNASSIGNED_SEQ_NO {
+            errors.push(format!("ifSeqNo is unassigned, but primary term is [{}]", self.if_primary_term));
+        }
+        if let Some(id) = &self.id {
+            if id.len() > MAX_DOCUMENT_ID_LENGTH_IN_BYTES {
+                errors.push(format!(
+                    "id [{id}] is too long, must be no longer than {MAX_DOCUMENT_ID_LENGTH_IN_BYTES} bytes but was: {}",
+                    id.len()
+                ));
+            }
+        }
+        if self.pipeline.as_deref() == Some("") {
+            errors.push("pipeline cannot be an empty string".to_string());
+        }
+        errors
+    }
+}
+
+/// The outcome of one item.
+pub struct ItemOutcome {
+    op: &'static str,
+    index: String,
+    id: Option<String>,
+    result: Result<(IndexResult, u32), EsException>,
+    forced_refresh: bool,
+}
+
+impl ItemOutcome {
+    /// DocWriteResponse.innerToXContent
+    fn response_fields(&self, r: &IndexResult, total: u32) -> String {
+        format!(
+            r#""_index":{},"_id":{},"_version":{},"result":"{}",{}"_shards":{{"total":{total},"successful":1,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
+            string(&self.index),
+            string(self.id.as_deref().unwrap_or("")),
+            r.version,
+            if r.created { "created" } else { "updated" },
+            if self.forced_refresh { r#""forced_refresh":true,"# } else { "" },
+            r.seq_no,
+            r.primary_term
+        )
+    }
+
+    /// BulkItemResponse.toXContent
+    fn bulk_item(&self) -> String {
+        let inner = match &self.result {
+            Ok((r, total)) => format!(r#"{},"status":{}"#, self.response_fields(r, *total), if r.created { 201 } else { 200 }),
+            Err(e) => format!(
+                r#""_index":{},"_id":{},"status":{},"error":{{{}}}"#,
+                string(&self.index),
+                self.id.as_deref().map(string).unwrap_or_else(|| "null".into()),
+                e.status,
+                exception_fields(e, false)
+            ),
+        };
+        format!(r#"{{"{}":{{{inner}}}}}"#, self.op)
+    }
+}
+
+/// URLEncoder.encode (application/x-www-form-urlencoded, UTF-8)
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// IndexNotFoundException(message, index)
+fn index_not_found_because(index: &str, why: &str) -> EsException {
+    EsException::new("index_not_found_exception", format!("no such index [{index}] and {why}"), 404).with_index(index, "_na_")
+}
+
+/// Check the wait_for_active_shards demand against the copies an index
+/// can ever have active here (its primary only).
+fn check_active_shards(wait_for: Option<i32>, svc: &IndexService) -> Result<(), EsException> {
+    let needs_more = match wait_for {
+        None | Some(0) | Some(1) => false,
+        Some(-1) => svc.number_of_replicas() > 0,
+        Some(_) => true,
+    };
+    if needs_more {
+        return Err(EsException::not_supported(format!(
+            "waiting for more than one active shard copy of [{}] is not supported yet (replicas stay unassigned)",
+            svc.name()
+        )));
+    }
+    Ok(())
+}
+
+/// An item refused before it reaches its index.
+pub struct Rejected {
+    pub op: &'static str,
+    pub index: String,
+    pub id: Option<String>,
+    pub error: EsException,
+}
+
+/// TransportBulkAction for index / create items: resolve each target
+/// index, run each index's items as one shard request, apply the refresh
+/// policy per shard. Items keep their order.
+pub fn execute_writes(
+    node: &Node,
+    items: Vec<Result<WriteItem, Rejected>>,
+    refresh: RefreshPolicy,
+    wait_for_active_shards: Option<i32>,
+) -> Vec<ItemOutcome> {
+    let mut outcomes: Vec<Option<ItemOutcome>> = Vec::new();
+    // index name -> (service, [(item position, item, generated timestamp)])
+    let mut groups: Vec<(Arc<IndexService>, Vec<(usize, WriteItem, i64)>)> = Vec::new();
+    for item in items {
+        let pos = outcomes.len();
+        let item = match item {
+            Ok(i) => i,
+            Err(Rejected { op, index, id, error }) => {
+                outcomes.push(Some(ItemOutcome { op, index, id, result: Err(error), forced_refresh: false }));
+                continue;
+            }
+        };
+        let fail = |item: &WriteItem, e: EsException| ItemOutcome {
+            op: item.op_name(),
+            index: item.index.clone(),
+            id: item.id.clone(),
+            result: Err(e),
+            forced_refresh: false,
+        };
+        let target = match node.resolve(&item.index) {
+            _ if item.require_alias => Err(index_not_found_because(
+                &item.index,
+                &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
+            )),
+            Some(Resolved::Managed(svc)) => Ok(svc),
+            Some(Resolved::Static(_)) => Err(EsException::not_supported(format!(
+                "writing to index [{}] of the persisted cluster state is not supported yet",
+                item.index
+            ))),
+            None => match validate_index_name(&item.index) {
+                Err(e) => Err(e),
+                Ok(()) => Err(EsException::not_supported(format!(
+                    "index [{}] does not exist and auto-creating indices is not supported yet",
+                    item.index
+                ))),
+            },
+        };
+        let svc = match target {
+            Ok(svc) => svc,
+            Err(e) => {
+                outcomes.push(Some(fail(&item, e)));
+                continue;
+            }
+        };
+        let unsupported = if item.version_type != VersionType::Internal {
+            Some("external versioning is not supported yet")
+        } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
+            Some("ingest pipelines are not supported yet")
+        } else if item.require_data_stream {
+            Some("[require_data_stream] is not supported yet")
+        } else if item.list_executed_pipelines {
+            Some("[list_executed_pipelines] is not supported yet")
+        } else if item.dynamic_templates {
+            Some("[dynamic_templates] is not supported yet")
+        } else {
+            None
+        };
+        if let Some(msg) = unsupported {
+            outcomes.push(Some(fail(&item, EsException::not_supported(msg))));
+            continue;
+        }
+        if let Err(e) = check_active_shards(wait_for_active_shards, &svc) {
+            outcomes.push(Some(fail(&item, e)));
+            continue;
+        }
+        outcomes.push(None);
+        // IndexRequest.autoGenerateId
+        let mut item = item;
+        let mut timestamp = UNSET_AUTO_GENERATED_TIMESTAMP;
+        if item.id.is_none() {
+            timestamp = now_millis().max(0);
+            item.id = Some(base64_uuid());
+        }
+        match groups.iter_mut().find(|(s, _)| Arc::ptr_eq(s, &svc)) {
+            Some((_, list)) => list.push((pos, item, timestamp)),
+            None => groups.push((svc, vec![(pos, item, timestamp)])),
+        }
+    }
+
+    for (svc, list) in groups {
+        let ops: Vec<IndexOp> = list
+            .iter()
+            .map(|(_, item, ts)| IndexOp {
+                id: item.id.as_deref().expect("assigned"),
+                source: &item.source,
+                routing: item.routing.as_deref(),
+                op_type: if item.create { OpType::Create } else { OpType::Index },
+                if_seq_no: (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term)),
+                auto_generated_id_timestamp: *ts,
+            })
+            .collect();
+        let total = 1 + svc.number_of_replicas();
+        let results = match svc.write(&ops) {
+            Ok(r) => r,
+            Err(e) => ops.iter().map(|_| Err(e.clone())).collect(),
+        };
+        let max_seq_no = results.iter().filter_map(|r| r.as_ref().ok()).map(|r| r.seq_no).max();
+        // PostWriteRefresh
+        let forced = match refresh {
+            RefreshPolicy::None => Ok(false),
+            RefreshPolicy::Immediate => svc.refresh().map(|_| true),
+            RefreshPolicy::WaitUntil => match max_seq_no {
+                Some(s) => svc.wait_for_refresh(s),
+                None => Ok(false),
+            },
+        };
+        let (forced, refresh_error) = match forced {
+            Ok(f) => (f, None),
+            Err(e) => (false, Some(e)),
+        };
+        for ((pos, item, _), result) in list.into_iter().zip(results) {
+            let result = match (&refresh_error, result) {
+                (Some(e), Ok(_)) => Err(e.clone()),
+                (_, r) => r.map(|r| (r, total)),
+            };
+            outcomes[pos] = Some(ItemOutcome {
+                op: item.op_name(),
+                index: item.index,
+                id: item.id,
+                result,
+                forced_refresh: forced,
+            });
+        }
+    }
+    outcomes.into_iter().map(|o| o.expect("every item answered")).collect()
+}
+
+// ------------------------------------------------------------- index API
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IndexHandler {
+    /// PUT|POST /{index}/_doc/{id}
+    Index,
+    /// PUT|POST /{index}/_create/{id}
+    Create,
+    /// POST /{index}/_doc
+    AutoId,
+}
+
+/// RestIndexAction.prepareRequest (+ the transport action's validation and
+/// execution).
+pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> Result<Response, EsException> {
+    match handler {
+        IndexHandler::Create => {
+            if let Some(op) = req.param("op_type") {
+                if op.to_lowercase() != "create" {
+                    return Err(EsException::illegal_argument(format!("opType must be 'create', found: [{op}]")));
+                }
+            }
+        }
+        IndexHandler::AutoId | IndexHandler::Index => {}
+    }
+    let source = req.required_content()?.to_vec();
+    let index = req.param("index").unwrap_or_default();
+    let mut item = WriteItem::new(index);
+    item.id = req.param("id");
+    item.routing = parse_routing(req)?;
+    item.pipeline = req.param("pipeline");
+    item.source = source;
+    let _timeout = req.param_as_time("timeout")?;
+    let refresh = parse_refresh(req.param("refresh"))?;
+    item.version = parse_version(req)?;
+    if let Some(vt) = req.param("version_type") {
+        item.version_type = VersionType::from_string(&vt)?;
+    }
+    item.if_seq_no = check_if_seq_no(req.param_as_long("if_seq_no", UNASSIGNED_SEQ_NO)?)?;
+    item.if_primary_term = check_if_primary_term(req.param_as_long("if_primary_term", UNASSIGNED_PRIMARY_TERM)?)?;
+    item.require_alias = req.param_as_bool("require_alias", false)?;
+    item.require_data_stream = req.param_as_bool("require_data_stream", false)?;
+    let include_source_on_error = req.param_as_bool("include_source_on_error", true)?;
+    let op_type = match handler {
+        IndexHandler::Create => Some("create".to_string()),
+        IndexHandler::AutoId => Some(req.param("op_type").unwrap_or_else(|| "create".into())),
+        IndexHandler::Index => req.param("op_type"),
+    };
+    let wait_for = match req.param("wait_for_active_shards") {
+        Some(w) => Some(parse_active_shard_count(&w)?),
+        None => None,
+    };
+    if let Some(op) = op_type {
+        match op.to_lowercase().as_str() {
+            "create" => item.create = true,
+            "index" => item.create = false,
+            _ => return Err(EsException::illegal_argument(format!("opType must be 'create' or 'index', found: [{op}]"))),
+        }
+    }
+    req.finish_prepare()?;
+
+    // TransportAction.execute: request validation
+    let errors = item.validate();
+    if !errors.is_empty() {
+        return Err(EsException::validation(&errors));
+    }
+    if !include_source_on_error {
+        return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
+    }
+    let routing = item.routing.clone();
+    let mut outcome = execute_writes(node, vec![Ok(item)], refresh, wait_for);
+    let outcome = outcome.pop().expect("one item");
+    match &outcome.result {
+        Err(e) => Err(e.clone()),
+        Ok((r, total)) => {
+            let status = if r.created { 201 } else { 200 };
+            let mut resp = Response::json(status, format!("{{{}}}", outcome.response_fields(r, *total)));
+            if status == 201 {
+                let mut location = format!(
+                    "/{}/_doc/{}",
+                    url_encode(&outcome.index),
+                    url_encode(outcome.id.as_deref().unwrap_or(""))
+                );
+                if let Some(r) = routing {
+                    location.push_str(&format!("?routing={}", url_encode(&r)));
+                }
+                resp.headers.push(("Location".into(), location));
+            }
+            Ok(resp)
+        }
+    }
+}
+
+// --------------------------------------------------------------- get API
+
+/// RestGetAction.prepareRequest + TransportGetAction on the shard.
+pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Response, EsException> {
+    let _routing = parse_routing(req)?;
+    let index = req.param("index").unwrap_or_default();
+    let id = req.param("id").unwrap_or_default();
+    let refresh = req.param_as_bool("refresh", false)?;
+    let preference = req.param("preference");
+    let realtime = req.param_as_bool("realtime", true)?;
+    if req.param("fields").is_some() {
+        return Err(EsException::illegal_argument(
+            "the parameter [fields] is no longer supported, please use [stored_fields] to retrieve stored fields or [_source] to load the field from _source",
+        ));
+    }
+    let stored_fields = req.param("stored_fields");
+    let version = parse_version(req)?;
+    let version_type = match req.param("version_type") {
+        Some(v) => VersionType::from_string(&v)?,
+        None => VersionType::Internal,
+    };
+    // FetchSourceContext.parseFromRestRequest
+    let mut fetch_source = true;
+    let mut filtered = false;
+    if let Some(s) = req.param("_source") {
+        match s.as_str() {
+            "true" => {}
+            "false" => fetch_source = false,
+            _ => filtered = true,
+        }
+    }
+    filtered |= req.param("_source_includes").is_some() | req.param("_source_excludes").is_some();
+    let _exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
+    let force_synthetic = req.param_as_bool("force_synthetic_source", false)?;
+    req.finish_prepare()?;
+
+    let unsupported = if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
+        Some("[preference] values starting with '_' are not supported yet")
+    } else if stored_fields.is_some() {
+        Some("[stored_fields] is not supported yet")
+    } else if version != MATCH_ANY || version_type != VersionType::Internal {
+        Some("versioned get is not supported yet")
+    } else if filtered {
+        Some("source filtering is not supported yet")
+    } else if force_synthetic {
+        Some("[force_synthetic_source] is not supported yet")
+    } else {
+        None
+    };
+    if let Some(msg) = unsupported {
+        return Err(EsException::not_supported(msg));
+    }
+    let svc = match node.resolve(&index) {
+        Some(Resolved::Managed(svc)) => svc,
+        Some(Resolved::Static(_)) => {
+            return Err(EsException::not_supported(format!(
+                "get by id on index [{index}] of the persisted cluster state is not supported yet"
+            )))
+        }
+        None => return Err(EsException::index_not_found(&index)),
+    };
+    if refresh && !realtime {
+        svc.refresh()?;
+    }
+    let found = {
+        let mut shard = svc.shard()?;
+        let r = if realtime { shard.engine.get(&id) } else { shard.engine.get_from_searcher(&id) };
+        r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?
+    };
+    let (status, body) = match found {
+        None => (404, format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(&index), string(&id))),
+        Some(g) => {
+            let mut b = format!(
+                r#"{{"_index":{},"_id":{},"_version":{},"_seq_no":{},"_primary_term":{}"#,
+                string(&index),
+                string(&id),
+                g.version,
+                g.seq_no,
+                g.primary_term
+            );
+            if let Some(r) = &g.routing {
+                b.push_str(&format!(r#","_routing":{}"#, string(r)));
+            }
+            b.push_str(r#","found":true"#);
+            if fetch_source {
+                b.push_str(r#","_source":"#);
+                b.push_str(&String::from_utf8_lossy(&g.source));
+            }
+            b.push('}');
+            (200, b)
+        }
+    };
+    Ok(Response::json(status, if head { String::new() } else { body }))
+}
+
+// -------------------------------------------------------------- bulk API
+
+/// XContentParser.longValue (coercing)
+fn long_value(v: &JVal) -> Result<i64, EsException> {
+    match v {
+        JVal::Num { raw, is_int: true } => {
+            raw.parse::<i64>().map_err(|_| EsException::illegal_argument(format!("Numeric value ({raw}) out of range of long")))
+        }
+        JVal::Num { raw, .. } => Ok(raw.parse::<f64>().unwrap_or(0.0) as i64),
+        JVal::Str(s) => string_long_value(s).map_err(EsException::from),
+        other => Err(EsException::illegal_argument(format!(
+            "Current token ({}) not numeric, can not use numeric value accessors",
+            other.token_name()
+        ))),
+    }
+}
+
+/// XContentParser.booleanValue (strings "true"/"false" accepted)
+fn bool_value(v: &JVal) -> Result<bool, EsException> {
+    match v {
+        JVal::Bool(b) => Ok(*b),
+        JVal::Str(s) => parse_boolean(s),
+        other => Err(EsException::illegal_argument(format!(
+            "Failed to parse value [{}] as only [true] or [false] are allowed.",
+            other.text().unwrap_or_default()
+        ))),
+    }
+}
+
+/// A line of the bulk body that is an action we cannot run: its response
+/// key and target index are still known.
+enum Parsed {
+    Write(WriteItem),
+    Other { op: &'static str, index: String, id: Option<String>, has_doc: bool, index_missing: bool },
+}
+
+struct BulkDefaults {
+    index: Option<String>,
+    routing: Option<String>,
+    pipeline: Option<String>,
+    require_alias: bool,
+    require_data_stream: bool,
+    list_executed_pipelines: bool,
+}
+
+fn malformed(line: usize, what: String) -> EsException {
+    EsException::illegal_argument(format!("Malformed action/metadata line [{line}], {what}"))
+}
+
+/// BulkRequestParser.parseActionLine for one line; None for a blank line.
+fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Option<Parsed>, EsException> {
+    if bytes.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+        return Ok(None);
+    }
+    // An XContentParseException is an IllegalArgumentException, which
+    // RestBulkAction.parseFailureException passes through unwrapped.
+    let (root, end) = parse_prefix(bytes).map_err(body_parse_error)?;
+    let JVal::Obj(fields) = &root.val else {
+        return Err(malformed(line, format!("expected START_OBJECT but found [{}]", root.val.token_name())));
+    };
+    let Some((action, value)) = fields.first() else {
+        return Err(malformed(line, "expected FIELD_NAME but found [END_OBJECT]".into()));
+    };
+    let op: &'static str = match action.as_str() {
+        "create" => "create",
+        "delete" => "delete",
+        "index" => "index",
+        "update" => "update",
+        _ => {
+            return Err(malformed(
+                line,
+                format!("expected field [create], [delete], [index] or [update] but found [{action}]"),
+            ))
+        }
+    };
+    let mut item = WriteItem::new(d.index.clone().unwrap_or_default());
+    item.index_missing = d.index.is_none();
+    item.routing = d.routing.clone();
+    item.pipeline = d.pipeline.clone();
+    item.require_alias = d.require_alias;
+    item.require_data_stream = d.require_data_stream;
+    item.list_executed_pipelines = d.list_executed_pipelines;
+    let mut op_type: Option<String> = None;
+    match &value.val {
+        JVal::Obj(meta) => {
+            for (k, v) in meta {
+                let key = k.as_str();
+                match &v.val {
+                    JVal::Null => {}
+                    JVal::Arr(_) => {
+                        return Err(malformed(line, format!("expected a simple value for field [{key}] but found [START_ARRAY]")))
+                    }
+                    JVal::Obj(o) => match key {
+                        "dynamic_templates" | "dynamic_template_params" => item.dynamic_templates |= !o.is_empty(),
+                        "_source" => {}
+                        _ => {
+                            return Err(malformed(
+                                line,
+                                format!("expected a simple value for field [{key}] but found [START_OBJECT]"),
+                            ))
+                        }
+                    },
+                    scalar => {
+                        let text = scalar.text().unwrap_or_default();
+                        match key {
+                            "_index" => {
+                                item.index = text;
+                                item.index_missing = false;
+                            }
+                            "_id" => item.id = Some(text),
+                            "routing" => item.routing = Some(text),
+                            "_slice" => return Err(EsException::illegal_argument("request does not support [_slice]")),
+                            "op_type" => op_type = Some(text),
+                            "version" => item.version = long_value(scalar)?,
+                            "version_type" => item.version_type = VersionType::from_string(&text)?,
+                            "if_seq_no" => item.if_seq_no = check_if_seq_no(long_value(scalar)?)?,
+                            "if_primary_term" => item.if_primary_term = check_if_primary_term(long_value(scalar)?)?,
+                            "retry_on_conflict" => {
+                                long_value(scalar)?;
+                            }
+                            "pipeline" => item.pipeline = Some(text),
+                            "_source" => {}
+                            "require_alias" => item.require_alias = bool_value(scalar)?,
+                            "require_data_stream" => item.require_data_stream = bool_value(scalar)?,
+                            "list_executed_pipelines" => item.list_executed_pipelines = bool_value(scalar)?,
+                            _ => {
+                                return Err(EsException::illegal_argument(format!(
+                                    "Action/metadata line [{line}] contains an unknown parameter [{key}]"
+                                )))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        other => {
+            return Err(malformed(line, format!("expected START_OBJECT or END_OBJECT but found [{}]", other.token_name())));
+        }
+    }
+    // checkBulkActionIsProperlyClosed
+    if fields.len() > 1 {
+        return Err(malformed(line, "expected END_OBJECT but found [FIELD_NAME]".into()));
+    }
+    if bytes[end..].iter().any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+        return Err(malformed(line, "unexpected data after the closing brace".into()));
+    }
+    Ok(Some(match op {
+        "index" | "create" => {
+            item.create = op == "create" || op_type.as_deref() == Some("create");
+            Parsed::Write(item)
+        }
+        "update" => {
+            if item.version != MATCH_ANY || item.version_type != VersionType::Internal {
+                return Err(EsException::illegal_argument(
+                    "Update requests do not support versioning. Please use `if_seq_no` and `if_primary_term` instead",
+                ));
+            }
+            if item.require_data_stream {
+                return Err(EsException::illegal_argument(
+                    "Update requests do not support the `require_data_stream` flag, as data streams do not support update operations",
+                ));
+            }
+            Parsed::Other { op, index: item.index, id: item.id, has_doc: true, index_missing: item.index_missing }
+        }
+        _ => Parsed::Other { op, index: item.index, id: item.id, has_doc: false, index_missing: item.index_missing },
+    }))
+}
+
+/// RestBulkAction.prepareRequest + BulkRequest.validate + TransportBulkAction.
+pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let started = Instant::now();
+    let default_index = req.param("index");
+    let default_routing = parse_routing(req)?;
+    // FetchSourceContext defaults apply to update items only
+    let _ = req.param("_source");
+    let _ = req.param("_source_includes");
+    let _ = req.param("_source_excludes");
+    let _ = req.param_as_opt_bool("_source_exclude_vectors")?;
+    let default_pipeline = req.param("pipeline");
+    let list_executed_pipelines = req.param_as_bool("list_executed_pipelines", false)?;
+    let wait_for = match req.param("wait_for_active_shards") {
+        Some(w) => Some(parse_active_shard_count(&w)?),
+        None => None,
+    };
+    let require_alias = req.param_as_bool("require_alias", false)?;
+    let require_data_stream = req.param_as_bool("require_data_stream", false)?;
+    let _timeout = req.param_as_time("timeout")?;
+    let refresh = parse_refresh(req.param("refresh"))?;
+    let include_source_on_error = req.param_as_bool("include_source_on_error", true)?;
+    let content = req.required_content()?;
+    let defaults = BulkDefaults {
+        index: default_index,
+        routing: default_routing,
+        pipeline: default_pipeline,
+        require_alias,
+        require_data_stream,
+        list_executed_pipelines,
+    };
+
+    // BulkRequestParser over newline-delimited lines
+    let mut parsed: Vec<(Parsed, Vec<u8>)> = Vec::new();
+    let mut pending: Option<Parsed> = None;
+    let mut from = 0usize;
+    let mut line = 0usize;
+    while from < content.len() {
+        let Some(rel) = content[from..].iter().position(|b| *b == b'\n') else {
+            return Err(EsException::illegal_argument("The bulk request must be terminated by a newline [\\n]"));
+        };
+        let next = from + rel;
+        line += 1;
+        let slice = &content[from..next];
+        match pending.take() {
+            None => match parse_action_line(slice, line, &defaults)? {
+                None => {}
+                Some(p @ Parsed::Other { has_doc: false, .. }) => parsed.push((p, Vec::new())),
+                Some(p) => pending = Some(p),
+            },
+            Some(p) => {
+                // sliceTrimmingCarriageReturn
+                let doc = slice.strip_suffix(b"\r").unwrap_or(slice);
+                parsed.push((p, doc.to_vec()));
+            }
+        }
+        from = next + 1;
+    }
+    req.finish_prepare()?;
+
+    // BulkRequest.validate
+    let mut errors = Vec::new();
+    // An action line whose source line never came is dropped (the parser
+    // stops at the missing newline).
+    drop(pending);
+    if parsed.is_empty() {
+        errors.push("no requests added".to_string());
+    }
+    for (p, _) in &parsed {
+        match p {
+            Parsed::Write(item) => errors.extend(item.validate()),
+            // DeleteRequest / UpdateRequest.validate, as far as they go
+            // before the item is refused as unsupported
+            Parsed::Other { index_missing, id, .. } => {
+                if *index_missing {
+                    errors.push("index is missing".to_string());
+                }
+                if id.as_deref().unwrap_or("").is_empty() {
+                    errors.push("id is missing".to_string());
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(EsException::validation(&errors));
+    }
+    if !include_source_on_error {
+        return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
+    }
+    let items: Vec<Result<WriteItem, Rejected>> = parsed
+        .into_iter()
+        .map(|(p, doc)| match p {
+            Parsed::Write(mut item) => {
+                item.source = doc;
+                Ok(item)
+            }
+            Parsed::Other { op, index, id, .. } => Err(Rejected {
+                op,
+                index,
+                id,
+                error: EsException::not_supported(format!("bulk [{op}] items are not supported yet")),
+            }),
+        })
+        .collect();
+    let outcomes = execute_writes(node, items, refresh, wait_for);
+    let errors = outcomes.iter().any(|o| o.result.is_err());
+    let items: Vec<String> = outcomes.iter().map(ItemOutcome::bulk_item).collect();
+    Ok(Response::json(
+        200,
+        format!(r#"{{"errors":{errors},"took":{},"items":[{}]}}"#, started.elapsed().as_millis(), items.join(",")),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> BulkDefaults {
+        BulkDefaults {
+            index: Some("d".into()),
+            routing: None,
+            pipeline: None,
+            require_alias: false,
+            require_data_stream: false,
+            list_executed_pipelines: false,
+        }
+    }
+
+    fn err(line: &str) -> String {
+        match parse_action_line(line.as_bytes(), 1, &defaults()) {
+            Err(e) => e.reason,
+            Ok(_) => "ok".into(),
+        }
+    }
+
+    #[test]
+    fn action_lines_fail_like_elasticsearch() {
+        assert_eq!(err(r#"{"bogus":{}}"#), "Malformed action/metadata line [1], expected field [create], [delete], [index] or [update] but found [bogus]");
+        assert_eq!(err(r#"{"index":{"_id":[1]}}"#), "Malformed action/metadata line [1], expected a simple value for field [_id] but found [START_ARRAY]");
+        assert_eq!(err(r#"{"index":{},"x":1}"#), "Malformed action/metadata line [1], expected END_OBJECT but found [FIELD_NAME]");
+        assert_eq!(err(r#"{"index":{}} x"#), "Malformed action/metadata line [1], unexpected data after the closing brace");
+        assert_eq!(err(r#"{"index":{"_type":"t"}}"#), "Action/metadata line [1] contains an unknown parameter [_type]");
+        assert_eq!(err(r#"{"index":5}"#), "Malformed action/metadata line [1], expected START_OBJECT or END_OBJECT but found [VALUE_NUMBER]");
+        assert_eq!(err("[]"), "Malformed action/metadata line [1], expected START_OBJECT but found [START_ARRAY]");
+        assert_eq!(err("{}"), "Malformed action/metadata line [1], expected FIELD_NAME but found [END_OBJECT]");
+        assert_eq!(err("   "), "ok");
+        let Ok(Some(Parsed::Write(item))) = parse_action_line(br#"{"index":{"_id":7,"op_type":"create"}}"#, 1, &defaults()) else {
+            panic!()
+        };
+        assert_eq!((item.index.as_str(), item.id.as_deref(), item.create), ("d", Some("7"), true));
+    }
+
+    #[test]
+    fn index_requests_validate_like_elasticsearch() {
+        let mut item = WriteItem::new("i".into());
+        item.id = Some("1".into());
+        item.if_seq_no = 3;
+        assert_eq!(item.validate(), ["ifSeqNo is set, but primary term is [0]"]);
+        item.create = true;
+        assert_eq!(item.validate(), ["create operations do not support compare and set. use index instead"]);
+        let mut item = WriteItem::new("i".into());
+        item.version = 5;
+        assert_eq!(
+            item.validate(),
+            [
+                "an id must be provided if version type or value are set",
+                "internal versioning can not be used for optimistic concurrency control. Please use `if_seq_no` and `if_primary_term` instead"
+            ]
+        );
+        assert_eq!(url_encode("a b/é"), "a+b%2F%C3%A9");
+    }
+}

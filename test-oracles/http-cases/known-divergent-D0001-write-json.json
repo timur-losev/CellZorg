@@ -1,0 +1,43 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/dw-j",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-j",
+  "body": {
+   "mappings": {
+    "properties": {
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-j2",
+  "raw": "{bad json"
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-j/_doc/x",
+  "raw": "{bad json"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{bad\n{}\n"
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-j",
+  "body": null,
+  "compare": false
+ }
+]

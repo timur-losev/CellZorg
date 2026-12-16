@@ -3,9 +3,10 @@
 //
 // Usage: cz-node <listen-addr> --data <path.data>
 //        cz-node <listen-addr> <index-name>=<shard-index-dir> ...
-// Serves read-only _search/_count. With --data, indices, UUIDs and mappings
-// come from the node's persisted cluster state. The
-// reader reopens the latest commit on every request.
+// With --data the node locks the data path, reopens the indices it created
+// there (writable: index, bulk, get, refresh, flush, delete) and serves the
+// indices of an existing persisted cluster state read-only. The name=dir
+// form serves read-only _search/_count from each directory's latest commit.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,14 +18,20 @@ use es_rest::http::serve;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
-        eprintln!("usage: cz-node <listen-addr> <index>=<shard-index-dir> ...");
+        eprintln!("usage: cz-node <listen-addr> --data <path.data>\n       cz-node <listen-addr> <index>=<shard-index-dir> ...");
         std::process::exit(2);
     }
     let node = if args[1] == "--data" {
         let data = args.get(2).expect("--data <path.data>");
         let node = Node::from_data_path(std::path::Path::new(data)).expect("read cluster state");
-        for (name, e) in &node.indices {
-            eprintln!("  index {name} -> {} ({} mapped fields)", e.dir.display(),
+        if let Some(indices) = &node.indices {
+            eprintln!("  node id {}", indices.node_id());
+            for idx in indices.all() {
+                eprintln!("  index {} [{}] (writable)", idx.name(), idx.uuid());
+            }
+        }
+        for (name, e) in &node.statics {
+            eprintln!("  index {name} -> {} ({} mapped fields, read-only)", e.dir.display(),
                 e.kinds.as_ref().map(|k| k.len()).unwrap_or(0));
         }
         node
@@ -34,10 +41,10 @@ fn main() {
             let (name, dir) = spec.split_once('=').expect("index spec must be name=dir");
             indices.insert(
                 name.to_string(),
-                IndexEntry { dir: PathBuf::from(dir), kinds: None, number_of_shards: 1 },
+                IndexEntry { dir: PathBuf::from(dir), kinds: None, number_of_shards: 1, replicas: 0, hidden: false },
             );
         }
-        Node { indices }
+        Node { indices: None, statics: indices }
     };
     let node = Arc::new(node);
     eprintln!("cz-node listening on {}", args[0]);

@@ -2,63 +2,107 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/rest/action/search/{RestSearchAction,RestCountAction}.java
 //   server/src/main/java/org/elasticsearch/search/{SearchHit,SearchHits}.java (toXContent shape)
-//   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java
+//   server/src/main/java/org/elasticsearch/rest/RestController.java (route dispatch)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// _search and _count over one-shard indices served from a data path.
+// The node's REST surface: route dispatch to the document and index APIs,
+// and _search / _count over one-shard indices. Indices this node manages
+// are searched through their shard's external reader (as Elasticsearch
+// searches the last refresh); indices of an existing persisted cluster
+// state, or given as name=dir, are read from their latest commit.
 // Response bytes follow ES key order and float formatting; volatile fields
 // (took) naturally differ. Unknown parameters are rejected, never ignored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{count, search_with, Query, Similarity};
 use core_codec_lucene::stored_fields::StoredValue;
+use es_index::errors::EsException;
+use es_index::indices::{IndexService, IndicesService};
 use serde_json::Value;
 
+use crate::documents::IndexHandler;
 use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
 use crate::json::{java_float, string};
+use crate::rest::{error_response, no_handler, RestRequest};
+use crate::search_params::{read_count_params, read_search_params, SearchParams};
 
+/// A read-only index: a shard directory served from its latest commit.
 pub struct IndexEntry {
     /// shard 0 Lucene directory
     pub dir: PathBuf,
     /// flattened mapping kinds; None = infer from field infos
     pub kinds: Option<BTreeMap<String, dsl::FieldKind>>,
     pub number_of_shards: u32,
+    pub replicas: u32,
+    pub hidden: bool,
 }
 
 pub struct Node {
-    pub indices: BTreeMap<String, IndexEntry>,
+    /// the indices of the node's data path (None when serving name=dir)
+    pub indices: Option<Arc<IndicesService>>,
+    /// read-only indices
+    pub statics: BTreeMap<String, IndexEntry>,
+}
+
+/// An index a request names.
+pub enum Resolved<'a> {
+    Managed(Arc<IndexService>),
+    Static(&'a IndexEntry),
 }
 
 impl Node {
-    /// Discover indices from a node data path: names, UUIDs, shard counts
-    /// and mappings from the persisted cluster state in <data>/_state.
+    /// Open a node data path: the indices this node created are writable;
+    /// those of a persisted cluster state Elasticsearch wrote are served
+    /// read-only (names, UUIDs, shard counts and mappings from `_state`).
     pub fn from_data_path(data: &std::path::Path) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
-        let state = es_codec::cluster_state::read(&data.join("_state"))?;
-        let mut indices = BTreeMap::new();
-        for idx in state.indices {
-            let shards = idx
-                .metadata
-                .pointer("/settings/index.number_of_shards")
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(1);
-            let kinds = idx.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
-            indices.insert(
-                idx.name.clone(),
+        let indices = IndicesService::open(data)?;
+        indices.start_scheduler();
+        let mut statics = BTreeMap::new();
+        for (name, f) in indices.foreign() {
+            let setting = |k: &str| f.metadata.pointer(&format!("/settings/{k}")).and_then(Value::as_str).map(str::to_string);
+            let kinds = f.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+            statics.insert(
+                name.clone(),
                 IndexEntry {
-                    dir: data.join("indices").join(&idx.uuid).join("0").join("index"),
+                    dir: f.path.join("0").join("index"),
                     kinds: Some(kinds),
-                    number_of_shards: shards,
+                    number_of_shards: f.number_of_shards,
+                    replicas: setting("index.number_of_replicas").and_then(|s| s.parse().ok()).unwrap_or(1),
+                    hidden: setting("index.hidden").as_deref() == Some("true"),
                 },
             );
         }
-        Ok(Node { indices })
+        Ok(Node { indices: Some(indices), statics })
+    }
+
+    pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
+        if let Some(svc) = self.indices.as_ref().and_then(|i| i.get(name)) {
+            return Some(Resolved::Managed(svc));
+        }
+        self.statics.get(name).map(Resolved::Static)
+    }
+
+    /// Every open, non-hidden index (what `_all` expands to).
+    pub fn all_visible(&self) -> Vec<Resolved<'_>> {
+        let mut out: Vec<Resolved> = match &self.indices {
+            Some(i) => i.all().into_iter().map(Resolved::Managed).collect(),
+            None => Vec::new(),
+        };
+        out.extend(self.statics.values().filter(|e| !e.hidden).map(Resolved::Static));
+        out
+    }
+
+    pub fn indices_service(&self) -> Result<&Arc<IndicesService>, EsException> {
+        self.indices
+            .as_ref()
+            .ok_or_else(|| EsException::not_supported("index management needs a node started with --data"))
     }
 }
 
@@ -71,214 +115,250 @@ const TRACK_TOTAL_HITS: usize = 10_000;
 const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
 const SHARDS_OK: &str = r#""_shards":{"total":1,"successful":1,"skipped":0,"failed":0}"#;
 
+fn dsl_exception(e: DslError) -> EsException {
+    let mut out = EsException::new(e.kind, e.reason, 400);
+    out.is_elasticsearch = !es_index::errors::is_java_exception(e.kind);
+    out
+}
+
+fn internal(e: impl std::fmt::Display) -> EsException {
+    EsException::internal(e.to_string())
+}
+
 impl Node {
     pub fn handle(&self, req: Request) -> Response {
-        let segs: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
-        match (req.method.as_str(), segs.as_slice()) {
-            ("GET" | "POST", [index, "_search"]) => self.with_index(index, |dir| self.search(dir, index, &req)),
-            ("GET" | "POST", [index, "_count"]) => self.with_index(index, |dir| self.count(dir, &req)),
-            _ => Response {
-                status: 400,
-                body: format!(
-                    r#"{{"error":"no handler found for uri [{}] and method [{}]"}}"#,
-                    req.raw_uri, req.method
-                ),
-            },
-        }
-    }
-
-    fn with_index(&self, index: &str, f: impl FnOnce(&IndexEntry) -> Response) -> Response {
-        match self.indices.get(index) {
-            Some(e) if e.number_of_shards != 1 => internal_error(&format!(
-                "index [{index}] has {} shards; only single-shard indices are supported yet",
-                e.number_of_shards
-            )),
-            Some(e) => f(e),
-            None => {
-                let i = string(index);
-                let reason = string(&format!("no such index [{index}]"));
-                let cause = format!(
-                    r#"{{"type":"index_not_found_exception","reason":{reason},"resource.type":"index_or_alias","resource.id":{i},"index_uuid":"_na_","index":{i}}}"#
-                );
-                Response {
-                    status: 404,
-                    body: format!(
-                        r#"{{"error":{{"root_cause":[{cause}],"type":"index_not_found_exception","reason":{reason},"resource.type":"index_or_alias","resource.id":{i},"index_uuid":"_na_","index":{i}}},"status":404}}"#
-                    ),
-                }
-            }
-        }
-    }
-
-    fn search(&self, entry: &IndexEntry, index: &str, req: &Request) -> Response {
-        let started = Instant::now();
-        let mut reader = match IndexReader::open(&entry.dir, Some("__soft_deletes")) {
+        let raw_uri = req.raw_uri.clone();
+        let method = req.method.clone();
+        let mut r = match RestRequest::from_http(req) {
             Ok(r) => r,
-            Err(e) => return internal_error(&e.to_string()),
+            Err(e) => return error_response(&e),
         };
-        let inferred;
-        let types = match &entry.kinds {
-            Some(k) => dsl::FieldTypes::Mapping(k),
-            None => {
-                inferred = dsl::infer_kinds(&reader);
-                dsl::FieldTypes::Mapping(&inferred)
-            }
-        };
-        let parsed = parse_request(req, &types, &["query", "size", "from", "aggs", "aggregations"]);
-        let (query, mut size, mut from) = match parsed {
-            Ok(x) => x,
-            Err(e) => return dsl_error(e),
-        };
-        for (k, v) in &req.params {
-            match k.as_str() {
-                "size" => size = v.parse().unwrap_or(size),
-                "from" => from = v.parse().unwrap_or(from),
-                _ => {}
-            }
-        }
-        let total = match count(&mut reader, &query) {
-            Ok(n) => n,
-            Err(e) => return internal_error(&e.to_string()),
-        };
-        // aggregations over the live matching docs
-        let agg_specs = match body_aggs(req) {
-            Ok(a) => a,
-            Err(e) => return dsl_error(e),
-        };
-        let aggs_json = if agg_specs.is_empty() {
-            None
-        } else {
-            let matching = match core_codec_lucene::search::matching_docs(&mut reader, &query) {
-                Ok(m) => m,
-                Err(e) => return internal_error(&e.to_string()),
-            };
-            match crate::aggs::compute(&reader, &matching, &agg_specs, &types) {
-                Ok(j) => Some(j),
-                Err(e) => return dsl_error(e),
-            }
-        };
-        let hits = match search_with(&mut reader, &query, from + size, ES_DEFAULT_SIMILARITY) {
-            Ok(h) => h,
-            Err(e) => return internal_error(&e.to_string()),
-        };
-        let max_score = if size == 0 { None } else { hits.first().map(|h| h.score) };
-
-        // resolve stored _id / _source of the returned window
-        let mut docs_by_leaf: BTreeMap<usize, Vec<Vec<core_codec_lucene::stored_fields::StoredField>>> =
-            BTreeMap::new();
-        let mut hit_json = Vec::new();
-        for h in hits.iter().skip(from).take(size) {
-            let leaf_idx = reader
-                .leaves
-                .iter()
-                .rposition(|l| l.doc_base <= h.doc)
-                .expect("doc within a leaf");
-            let leaf = &reader.leaves[leaf_idx];
-            if !docs_by_leaf.contains_key(&leaf_idx) {
-                match leaf.seg.stored_documents() {
-                    Ok(d) => {
-                        docs_by_leaf.insert(leaf_idx, d);
-                    }
-                    Err(e) => return internal_error(&e.to_string()),
-                }
-            }
-            let fields = &leaf.seg.fields;
-            let doc = &docs_by_leaf[&leaf_idx][(h.doc - leaf.doc_base) as usize];
-            let mut id = String::new();
-            let mut source: Option<String> = None;
-            for sf in doc {
-                let name = fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
-                match (name, &sf.value) {
-                    (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
-                    (Some("_source"), StoredValue::Binary(b)) => {
-                        source = Some(String::from_utf8_lossy(b).into_owned())
-                    }
-                    _ => {}
-                }
-            }
-            let mut one = format!(
-                r#"{{"_index":{},"_id":{},"_score":{}"#,
-                string(index),
-                string(&id),
-                java_float(h.score)
-            );
-            if let Some(src) = source {
-                one.push_str(r#","_source":"#);
-                one.push_str(&src); // raw copy, like ES's rawField path
-            }
-            one.push('}');
-            hit_json.push(one);
-        }
-        let (value, relation) = if total > TRACK_TOTAL_HITS {
-            (TRACK_TOTAL_HITS, "gte")
-        } else {
-            (total, "eq")
-        };
-        let took = started.elapsed().as_millis();
-        Response {
-            status: 200,
-            body: format!(
-                r#"{{"took":{took},"timed_out":false,{SHARDS_OK},"hits":{{"total":{{"value":{value},"relation":"{relation}"}},"max_score":{},"hits":[{}]}}{}}}"#,
-                max_score.map(java_float).unwrap_or_else(|| "null".into()),
-                hit_json.join(","),
-                aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
-            ),
+        match self.dispatch(&mut r) {
+            Some(Ok(resp)) => resp,
+            Some(Err(e)) => error_response(&e),
+            None => no_handler(&raw_uri, &method),
         }
     }
 
-    fn count(&self, entry: &IndexEntry, req: &Request) -> Response {
-        let mut reader = match IndexReader::open(&entry.dir, Some("__soft_deletes")) {
-            Ok(r) => r,
-            Err(e) => return internal_error(&e.to_string()),
-        };
-        let inferred;
-        let types = match &entry.kinds {
-            Some(k) => dsl::FieldTypes::Mapping(k),
-            None => {
-                inferred = dsl::infer_kinds(&reader);
-                dsl::FieldTypes::Mapping(&inferred)
+    /// RestController: match the route, bind its path parameters, run the
+    /// handler. None when no route matches.
+    fn dispatch(&self, r: &mut RestRequest) -> Option<Result<Response, EsException>> {
+        let segs = r.segments.clone();
+        let s: Vec<&str> = segs.iter().map(String::as_str).collect();
+        let method = r.method.clone();
+        let bind = |r: &mut RestRequest, names: &[(&str, &str)]| {
+            for (k, v) in names {
+                r.set_path_param(k, v);
             }
         };
-        let parsed = parse_request(req, &types, &["query"]);
-        let (query, _, _) = match parsed {
-            Ok(x) => x,
-            Err(e) => return dsl_error(e),
+        type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
+        let handler: H = match (method.as_str(), s.as_slice()) {
+            ("PUT" | "POST", ["_bulk"]) => Box::new(|r| crate::documents::bulk(self, r)),
+            ("PUT" | "POST", [index, "_bulk"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::documents::bulk(self, r))
+            }
+            ("GET" | "POST", ["_refresh"]) => Box::new(|r| crate::admin::refresh_or_flush(self, r, false)),
+            ("GET" | "POST", [index, "_refresh"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::admin::refresh_or_flush(self, r, false))
+            }
+            ("GET" | "POST", ["_flush"]) => Box::new(|r| crate::admin::refresh_or_flush(self, r, true)),
+            ("GET" | "POST", [index, "_flush"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::admin::refresh_or_flush(self, r, true))
+            }
+            ("PUT", [index]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::admin::create_index(self, r))
+            }
+            ("DELETE", [index]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::admin::delete_index(self, r))
+            }
+            ("PUT" | "POST", [index, "_doc", id]) => {
+                bind(r, &[("index", index), ("id", id)]);
+                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Index))
+            }
+            ("PUT" | "POST", [index, "_create", id]) => {
+                bind(r, &[("index", index), ("id", id)]);
+                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create))
+            }
+            ("POST", [index, "_doc"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::AutoId))
+            }
+            ("PUT" | "POST", [index, slice, "_doc", id]) => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
+                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Index))
+            }
+            ("PUT" | "POST", [index, slice, "_create", id]) => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
+                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create))
+            }
+            ("POST", [index, slice, "_doc"]) => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::AutoId))
+            }
+            ("GET" | "HEAD", [index, "_doc", id]) => {
+                bind(r, &[("index", index), ("id", id)]);
+                let head = method == "HEAD";
+                Box::new(move |r| crate::documents::get_document(self, r, head))
+            }
+            ("GET" | "HEAD", [index, slice, "_doc", id]) => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
+                let head = method == "HEAD";
+                Box::new(move |r| crate::documents::get_document(self, r, head))
+            }
+            ("DELETE", [_, "_doc", _]) => {
+                Box::new(|_| Err(EsException::not_supported("deleting documents is not supported yet")))
+            }
+            ("GET" | "POST", [index, "_search"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| self.search_or_count(r, true))
+            }
+            ("GET" | "POST", [index, "_count"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| self.search_or_count(r, false))
+            }
+            _ => return None,
         };
-        match count(&mut reader, &query) {
-            Ok(n) => Response { status: 200, body: format!(r#"{{"count":{n},{SHARDS_OK}}}"#) },
-            Err(e) => internal_error(&e.to_string()),
+        let r: &RestRequest = r;
+        Some(r.read_channel_params().and_then(|_| handler(r)))
+    }
+
+    fn search_or_count(&self, req: &RestRequest, is_search: bool) -> Result<Response, EsException> {
+        let index = req.param("index").unwrap_or_default();
+        let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
+        let body = if req.has_content() { req.content().to_vec() } else { Vec::new() };
+        req.finish_prepare()?;
+        params.check_supported(if is_search { "_search" } else { "_count" })?;
+        let SearchParams { q, size, from, .. } = params;
+        let target = self.resolve(&index).ok_or_else(|| EsException::index_not_found(&index))?;
+        let (mut reader, kinds) = match &target {
+            Resolved::Static(e) if e.number_of_shards != 1 => {
+                return Err(EsException::not_supported(format!(
+                    "index [{index}] has {} shards; only single-shard indices are supported yet",
+                    e.number_of_shards
+                )))
+            }
+            Resolved::Static(e) => {
+                let reader = IndexReader::open(&e.dir, Some("__soft_deletes")).map_err(internal)?;
+                let kinds = match &e.kinds {
+                    Some(k) => k.clone(),
+                    None => dsl::infer_kinds(&reader),
+                };
+                (reader, kinds)
+            }
+            Resolved::Managed(svc) => {
+                let reader = {
+                    let mut shard = svc.shard()?;
+                    shard.ensure_search_active().map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
+                    shard.engine.open_reader(es_index::engine::Scope::External).map_err(internal)?
+                };
+                let kinds = svc.mapping_source().map(dsl::kinds_from_mapping).unwrap_or_default();
+                (reader, kinds)
+            }
+        };
+        let types = dsl::FieldTypes::Mapping(&kinds);
+        if is_search {
+            search(&mut reader, &types, &index, q, size, from, &body)
+        } else {
+            let (query, _, _) = parse_request(q, None, None, &body, &types, &["query"]).map_err(dsl_exception)?;
+            let n = count(&mut reader, &query).map_err(internal)?;
+            Ok(Response::json(200, format!(r#"{{"count":{n},{SHARDS_OK}}}"#)))
         }
     }
 }
 
-/// Parse body (allowed keys only) and URL params (q/size/from only).
+fn search(
+    reader: &mut IndexReader,
+    types: &dsl::FieldTypes,
+    index: &str,
+    q: Option<String>,
+    size_param: Option<i32>,
+    from_param: Option<i32>,
+    body: &[u8],
+) -> Result<Response, EsException> {
+    let started = Instant::now();
+    let allowed = ["query", "size", "from", "aggs", "aggregations"];
+    let (query, size, from) = parse_request(q, size_param, from_param, body, types, &allowed).map_err(dsl_exception)?;
+    let total = count(reader, &query).map_err(internal)?;
+    // aggregations over the live matching docs
+    let agg_specs = body_aggs(body).map_err(dsl_exception)?;
+    let aggs_json = if agg_specs.is_empty() {
+        None
+    } else {
+        let matching = core_codec_lucene::search::matching_docs(reader, &query).map_err(internal)?;
+        Some(crate::aggs::compute(reader, &matching, &agg_specs, types).map_err(dsl_exception)?)
+    };
+    let hits = search_with(reader, &query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?;
+    let max_score = if size == 0 { None } else { hits.first().map(|h| h.score) };
+
+    // resolve stored _id / _routing / _source of the returned window
+    let mut docs_by_leaf: BTreeMap<usize, Vec<Vec<core_codec_lucene::stored_fields::StoredField>>> = BTreeMap::new();
+    let mut hit_json = Vec::new();
+    for h in hits.iter().skip(from).take(size) {
+        let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= h.doc).expect("doc within a leaf");
+        let leaf = &reader.leaves[leaf_idx];
+        if !docs_by_leaf.contains_key(&leaf_idx) {
+            docs_by_leaf.insert(leaf_idx, leaf.seg.stored_documents().map_err(internal)?);
+        }
+        let fields = &leaf.seg.fields;
+        let doc = &docs_by_leaf[&leaf_idx][(h.doc - leaf.doc_base) as usize];
+        let mut id = String::new();
+        let mut routing: Option<String> = None;
+        let mut source: Option<String> = None;
+        for sf in doc {
+            let name = fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
+            match (name, &sf.value) {
+                (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
+                (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
+                (Some("_source"), StoredValue::Binary(b)) => source = Some(String::from_utf8_lossy(b).into_owned()),
+                _ => {}
+            }
+        }
+        let mut one =
+            format!(r#"{{"_index":{},"_id":{},"_score":{}"#, string(index), string(&id), java_float(h.score));
+        if let Some(r) = routing {
+            one.push_str(&format!(r#","_routing":{}"#, string(&r)));
+        }
+        if let Some(src) = source {
+            one.push_str(r#","_source":"#);
+            one.push_str(&src); // raw copy, like ES's rawField path
+        }
+        one.push('}');
+        hit_json.push(one);
+    }
+    let (value, relation) = if total > TRACK_TOTAL_HITS { (TRACK_TOTAL_HITS, "gte") } else { (total, "eq") };
+    let took = started.elapsed().as_millis();
+    Ok(Response::json(
+        200,
+        format!(
+            r#"{{"took":{took},"timed_out":false,{SHARDS_OK},"hits":{{"total":{{"value":{value},"relation":"{relation}"}},"max_score":{},"hits":[{}]}}{}}}"#,
+            max_score.map(java_float).unwrap_or_else(|| "null".into()),
+            hit_json.join(","),
+            aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
+        ),
+    ))
+}
+
+/// Parse the body (allowed keys only), then apply the URL parameters on
+/// top of it as parseSearchSource does: `q` replaces the body's query,
+/// `size` / `from` (already validated non-negative) replace the body's.
 fn parse_request(
-    req: &Request,
+    q: Option<String>,
+    size_param: Option<i32>,
+    from_param: Option<i32>,
+    body: &[u8],
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
 ) -> Result<(Query, usize, usize), DslError> {
-    let mut size = 10usize;
-    let mut from = 0usize;
+    let mut size = size_param.map_or(10, |n| n as usize);
+    let mut from = from_param.map_or(0, |n| n as usize);
     let mut query: Option<Query> = None;
-    for (k, v) in &req.params {
-        match k.as_str() {
-            "q" => query = Some(dsl::parse_uri_query(v, types)?),
-            "size" | "from" if allowed_body.contains(&"size") => {
-                v.parse::<usize>().map_err(|_| DslError {
-                    kind: "illegal_argument_exception",
-                    reason: format!("Failed to parse int parameter [{k}] with value [{v}]"),
-                })?;
-            }
-            other => {
-                return Err(DslError {
-                    kind: "illegal_argument_exception",
-                    reason: format!("request [{}] contains unrecognized parameter: [{other}]", req.path),
-                })
-            }
-        }
-    }
-    if !req.body.is_empty() {
-        let body: Value = serde_json::from_slice(&req.body).map_err(|e| DslError {
+    if !body.is_empty() {
+        let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
             kind: "x_content_parse_exception",
             reason: e.to_string(),
         })?;
@@ -301,14 +381,18 @@ fn parse_request(
                         reason: format!("[{k}] failed to parse: {v}"),
                     })?;
                     if n < 0 {
-                        return Err(DslError {
-                            kind: "illegal_argument_exception",
-                            reason: format!("[{k}] parameter cannot be negative, found [{n}]"),
-                        });
+                        // SearchSourceBuilder.from / size word this differently
+                        let reason = if k == "from" {
+                            format!("[from] parameter cannot be negative but was [{n}]")
+                        } else {
+                            format!("[size] parameter cannot be negative, found [{n}]")
+                        };
+                        return Err(DslError { kind: "illegal_argument_exception", reason });
                     }
-                    if k == "size" {
+                    // URL parameters take precedence over the body
+                    if k == "size" && size_param.is_none() {
                         size = n as usize
-                    } else {
+                    } else if k == "from" && from_param.is_none() {
                         from = n as usize
                     }
                 }
@@ -316,42 +400,23 @@ fn parse_request(
             }
         }
     }
+    if let Some(v) = q {
+        query = Some(dsl::parse_uri_query(&v, types)?);
+    }
     Ok((query.unwrap_or(Query::MatchAll), size, from))
 }
 
 /// The "aggs"/"aggregations" section of a search body, if any.
-fn body_aggs(req: &Request) -> Result<Vec<crate::aggs::AggSpec>, DslError> {
-    if req.body.is_empty() {
+fn body_aggs(body: &[u8]) -> Result<Vec<crate::aggs::AggSpec>, DslError> {
+    if body.is_empty() {
         return Ok(vec![]);
     }
-    let body: Value = serde_json::from_slice(&req.body).map_err(|e| DslError {
+    let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
         kind: "x_content_parse_exception",
         reason: e.to_string(),
     })?;
     match body.get("aggs").or_else(|| body.get("aggregations")) {
         Some(a) => crate::aggs::parse_aggs(a),
         None => Ok(vec![]),
-    }
-}
-
-fn dsl_error(e: DslError) -> Response {
-    let cause = format!(r#"{{"type":"{}","reason":{}}}"#, e.kind, string(&e.reason));
-    Response {
-        status: 400,
-        body: format!(
-            r#"{{"error":{{"root_cause":[{cause}],"type":"{}","reason":{}}},"status":400}}"#,
-            e.kind,
-            string(&e.reason)
-        ),
-    }
-}
-
-fn internal_error(msg: &str) -> Response {
-    Response {
-        status: 500,
-        body: format!(
-            r#"{{"error":{{"root_cause":[{{"type":"exception","reason":{m}}}],"type":"exception","reason":{m}}},"status":500}}"#,
-            m = string(msg)
-        ),
     }
 }

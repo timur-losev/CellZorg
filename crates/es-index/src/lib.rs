@@ -3,10 +3,15 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// Elasticsearch-compatible shard write path: the engine (sequence numbers,
-// versions, refresh scopes, Lucene commits), the translog, shard-level
-// state files and the UUID generators they use.
+// Elasticsearch-compatible node data layer: the shard engine (sequence
+// numbers, versions, refresh scopes, Lucene commits), the translog, the
+// shard around it (state files, retention leases, refresh and flush
+// scheduling), the node's index registry and the exceptions they raise.
 
 pub mod engine;
+pub mod errors;
+pub mod indices;
+pub mod settings;
+pub mod shard;
 pub mod translog;
 pub mod uuids;

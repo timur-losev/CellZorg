@@ -1,0 +1,466 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/dw-docs",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-docs2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": "-1"
+   },
+   "mappings": {
+    "properties": {
+     "title": {
+      "type": "text"
+     },
+     "tag": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/1",
+  "body": {
+   "title": "hello world",
+   "tag": "x",
+   "n": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_create/1",
+  "body": {
+   "title": "again"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_create/1",
+  "body": {
+   "title": "again"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/1?op_type=create",
+  "body": {
+   "title": "again"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_doc",
+  "body": {
+   "title": "auto id"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/r1?routing=shard%20key",
+  "body": {
+   "title": "routed",
+   "n": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/a%2Fb%20c",
+  "body": {
+   "title": "odd id"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_create/c1",
+  "body": {
+   "title": "created",
+   "tag": "y"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/r1?routing=shard%20key",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/a%2Fb%20c",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/missing",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/dw-docs/_doc/1",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/dw-docs/_doc/missing",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_refresh",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title": "hello"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/3?refresh=true",
+  "body": {
+   "title": "refreshed"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/4?refresh",
+  "body": {
+   "title": "refreshed too"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/5?refresh=false",
+  "body": {
+   "title": "not refreshed"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_flush",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_flush?force=true&wait_if_ongoing=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_refresh",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_count",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?bogus=1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?refres=true",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?refresh=maybe",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?version=abc",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?version_type=foo",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?op_type=foo",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_create/x?op_type=index",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?if_seq_no=1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?if_primary_term=1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?if_seq_no=-5&if_primary_term=1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?if_seq_no=0&if_primary_term=-1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/1?if_seq_no=7&if_primary_term=1",
+  "body": {
+   "n": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?require_alias=true",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?require_alias=maybe",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?timeout=x",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x?wait_for_active_shards=x",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/x",
+  "body": {
+   "n": "not a number"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-docs/_doc/iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/1?bogus=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-nope/_doc/1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_refresh?bogus=1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/dw-nope/_refresh",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b1\"}}\n{\"n\":5}\n{\"create\":{\"_index\":\"dw-docs\",\"_id\":\"1\"}}\n{\"n\":1}\n{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b2\",\"routing\":\"rr\"}}\n{\"n\":7,\"tag\":\"z\"}\n{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b3\"}}\n{\"n\":\"bad\"}\n{\"create\":{\"_index\":\"dw-docs\",\"_id\":\"b4\"}}\n{\"title\":\"bulk create\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_bulk",
+  "raw": "{\"index\":{\"_id\":\"b5\"}}\n{\"n\":8}\n{\"index\":{\"_id\":\"b6\"}}\n{\"n\":9}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/dw-docs/_bulk?refresh=true",
+  "raw": "{\"index\":{\"_id\":\"b7\"}}\r\n{\"n\":10}\r\n\n{\"index\":{\"_id\":\"b8\"}}\n{\"n\":11}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b9\"}}\n{\"n\":5}"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"bogus\":{\"_index\":\"dw-docs\"}}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"bogus\":1}}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_type\":\"t\"}}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\"},\"x\":1}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":[]}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "[]\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b10\"}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_id\":\"b11\"}}\n{\"n\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"if_seq_no\":1}}\n{\"n\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"version\":\"x\"}}\n{\"n\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b12\",\"require_alias\":true}}\n{\"n\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?bogus=1",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b13\"}}\n{\"n\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=maybe",
+  "raw": "{\"index\":{\"_index\":\"dw-docs\",\"_id\":\"b13\"}}\n{\"n\":1}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/b2?routing=rr",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-docs",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/dw-docs/_doc/1",
+  "body": null
+ }
+]

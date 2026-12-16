@@ -94,6 +94,16 @@ pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
     Ok(v)
 }
 
+/// Parse the first JSON value of the input (after leading whitespace) and
+/// return it with the offset just past it; whatever follows is left to the
+/// caller (a streaming parser stops at the end of the root value).
+pub fn parse_prefix(bytes: &[u8]) -> Result<(Node, usize), JsonError> {
+    let mut r = Reader { b: bytes, i: 0, depth: 0 };
+    r.ws();
+    let v = r.node()?;
+    Ok((v, r.i))
+}
+
 impl<'a> Reader<'a> {
     fn line_col(&self) -> (usize, usize) {
         let upto = &self.b[..self.i.min(self.b.len())];

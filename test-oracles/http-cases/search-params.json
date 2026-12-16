@@ -1,0 +1,266 @@
+[
+ {
+  "method": "GET",
+  "path": "/spike2/_search?track_total_hit=true&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?bogus=1&preference=_local",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?sise=1&explian=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?_sourc=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?typed_key=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?batched_reduce_siz=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?min_compatible_shard_nod=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?df=wtext",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?lenient=true&analyzer=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?suggest_text=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?search_type=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?q=wtext:alpha&default_operator=xor",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?size=-1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?from=-2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?from=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?size=99999999999",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?size=1&batched_reduce_size=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?_slice=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?routing=abc&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?routing=a,b&q=wtext:alpha&size=2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?ccs_minimize_roundtrips=false&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?ccs_minimize_roundtrips=maybe",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?min_compatible_shard_node=8.0.0&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?enable_fields_emulation=true&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?enable_fields_emulation=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?track_total_hits=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?track_total_hits=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?rest_total_hits_as_int=maybe",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?request_cache=&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?explain=nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?timeout=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_search?scroll=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?min_scor=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?q=wtext:alpha&rout=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?min_score=abc",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?min_score=-1&q=wtext:alpha",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?terminate_after=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?terminate_after=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?routing=r1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?df=wtext",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike2/_count?_slice=x",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/spike2/_search?q=wtext:alpha&size=1",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike2/_search?size=2&from=1",
+  "body": {
+   "query": {
+    "match": {
+     "wtext": "alpha"
+    }
+   },
+   "size": 5,
+   "from": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike2/_count?q=wtext:alpha",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike2/_count?df=wtext",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike2/_search",
+  "body": {
+   "from": -3
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike2/_search",
+  "body": {
+   "size": -3
+  }
+ }
+]

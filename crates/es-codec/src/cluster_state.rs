@@ -123,7 +123,7 @@ pub fn read(state_dir: &Path) -> Result<ClusterState, BoxErr> {
     Ok(ClusterState { global, indices })
 }
 
-fn base64_std_decode(s: &str) -> Result<Vec<u8>, BoxErr> {
+pub fn base64_std_decode(s: &str) -> Result<Vec<u8>, BoxErr> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let mut buf = 0u32;
     let mut bits = 0;

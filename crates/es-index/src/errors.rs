@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/ElasticsearchException.java
+//     (metadata "es." keys, setIndex / setShard / setResources, guessRootCauses)
+//   server/src/main/java/org/elasticsearch/ExceptionsHelper.java (status of plain Java exceptions)
+//   server/src/main/java/org/elasticsearch/action/ActionRequestValidationException.java (message)
+//
+// The exceptions the node raises, as data: type name, message, HTTP status,
+// the `es.`-prefixed metadata (kept in java.util.HashMap iteration order,
+// which is the order Elasticsearch prints them in), the cause chain, and
+// whether the exception is an ElasticsearchException (only those can be a
+// root cause). Rendering to JSON lives in the REST layer.
+
+use core_codec_lucene::java_hash::hash_map_order;
+use es_data::document::DocError;
+
+use crate::engine::EngineError;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EsException {
+    /// snake_case exception name, e.g. version_conflict_engine_exception
+    pub error_type: String,
+    pub reason: String,
+    pub status: u16,
+    /// metadata keys without the "es." prefix, in HashMap order
+    pub metadata: Vec<(String, String)>,
+    pub caused_by: Option<Box<EsException>>,
+    /// an ElasticsearchException (as opposed to a plain Java exception)
+    pub is_elasticsearch: bool,
+}
+
+impl std::fmt::Display for EsException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.error_type, self.reason)
+    }
+}
+
+impl std::error::Error for EsException {}
+
+impl EsException {
+    pub fn new(error_type: &str, reason: impl Into<String>, status: u16) -> Self {
+        EsException {
+            error_type: error_type.to_string(),
+            reason: reason.into(),
+            status,
+            metadata: Vec::new(),
+            caused_by: None,
+            is_elasticsearch: true,
+        }
+    }
+
+    /// A plain Java exception; IllegalArgumentException and friends map to
+    /// 400 (ExceptionsHelper.status).
+    pub fn java(error_type: &str, reason: impl Into<String>) -> Self {
+        EsException { is_elasticsearch: false, ..EsException::new(error_type, reason, 400) }
+    }
+
+    pub fn illegal_argument(reason: impl Into<String>) -> Self {
+        Self::java("illegal_argument_exception", reason)
+    }
+
+    /// COMPATIBILITY §5: a valid request this port does not handle yet.
+    pub fn not_supported(reason: impl Into<String>) -> Self {
+        Self::new("feature_not_supported", reason, 400)
+    }
+
+    pub fn internal(reason: impl Into<String>) -> Self {
+        EsException { is_elasticsearch: false, ..EsException::new("exception", reason, 500) }
+    }
+
+    /// ActionRequestValidationException: "Validation Failed: 1: a;2: b;"
+    pub fn validation(errors: &[String]) -> Self {
+        let mut reason = String::from("Validation Failed: ");
+        for (i, e) in errors.iter().enumerate() {
+            reason.push_str(&format!("{}: {e};", i + 1));
+        }
+        Self::new("action_request_validation_exception", reason, 400)
+    }
+
+    /// IndexNotFoundException for a name that resolves to nothing.
+    pub fn index_not_found(index: &str) -> Self {
+        Self::new("index_not_found_exception", format!("no such index [{index}]"), 404)
+            .with_resource("index_or_alias", index)
+            .with_index(index, "_na_")
+    }
+
+    pub fn with_cause(mut self, cause: EsException) -> Self {
+        self.caused_by = Some(Box::new(cause));
+        self
+    }
+
+    /// add `es.<key>` metadata keeping java.util.HashMap iteration order
+    pub fn with_meta(mut self, key: &str, value: &str) -> Self {
+        self.metadata.retain(|(k, _)| k != key);
+        self.metadata.push((key.to_string(), value.to_string()));
+        let prefixed: Vec<String> = self.metadata.iter().map(|(k, _)| format!("es.{k}")).collect();
+        let keys: Vec<&str> = prefixed.iter().map(String::as_str).collect();
+        let order = hash_map_order(&keys);
+        self.metadata = order.into_iter().map(|i| self.metadata[i].clone()).collect();
+        self
+    }
+
+    /// ElasticsearchException.setIndex
+    pub fn with_index(self, name: &str, uuid: &str) -> Self {
+        self.with_meta("index", name).with_meta("index_uuid", uuid)
+    }
+
+    /// ElasticsearchException.setShard
+    pub fn with_shard(self, name: &str, uuid: &str, shard: u32) -> Self {
+        self.with_index(name, uuid).with_meta("shard", &shard.to_string())
+    }
+
+    /// ElasticsearchException.setResources (a single resource id)
+    pub fn with_resource(self, resource_type: &str, id: &str) -> Self {
+        self.with_meta("resource.type", resource_type).with_meta("resource.id", id)
+    }
+
+    /// ElasticsearchException.guessRootCauses: the deepest
+    /// ElasticsearchException of the cause chain; a plain exception at the
+    /// top stands for itself.
+    pub fn root_cause(&self) -> &EsException {
+        let mut root = self;
+        let mut cur = self;
+        while let Some(c) = &cur.caused_by {
+            if !c.is_elasticsearch {
+                break;
+            }
+            root = c;
+            cur = c;
+        }
+        root
+    }
+}
+
+/// Exception types that are plain Java / Jackson exceptions rather than
+/// ElasticsearchExceptions (they never become a root cause).
+pub fn is_java_exception(error_type: &str) -> bool {
+    matches!(
+        error_type,
+        "illegal_argument_exception"
+            | "illegal_state_exception"
+            | "number_format_exception"
+            | "arithmetic_exception"
+            | "unsupported_operation_exception"
+            | "null_pointer_exception"
+            | "date_time_parse_exception"
+            | "x_content_parse_exception"
+            | "x_content_e_o_f_exception"
+            | "json_parse_exception"
+            | "json_e_o_f_exception"
+            | "exception"
+    )
+}
+
+impl From<DocError> for EsException {
+    fn from(e: DocError) -> Self {
+        let mut out = EsException::new(&e.error_type, e.reason, 400);
+        out.is_elasticsearch = !is_java_exception(&e.error_type);
+        if let Some(c) = e.caused_by {
+            out = out.with_cause((*c).into());
+        }
+        out
+    }
+}
+
+impl EsException {
+    /// An engine failure on a shard: shard-level exceptions carry the shard.
+    pub fn from_engine(e: EngineError, index: &str, uuid: &str) -> Self {
+        match e {
+            EngineError::VersionConflict { reason } => {
+                EsException::new("version_conflict_engine_exception", reason, 409).with_shard(index, uuid, 0)
+            }
+            EngineError::Document(d) => d.into(),
+            EngineError::NotSupported(r) => EsException::not_supported(r),
+            EngineError::Internal(r) => EsException::internal(r),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_prints_in_hash_map_order() {
+        let e = EsException::new("version_conflict_engine_exception", "x", 409).with_shard("wt1", "u", 0);
+        let keys: Vec<&str> = e.metadata.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["index_uuid", "shard", "index"]);
+        let e = EsException::index_not_found("wt1");
+        let keys: Vec<&str> = e.metadata.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["resource.type", "resource.id", "index_uuid", "index"]);
+    }
+}

@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
+//   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (toXContent, serializeMappers)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java
+//     (doXContentBody, Parameter.toXContent / isConfigured, MultiFields, doc_values)
+//   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/TextParams.java (analyzer serializer checks)
+//   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (getParameters order)
+//
+// The mapping source Elasticsearch keeps in IndexMetadata (compressed) and
+// returns from the mapping APIs: `{"_doc": {...}}` with every object's
+// properties sorted by full path and, per field, `type` followed by the
+// parameters in the mapper builder's declaration order. A parameter appears
+// only when it was given and differs from its default (Parameter
+// .isConfigured), except where a mapper installs its own serializer check
+// (the text analyzers).
+
+use serde_json::{Map, Value};
+
+use crate::mapping::{Dynamic, FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, ObjectMapping};
+
+/// The analyzer name a text field gets when none is configured.
+const DEFAULT_ANALYZER: &str = "default";
+
+/// `{"_doc": {...}}` as Mapping.toCompressedXContent serializes it.
+pub fn mapping_source(m: &Mapping) -> Value {
+    let mut body = Map::new();
+    object_header(&m.root, &mut body, true);
+    if let Some(meta) = &m.meta {
+        body.insert("_meta".into(), Value::Object(meta.clone()));
+    }
+    serialize_mappers(&m.root, &mut body);
+    let mut root = Map::new();
+    root.insert("_doc".into(), Value::Object(body));
+    Value::Object(root)
+}
+
+/// Compact JSON bytes of [`mapping_source`] (the uncompressed source).
+pub fn mapping_source_bytes(m: &Mapping) -> Vec<u8> {
+    serde_json::to_vec(&mapping_source(m)).expect("a JSON value always serializes")
+}
+
+fn dynamic_name(d: Dynamic) -> &'static str {
+    match d {
+        Dynamic::True => "true",
+        Dynamic::False => "false",
+        Dynamic::Strict => "strict",
+        Dynamic::Runtime => "runtime",
+    }
+}
+
+/// ObjectMapper.toXContent up to (excluding) the properties. The root
+/// passes a custom serializer, so it never writes `"type": "object"`.
+fn object_header(o: &ObjectMapping, out: &mut Map<String, Value>, is_root: bool) {
+    if o.properties.is_empty() && !is_root {
+        out.insert("type".into(), "object".into());
+    }
+    if let Some(d) = o.dynamic {
+        out.insert("dynamic".into(), dynamic_name(d).into());
+    }
+    if !o.enabled {
+        out.insert("enabled".into(), false.into());
+    }
+}
+
+/// ObjectMapper.serializeMappers: sorted by full path (String.compareTo).
+fn serialize_mappers(o: &ObjectMapping, out: &mut Map<String, Value>) {
+    if o.properties.is_empty() {
+        return;
+    }
+    let mut entries: Vec<(&String, &Mapper)> = o.properties.iter().collect();
+    entries.sort_by(|a, b| full_path(a.1).encode_utf16().cmp(full_path(b.1).encode_utf16()));
+    let mut props = Map::new();
+    for (name, m) in entries {
+        let mut body = Map::new();
+        match m {
+            Mapper::Object(child) => {
+                object_header(child, &mut body, false);
+                serialize_mappers(child, &mut body);
+            }
+            Mapper::Leaf(f) => field_body(f, &mut body),
+        }
+        props.insert(name.clone(), Value::Object(body));
+    }
+    out.insert("properties".into(), Value::Object(props));
+}
+
+fn full_path(m: &Mapper) -> &str {
+    match m {
+        Mapper::Leaf(f) => &f.full_path,
+        Mapper::Object(o) => &o.full_path,
+    }
+}
+
+fn index_options_name(io: IndexOptionsParam) -> &'static str {
+    match io {
+        IndexOptionsParam::Docs => "docs",
+        IndexOptionsParam::Freqs => "freqs",
+        IndexOptionsParam::Positions => "positions",
+    }
+}
+
+/// FieldMapper.doXContentBody: type, the builder's parameters, multi-fields.
+fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
+    let e = &f.echo;
+    let mut put = |k: &str, v: Value| {
+        out.insert(k.to_string(), v);
+    };
+    put("type", f.kind.type_name().into());
+    match &f.kind {
+        LeafKind::Keyword { ignore_above, null_value, norms, index_options } => {
+            if !f.index {
+                put("index", false.into());
+            }
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if let Some(n) = null_value {
+                put("null_value", n.clone().into());
+            }
+            if e.eager_global_ordinals {
+                put("eager_global_ordinals", true.into());
+            }
+            if let Some(n) = ignore_above {
+                if *n != i32::MAX as usize {
+                    put("ignore_above", (*n as i64).into());
+                }
+            }
+            if *index_options != IndexOptionsParam::Docs {
+                put("index_options", index_options_name(*index_options).into());
+            }
+            if *norms {
+                put("norms", true.into());
+            }
+            if let Some(s) = &e.similarity {
+                put("similarity", s.clone().into());
+            }
+            if e.split_queries_on_whitespace {
+                put("split_queries_on_whitespace", true.into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::Text { norms, index_options, .. } => {
+            if !f.index {
+                put("index", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if *index_options != IndexOptionsParam::Positions {
+                put("index_options", index_options_name(*index_options).into());
+            }
+            if !*norms {
+                put("norms", false.into());
+            }
+            // TextParams.Analyzers: each analyzer defaults to the one before
+            // it; the serializer checks also write a default value whenever
+            // a later analyzer differs from it
+            let index = e.analyzer.as_deref().unwrap_or(DEFAULT_ANALYZER);
+            let search = e.search_analyzer.as_deref().unwrap_or(index);
+            let quote = e.search_quote_analyzer.as_deref().unwrap_or(search);
+            if (e.analyzer.is_some() && index != DEFAULT_ANALYZER) || index != search || index != quote {
+                put("analyzer", index.into());
+            }
+            if (e.search_analyzer.is_some() && search != index) || search != quote {
+                put("search_analyzer", search.into());
+            }
+            if e.search_quote_analyzer.is_some() && quote != search {
+                put("search_quote_analyzer", quote.into());
+            }
+            if let Some(s) = &e.similarity {
+                put("similarity", s.clone().into());
+            }
+            if let Some(g) = e.position_increment_gap {
+                put("position_increment_gap", (g as i64).into());
+            }
+            if e.fielddata {
+                put("fielddata", true.into());
+            }
+            if e.eager_global_ordinals {
+                put("eager_global_ordinals", true.into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::Number { coerce, ignore_malformed, null_value, .. } => {
+            if !f.index {
+                put("index", false.into());
+            }
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if e.explicit_ignore_malformed {
+                put("ignore_malformed", (*ignore_malformed).into());
+            }
+            if e.explicit_coerce {
+                put("coerce", (*coerce).into());
+            }
+            if let Some(n) = null_value {
+                put("null_value", (*n).into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::Date { ignore_malformed, .. } => {
+            if !f.index {
+                put("index", false.into());
+            }
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if let Some(fmt) = &e.format {
+                if fmt != crate::mapping::DEFAULT_DATE_FORMAT {
+                    put("format", fmt.clone().into());
+                }
+            }
+            if let Some(t) = &e.null_value_text {
+                put("null_value", t.clone().into());
+            }
+            if *ignore_malformed {
+                put("ignore_malformed", true.into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::Boolean { null_value } => {
+            meta(e, &mut put);
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if !f.index {
+                put("index", false.into());
+            }
+            if let Some(b) = null_value {
+                put("null_value", (*b).into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+        }
+    }
+    if !f.multi_fields.is_empty() {
+        let mut fields = Map::new();
+        for sub in &f.multi_fields {
+            let leaf = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
+            let mut body = Map::new();
+            field_body(sub, &mut body);
+            fields.insert(leaf.to_string(), Value::Object(body));
+        }
+        out.insert("fields".into(), Value::Object(fields));
+    }
+}
+
+fn meta(e: &crate::mapping::Echo, put: &mut impl FnMut(&str, Value)) {
+    if let Some(m) = &e.meta {
+        put("meta", Value::Object(m.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn source(v: Value) -> String {
+        String::from_utf8(mapping_source_bytes(&Mapping::parse(&v).unwrap())).unwrap()
+    }
+
+    #[test]
+    fn matches_elasticsearch_normal_form() {
+        // the probe2 mapping as Elasticsearch stored it
+        assert_eq!(source(json!({"properties": {"t": {"type": "keyword"}}})), r#"{"_doc":{"properties":{"t":{"type":"keyword"}}}}"#);
+        // defaults vanish, dotted names become objects, properties sort
+        assert_eq!(
+            source(json!({"properties": {
+                "z": {"type": "long", "coerce": true, "doc_values": false},
+                "a.b": {"type": "text", "norms": true, "fields": {"raw": {"type": "keyword", "ignore_above": 256}}},
+                "e": {"type": "object"}
+            }})),
+            r#"{"_doc":{"properties":{"a":{"properties":{"b":{"type":"text","fields":{"raw":{"type":"keyword","ignore_above":256}}}}},"e":{"type":"object"},"z":{"type":"long","doc_values":false,"coerce":true}}}}"#
+        );
+        // boolean writes meta first; text analyzers follow TextParams' checks
+        assert_eq!(
+            source(json!({"dynamic": "strict", "properties": {
+                "f": {"type": "boolean", "null_value": true, "meta": {"b": "2", "a": "1"}},
+                "t": {"type": "text", "search_analyzer": "standard"}
+            }})),
+            r#"{"_doc":{"dynamic":"strict","properties":{"f":{"type":"boolean","meta":{"a":"1","b":"2"},"null_value":true},"t":{"type":"text","analyzer":"default","search_analyzer":"standard"}}}}"#
+        );
+        assert_eq!(source(json!({})), r#"{"_doc":{}}"#);
+    }
+}

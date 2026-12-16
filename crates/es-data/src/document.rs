@@ -561,6 +561,12 @@ pub fn parse_integer_text(text: &str, coerce: bool, ty: NumberType) -> Result<i6
     integer_from_string(text, coerce, ty).map_err(|e| e.reason)
 }
 
+/// AbstractXContentParser.longValue() on a VALUE_STRING token (coerce on):
+/// the length guard, then toLong. Request bodies read numbers this way.
+pub fn string_long_value(text: &str) -> Result<i64, DocError> {
+    integer_from_string(text, true, NumberType::Long)
+}
+
 fn integer_from_string(text: &str, coerce: bool, ty: NumberType) -> Result<i64, DocError> {
     if !coerce {
         let class = match ty {

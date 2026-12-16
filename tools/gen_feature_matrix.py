@@ -150,6 +150,22 @@ def esc(s):
     return s.replace('"', "'")
 
 
+def existing_notes(path):
+    """`notes:` is the hand-editable part of the matrix (status, explicit
+    gaps, escalations): keep what the current file says per component."""
+    notes = {}
+    if not os.path.exists(path):
+        return notes
+    name = None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("  - name: "):
+                name = line[len("  - name: "):].strip()
+            elif name and line.startswith('    notes: "') and line.rstrip().endswith('"'):
+                notes[name] = line.rstrip()[len('    notes: "'):-1]
+    return notes
+
+
 def main():
     es_root = os.path.join(SOURCES, ES_DIR)
     components = []
@@ -194,6 +210,11 @@ def main():
                                files_elv2=c["elv2-only"], files_triple=c["triple"], files_apache=c["apache"],
                                es_license="Elastic-License-2.0-only" if c["elv2-only"] > c["apache"] else "mixed (see per-file headers)",
                                strategy=strategy, source=source, priority=prio, notes=note))
+
+    kept = existing_notes(OUT)
+    for comp in components:
+        if comp["name"] in kept:
+            comp["notes"] = kept[comp["name"]]
 
     # emit YAML
     lines = []

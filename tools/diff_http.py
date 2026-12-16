@@ -1,45 +1,106 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Method: original.
-"""HTTP differential (TESTING.md L2): send each request to real ES (:9200) and cz-node (:9201),
-normalize "took", compare status + body bytes exactly.
+"""HTTP differential (TESTING.md L2): send each request to real ES (:9200) and
+cz-node (:9201), normalize the values that legitimately differ between two
+nodes, compare status, the Location header and body bytes exactly.
 
-Usage: python -I diff_http.py <cases.json>
-cases: [{"method": "GET", "path": "/spike6/_search", "body": {...} | null}, ...]
+Usage: python -I diff_http.py <cases.json> [<cases.json> ...]
+
+A case is an object:
+  method, path           the request
+  body                   JSON value, sent as application/json (or null)
+  raw                    a string body sent as-is (application/x-ndjson for
+                         paths containing _bulk, else application/json)
+  headers                extra request headers
+  compare                false for setup / teardown steps (default true)
+
+Normalized before comparing:
+  "took":N                      -> 0
+  "index_uuid":"<22 chars>"     -> <uuid>   ("_na_" kept)
+  "uuid":"<22 chars>"           -> <uuid>
+  [name/<22 chars>]             -> [name/<uuid>]
+  "_id":"<20 chars>"            -> <auto>   (only ids the server generated:
+                                             test ids must not be 20 long)
+  Location /x/_doc/<20 chars>   -> <auto>
+
+A file whose name starts with known-divergent- is expected to differ; it
+fails when it starts matching (time to drop the DIVERGENCES row).
+Exit status: 0 when every compared case matched (or every known-divergent
+case differed), 1 otherwise.
 """
 import json
+import os
 import re
 import sys
-import urllib.request
 import urllib.error
+import urllib.request
+
+UUID = r"[A-Za-z0-9_-]{22}"
+AUTO_ID = r"[A-Za-z0-9_-]{20}"
+
 
 def call(port, case):
+    headers = dict(case.get("headers", {}))
     data = None
-    headers = {}
-    if case.get("body") is not None:
-        data = json.dumps(case["body"]).encode()
-        headers["Content-Type"] = "application/json"
+    if case.get("raw") is not None:
+        data = case["raw"].encode()
+        headers.setdefault("Content-Type",
+                           "application/x-ndjson" if "_bulk" in case["path"] else "application/json")
+    elif case.get("body") is not None:
+        data = json.dumps(case["body"], separators=(",", ":")).encode()
+        headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(f"http://127.0.0.1:{port}{case['path']}", data=data,
                                  method=case["method"], headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status, r.read().decode()
+            return r.status, r.headers.get("Location"), r.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        return e.code, e.headers.get("Location"), e.read().decode()
+
 
 def norm(body):
-    return re.sub(r'"took":\d+', '"took":0', body)
+    body = re.sub(r'"took":\d+', '"took":0', body)
+    body = re.sub(r'"(index_uuid|uuid)":"' + UUID + '"', r'"\1":"<uuid>"', body)
+    body = re.sub(r"\[([^/\[\]\s\"]+)/" + UUID + r"\]", r"[\1/<uuid>]", body)
+    body = re.sub(r'"_id":"' + AUTO_ID + '"', '"_id":"<auto>"', body)
+    return body
 
-cases = json.load(open(sys.argv[1]))
-ok = 0
-for c in cases:
-    es = call(9200, c)
-    cz = call(9201, c)
-    label = f"{c['method']} {c['path']} {json.dumps(c.get('body'))[:90]}"
-    if es[0] == cz[0] and norm(es[1]) == norm(cz[1]):
-        ok += 1
-        print(f"MATCH {es[0]} {label}")
-    else:
-        print(f"DIFF  {label}")
-        print(f"   es[{es[0]}]: {norm(es[1])[:400]}")
-        print(f"   cz[{cz[0]}]: {norm(cz[1])[:400]}")
-print(f"{ok}/{len(cases)} byte-identical")
+
+def norm_location(loc):
+    if loc is None:
+        return None
+    return re.sub(r"/_doc/" + AUTO_ID + r"(\?|$)", r"/_doc/<auto>\1", loc)
+
+
+def label(c):
+    body = c.get("raw") if c.get("raw") is not None else json.dumps(c.get("body"))
+    return f"{c['method']} {c['path']} {body.replace(chr(10), '|')[:90]}"
+
+
+def run(path):
+    expect_diff = os.path.basename(path).startswith("known-divergent-")
+    cases = json.load(open(path, encoding="utf-8"))
+    ok = compared = 0
+    for c in cases:
+        es = call(9200, c)
+        cz = call(9201, c)
+        if not c.get("compare", True):
+            continue
+        compared += 1
+        same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
+                and norm(es[2]) == norm(cz[2]))
+        if same:
+            ok += 1
+            print(f"MATCH {es[0]} {label(c)}")
+        else:
+            print(f"DIFF  {label(c)}")
+            for name, r in (("es", es), ("cz", cz)):
+                loc = f" Location: {r[1]}" if r[1] else ""
+                print(f"   {name}[{r[0]}]{loc}: {norm(r[2])[:600]}")
+    print(f"{path}: {ok}/{compared} byte-identical")
+    return ok == 0 if expect_diff else ok == compared
+
+
+if __name__ == "__main__":
+    results = [run(p) for p in sys.argv[1:]]
+    sys.exit(0 if all(results) else 1)

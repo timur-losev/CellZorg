@@ -1,0 +1,406 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/dw-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-b",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-c",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-d",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_shards": "abc"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_shards": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_shards": 99999999999
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_shards": 1025
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_replicas": -1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_replicas": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "refresh_interval": "abc"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "refresh_interval": "-2"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "refresh_interval": "-5s"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "refresh_interval": "1.5s"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "index.number_of_shards": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": {
+    "number_of_shards": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "bogus": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "settings": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "aliases": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": {
+    "_doc": {
+     "properties": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "nope"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "keyword",
+      "bad": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "properties": {
+       "g": {
+        "type": "long",
+        "fields": {
+         "raw": {}
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "..": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/DW-A",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/_dw",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw%23a",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw%3Aa",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw%2Ca",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw*a",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/..",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a?bogus=1",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a?bogus_timeout=1",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a?wait_for_active_shards=x",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a?timeout=x",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a?master_timeout=x",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "raw": "[]"
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-a",
+  "raw": "[]"
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-a",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-a",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-a?bogus=1",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-b",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "refresh_interval": -1
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-b",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-b",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-c",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_replicas": "0"
+    }
+   },
+   "aliases": {}
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-c",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-d",
+  "body": {
+   "settings": {
+    "refresh_interval": "1s"
+   },
+   "mappings": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-d",
+  "body": {
+   "settings": {
+    "refresh_interval": "1s"
+   },
+   "mappings": {}
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-d?timeout=30s&master_timeout=30s",
+  "body": null
+ }
+]

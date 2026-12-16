@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/rest/RestRequest.java
+//     (param consumption, paramAsBoolean/Long/Time, requiredContent, path)
+//   server/src/main/java/org/elasticsearch/rest/RestUtils.java (decodeQueryString, decodeComponent)
+//   server/src/main/java/org/elasticsearch/rest/RequestParams.java (last value wins)
+//   server/src/main/java/org/elasticsearch/rest/BaseRestHandler.java
+//     (unconsumed parameters, unrecognized(), body-not-consumed check)
+//   server/src/main/java/org/elasticsearch/rest/AbstractRestChannel.java (format, filter_path, pretty, human)
+//   server/src/main/java/org/elasticsearch/rest/RestController.java (error_trace, no handler found)
+//   server/src/main/java/org/elasticsearch/ElasticsearchException.java
+//     (generateFailureXContent, generateThrowableXContent, innerToXContent)
+//   libs/core/src/main/java/org/elasticsearch/core/Booleans.java, Strings.java (truncateForError)
+//
+// A request as REST handlers see it: decoded path components, query
+// parameters whose use is tracked (an unused parameter is an error, as in
+// Elasticsearch, never silently ignored), and the error body Elasticsearch
+// renders for a failed request.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+
+use core_analysis_lucene::string_distance::levenshtein_similarity;
+use es_index::errors::EsException;
+use es_index::settings::{java_parses_as_double, parse_time_value, TimeMillis};
+
+use crate::http::{Request, Response};
+use crate::json::string;
+
+/// RestUtils.decodeComponent
+pub fn decode_component(s: &str, plus_as_space: bool) -> Result<String, EsException> {
+    if !s.contains('%') && !(plus_as_space && s.contains('+')) {
+        return Ok(s.to_string());
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let nibble = |c: u8| (c as char).to_digit(16);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(if plus_as_space { b' ' } else { b'+' }),
+            b'%' => {
+                if i == b.len() - 1 {
+                    return Err(EsException::illegal_argument(format!("unterminated escape sequence at end of string: {s}")));
+                }
+                i += 1;
+                if b[i] == b'%' {
+                    out.push(b'%');
+                } else {
+                    if i == b.len() - 1 {
+                        return Err(EsException::illegal_argument(format!("partial escape sequence at end of string: {s}")));
+                    }
+                    let (hi, lo) = (b[i], b[i + 1]);
+                    i += 1;
+                    match (nibble(hi), nibble(lo)) {
+                        (Some(h), Some(l)) => out.push((h * 16 + l) as u8),
+                        _ => {
+                            return Err(EsException::illegal_argument(format!(
+                                "invalid escape sequence `%{}{}' at index {} of: {s}",
+                                hi as char,
+                                lo as char,
+                                i - 2
+                            )))
+                        }
+                    }
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// RestUtils.decodeQueryString: '&' and ';' separate, a name without '='
+/// has an empty value, the last value of a name wins.
+fn decode_query_string(q: &str) -> Result<BTreeMap<String, String>, EsException> {
+    let mut params = BTreeMap::new();
+    for part in q.split(['&', ';']) {
+        if part.is_empty() {
+            continue;
+        }
+        let (name, value) = match part.split_once('=') {
+            Some(("", _)) => continue,
+            Some((n, v)) => (n, v),
+            None => (part, ""),
+        };
+        params.insert(decode_component(name, true)?, decode_component(value, true)?);
+    }
+    Ok(params)
+}
+
+/// Strings.truncateForError
+pub fn truncate_for_error(s: &str) -> String {
+    const MAX: usize = 1024;
+    let units: Vec<u16> = s.encode_utf16().collect();
+    if units.len() <= MAX {
+        return s.to_string();
+    }
+    let mut end = MAX;
+    if (0xD800..0xDC00).contains(&units[end - 1]) {
+        end -= 1;
+    }
+    format!("{}...", String::from_utf16_lossy(&units[..end]))
+}
+
+/// Character.isWhitespace
+fn java_is_whitespace(c: char) -> bool {
+    matches!(c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{1C}'..='\u{1F}' | ' ' | '\u{1680}'
+        | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{205F}' | '\u{3000}')
+}
+
+/// Booleans.hasText
+fn has_text(s: &str) -> bool {
+    s.chars().any(|c| !java_is_whitespace(c))
+}
+
+/// Booleans.parseBoolean(String)
+pub fn parse_boolean(value: &str) -> Result<bool, EsException> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(EsException::illegal_argument(format!(
+            "Failed to parse value [{}] as only [true] or [false] are allowed.",
+            truncate_for_error(value)
+        ))),
+    }
+}
+
+pub struct RestRequest {
+    pub method: String,
+    /// RestRequest.path(): the decoded path
+    pub path: String,
+    /// decoded path components
+    pub segments: Vec<String>,
+    params: BTreeMap<String, String>,
+    consumed: RefCell<BTreeSet<String>>,
+    pub headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    content_consumed: Cell<bool>,
+}
+
+impl RestRequest {
+    pub fn from_http(req: Request) -> Result<RestRequest, EsException> {
+        let (raw_path, query) = req.raw_uri.split_once('?').unwrap_or((req.raw_uri.as_str(), ""));
+        let params = decode_query_string(query)?;
+        let path = decode_component(raw_path, false)?;
+        let segments = raw_path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| decode_component(s, false))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RestRequest {
+            method: req.method,
+            path,
+            segments,
+            params,
+            consumed: RefCell::new(BTreeSet::new()),
+            headers: req.headers,
+            body: req.body,
+            content_consumed: Cell::new(false),
+        })
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    /// A path parameter (the route's {name}), which overrides a query
+    /// parameter of the same name.
+    pub fn set_path_param(&mut self, name: &str, value: &str) {
+        self.params.insert(name.to_string(), value.to_string());
+    }
+
+    /// RestRequest.param: reading a parameter consumes it.
+    pub fn param(&self, key: &str) -> Option<String> {
+        self.consumed.borrow_mut().insert(key.to_string());
+        self.params.get(key).cloned()
+    }
+
+    /// RestRequest.hasParam (does not consume).
+    pub fn has_param(&self, key: &str) -> bool {
+        self.params.contains_key(key)
+    }
+
+    /// paramAsBoolean(key, boolean): an empty value means true.
+    pub fn param_as_bool(&self, key: &str, default: bool) -> Result<bool, EsException> {
+        match self.param(key) {
+            Some(v) if v.is_empty() => Ok(true),
+            Some(v) if has_text(&v) => parse_boolean(&v),
+            _ => Ok(default),
+        }
+    }
+
+    /// paramAsBoolean(key, Boolean): no empty-means-true rule.
+    pub fn param_as_opt_bool(&self, key: &str) -> Result<Option<bool>, EsException> {
+        match self.param(key) {
+            Some(v) if has_text(&v) => parse_boolean(&v).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// paramAsLong
+    pub fn param_as_long(&self, key: &str, default: i64) -> Result<i64, EsException> {
+        match self.param(key) {
+            None => Ok(default),
+            Some(v) => java_parse_long(&v).ok_or_else(|| {
+                EsException::illegal_argument(format!("Failed to parse long parameter [{key}] with value [{v}]"))
+                    .with_cause(number_format(&v))
+            }),
+        }
+    }
+
+    /// paramAsInt (Integer.parseInt): None when absent.
+    pub fn param_as_int(&self, key: &str) -> Result<Option<i32>, EsException> {
+        match self.param(key) {
+            None => Ok(None),
+            Some(v) => java_parse_long(&v).and_then(|n| i32::try_from(n).ok()).map(Some).ok_or_else(|| {
+                EsException::illegal_argument(format!("Failed to parse int parameter [{key}] with value [{v}]"))
+                    .with_cause(number_format(&v))
+            }),
+        }
+    }
+
+    /// paramAsFloat (Float.parseFloat): None when absent.
+    pub fn param_as_float(&self, key: &str) -> Result<Option<f32>, EsException> {
+        match self.param(key) {
+            None => Ok(None),
+            Some(v) => {
+                let t = v.trim_matches(|c: char| c <= ' ');
+                let parsed = if java_parses_as_double(&t.to_lowercase()) {
+                    t.trim_end_matches(['f', 'F', 'd', 'D']).parse::<f32>().ok()
+                } else {
+                    match t.strip_prefix(['+', '-']).unwrap_or(t) {
+                        "NaN" => Some(f32::NAN),
+                        "Infinity" => Some(if t.starts_with('-') { f32::NEG_INFINITY } else { f32::INFINITY }),
+                        _ => None,
+                    }
+                };
+                parsed.map(Some).ok_or_else(|| {
+                    let cause = if t.is_empty() {
+                        EsException::java("number_format_exception", "empty String")
+                    } else {
+                        number_format(&v)
+                    };
+                    EsException::illegal_argument(format!("Failed to parse float parameter [{key}] with value [{v}]"))
+                        .with_cause(cause)
+                })
+            }
+        }
+    }
+
+    /// paramAsTime: None when absent.
+    pub fn param_as_time(&self, key: &str) -> Result<Option<TimeMillis>, EsException> {
+        match self.param(key) {
+            None => Ok(None),
+            Some(v) => parse_time_value(&v, key).map(Some),
+        }
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.body.is_empty()
+    }
+
+    /// RestRequest.content(): the body, marked consumed.
+    pub fn content(&self) -> &[u8] {
+        self.content_consumed.set(true);
+        &self.body
+    }
+
+    /// RestRequest.requiredContent
+    pub fn required_content(&self) -> Result<&[u8], EsException> {
+        if !self.has_content() {
+            return Err(EsException::new("parse_exception", "request body is required", 400));
+        }
+        Ok(self.content())
+    }
+
+    /// AbstractRestChannel and RestController read the response-shaping
+    /// parameters before any handler runs. Their non-default values change
+    /// the response format, which this node cannot render yet.
+    pub fn read_channel_params(&self) -> Result<(), EsException> {
+        if let Some(f) = self.param("format") {
+            if f != "json" {
+                return Err(EsException::not_supported(format!("[format={f}] responses are not supported yet")));
+            }
+        }
+        if self.param("filter_path").is_some() {
+            return Err(EsException::not_supported("[filter_path] is not supported yet"));
+        }
+        if self.param_as_bool("pretty", false)? {
+            return Err(EsException::not_supported("[pretty] responses are not supported yet"));
+        }
+        if self.param_as_bool("human", false)? {
+            return Err(EsException::not_supported("[human] responses are not supported yet"));
+        }
+        if self.param_as_bool("error_trace", false)? {
+            return Err(EsException::not_supported("[error_trace] is not supported yet"));
+        }
+        Ok(())
+    }
+
+    /// BaseRestHandler.handleRequest after prepareRequest: every query
+    /// parameter must have been read, and a body must have been used.
+    pub fn finish_prepare(&self) -> Result<(), EsException> {
+        let consumed = self.consumed.borrow();
+        let unconsumed: BTreeSet<&String> =
+            self.params.keys().filter(|k| !consumed.contains(*k) && k.as_str() != "error_trace").collect();
+        if !unconsumed.is_empty() {
+            let candidates: BTreeSet<&str> = consumed.iter().map(String::as_str).collect();
+            return Err(EsException::illegal_argument(unrecognized(&self.path, &unconsumed, &candidates)));
+        }
+        if self.has_content() && !self.content_consumed.get() {
+            return Err(EsException::illegal_argument(format!(
+                "request [{} {}] does not support having a body",
+                self.method, self.path
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// BaseRestHandler.unrecognized
+fn unrecognized(path: &str, invalids: &BTreeSet<&String>, candidates: &BTreeSet<&str>) -> String {
+    let mut message = format!(
+        "request [{path}] contains unrecognized parameter{}: ",
+        if invalids.len() > 1 { "s" } else { "" }
+    );
+    let parts: Vec<String> = invalids
+        .iter()
+        .map(|invalid| {
+            let mut scored: Vec<(f32, &str)> = candidates
+                .iter()
+                .map(|c| (levenshtein_similarity(invalid, c), *c))
+                .filter(|(d, _)| *d > 0.5)
+                .collect();
+            scored.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.encode_utf16().cmp(b.1.encode_utf16()))
+            });
+            let mut s = format!("[{invalid}]");
+            if !scored.is_empty() {
+                s.push_str(" -> did you mean ");
+                if scored.len() > 1 {
+                    s.push_str("any of ");
+                }
+                let names: Vec<&str> = scored.iter().map(|(_, c)| *c).collect();
+                s.push_str(&format!("[{}]", names.join(", ")));
+                s.push('?');
+            }
+            s
+        })
+        .collect();
+    message.push_str(&parts.join(", "));
+    message
+}
+
+/// Long.parseLong over ASCII digits.
+pub fn java_parse_long(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok()
+}
+
+pub fn number_format(s: &str) -> EsException {
+    EsException::java("number_format_exception", format!("For input string: \"{s}\""))
+}
+
+// ------------------------------------------------------------ rendering
+
+/// ElasticsearchException.innerToXContent fields: type, reason, the
+/// metadata, then the cause unless skipped.
+pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
+    let mut s = format!(r#""type":{},"reason":{}"#, string(&e.error_type), string(&e.reason));
+    for (k, v) in &e.metadata {
+        s.push_str(&format!(",{}:{}", string(k), string(v)));
+    }
+    if !skip_cause {
+        if let Some(c) = &e.caused_by {
+            s.push_str(&format!(r#","caused_by":{{{}}}"#, exception_fields(c, false)));
+        }
+    }
+    s
+}
+
+/// The body of a failed request (ElasticsearchException.generateFailureXContent
+/// plus the status RestResponse adds).
+pub fn error_response(e: &EsException) -> Response {
+    let root = e.root_cause();
+    let body = format!(
+        r#"{{"error":{{"root_cause":[{{{}}}],{}}},"status":{}}}"#,
+        exception_fields(root, true),
+        exception_fields(e, false),
+        e.status
+    );
+    Response::json(e.status, body)
+}
+
+/// RestController.handleBadRequest
+pub fn no_handler(path_and_query: &str, method: &str) -> Response {
+    Response::json(
+        400,
+        format!(r#"{{"error":{}}}"#, string(&format!("no handler found for uri [{path_and_query}] and method [{method}]"))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(uri: &str) -> RestRequest {
+        RestRequest::from_http(Request { method: "PUT".into(), raw_uri: uri.into(), headers: vec![], body: vec![] }).unwrap()
+    }
+
+    #[test]
+    fn unconsumed_parameters_are_errors_with_suggestions() {
+        let r = req("/wt1/_doc/11?bogus=1&refres=true");
+        r.read_channel_params().unwrap();
+        for p in ["index", "id", "refresh", "routing", "timeout"] {
+            let _ = r.param(p);
+        }
+        let e = r.finish_prepare().unwrap_err();
+        assert_eq!(
+            e.reason,
+            "request [/wt1/_doc/11] contains unrecognized parameters: [bogus], [refres] -> did you mean [refresh]?"
+        );
+    }
+
+    #[test]
+    fn params_decode_like_elasticsearch() {
+        let r = req("/a%2Cb/_doc/x+y?q=a+b&flag;v=1&v=2");
+        assert_eq!(r.segments, ["a,b", "_doc", "x+y"]);
+        assert_eq!(r.param("q").as_deref(), Some("a b"));
+        assert_eq!(r.param_as_bool("flag", false).unwrap(), true);
+        assert_eq!(r.param("v").as_deref(), Some("2"));
+        let r = req("/x?refresh=yes&n=1x");
+        assert_eq!(
+            r.param_as_bool("refresh", false).unwrap_err().reason,
+            "Failed to parse value [yes] as only [true] or [false] are allowed."
+        );
+        let e = r.param_as_long("n", 0).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse long parameter [n] with value [1x]");
+    }
+
+    #[test]
+    fn errors_render_like_elasticsearch() {
+        let e = EsException::new("mapper_parsing_exception", "Failed to parse mapping: x", 400)
+            .with_cause(EsException::new("mapper_parsing_exception", "x", 400));
+        assert_eq!(
+            error_response(&e).body,
+            r#"{"error":{"root_cause":[{"type":"mapper_parsing_exception","reason":"x"}],"type":"mapper_parsing_exception","reason":"Failed to parse mapping: x","caused_by":{"type":"mapper_parsing_exception","reason":"x"}},"status":400}"#
+        );
+        let e = EsException::illegal_argument("bad").with_cause(number_format("x"));
+        assert_eq!(
+            error_response(&e).body,
+            r#"{"error":{"root_cause":[{"type":"illegal_argument_exception","reason":"bad"}],"type":"illegal_argument_exception","reason":"bad","caused_by":{"type":"number_format_exception","reason":"For input string: \"x\""}},"status":400}"#
+        );
+    }
+}

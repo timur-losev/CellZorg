@@ -3,7 +3,8 @@
 //
 // Minimal blocking HTTP/1.1 server on std::net (one thread per connection,
 // Connection: close). Enough for differential testing and the YAML
-// conformance runner; a production server replaces it later.
+// conformance runner; a production server replaces it later. URL decoding
+// (path components and query parameters) lives in the REST layer.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -11,16 +12,29 @@ use std::sync::Arc;
 
 pub struct Request {
     pub method: String,
-    /// path without the query string, percent-decoded
-    pub path: String,
+    /// the request target as sent (path and query string, still encoded)
     pub raw_uri: String,
-    pub params: Vec<(String, String)>,
+    /// header names lowercased, in arrival order
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
 }
 
 pub struct Response {
     pub status: u16,
     pub body: String,
+    pub headers: Vec<(String, String)>,
+}
+
+impl Response {
+    pub fn json(status: u16, body: String) -> Response {
+        Response { status, body, headers: Vec::new() }
+    }
 }
 
 pub type Handler = Arc<dyn Fn(Request) -> Response + Send + Sync>;
@@ -40,6 +54,21 @@ pub fn serve(addr: &str, handler: Handler) -> std::io::Result<()> {
     Ok(())
 }
 
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        409 => "Conflict",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Unknown",
+    }
+}
+
 fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -48,6 +77,7 @@ fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()>
     let method = parts.next().unwrap_or("").to_string();
     let raw_uri = parts.next().unwrap_or("/").to_string();
     let mut content_length = 0usize;
+    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -58,78 +88,30 @@ fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()>
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
+            if k == "content-length" {
+                content_length = v.parse().unwrap_or(0);
             }
+            headers.push((k, v));
         }
     }
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body)?;
 
-    let (path, query) = raw_uri.split_once('?').unwrap_or((raw_uri.as_str(), ""));
-    let params = query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (percent_decode(k), percent_decode(v))
-        })
-        .collect();
-    let req = Request {
-        method,
-        path: percent_decode(path),
-        raw_uri: raw_uri.clone(),
-        params,
-        body,
-    };
-    let resp = handler(req);
-    let reason = match resp.status {
-        200 => "OK",
-        400 => "Bad Request",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        _ => "Error",
-    };
+    let head = method == "HEAD";
+    let resp = handler(Request { method, raw_uri, headers, body });
     let mut stream = stream;
-    write!(
-        stream,
-        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-        resp.status,
-        reason,
-        resp.body.len(),
-        resp.body
-    )?;
-    stream.flush()
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < b.len() => {
-                let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
-                match u8::from_str_radix(hex, 16) {
-                    Ok(v) => {
-                        out.push(v);
-                        i += 3;
-                    }
-                    Err(_) => {
-                        out.push(b'%');
-                        i += 1;
-                    }
-                }
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
+    let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, reason_phrase(resp.status));
+    for (k, v) in &resp.headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out.push_str(&format!(
+        "content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        resp.body.len()
+    ));
+    if !head {
+        out.push_str(&resp.body);
+    }
+    stream.write_all(out.as_bytes())?;
+    stream.flush()
 }

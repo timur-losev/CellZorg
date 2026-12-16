@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java
+//     (Builder.toXContent / fromXContent, FORMAT and its params, KEY_* names)
+//   server/src/main/java/org/elasticsearch/index/shard/IndexLongFieldRange.java (toXContent)
+//   server/src/main/java/org/elasticsearch/common/compress/DeflateCompressor.java (stream layout)
+//   server/src/main/java/org/elasticsearch/env/NodeMetadata.java (FORMAT, toXContent)
+//
+// The per-index state file `indices/<uuid>/_state/state-N.st`
+// (IndexMetadata.FORMAT, written by IndexService.writeDanglingIndicesInfo)
+// and the legacy node file `_state/node-N.st` (NodeMetadata.FORMAT).
+// IndexMetadata.FORMAT serializes in the GATEWAY context with binary=true:
+// flat settings, the mapping as its compressed bytes inside an array.
+//
+// The compressed mapping uses the same stream layout as DeflateCompressor
+// ("DFL\0", raw deflate, a sync flush, the final empty block) but a
+// different deflate encoder than the JDK's zlib, so the compressed bytes
+// can differ while the content is identical (DIVERGENCES D-0005).
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use crate::cluster_state::{base64_std_decode, uncompress, BoxErr, DEFLATE_HEADER};
+use crate::state_format;
+
+/// IndexMetadata.FORMAT's file prefix
+pub const INDEX_STATE_PREFIX: &str = "state-";
+/// NodeMetadata.FORMAT's file prefix
+pub const NODE_STATE_PREFIX: &str = "node-";
+/// TransportVersion.current() of 9.6.0
+pub const TRANSPORT_VERSION: &str = "9610006";
+/// IndexVersion.current() of 9.6.0
+pub const INDEX_VERSION_CURRENT: i32 = 9_127_000;
+/// BuildVersion.current() of 9.6.0 (Version id 9.6.0 release)
+pub const NODE_VERSION_CURRENT: i32 = 9_060_099;
+/// DeflateCompressor.LEVEL
+const DEFLATE_LEVEL: u8 = 3;
+
+/// CompressorFactory.COMPRESSOR.compress: "DFL\0" + raw deflate written,
+/// sync-flushed, then finished.
+pub fn compress(raw: &[u8]) -> Vec<u8> {
+    use miniz_oxide::deflate::core::{compress_to_output, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush};
+    let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(DEFLATE_LEVEL as i32, -15, 0));
+    let mut out = DEFLATE_HEADER.to_vec();
+    let mut emit = |b: &[u8]| {
+        out.extend_from_slice(b);
+        true
+    };
+    let _ = compress_to_output(&mut c, raw, TDEFLFlush::None, &mut emit);
+    let _ = compress_to_output(&mut c, &[], TDEFLFlush::Sync, &mut emit);
+    let _ = compress_to_output(&mut c, &[], TDEFLFlush::Finish, &mut emit);
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexState {
+    Open,
+    Close,
+}
+
+impl IndexState {
+    pub fn name(self) -> &'static str {
+        match self {
+            IndexState::Open => "open",
+            IndexState::Close => "close",
+        }
+    }
+}
+
+/// A flat setting value: a string or a list of strings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingValue {
+    Str(String),
+    List(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexMetadata {
+    pub name: String,
+    pub version: i64,
+    pub transport_version: String,
+    pub mapping_version: i64,
+    pub settings_version: i64,
+    pub aliases_version: i64,
+    pub routing_num_shards: i32,
+    pub state: IndexState,
+    /// flat settings, sorted by key (Settings keeps a TreeMap)
+    pub settings: BTreeMap<String, SettingValue>,
+    /// the uncompressed mapping source (`{"_doc":{...}}` JSON), if any
+    pub mapping: Option<Vec<u8>>,
+    pub primary_terms: Vec<i64>,
+    /// shard id -> in-sync allocation ids
+    pub in_sync_allocations: BTreeMap<i32, Vec<String>>,
+    pub mappings_updated_version: i32,
+    pub system: bool,
+}
+
+impl IndexMetadata {
+    pub fn setting(&self, key: &str) -> Option<&str> {
+        match self.settings.get(key) {
+            Some(SettingValue::Str(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn uuid(&self) -> &str {
+        self.setting("index.uuid").unwrap_or("_na_")
+    }
+
+    pub fn number_of_shards(&self) -> u32 {
+        self.setting("index.number_of_shards").and_then(|s| s.parse().ok()).unwrap_or(1)
+    }
+
+    pub fn number_of_replicas(&self) -> u32 {
+        self.setting("index.number_of_replicas").and_then(|s| s.parse().ok()).unwrap_or(1)
+    }
+
+    /// IndexMetadata.FORMAT file bytes.
+    pub fn to_state_bytes(&self) -> Vec<u8> {
+        state_format::encode(|g| {
+            g.field_name(&self.name).start_object();
+            g.field_long("version", self.version);
+            g.field_string("transport_version", &self.transport_version);
+            g.field_long("mapping_version", self.mapping_version);
+            g.field_long("settings_version", self.settings_version);
+            g.field_long("aliases_version", self.aliases_version);
+            g.field_name("routing_num_shards").int(self.routing_num_shards);
+            g.field_string("state", self.state.name());
+            g.field_name("settings").start_object();
+            for (k, v) in &self.settings {
+                match v {
+                    SettingValue::Str(s) => {
+                        g.field_string(k, s);
+                    }
+                    SettingValue::List(l) => {
+                        g.field_name(k).start_array();
+                        for s in l {
+                            g.string(s);
+                        }
+                        g.end_array();
+                    }
+                }
+            }
+            g.end_object();
+            g.field_name("mappings").start_array();
+            if let Some(m) = &self.mapping {
+                g.binary(&compress(m));
+            }
+            g.end_array();
+            g.field_name("aliases").start_object().end_object();
+            g.field_name("primary_terms").start_array();
+            for t in &self.primary_terms {
+                g.long(*t);
+            }
+            g.end_array();
+            g.field_name("in_sync_allocations").start_object();
+            for (shard, ids) in &self.in_sync_allocations {
+                g.field_name(&shard.to_string()).start_array();
+                for id in ids {
+                    g.string(id);
+                }
+                g.end_array();
+            }
+            g.end_object();
+            g.field_name("rollover_info").start_object().end_object();
+            g.field_name("mappings_updated_version").int(self.mappings_updated_version);
+            g.field_bool("system", self.system);
+            g.field_name("timestamp_range").start_object();
+            g.field_bool("unknown", true);
+            g.end_object();
+            g.field_name("event_ingested_range").start_object();
+            g.field_bool("unknown", true);
+            g.end_object();
+            g.end_object();
+        })
+    }
+
+    /// IndexMetadata.fromXContent over a decoded state document
+    /// (`{"<name>": {...}}`). Content this port cannot carry over unchanged
+    /// (aliases, rollover info, custom metadata, field ranges, stats,
+    /// forecasts, inference fields, resharding) is an error, never dropped.
+    pub fn from_document(doc: &Value) -> Result<IndexMetadata, BoxErr> {
+        let outer = doc.as_object().ok_or("index metadata must be an object")?;
+        let (name, body) = outer.iter().next().ok_or("empty index metadata")?;
+        let body = body.as_object().ok_or("index metadata body must be an object")?;
+        let mut md = IndexMetadata {
+            name: name.clone(),
+            version: 1,
+            transport_version: TRANSPORT_VERSION.to_string(),
+            mapping_version: 1,
+            settings_version: 1,
+            aliases_version: 1,
+            routing_num_shards: 0,
+            state: IndexState::Open,
+            settings: BTreeMap::new(),
+            mapping: None,
+            primary_terms: Vec::new(),
+            in_sync_allocations: BTreeMap::new(),
+            mappings_updated_version: INDEX_VERSION_CURRENT,
+            system: false,
+        };
+        let long = |k: &str, v: &Value| v.as_i64().ok_or_else(|| format!("[{k}] must be a number"));
+        let unsupported = |k: &str| -> BoxErr { format!("index metadata [{name}] has [{k}] content, which is not supported yet").into() };
+        for (k, v) in body {
+            match k.as_str() {
+                "version" => md.version = long(k, v)?,
+                "transport_version" => {
+                    md.transport_version = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
+                }
+                "mapping_version" => md.mapping_version = long(k, v)?,
+                "settings_version" => md.settings_version = long(k, v)?,
+                "aliases_version" => md.aliases_version = long(k, v)?,
+                "routing_num_shards" => md.routing_num_shards = long(k, v)? as i32,
+                "state" => {
+                    md.state = match v.as_str() {
+                        Some("open") => IndexState::Open,
+                        Some("close") => IndexState::Close,
+                        _ => return Err(format!("unknown index state [{v}]").into()),
+                    }
+                }
+                "settings" => {
+                    for (sk, sv) in v.as_object().ok_or("[settings] must be an object")? {
+                        let value = match sv {
+                            Value::String(s) => SettingValue::Str(s.clone()),
+                            Value::Array(a) => SettingValue::List(
+                                a.iter().map(|x| x.as_str().map(str::to_string).ok_or("non-string list setting")).collect::<Result<_, _>>()?,
+                            ),
+                            other => SettingValue::Str(other.to_string()),
+                        };
+                        md.settings.insert(sk.clone(), value);
+                    }
+                }
+                "mappings" => {
+                    let arr = v.as_array().ok_or("[mappings] must be an array in a state file")?;
+                    if arr.len() > 1 {
+                        return Err(unsupported("multiple mappings"));
+                    }
+                    if let Some(m) = arr.first() {
+                        // binary decodes as base64 text
+                        let blob = base64_std_decode(m.as_str().ok_or("mapping must be binary")?)?;
+                        md.mapping = Some(if blob.starts_with(DEFLATE_HEADER) { uncompress(&blob)? } else { blob });
+                    }
+                }
+                "aliases" | "rollover_info" => {
+                    if v.as_object().is_some_and(|o| !o.is_empty()) {
+                        return Err(unsupported(k));
+                    }
+                }
+                "primary_terms" => {
+                    md.primary_terms = v
+                        .as_array()
+                        .ok_or("[primary_terms] must be an array")?
+                        .iter()
+                        .map(|t| t.as_i64().ok_or("primary term must be a number"))
+                        .collect::<Result<_, _>>()?;
+                }
+                "in_sync_allocations" => {
+                    for (shard, ids) in v.as_object().ok_or("[in_sync_allocations] must be an object")? {
+                        let ids = ids
+                            .as_array()
+                            .ok_or("in-sync ids must be an array")?
+                            .iter()
+                            .map(|i| i.as_str().map(str::to_string).ok_or("in-sync id must be a string"))
+                            .collect::<Result<_, _>>()?;
+                        md.in_sync_allocations.insert(shard.parse()?, ids);
+                    }
+                }
+                "mappings_updated_version" => md.mappings_updated_version = long(k, v)? as i32,
+                "system" => md.system = v.as_bool().ok_or("[system] must be a boolean")?,
+                "timestamp_range" | "event_ingested_range" => {
+                    if v.get("unknown") != Some(&Value::Bool(true)) {
+                        return Err(unsupported(k));
+                    }
+                }
+                other => return Err(unsupported(other)),
+            }
+        }
+        Ok(md)
+    }
+}
+
+/// NodeMetadata: the node's persistent identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeMetadata {
+    pub node_id: String,
+    pub node_version: i32,
+    pub oldest_index_version: i32,
+}
+
+impl NodeMetadata {
+    pub fn to_state_bytes(&self) -> Vec<u8> {
+        state_format::encode(|g| {
+            g.field_string("node_id", &self.node_id);
+            g.field_name("node_version").int(self.node_version);
+            g.field_name("oldest_index_version").int(self.oldest_index_version);
+        })
+    }
+
+    pub fn from_document(doc: &Value) -> Result<NodeMetadata, BoxErr> {
+        let obj = doc.as_object().ok_or("node metadata must be an object")?;
+        let mut node_id = None;
+        let mut node_version = None;
+        let mut oldest_index_version = 0; // IndexVersions.ZERO
+        for (k, v) in obj {
+            match k.as_str() {
+                "node_id" => node_id = v.as_str().map(str::to_string),
+                "node_version" => node_version = v.as_i64().map(|n| n as i32),
+                "oldest_index_version" => oldest_index_version = v.as_i64().ok_or("bad oldest_index_version")? as i32,
+                other => return Err(format!("[node_meta_data] unknown field [{other}]").into()),
+            }
+        }
+        Ok(NodeMetadata {
+            node_id: node_id.ok_or("node metadata without node_id")?,
+            node_version: node_version.ok_or("Node version is required in node metadata")?,
+            oldest_index_version,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/state");
+
+    #[test]
+    fn compressed_mapping_round_trips_with_the_es_stream_layout() {
+        let raw = br#"{"_doc":{"properties":{"t":{"type":"keyword"}}}}"#;
+        let c = compress(raw);
+        assert!(c.starts_with(DEFLATE_HEADER));
+        // sync flush marker, then the final empty fixed block
+        assert!(c.ends_with(&[0, 0, 0xff, 0xff, 3, 0]), "{c:02x?}");
+        assert_eq!(uncompress(&c).unwrap(), raw);
+    }
+
+    #[test]
+    fn index_state_file_matches_elasticsearch_except_the_deflate_bytes() {
+        let es = std::fs::read(format!("{FIXTURES}/index-state-1.st")).unwrap();
+        let md = IndexMetadata::from_document(&state_format::decode(&es).unwrap()).unwrap();
+        assert_eq!(md.name, "probe2");
+        assert_eq!(md.uuid(), "PvTfTKMZQaqwZ9qeAy4u6g");
+        assert_eq!(md.mapping.as_deref(), Some(&br#"{"_doc":{"properties":{"t":{"type":"keyword"}}}}"#[..]));
+        assert_eq!((md.version, md.primary_terms.clone()), (4, vec![1]));
+        // the re-encoded file decodes to the same document, mapping blob aside
+        let ours = md.to_state_bytes();
+        let ours_doc = state_format::decode(&ours).unwrap();
+        let mut expected = state_format::decode(&es).unwrap();
+        expected["probe2"]["mappings"] = ours_doc["probe2"]["mappings"].clone();
+        assert_eq!(ours_doc, expected);
+        assert_eq!(IndexMetadata::from_document(&state_format::decode(&ours).unwrap()).unwrap(), md);
+        // without a mapping (probe1) the files are byte-identical
+        let es1 = std::fs::read(format!("{FIXTURES}/index-state-nomapping.st")).unwrap();
+        let md1 = IndexMetadata::from_document(&state_format::decode(&es1).unwrap()).unwrap();
+        assert_eq!(md1.to_state_bytes(), es1);
+    }
+
+    #[test]
+    fn node_state_file_is_byte_identical() {
+        let es = std::fs::read(format!("{FIXTURES}/node-16.st")).unwrap();
+        let md = NodeMetadata::from_document(&state_format::decode(&es).unwrap()).unwrap();
+        assert_eq!(md.node_version, NODE_VERSION_CURRENT);
+        assert_eq!(md.to_state_bytes(), es);
+    }
+}

@@ -11,6 +11,7 @@ pub mod bloom_filter;
 pub mod cluster_state;
 pub mod es_segment;
 pub mod es_writer;
+pub mod index_metadata;
 pub mod smile;
 pub mod smile_gen;
 pub mod state_format;

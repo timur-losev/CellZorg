@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestCreateIndexAction.java
+//     (prepareRequest, prepareMappings)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/create/CreateIndexRequest.java (source)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/create/CreateIndexResponse.java
+//   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestDeleteIndexAction.java
+//   server/src/main/java/org/elasticsearch/action/support/DestructiveOperations.java
+//   server/src/main/java/org/elasticsearch/rest/action/admin/indices/{RestRefreshAction,RestFlushAction}.java
+//   server/src/main/java/org/elasticsearch/action/support/IndicesOptions.java (fromRequest parameters)
+//   server/src/main/java/org/elasticsearch/action/support/broadcast/BaseBroadcastResponse.java (_shards)
+//
+// Index administration: create, delete, refresh, flush. Index expressions
+// are concrete names (comma-separated); wildcards and the indices options
+// that change how expressions resolve are explicit feature_not_supported
+// errors.
+
+use core_codec_lucene::java_hash::hash_map_order;
+use es_data::json::{parse as parse_json, JVal, Node as JNode};
+use es_index::errors::EsException;
+use es_index::indices::CreateIndexRequest;
+use es_index::settings::{flatten_settings, normalize_index_prefix, parse_active_shard_count, validate_create_settings};
+use serde_json::Value;
+
+use crate::action::{Node, Resolved};
+use crate::http::Response;
+use crate::json::string;
+use crate::rest::RestRequest;
+
+/// The order-preserving tree es-data reads, as serde_json values.
+pub fn to_value(n: &JNode) -> Value {
+    match &n.val {
+        JVal::Null => Value::Null,
+        JVal::Bool(b) => Value::Bool(*b),
+        JVal::Num { raw, .. } => serde_json::from_str::<serde_json::Number>(raw)
+            .map(Value::Number)
+            .unwrap_or_else(|_| raw.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).unwrap_or(Value::Null)),
+        JVal::Str(s) => Value::String(s.clone()),
+        JVal::Arr(items) => Value::Array(items.iter().map(to_value).collect()),
+        JVal::Obj(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), to_value(v))).collect()),
+    }
+}
+
+/// A request body that failed to parse as JSON.
+pub fn body_parse_error(e: es_data::json::JsonError) -> EsException {
+    let reason = format!("[{}:{}] {}", e.line, e.column, e.message);
+    EsException::java("x_content_parse_exception", reason.clone()).with_cause(EsException::java("json_parse_exception", e.message))
+}
+
+/// IndicesOptions.fromRequest: the expression-resolution options.
+fn reject_indices_options(req: &RestRequest) -> Result<(), EsException> {
+    for p in ["expand_wildcards", "ignore_unavailable", "allow_no_indices", "ignore_throttled"] {
+        if req.param(p).is_some() {
+            return Err(EsException::not_supported(format!("[{p}] is not supported yet")));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a comma-separated expression of concrete names (all open
+/// indices for none or `_all`).
+fn resolve_names<'n>(node: &'n Node, expr: Option<&str>) -> Result<Vec<Resolved<'n>>, EsException> {
+    let names: Vec<&str> = match expr {
+        None | Some("_all") | Some("") => return Ok(node.all_visible()),
+        Some(e) => e.split(',').map(str::trim).filter(|s| !s.is_empty()).collect(),
+    };
+    let mut out = Vec::new();
+    for name in names {
+        if name.contains('*') || name.starts_with('-') || name == "_all" {
+            return Err(EsException::not_supported(format!("index expression [{name}] is not supported yet")));
+        }
+        match node.resolve(name) {
+            Some(r) => out.push(r),
+            None => return Err(EsException::index_not_found(name)),
+        }
+    }
+    Ok(out)
+}
+
+/// RestCreateIndexAction.prepareRequest + MetadataCreateIndexService.
+pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let name = req.param("index").unwrap_or_default();
+    let mut create = CreateIndexRequest { name: name.clone(), ..Default::default() };
+    if req.has_content() {
+        let parsed = parse_json(req.content()).map_err(body_parse_error)?;
+        let fields: Vec<(String, JNode)> = match parsed.val {
+            JVal::Obj(fields) => fields,
+            JVal::Arr(items) if items.is_empty() => Vec::new(),
+            other => {
+                return Err(EsException::not_supported(format!(
+                    "a create index body starting with [{}] is not supported yet",
+                    other.token_name()
+                )))
+            }
+        };
+        // prepareMappings
+        if let Some((_, m)) = fields.iter().find(|(k, _)| k == "mappings") {
+            if let JVal::Obj(inner) = &m.val {
+                if inner.len() == 1 && inner[0].0 == "_doc" {
+                    return Err(EsException::illegal_argument("The mapping definition cannot be nested under a type [_doc]."));
+                }
+            }
+        }
+        // CreateIndexRequest.source walks the java.util.HashMap the body was read into
+        let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        for i in hash_map_order(&keys) {
+            let (key, value) = &fields[i];
+            let JVal::Obj(_) = &value.val else {
+                if matches!(key.as_str(), "settings" | "mappings" | "aliases") {
+                    return Err(EsException::new("parse_exception", format!("key [{key}] must be an object"), 400));
+                }
+                return Err(EsException::new("parse_exception", format!("unknown key [{key}] for create index"), 400));
+            };
+            let Value::Object(map) = to_value(value) else { unreachable!() };
+            match key.as_str() {
+                "settings" => create.settings = flatten_settings(&map)?,
+                "mappings" => create.mapping = (!map.is_empty()).then_some(Value::Object(map)),
+                "aliases" => {
+                    if !map.is_empty() {
+                        return Err(EsException::not_supported("aliases are not supported yet"));
+                    }
+                }
+                _ => return Err(EsException::new("parse_exception", format!("unknown key [{key}] for create index"), 400)),
+            }
+        }
+    }
+    let _ack_timeout = req.param_as_time("timeout")?;
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    let wait_for = match req.param("wait_for_active_shards") {
+        Some(w) => Some(parse_active_shard_count(&w)?),
+        None => None,
+    };
+    req.finish_prepare()?;
+    // only the primary ever becomes active here: ALL is satisfiable
+    // without replicas, any count above one never is
+    let needs_more = match wait_for {
+        None | Some(0) | Some(1) => false,
+        Some(-1) => validate_create_settings(&normalize_index_prefix(create.settings.clone())).is_ok_and(|s| s.replicas > 0),
+        Some(_) => true,
+    };
+    if needs_more {
+        return Err(EsException::not_supported(
+            "waiting for more than one active shard copy is not supported yet (replicas stay unassigned)",
+        ));
+    }
+    let indices = node.indices_service()?;
+    indices.create_index(&create)?;
+    Ok(Response::json(
+        200,
+        format!(r#"{{"acknowledged":true,"shards_acknowledged":true,"index":{}}}"#, string(&name)),
+    ))
+}
+
+/// RestDeleteIndexAction + MetadataDeleteIndexService.
+pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let expr = req.param("index").unwrap_or_default();
+    let _ack_timeout = req.param_as_time("timeout")?;
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    reject_indices_options(req)?;
+    req.finish_prepare()?;
+    let names: Vec<&str> = expr.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    // DestructiveOperations (action.destructive_requires_name = true)
+    if names.is_empty() || names.iter().any(|n| *n == "_all" || n.contains('*')) {
+        return Err(EsException::illegal_argument("Wildcard expressions or all indices are not allowed"));
+    }
+    for n in &names {
+        if node.resolve(n).is_none() {
+            return Err(EsException::index_not_found(n));
+        }
+    }
+    let indices = node.indices_service()?;
+    for n in names {
+        indices.delete_index(n)?;
+    }
+    Ok(Response::json(200, r#"{"acknowledged":true}"#.into()))
+}
+
+fn shards_body(total: u32, successful: u32) -> String {
+    format!(r#"{{"_shards":{{"total":{total},"successful":{successful},"failed":0}}}}"#)
+}
+
+/// RestRefreshAction / RestFlushAction: one primary per index, replicas
+/// counted in the total but unassigned.
+pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<Response, EsException> {
+    let expr = req.param("index");
+    reject_indices_options(req)?;
+    let force = if flush { req.param_as_bool("force", false)? } else { false };
+    let _wait_if_ongoing = if flush { req.param_as_bool("wait_if_ongoing", true)? } else { true };
+    req.finish_prepare()?;
+    let targets = resolve_names(node, expr.as_deref())?;
+    let (mut total, mut successful) = (0u32, 0u32);
+    for t in targets {
+        match t {
+            Resolved::Managed(svc) => {
+                if flush {
+                    let mut shard = svc.shard()?;
+                    shard.engine.flush(force).map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
+                } else {
+                    svc.refresh()?;
+                }
+                total += 1 + svc.number_of_replicas();
+                successful += 1;
+            }
+            // read-only copies: nothing buffered to refresh or commit
+            Resolved::Static(entry) => {
+                total += entry.number_of_shards * (1 + entry.replicas);
+                successful += entry.number_of_shards;
+            }
+        }
+    }
+    Ok(Response::json(200, shards_body(total, successful)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bodies_convert_with_number_text() {
+        let n = parse_json(br#"{"a":1,"b":[true,null,"x"],"c":1.5}"#).unwrap();
+        assert_eq!(to_value(&n), serde_json::json!({"a":1,"b":[true,null,"x"],"c":1.5}));
+    }
+}

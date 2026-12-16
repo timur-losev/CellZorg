@@ -229,6 +229,9 @@ pub struct Engine {
     internal_visible: usize,
     external_visible: usize,
     last_refreshed_checkpoint: i64,
+    /// processed checkpoint at the last EXTERNAL refresh: every operation at
+    /// or below it is searchable (RefreshListeners' last refreshed location)
+    external_refreshed_checkpoint: i64,
 
     versions: HashMap<String, VersionValue>,
     /// SoftDeletesPolicy
@@ -430,6 +433,7 @@ impl Engine {
             committed_local_checkpoint: local_checkpoint,
             buffer: IndexingChain::new(),
             last_refreshed_checkpoint: local_checkpoint,
+            external_refreshed_checkpoint: local_checkpoint,
             versions: HashMap::new(),
             min_retained_seq_no: min_retained,
             min_lease_retaining_seq_no: i64::MAX,
@@ -558,6 +562,11 @@ impl Engine {
             Scope::External => self.external_visible,
         };
         self.segments[..visible].iter().map(|s| s.max_doc as usize).sum()
+    }
+
+    /// Highest sequence number known to be searchable (EXTERNAL scope).
+    pub fn external_refreshed_checkpoint(&self) -> i64 {
+        self.external_refreshed_checkpoint
     }
 
     pub fn has_pending_refresh(&self) -> bool {
@@ -713,6 +722,7 @@ impl Engine {
                 let c = self.external_visible != n;
                 self.external_visible = n;
                 self.internal_visible = n;
+                self.external_refreshed_checkpoint = self.external_refreshed_checkpoint.max(pending_checkpoint);
                 c
             }
         };
@@ -747,6 +757,12 @@ impl Engine {
     /// IndexShard.shouldRollTranslogGeneration
     pub fn should_roll_translog_generation(&self) -> bool {
         self.translog.current_size_in_bytes() > self.settings.generation_threshold_size
+    }
+
+    /// InternalEngine.trimUnreferencedTranslogFiles (AsyncTrimTranslogTask)
+    pub fn trim_unreferenced_translog_files(&mut self) -> Result<(), EngineError> {
+        self.translog.trim_unreferenced_readers()?;
+        Ok(())
     }
 
     pub fn roll_translog_generation(&mut self) -> Result<(), EngineError> {
@@ -828,6 +844,29 @@ impl Engine {
         let DocLoc::Segment(seg_idx, doc) = v.loc else {
             return Err(EngineError::Internal(format!("document [{id}] is not in a segment after refresh")));
         };
+        let docs = self.stored_docs(seg_idx)?;
+        let d = &docs[doc as usize];
+        Ok(Some(GetResult {
+            version: v.version,
+            seq_no: v.seq_no,
+            primary_term: v.term,
+            routing: d.routing.clone(),
+            source: d.source.clone(),
+        }))
+    }
+
+    /// Non-realtime get (realtime=false): the document as the EXTERNAL
+    /// searcher sees it, without refreshing.
+    pub fn get_from_searcher(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
+        let Some(v) = self.versions.get(id).copied() else {
+            return Ok(None);
+        };
+        let DocLoc::Segment(seg_idx, doc) = v.loc else {
+            return Ok(None);
+        };
+        if seg_idx >= self.external_visible {
+            return Ok(None);
+        }
         let docs = self.stored_docs(seg_idx)?;
         let d = &docs[doc as usize];
         Ok(Some(GetResult {

@@ -79,6 +79,7 @@ dependencies = [
  "core-codec-lucene",
  "es-codec",
  "es-data",
+ "es-index",
  "serde_json",
 ]
 
