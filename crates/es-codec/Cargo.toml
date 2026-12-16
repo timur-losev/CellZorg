@@ -3,6 +3,7 @@ name = "es-codec"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Elasticsearch-specific codec family (ES87BloomFilter, Elasticsearch96 segment assembly) over core-codec-lucene"
 
 [dependencies]

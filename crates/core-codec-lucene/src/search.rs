@@ -59,13 +59,14 @@ impl Bm25Scorer {
         (1f64 + (doc_count as f64 - doc_freq as f64 + 0.5) / (doc_freq as f64 + 0.5)).ln() as f32
     }
 
-    /// Mirror of BM25Similarity.scorer with boost 1, k1 1.2, b 0.75.
-    pub fn new(doc_freq: u64, doc_count: u64, sum_total_term_freq: u64) -> Self {
-        Self::with_idf(Self::idf(doc_freq, doc_count), doc_count, sum_total_term_freq)
+    /// Mirror of BM25Similarity.scorer with k1 1.2, b 0.75 and a query boost.
+    pub fn new(boost: f32, doc_freq: u64, doc_count: u64, sum_total_term_freq: u64) -> Self {
+        Self::with_idf(boost, Self::idf(doc_freq, doc_count), doc_count, sum_total_term_freq)
     }
 
     /// Scorer with a precomputed idf (multi-term queries sum idfs first).
-    pub fn with_idf(idf: f32, doc_count: u64, sum_total_term_freq: u64) -> Self {
+    /// BM25Scorer: weight = boost * idf (float multiply).
+    pub fn with_idf(boost: f32, idf: f32, doc_count: u64, sum_total_term_freq: u64) -> Self {
         let k1 = 1.2f32;
         let b = 0.75f32;
         let avgdl = (sum_total_term_freq as f64 / doc_count as f64) as f32;
@@ -74,7 +75,7 @@ impl Bm25Scorer {
             let length = byte4_to_int(i as u8) as f32;
             *c = 1f32 / (k1 * ((1f32 - b) + b * length / avgdl));
         }
-        Bm25Scorer { weight: idf, cache }
+        Bm25Scorer { weight: boost * idf, cache }
     }
 
     /// BM25Scorer.score: weight - weight / (1 + freq * normInverse).
@@ -82,6 +83,18 @@ impl Bm25Scorer {
         let norm_inverse = self.cache[(encoded_norm as u8) as usize];
         self.weight - self.weight / (1f32 + freq * norm_inverse)
     }
+}
+
+/// Scoring configuration. `boost` is the query-level boost handed to
+/// BM25Similarity.scorer: 1.0 for plain Lucene; Elasticsearch's default
+/// LegacyBM25Similarity passes boost * (1 + k1) to keep pre-Lucene-8 scores.
+#[derive(Clone, Copy, Debug)]
+pub struct Similarity {
+    pub boost: f32,
+}
+
+impl Similarity {
+    pub const LUCENE_BM25: Similarity = Similarity { boost: 1.0 };
 }
 
 // ---------------- queries ----------------
@@ -94,6 +107,12 @@ pub enum Query {
     IntRange { field: String, lo: i32, hi: i32 },
     /// Exact PhraseQuery (terms at consecutive positions 0..n)
     Phrase { field: String, terms: Vec<Vec<u8>> },
+    /// MatchAllDocsQuery: every live doc, constant score 1.0
+    MatchAll,
+    /// MatchNoDocsQuery
+    MatchNone,
+    /// TermInSetQuery: union of exact terms, constant score 1.0
+    TermSet { field: String, terms: Vec<Vec<u8>> },
     Bool { must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query>, filter: Vec<Query> },
 }
 
@@ -141,7 +160,12 @@ fn field_term_stats(
 
 /// Corpus-wide BM25 scorers for every term in the query (IndexSearcher's
 /// collectionStatistics + TermStates.build, summed over leaves).
-fn build_scorers(reader: &mut IndexReader, q: &Query, out: &mut ScorerMap) -> Result<(), BoxErr> {
+fn build_scorers(
+    reader: &mut IndexReader,
+    q: &Query,
+    sim: Similarity,
+    out: &mut ScorerMap,
+) -> Result<(), BoxErr> {
     match q {
         Query::Term { field, term } => {
             let key = (field.clone(), term.clone());
@@ -151,7 +175,8 @@ fn build_scorers(reader: &mut IndexReader, q: &Query, out: &mut ScorerMap) -> Re
             let (dfs, doc_count, sum_ttf) =
                 field_term_stats(reader, field, std::slice::from_ref(term))?;
             let df = dfs[0];
-            let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(df, doc_count, sum_ttf));
+            let scorer =
+                (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
         Query::Phrase { field, terms } => {
@@ -170,14 +195,18 @@ fn build_scorers(reader: &mut IndexReader, q: &Query, out: &mut ScorerMap) -> Re
                 } else {
                     present.iter().map(|df| Bm25Scorer::idf(*df, doc_count) as f64).sum::<f64>() as f32
                 };
-                Bm25Scorer::with_idf(idf, doc_count, sum_ttf)
+                Bm25Scorer::with_idf(sim.boost, idf, doc_count, sum_ttf)
             });
             out.insert(key, scorer);
         }
-        Query::LongRange { .. } | Query::IntRange { .. } => {}
+        Query::LongRange { .. }
+        | Query::IntRange { .. }
+        | Query::MatchAll
+        | Query::MatchNone
+        | Query::TermSet { .. } => {}
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
-                build_scorers(reader, sub, out)?;
+                build_scorers(reader, sub, sim, out)?;
             }
         }
     }
@@ -296,6 +325,21 @@ fn eval_leaf(
             }
             Ok(out)
         }
+        Query::MatchAll => Ok((0..seg.max_doc).map(|d| (d, 1.0f32)).collect()),
+        Query::MatchNone => Ok(Matches::new()),
+        Query::TermSet { field, terms } => {
+            let mut out = Matches::new();
+            let states: Vec<_> = match seg.field_data(field)? {
+                Some(data) => terms.iter().filter_map(|t| data.terms.get(t).cloned()).collect(),
+                None => return Ok(out),
+            };
+            for st in states {
+                for (doc, _) in seg.postings(field, &st)? {
+                    out.insert(doc, 1.0f32);
+                }
+            }
+            Ok(out)
+        }
         Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi)),
         Query::IntRange { field, lo, hi } => {
             range_matches(seg, field, &sortable_int(*lo), &sortable_int(*hi))
@@ -346,10 +390,20 @@ fn eval_leaf(
     }
 }
 
-/// Run a query over all leaves, returning the top-k hits.
+/// Run a query over all leaves with Lucene's default BM25, returning top-k.
 pub fn search(reader: &mut IndexReader, q: &Query, k: usize) -> Result<Vec<Hit>, BoxErr> {
+    search_with(reader, q, k, Similarity::LUCENE_BM25)
+}
+
+/// Run a query over all leaves with an explicit similarity, returning top-k.
+pub fn search_with(
+    reader: &mut IndexReader,
+    q: &Query,
+    k: usize,
+    sim: Similarity,
+) -> Result<Vec<Hit>, BoxErr> {
     let mut scorers = ScorerMap::new();
-    build_scorers(reader, q, &mut scorers)?;
+    build_scorers(reader, q, sim, &mut scorers)?;
     let mut hits: Vec<Hit> = Vec::new();
     for leaf in reader.leaves.iter_mut() {
         let matches = eval_leaf(&mut leaf.seg, q, &scorers)?;
@@ -370,7 +424,7 @@ pub fn search(reader: &mut IndexReader, q: &Query, k: usize) -> Result<Vec<Hit>,
 /// Number of live docs matching the query (like IndexSearcher.count).
 pub fn count(reader: &mut IndexReader, q: &Query) -> Result<usize, BoxErr> {
     let mut scorers = ScorerMap::new();
-    build_scorers(reader, q, &mut scorers)?;
+    build_scorers(reader, q, Similarity::LUCENE_BM25, &mut scorers)?;
     let mut n = 0usize;
     for leaf in reader.leaves.iter_mut() {
         for doc in eval_leaf(&mut leaf.seg, q, &scorers)?.keys() {

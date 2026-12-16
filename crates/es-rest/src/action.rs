@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0
+//   server/src/main/java/org/elasticsearch/rest/action/search/{RestSearchAction,RestCountAction}.java
+//   server/src/main/java/org/elasticsearch/search/{SearchHit,SearchHits}.java (toXContent shape)
+//   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// _search and _count over one-shard indices served from a data path.
+// Response bytes follow ES key order and float formatting; volatile fields
+// (took) naturally differ. Unknown parameters are rejected, never ignored.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::search::{count, search_with, Query, Similarity};
+use core_codec_lucene::stored_fields::StoredValue;
+use serde_json::Value;
+
+use crate::dsl::{self, DslError};
+use crate::http::{Request, Response};
+use crate::json::{java_float, string};
+
+pub struct Node {
+    /// index name -> shard Lucene directory (single shard for now)
+    pub indices: BTreeMap<String, PathBuf>,
+}
+
+const TRACK_TOTAL_HITS: usize = 10_000;
+
+/// Elasticsearch's default "BM25" similarity is LegacyBM25Similarity, which
+/// scores with BM25Similarity.scorer(boost * (1 + k1), ...) — k1 = 1.2f.
+/// (server/src/main/java/org/elasticsearch/lucene/similarity/
+/// LegacyBM25Similarity.java, Apache-2.0 header.)
+const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
+const SHARDS_OK: &str = r#""_shards":{"total":1,"successful":1,"skipped":0,"failed":0}"#;
+
+impl Node {
+    pub fn handle(&self, req: Request) -> Response {
+        let segs: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        match (req.method.as_str(), segs.as_slice()) {
+            ("GET" | "POST", [index, "_search"]) => self.with_index(index, |dir| self.search(dir, index, &req)),
+            ("GET" | "POST", [index, "_count"]) => self.with_index(index, |dir| self.count(dir, &req)),
+            _ => Response {
+                status: 400,
+                body: format!(
+                    r#"{{"error":"no handler found for uri [{}] and method [{}]"}}"#,
+                    req.raw_uri, req.method
+                ),
+            },
+        }
+    }
+
+    fn with_index(&self, index: &str, f: impl FnOnce(&PathBuf) -> Response) -> Response {
+        match self.indices.get(index) {
+            Some(dir) => f(dir),
+            None => {
+                let i = string(index);
+                let reason = string(&format!("no such index [{index}]"));
+                let cause = format!(
+                    r#"{{"type":"index_not_found_exception","reason":{reason},"resource.type":"index_or_alias","resource.id":{i},"index_uuid":"_na_","index":{i}}}"#
+                );
+                Response {
+                    status: 404,
+                    body: format!(
+                        r#"{{"error":{{"root_cause":[{cause}],"type":"index_not_found_exception","reason":{reason},"resource.type":"index_or_alias","resource.id":{i},"index_uuid":"_na_","index":{i}}},"status":404}}"#
+                    ),
+                }
+            }
+        }
+    }
+
+    fn search(&self, dir: &PathBuf, index: &str, req: &Request) -> Response {
+        let started = Instant::now();
+        let mut reader = match IndexReader::open(dir, Some("__soft_deletes")) {
+            Ok(r) => r,
+            Err(e) => return internal_error(&e.to_string()),
+        };
+        let (query, mut size, mut from) = match parse_request(req, &reader, &["query", "size", "from"]) {
+            Ok(x) => x,
+            Err(e) => return dsl_error(e),
+        };
+        for (k, v) in &req.params {
+            match k.as_str() {
+                "size" => size = v.parse().unwrap_or(size),
+                "from" => from = v.parse().unwrap_or(from),
+                _ => {}
+            }
+        }
+        let total = match count(&mut reader, &query) {
+            Ok(n) => n,
+            Err(e) => return internal_error(&e.to_string()),
+        };
+        let hits = match search_with(&mut reader, &query, from + size, ES_DEFAULT_SIMILARITY) {
+            Ok(h) => h,
+            Err(e) => return internal_error(&e.to_string()),
+        };
+        let max_score = if size == 0 { None } else { hits.first().map(|h| h.score) };
+
+        // resolve stored _id / _source of the returned window
+        let mut docs_by_leaf: BTreeMap<usize, Vec<Vec<core_codec_lucene::stored_fields::StoredField>>> =
+            BTreeMap::new();
+        let mut hit_json = Vec::new();
+        for h in hits.iter().skip(from).take(size) {
+            let leaf_idx = reader
+                .leaves
+                .iter()
+                .rposition(|l| l.doc_base <= h.doc)
+                .expect("doc within a leaf");
+            let leaf = &reader.leaves[leaf_idx];
+            if !docs_by_leaf.contains_key(&leaf_idx) {
+                match leaf.seg.stored_documents() {
+                    Ok(d) => {
+                        docs_by_leaf.insert(leaf_idx, d);
+                    }
+                    Err(e) => return internal_error(&e.to_string()),
+                }
+            }
+            let fields = &leaf.seg.fields;
+            let doc = &docs_by_leaf[&leaf_idx][(h.doc - leaf.doc_base) as usize];
+            let mut id = String::new();
+            let mut source: Option<String> = None;
+            for sf in doc {
+                let name = fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
+                match (name, &sf.value) {
+                    (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
+                    (Some("_source"), StoredValue::Binary(b)) => {
+                        source = Some(String::from_utf8_lossy(b).into_owned())
+                    }
+                    _ => {}
+                }
+            }
+            let mut one = format!(
+                r#"{{"_index":{},"_id":{},"_score":{}"#,
+                string(index),
+                string(&id),
+                java_float(h.score)
+            );
+            if let Some(src) = source {
+                one.push_str(r#","_source":"#);
+                one.push_str(&src); // raw copy, like ES's rawField path
+            }
+            one.push('}');
+            hit_json.push(one);
+        }
+        let (value, relation) = if total > TRACK_TOTAL_HITS {
+            (TRACK_TOTAL_HITS, "gte")
+        } else {
+            (total, "eq")
+        };
+        let took = started.elapsed().as_millis();
+        Response {
+            status: 200,
+            body: format!(
+                r#"{{"took":{took},"timed_out":false,{SHARDS_OK},"hits":{{"total":{{"value":{value},"relation":"{relation}"}},"max_score":{},"hits":[{}]}}}}"#,
+                max_score.map(java_float).unwrap_or_else(|| "null".into()),
+                hit_json.join(",")
+            ),
+        }
+    }
+
+    fn count(&self, dir: &PathBuf, req: &Request) -> Response {
+        let mut reader = match IndexReader::open(dir, Some("__soft_deletes")) {
+            Ok(r) => r,
+            Err(e) => return internal_error(&e.to_string()),
+        };
+        let (query, _, _) = match parse_request(req, &reader, &["query"]) {
+            Ok(x) => x,
+            Err(e) => return dsl_error(e),
+        };
+        match count(&mut reader, &query) {
+            Ok(n) => Response { status: 200, body: format!(r#"{{"count":{n},{SHARDS_OK}}}"#) },
+            Err(e) => internal_error(&e.to_string()),
+        }
+    }
+}
+
+/// Parse body (allowed keys only) and URL params (q/size/from only).
+fn parse_request(
+    req: &Request,
+    reader: &IndexReader,
+    allowed_body: &[&str],
+) -> Result<(Query, usize, usize), DslError> {
+    let mut size = 10usize;
+    let mut from = 0usize;
+    let mut query: Option<Query> = None;
+    for (k, v) in &req.params {
+        match k.as_str() {
+            "q" => query = Some(dsl::parse_uri_query(v, reader)?),
+            "size" | "from" if allowed_body.contains(&"size") => {
+                v.parse::<usize>().map_err(|_| DslError {
+                    kind: "illegal_argument_exception",
+                    reason: format!("Failed to parse int parameter [{k}] with value [{v}]"),
+                })?;
+            }
+            other => {
+                return Err(DslError {
+                    kind: "illegal_argument_exception",
+                    reason: format!("request [{}] contains unrecognized parameter: [{other}]", req.path),
+                })
+            }
+        }
+    }
+    if !req.body.is_empty() {
+        let body: Value = serde_json::from_slice(&req.body).map_err(|e| DslError {
+            kind: "x_content_parse_exception",
+            reason: e.to_string(),
+        })?;
+        let obj = body.as_object().ok_or_else(|| DslError {
+            kind: "parsing_exception",
+            reason: "request body must be an object".into(),
+        })?;
+        for (k, v) in obj {
+            if !allowed_body.contains(&k.as_str()) {
+                return Err(DslError {
+                    kind: "unsupported_query_exception",
+                    reason: format!("request body key [{k}] is not supported yet"),
+                });
+            }
+            match k.as_str() {
+                "query" => query = Some(dsl::parse_query(v, reader)?),
+                "size" => size = v.as_u64().unwrap_or(10) as usize,
+                "from" => from = v.as_u64().unwrap_or(0) as usize,
+                _ => {}
+            }
+        }
+    }
+    Ok((query.unwrap_or(Query::MatchAll), size, from))
+}
+
+fn dsl_error(e: DslError) -> Response {
+    let cause = format!(r#"{{"type":"{}","reason":{}}}"#, e.kind, string(&e.reason));
+    Response {
+        status: 400,
+        body: format!(
+            r#"{{"error":{{"root_cause":[{cause}],"type":"{}","reason":{}}},"status":400}}"#,
+            e.kind,
+            string(&e.reason)
+        ),
+    }
+}
+
+fn internal_error(msg: &str) -> Response {
+    Response {
+        status: 500,
+        body: format!(
+            r#"{{"error":{{"root_cause":[{{"type":"exception","reason":{m}}}],"type":"exception","reason":{m}}},"status":500}}"#,
+            m = string(msg)
+        ),
+    }
+}

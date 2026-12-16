@@ -1,0 +1,17 @@
+[
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match": {"title": "alpha"}}, "size": 0}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match": {"title": "alpha"}}, "size": 3, "from": 1672}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match": {"title": "alpha"}}, "size": 5, "from": 5000}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"term": {"no_such_field": "x"}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match": {"no_such_field": "x y"}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"range": {"num": {"gt": 300, "lte": 330}}}, "size": 20}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"range": {"num": {"gt": 9000}}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"bool": {"should": [{"bool": {"must": [{"match": {"title": "zeta"}}, {"match": {"title": "omega"}}]}}, {"match_phrase": {"title": "kappa kappa"}}], "must_not": {"terms": {"tag": ["g1", "g2", "g3"]}}}}, "size": 7}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"bool": {"filter": {"term": {"tag": "g9"}}}}, "size": 3}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"bool": {"must": {"match_all": {}}, "should": {"match": {"title": "sigma"}}}}, "size": 4}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match": {"title": "Alpha BETA"}}, "size": 3}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match_phrase": {"title": "alpha alpha alpha"}}, "size": 3}},
+  {"method": "GET",  "path": "/spike6/_search?q=num:42", "body": null},
+  {"method": "GET",  "path": "/spike6/_search?q=v:1&size=1&from=3", "body": null},
+  {"method": "POST", "path": "/spike6/_count", "body": {"query": {"range": {"v": {"gte": 0, "lt": 1}}}}}
+]

@@ -3,6 +3,7 @@ name = "core-codec-lucene"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Spike: read Lucene 10.5.2 / Elasticsearch 9.6.0 index metadata (segments_N, .si, .fnm, .cfe)"
 
 [dependencies]

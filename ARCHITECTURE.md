@@ -163,6 +163,28 @@ the real ES shard with a dropped segment — including repeated-term phrases
 and 5-term phrases. Remaining simplification: eager per-field term maps
 (trie seek comes with the query planner).
 
+**MILESTONE (2026-12-16): first REST endpoints, byte-identical to
+Elasticsearch over HTTP.** New crate `crates/es-rest` (AGPL, derived from ES
+server/ query builders and REST actions; http.rs/json.rs original) and the
+`cz-node` binary: `_search` and `_count` (GET/POST, body and URI `q=`), Query
+DSL subset translated exactly as ES builds Lucene queries — match / match_phrase
+/ term / terms (TermInSet, constant score) / range (point ranges) / bool (empty
+-> MatchAllDocs, purely negative -> + MatchAllDocs FILTER) / match_all /
+match_none — with ES response key order, raw `_source` copy, Uid `_id`
+decoding, track_total_hits=10000 semantics, Java Float.toString score
+formatting, and ES's exact error bodies (index_not_found_exception, no
+handler found). Unknown parameters and unsupported DSL are explicit 400s.
+**Finding:** ES's default "BM25" is LegacyBM25Similarity, which scores with
+boost * (1 + k1) = 2.2 × Lucene's BM25 — invisible to the Lucene-level oracle,
+caught at once by the HTTP differential; the core crate now takes a query
+boost and es-rest selects ES's similarity. Result: 37/37 responses
+byte-identical to a live ES 9.6.0 (tools/diff_http.py +
+test-oracles/http-cases/), `took` normalized. First external dependency
+(serde_json) admitted through the now-active cargo-deny gate (deny.toml:
+licenses, bans, sources all ok). Spike limits: field types inferred from
+Lucene field infos (mapping metadata pending), ASCII-only standard analysis,
+single shard, read-only.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

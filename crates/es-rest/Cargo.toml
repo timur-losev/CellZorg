@@ -1,0 +1,16 @@
+[package]
+name = "es-rest"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Elasticsearch-compatible REST layer: _search/_count over the Rust search runtime"
+
+[dependencies]
+core-codec-lucene = { path = "../core-codec-lucene" }
+es-codec = { path = "../es-codec" }
+serde_json = "1"
+
+[[bin]]
+name = "cz-node"
+path = "src/bin/cz_node.rs"

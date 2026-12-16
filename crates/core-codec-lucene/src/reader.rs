@@ -282,6 +282,16 @@ impl SegmentHandle {
         Ok(None)
     }
 
+    /// Decode every stored document of the segment (spike: no per-doc seek).
+    pub fn stored_documents(&self) -> Result<Vec<Vec<crate::stored_fields::StoredField>>, BoxErr> {
+        let fdm = self.load(".fdm")?;
+        let chunk_size = crate::stored_fields::read_meta(&fdm, &self.seg_id)?;
+        let fdx = self.load(".fdx")?;
+        crate::stored_fields::check_index_file(&fdx, &self.seg_id)?;
+        let fdt = self.load(".fdt")?;
+        Ok(crate::stored_fields::read_all_documents(&fdt, &self.seg_id, chunk_size, self.max_doc)?)
+    }
+
     pub fn load(&self, ext: &str) -> Result<Vec<u8>, BoxErr> {
         load_virtual(&self.dir, &self.seg_name, ext, self.is_compound, &self.seg_id)
     }
