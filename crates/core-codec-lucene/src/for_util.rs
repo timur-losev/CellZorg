@@ -191,6 +191,60 @@ pub fn decode(input: &mut ByteSliceInput, bpv: u32, values: &mut [u32; BLOCK_SIZ
     Ok(())
 }
 
+/// PForUtil.encode: pick patched bits-per-value allowing up to 7 exceptions
+/// (each stored as an (index, high-bits) byte pair after the body).
+/// Mutates `values` (patching + FOR collapse).
+pub fn pfor_encode(values: &mut [u32; BLOCK_SIZE], out: &mut Vec<u8>) {
+    const MAX_EXCEPTIONS: u32 = 7;
+    let mut histogram = [0u32; 33];
+    let mut max_bits = 0u32;
+    for v in values.iter() {
+        let bits = 32 - v.leading_zeros();
+        histogram[bits as usize] += 1;
+        max_bits = max_bits.max(bits);
+    }
+    let min_bits = max_bits.saturating_sub(8);
+    let mut cumulative_exceptions = 0u32;
+    let mut patched_bits = max_bits;
+    let mut num_exceptions = 0u32;
+    let mut b = max_bits as i32;
+    while b >= min_bits as i32 {
+        if cumulative_exceptions > MAX_EXCEPTIONS {
+            break;
+        }
+        patched_bits = b as u32;
+        num_exceptions = cumulative_exceptions;
+        cumulative_exceptions += histogram[b as usize];
+        b -= 1;
+    }
+    let max_unpatched: u32 = if patched_bits >= 32 { u32::MAX } else { (1u32 << patched_bits) - 1 };
+    let mut exceptions: Vec<u8> = Vec::with_capacity(num_exceptions as usize * 2);
+    if num_exceptions > 0 {
+        for (i, v) in values.iter_mut().enumerate() {
+            if *v > max_unpatched {
+                exceptions.push(i as u8);
+                exceptions.push((*v >> patched_bits) as u8);
+                *v &= max_unpatched;
+            }
+        }
+        debug_assert_eq!(exceptions.len() as u32, num_exceptions * 2);
+    }
+    let all_equal = values.iter().all(|v| *v == values[0]);
+    if all_equal && max_bits <= 8 {
+        for k in (1..exceptions.len()).step_by(2) {
+            exceptions[k] = ((exceptions[k] as u32) << patched_bits) as u8;
+        }
+        out.push((num_exceptions << 5) as u8);
+        let mut t = crate::output_vec();
+        t.write_vint(values[0]);
+        out.extend_from_slice(&t.buf);
+    } else {
+        out.push(((num_exceptions << 5) | patched_bits) as u8);
+        encode(values, patched_bits, out);
+    }
+    out.extend_from_slice(&exceptions);
+}
+
 /// PForUtil.decode: token byte (numExceptions<<5 | bpv), FOR body or
 /// all-equal vint, then (index, highBits) byte pairs.
 pub fn pfor_decode(input: &mut ByteSliceInput, values: &mut [u32; BLOCK_SIZE]) -> Result<()> {
@@ -214,6 +268,30 @@ pub fn pfor_decode(input: &mut ByteSliceInput, values: &mut [u32; BLOCK_SIZE]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pfor_round_trip() {
+        let mut seed = 0xdeadbeefu64;
+        for case in 0..200u32 {
+            let mut values = [0u32; BLOCK_SIZE];
+            for v in values.iter_mut() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *v = ((seed >> 33) as u32) % (1 + case * 97);
+            }
+            // sprinkle outliers to force exceptions
+            for k in 0..(case % 9) as usize {
+                values[(k * 31) % BLOCK_SIZE] = u32::MAX >> (case % 3);
+            }
+            let original = values;
+            let mut buf = Vec::new();
+            pfor_encode(&mut values, &mut buf);
+            let mut input = ByteSliceInput::new(&buf);
+            let mut decoded = [0u32; BLOCK_SIZE];
+            pfor_decode(&mut input, &mut decoded).expect("decode");
+            assert_eq!(original[..], decoded[..], "case={case}");
+            assert_eq!(input.remaining(), 0, "case={case} trailing bytes");
+        }
+    }
 
     #[test]
     fn round_trip_all_bit_widths() {

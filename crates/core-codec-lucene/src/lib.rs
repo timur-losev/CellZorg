@@ -18,6 +18,7 @@ pub mod lz4;
 pub mod output;
 pub mod positions;
 pub mod postings;
+pub mod postings_writer;
 pub mod segment_info;
 pub mod stored_fields;
 pub mod segment_infos;
@@ -74,3 +75,8 @@ impl std::fmt::Display for CorruptIndex {
 impl std::error::Error for CorruptIndex {}
 
 pub type Result<T> = std::result::Result<T, CorruptIndex>;
+
+/// Small helper so modules without a direct Output import can vint-encode.
+pub fn output_vec() -> output::Output {
+    output::Output::new()
+}

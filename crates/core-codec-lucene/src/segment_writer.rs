@@ -63,62 +63,78 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
 
 pub struct PostingsGroup {
     pub doc: Vec<u8>,
+    pub pos: Option<Vec<u8>>,
     pub psm: Vec<u8>,
     pub tim: Vec<u8>,
     pub tip: Vec<u8>,
     pub tmd: Vec<u8>,
 }
 
-/// Write one Lucene104 postings group (DOCS-only fields) under the given
-/// per-field segment suffix. `postings`: field number -> term -> sorted docids.
+pub struct FieldPostingsIn {
+    pub opts: crate::postings_writer::IndexOpts,
+    /// term -> postings (docs ascending; positions required for Positions)
+    pub terms: BTreeMap<Vec<u8>, Vec<crate::postings_writer::Posting>>,
+}
+
+/// Write one Lucene104 postings group under the given per-field segment
+/// suffix. `segment_has_prox`: whether ANY field of the SEGMENT (not just
+/// this group) has positions — it gates .pos file creation and the .psm
+/// pos-length slot, exactly like Lucene's fieldInfos.hasProx().
 pub fn build_postings_group(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
-    postings: &BTreeMap<i32, BTreeMap<Vec<u8>, Vec<i32>>>,
+    fields: &BTreeMap<i32, FieldPostingsIn>,
+    segment_has_prox: bool,
 ) -> PostingsGroup {
-    #[derive(Clone)]
-    struct TermMeta {
-        term: Vec<u8>,
-        doc_freq: i32,
-        doc_start_fp: u64,
-        singleton: i32,
-    }
+    use crate::postings_writer::{IndexOpts, PostingsWriter};
 
     let mut doc_out = Output::new();
     doc_out.write_index_header("Lucene104PostingsWriterDoc", 0, seg_id, suffix);
+    let mut pos_out = if segment_has_prox {
+        let mut p = Output::new();
+        p.write_index_header("Lucene104PostingsWriterPos", 0, seg_id, suffix);
+        Some(p)
+    } else {
+        None
+    };
+
+    struct TermMeta {
+        term: Vec<u8>,
+        state: crate::postings::IntBlockTermState,
+    }
     let mut field_terms: BTreeMap<i32, Vec<TermMeta>> = BTreeMap::new();
-    for (field, terms) in postings {
+    let mut max_num_impacts = 0i32;
+    let mut max_impact_bytes = 0i32;
+    for (field, input) in fields {
         let mut metas = Vec::new();
-        for (term, docids) in terms {
-            assert!(docids.len() < 256, "spike writer: docFreq < BLOCK_SIZE only");
-            let df = docids.len() as i32;
-            let (fp, singleton) = if df == 1 {
-                (doc_out.len(), docids[0])
-            } else {
-                let fp = doc_out.len();
-                let mut deltas = Vec::with_capacity(docids.len());
-                let mut prev = -1i32;
-                for d in docids {
-                    deltas.push((d - prev) as u32);
-                    prev = *d;
-                }
-                output::write_group_vints(&mut doc_out, &deltas);
-                (fp, -1)
-            };
-            metas.push(TermMeta { term: term.clone(), doc_freq: df, doc_start_fp: fp, singleton });
+        {
+            let mut pw = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), input.opts);
+            for (term, postings) in &input.terms {
+                let state = pw.write_term(postings);
+                metas.push(TermMeta { term: term.clone(), state });
+            }
+            max_num_impacts = max_num_impacts.max(pw.max_num_impacts_l0);
+            max_impact_bytes = max_impact_bytes.max(pw.max_impact_bytes_l0);
         }
         field_terms.insert(*field, metas);
     }
     doc_out.write_footer();
     let doc_len = doc_out.len();
+    let pos_len = pos_out.as_mut().map(|p| {
+        p.write_footer();
+        p.len()
+    });
 
     let mut psm = Output::new();
     psm.write_index_header("Lucene104PostingsWriterMeta", 0, seg_id, suffix);
-    psm.write_le_i32(0); // maxNumImpactsAtLevel0
-    psm.write_le_i32(0); // maxImpactNumBytesAtLevel0
-    psm.write_le_i32(0); // maxNumImpactsAtLevel1
+    psm.write_le_i32(max_num_impacts);
+    psm.write_le_i32(max_impact_bytes);
+    psm.write_le_i32(0); // maxNumImpactsAtLevel1 (no level1 blocks yet)
     psm.write_le_i32(0); // maxImpactNumBytesAtLevel1
     psm.write_le_i64(doc_len as i64);
+    if let Some(pl) = pos_len {
+        psm.write_le_i64(pl as i64);
+    }
     psm.write_footer();
 
     let mut tim = Output::new();
@@ -128,31 +144,29 @@ pub fn build_postings_group(
     let mut tmd_fields = Output::new();
 
     for (field, metas) in &field_terms {
-        let mut tw = terms_writer::TermsWriter::new(&mut tim, true /* IndexOptions::DOCS */);
+        let input = &fields[field];
+        let mut tw = terms_writer::TermsWriter::new(&mut tim, input.opts);
         for m in metas {
-            let state = crate::postings::IntBlockTermState {
-                doc_freq: m.doc_freq,
-                total_term_freq: m.doc_freq as i64,
-                doc_start_fp: m.doc_start_fp as i64,
-                singleton_doc_id: m.singleton,
-                ..Default::default()
-            };
-            tw.write_term(m.term.clone(), state);
+            tw.write_term(m.term.clone(), m.state.clone());
         }
         let trie = tw.finish();
 
         let num_terms = metas.len() as u64;
-        let sum_doc_freq: u64 = metas.iter().map(|m| m.doc_freq as u64).sum();
+        let sum_doc_freq: u64 = metas.iter().map(|m| m.state.doc_freq as u64).sum();
+        let sum_ttf: u64 = metas.iter().map(|m| m.state.total_term_freq as u64).sum();
         let doc_count = {
             let mut set: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
-            for (_, docids) in &postings[field] {
-                set.extend(docids.iter().copied());
+            for postings in input.terms.values() {
+                set.extend(postings.iter().map(|p| p.doc));
             }
             set.len() as u32
         };
         tmd_fields.write_vint(*field as u32);
         tmd_fields.write_vlong(num_terms);
-        tmd_fields.write_vlong(sum_doc_freq); // sumTotalTermFreq (== sumDocFreq for DOCS)
+        if input.opts != IndexOpts::Docs {
+            tmd_fields.write_vlong(sum_ttf);
+        }
+        tmd_fields.write_vlong(sum_doc_freq);
         tmd_fields.write_vint(doc_count);
         let min_term = &metas.first().expect("non-empty").term;
         let max_term = &metas.last().expect("non-empty").term;
@@ -178,7 +192,14 @@ pub fn build_postings_group(
     tmd.write_le_i64(tim_len as i64); // termsLength
     tmd.write_footer();
 
-    PostingsGroup { doc: doc_out.buf, psm: psm.buf, tim: tim.buf, tip: tip.buf, tmd: tmd.buf }
+    PostingsGroup {
+        doc: doc_out.buf,
+        pos: pos_out.map(|p| p.buf),
+        psm: psm.buf,
+        tim: tim.buf,
+        tip: tip.buf,
+        tmd: tmd.buf,
+    }
 }
 
 // ---------------- stored fields ----------------
@@ -439,6 +460,8 @@ pub fn write_stored_ints(out: &mut Output, values: &[u32]) {
 pub struct WriteDoc {
     /// (field_name, term) single-valued keyword-like indexed values
     pub indexed: Vec<(String, String)>,
+    /// (field_name, whitespace-tokenized text) — indexed with freqs+positions
+    pub text: Vec<(String, String)>,
     /// (field_name, value) stored strings
     pub stored: Vec<(String, String)>,
     /// (field_name, value) dense NUMERIC doc values (value required per doc)
@@ -458,6 +481,7 @@ struct FieldDef {
     name: String,
     number: i32,
     indexed: bool,
+    positional: bool,
     dv: DvKind,
 }
 
@@ -470,38 +494,43 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
 
     // ---- schema: collect fields ----
     let mut fields: Vec<FieldDef> = Vec::new();
-    let mut field_no = |name: &str, indexed: bool, dv: DvKind, fields: &mut Vec<FieldDef>| -> i32 {
-        if let Some(f) = fields.iter_mut().find(|f| f.name == name) {
-            f.indexed |= indexed;
-            if dv != DvKind::None {
-                assert!(
-                    f.dv == DvKind::None || f.dv == dv,
-                    "field {name} dv kind must be consistent"
-                );
-                f.dv = dv;
+    let mut field_no =
+        |name: &str, indexed: bool, positional: bool, dv: DvKind, fields: &mut Vec<FieldDef>| -> i32 {
+            if let Some(f) = fields.iter_mut().find(|f| f.name == name) {
+                f.indexed |= indexed;
+                f.positional |= positional;
+                if dv != DvKind::None {
+                    assert!(
+                        f.dv == DvKind::None || f.dv == dv,
+                        "field {name} dv kind must be consistent"
+                    );
+                    f.dv = dv;
+                }
+                return f.number;
             }
-            return f.number;
-        }
-        let number = fields.len() as i32;
-        fields.push(FieldDef { name: name.to_string(), number, indexed, dv });
-        number
-    };
+            let number = fields.len() as i32;
+            fields.push(FieldDef { name: name.to_string(), number, indexed, positional, dv });
+            number
+        };
     for d in docs {
         for (f, _) in &d.indexed {
-            field_no(f, true, DvKind::None, &mut fields);
+            field_no(f, true, false, DvKind::None, &mut fields);
+        }
+        for (f, _) in &d.text {
+            field_no(f, true, true, DvKind::None, &mut fields);
         }
         for (f, _) in &d.stored {
-            field_no(f, false, DvKind::None, &mut fields);
+            field_no(f, false, false, DvKind::None, &mut fields);
         }
         for (f, _) in &d.dv_numeric {
-            field_no(f, false, DvKind::Numeric, &mut fields);
+            field_no(f, false, false, DvKind::Numeric, &mut fields);
         }
         for (f, _) in &d.dv_keyword {
-            field_no(f, false, DvKind::SortedSet, &mut fields);
+            field_no(f, false, false, DvKind::SortedSet, &mut fields);
         }
     }
 
-    // ---- invert: field -> term -> docids ----
+    // ---- invert: field -> term -> postings ----
     let mut postings: BTreeMap<i32, BTreeMap<Vec<u8>, Vec<i32>>> = BTreeMap::new();
     for (doc_id, d) in docs.iter().enumerate() {
         for (f, term) in &d.indexed {
@@ -514,12 +543,67 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 .push(doc_id as i32);
         }
     }
+    // text fields: whitespace tokens with positions
+    let mut text_postings: BTreeMap<i32, BTreeMap<Vec<u8>, Vec<crate::postings_writer::Posting>>> =
+        BTreeMap::new();
+    for (doc_id, d) in docs.iter().enumerate() {
+        for (f, content) in &d.text {
+            let num = fields.iter().find(|x| &x.name == f).expect("known field").number;
+            let mut per_term: BTreeMap<Vec<u8>, Vec<i32>> = BTreeMap::new();
+            for (pos, tok) in content.split_whitespace().enumerate() {
+                per_term.entry(tok.as_bytes().to_vec()).or_default().push(pos as i32);
+            }
+            for (term, positions) in per_term {
+                text_postings.entry(num).or_default().entry(term).or_default().push(
+                    crate::postings_writer::Posting {
+                        doc: doc_id as i32,
+                        freq: positions.len() as i32,
+                        positions,
+                    },
+                );
+            }
+        }
+    }
+    let segment_has_prox = !text_postings.is_empty();
 
     let pf_suffix = "Lucene104_0";
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
 
-    let group = build_postings_group(&seg_id, pf_suffix, &postings);
+    let group_input: BTreeMap<i32, FieldPostingsIn> = postings
+        .iter()
+        .map(|(field, terms)| {
+            let terms = terms
+                .iter()
+                .map(|(t, docs)| {
+                    let ps = docs
+                        .iter()
+                        .map(|d| crate::postings_writer::Posting {
+                            doc: *d,
+                            freq: 1,
+                            positions: vec![],
+                        })
+                        .collect();
+                    (t.clone(), ps)
+                })
+                .collect();
+            (
+                *field,
+                FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Docs, terms },
+            )
+        })
+        .collect();
+    let mut group_input = group_input;
+    for (field, terms) in text_postings {
+        group_input.insert(
+            field,
+            FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Positions, terms },
+        );
+    }
+    let group = build_postings_group(&seg_id, pf_suffix, &group_input, segment_has_prox);
     files.push((format!("{seg}_{pf_suffix}.doc"), group.doc));
+    if let Some(pos) = group.pos {
+        files.push((format!("{seg}_{pf_suffix}.pos"), pos));
+    }
     files.push((format!("{seg}_{pf_suffix}.psm"), group.psm));
     files.push((format!("{seg}_{pf_suffix}.tim"), group.tim));
     files.push((format!("{seg}_{pf_suffix}.tip"), group.tip));
@@ -623,7 +707,13 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
             FieldSpec {
                 name: f.name.clone(),
                 number: f.number,
-                index_options: if f.indexed { 1 } else { 0 },
+                index_options: if f.positional {
+                    3
+                } else if f.indexed {
+                    1
+                } else {
+                    0
+                },
                 bits: if f.indexed { 0x02 } else { 0 },
                 dv_type: match f.dv {
                     DvKind::None => 0,

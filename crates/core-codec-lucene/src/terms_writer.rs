@@ -286,15 +286,15 @@ struct PendingBlock {
 
 pub struct TermsWriter<'a> {
     tim: &'a mut Output,
-    docs_only: bool, // IndexOptions == DOCS
+    opts: crate::postings_writer::IndexOpts,
     pending: Vec<Pending>,
     prefix_starts: Vec<usize>,
     last_term: Vec<u8>,
 }
 
 impl<'a> TermsWriter<'a> {
-    pub fn new(tim: &'a mut Output, docs_only: bool) -> Self {
-        Self { tim, docs_only, pending: Vec::new(), prefix_starts: Vec::new(), last_term: Vec::new() }
+    pub fn new(tim: &'a mut Output, opts: crate::postings_writer::IndexOpts) -> Self {
+        Self { tim, opts, pending: Vec::new(), prefix_starts: Vec::new(), last_term: Vec::new() }
     }
 
     /// Terms must arrive in sorted order.
@@ -456,6 +456,7 @@ impl<'a> TermsWriter<'a> {
 
         let mut absolute = true;
         let mut last_doc_fp = 0u64;
+        let mut last_pos_fp = 0u64;
         let flush_singletons = |stats: &mut Output, singleton_count: &mut u32| {
             if *singleton_count > 0 {
                 stats.write_vint(((*singleton_count - 1) << 1) | 1);
@@ -474,20 +475,23 @@ impl<'a> TermsWriter<'a> {
                     }
                     suffixes.write_bytes(&t.term[prefix_length..]);
                     // StatsWriter
+                    let docs_only = self.opts == crate::postings_writer::IndexOpts::Docs;
+                    let has_pos = self.opts == crate::postings_writer::IndexOpts::Positions;
                     let df = t.state.doc_freq;
                     let ttf = t.state.total_term_freq;
-                    if df == 1 && (self.docs_only || ttf == 1) {
+                    if df == 1 && (docs_only || ttf == 1) {
                         singleton_count += 1;
                     } else {
                         flush_singletons(&mut stats, &mut singleton_count);
                         stats.write_vint((df as u32) << 1);
-                        if !self.docs_only {
+                        if !docs_only {
                             stats.write_vlong((ttf - df as i64) as u64);
                         }
                     }
-                    // Lucene104PostingsWriter.encodeTerm (DOCS-only path)
+                    // Lucene104PostingsWriter.encodeTerm
                     if absolute {
                         last_doc_fp = 0;
+                        last_pos_fp = 0;
                     }
                     let fp = t.state.doc_start_fp as u64;
                     meta.write_vlong((fp - last_doc_fp) << 1);
@@ -495,6 +499,14 @@ impl<'a> TermsWriter<'a> {
                         meta.write_vint(t.state.singleton_doc_id as u32);
                     }
                     last_doc_fp = fp;
+                    if has_pos {
+                        let pfp = t.state.pos_start_fp as u64;
+                        meta.write_vlong(pfp - last_pos_fp);
+                        last_pos_fp = pfp;
+                        if ttf > 256 {
+                            meta.write_vlong(t.state.last_pos_block_offset as u64);
+                        }
+                    }
                     absolute = false;
                 }
                 Pending::Block(b) => {

@@ -37,8 +37,20 @@ fn main() {
                 "kw".to_string(),
                 format!("x{}{:03}", ['a', 'm', 'z'][i % 3], i / 3),
             ));
+            // text: 'common' in every doc (df=1000 -> full doc blocks with
+            // freqs+positions), varied intra-doc freqs 1..4, rare terms, and
+            // tail-only terms; ttf(common) ~ 2500 -> full PFOR position blocks
+            let reps = 1 + i % 4;
+            let text = format!(
+                "{}lead{} common mid{} {}tail",
+                "pre ".repeat(i % 3),
+                i % 23,
+                i % 7,
+                "common ".repeat(reps),
+            );
             WriteDoc {
                 indexed,
+                text: vec![("txt".to_string(), text)],
                 stored: vec![("body".to_string(), format!("stored body of document {i}"))],
                 dv_numeric: vec![
                     ("seqno".to_string(), i as i64),

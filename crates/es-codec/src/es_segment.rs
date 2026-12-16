@@ -17,9 +17,10 @@
 use std::collections::BTreeMap;
 
 use core_codec_lucene::output::Output;
+use core_codec_lucene::postings_writer::{IndexOpts, Posting};
 use core_codec_lucene::segment_writer::{
     build_fnm, build_postings_group, build_segments_n, build_si, build_stored_files,
-    encode_stored_doc, to_base36, CommitParams, FieldSpec, SiParams, StoredW,
+    encode_stored_doc, to_base36, CommitParams, FieldPostingsIn, FieldSpec, SiParams, StoredW,
 };
 use core_codec_lucene::{dv_writer, output};
 
@@ -78,9 +79,22 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             d.id
         );
     }
-    let mut id_postings = BTreeMap::new();
-    id_postings.insert(0, id_terms.clone());
-    let delegate = build_postings_group(&seg_id, "0", &id_postings);
+    let to_docs_input = |terms: &BTreeMap<Vec<u8>, Vec<i32>>| -> BTreeMap<Vec<u8>, Vec<Posting>> {
+        terms
+            .iter()
+            .map(|(t, docs)| {
+                (
+                    t.clone(),
+                    docs.iter()
+                        .map(|d| Posting { doc: *d, freq: 1, positions: vec![] })
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    let mut id_postings: BTreeMap<i32, FieldPostingsIn> = BTreeMap::new();
+    id_postings.insert(0, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(&id_terms) });
+    let delegate = build_postings_group(&seg_id, "0", &id_postings, false);
     files.push((format!("{seg}_0.doc"), delegate.doc));
     files.push((format!("{seg}_0.psm"), delegate.psm));
     files.push((format!("{seg}_0.tim"), delegate.tim));
@@ -112,7 +126,11 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 .push(doc as i32);
         }
     }
-    let group = build_postings_group(&seg_id, "Lucene104_0", &kw_postings);
+    let kw_input: BTreeMap<i32, FieldPostingsIn> = kw_postings
+        .iter()
+        .map(|(f, terms)| (*f, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(terms) }))
+        .collect();
+    let group = build_postings_group(&seg_id, "Lucene104_0", &kw_input, false);
     files.push((format!("{seg}_Lucene104_0.doc"), group.doc));
     files.push((format!("{seg}_Lucene104_0.psm"), group.psm));
     files.push((format!("{seg}_Lucene104_0.tim"), group.tim));
