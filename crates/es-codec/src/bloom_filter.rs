@@ -11,9 +11,9 @@
 // Terms/postings themselves live in the delegate's files under the delegate's
 // own segment suffix.
 
-use crate::codec_util::{self, ID_LENGTH};
-use crate::input::ByteSliceInput;
-use crate::{CorruptIndex, Result};
+use core_codec_lucene::codec_util::{self, ID_LENGTH};
+use core_codec_lucene::input::ByteSliceInput;
+use core_codec_lucene::{CorruptIndex, Result};
 
 pub const BLOOM_CODEC_NAME: &str = "ES87BloomFilter";
 pub const VERSION_START: i32 = 0;
@@ -193,4 +193,69 @@ fn fmix64(mut h: u64) -> u64 {
     h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
     h ^= h >> 33;
     h
+}
+
+// ---------------- write side ----------------
+
+/// numBytesForBloomFilter mirror.
+pub fn num_bytes_for_bloom_filter(bloom_filter_size: i32) -> usize {
+    ((bloom_filter_size as i64 + 7) / 8) as usize
+}
+
+/// Bloom filter size for a segment (ES87BloomFilterPostingsFormat: 10 bits
+/// per entry, driven by maxDocs).
+pub fn bloom_filter_size(max_docs: i32) -> i32 {
+    (max_docs as i64 * 10).min(i32::MAX as i64).max(64) as i32
+}
+
+/// Build the .bfm/.bfi pair. `groups`: delegate postings formats
+/// (format name, delegate segment suffix, field numbers). `filters`:
+/// per bloom-filtered field, its number and every indexed term.
+pub fn build_bloom_files(
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+    groups: &[(&str, &str, Vec<i32>)],
+    filters: &[(i32, &[Vec<u8>])],
+    max_docs: i32,
+) -> (Vec<u8>, Vec<u8>) {
+    use crate::bloom_filter as bf;
+    let mut bfi = core_codec_lucene::output::Output::new();
+    bfi.write_index_header(BLOOM_CODEC_NAME, VERSION_CURRENT, seg_id, suffix);
+    let mut filter_meta: Vec<(i32, u64, i32)> = Vec::new();
+    for (field, terms) in filters {
+        let size = bf::bloom_filter_size(max_docs);
+        let start_fp = bfi.len();
+        let mut bits = vec![0u8; bf::num_bytes_for_bloom_filter(size)];
+        for term in *terms {
+            for hash in bf::hash_term(term) {
+                let h = hash % size as u32;
+                bits[(h >> 3) as usize] |= 1 << (h & 7);
+            }
+        }
+        bfi.write_bytes(&bits);
+        filter_meta.push((*field, start_fp, size));
+    }
+    bfi.write_footer();
+    let index_file_length = bfi.len();
+
+    let mut bfm = core_codec_lucene::output::Output::new();
+    bfm.write_index_header(BLOOM_CODEC_NAME, VERSION_CURRENT, seg_id, suffix);
+    bfm.write_vint(groups.len() as u32);
+    for (format, delegate_suffix, fields) in groups {
+        bfm.write_string(format);
+        bfm.write_string(delegate_suffix);
+        bfm.write_vint(fields.len() as u32);
+        for f in fields {
+            bfm.write_vint(*f as u32);
+        }
+    }
+    bfm.write_vint(filter_meta.len() as u32);
+    for (field, start_fp, size) in &filter_meta {
+        bfm.write_vint(*field as u32);
+        bfm.write_vlong(*start_fp);
+        bfm.write_vint(*size as u32);
+    }
+    bfm.write_vlong(index_file_length);
+    bfm.write_footer();
+    (bfm.buf, bfi.buf)
 }

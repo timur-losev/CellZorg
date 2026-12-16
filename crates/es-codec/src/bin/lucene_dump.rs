@@ -9,9 +9,10 @@ use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
 use core_codec_lucene::{
-    bloom_filter, compound, doc_values, field_infos, positions, postings, segment_info,
-    segment_infos, stored_fields, terms,
+    compound, doc_values, field_infos, positions, postings, segment_info, segment_infos,
+    stored_fields, terms,
 };
+use es_codec::bloom_filter;
 
 /// Bloom validation data attached to a delegate work item.
 struct BloomCheck {

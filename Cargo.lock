@@ -23,3 +23,10 @@ checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "es-codec"
+version = "0.0.1"
+dependencies = [
+ "core-codec-lucene",
+]

@@ -245,8 +245,27 @@ explicit panic until IndexedDISI writing lands. Validation: CheckIndex
 and reverse index); Rust/Java reads are line-identical (6,000 dv lines); a
 Java force-merge re-encodes the dv segment and the result passes CheckIndex
 again.
+**MILESTONE (2026-12-16): a live, unmodified Elasticsearch 9.6.0 serves
+search from a Rust-written shard.** New crate `crates/es-codec`
+(direct-port-agpl provenance, from elastic/elasticsearch server/) assembles
+the Elasticsearch96 codec family: Uid _id encoding (0xFE BCD numeric / 0xFF
+UTF-8), ES87BloomFilter writing (.bfm delegate groups + .bfi bits over the
+ported Murmur3), service fields (_id bloom-wrapped postings + stored binary,
+_source stored, _version/_seq_no/_primary_term dense NUMERIC dv), user
+keyword fields (DOCS postings + SORTED_SET dv), and the commit
+(codec "Elasticsearch96", shard user data). `es-splice` writes the segment
+into a stopped shard and advances the translog.ckp **global checkpoint**
+(ported Checkpoint V4) — without that, ES's safe-commit recovery selects the
+previous commit and deletes the spliced files (verified empirically).
+Result: _count=5, query_string search with BM25 scores and decoded _ids,
+realtime GET by _id (bloom path + stored fields + dv metadata), terms
+aggregation and sort over our SORTED_SET doc values — all answered by stock
+ES over Rust-written data. core-codec-lucene's segment_writer was refactored
+into reusable public builders (fnm/postings group/stored/si/segments_N).
+Known spike limits (explicit): _seq_no written without BKD points (unused by
+these query paths), dense dv only, docFreq < 256.
 Next write increments: freqs/positions, full blocks, IndexedDISI (sparse dv),
-the Elasticsearch96 codec family. The standalone-crate approach
+BKD points for _seq_no. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

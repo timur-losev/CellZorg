@@ -7,11 +7,3 @@ description = "Spike: read Lucene 10.5.2 / Elasticsearch 9.6.0 index metadata (s
 
 [dependencies]
 crc32fast = "1"
-
-[[bin]]
-name = "lucene-dump"
-path = "src/bin/lucene_dump.rs"
-
-[[bin]]
-name = "lucene-write"
-path = "src/bin/lucene_write.rs"

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (per-module provenance in each file)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// Elasticsearch-specific codec family on top of core-codec-lucene:
+// ES87BloomFilter postings wrapper, Uid encoding, and Elasticsearch96
+// segment assembly (service fields, commit user data).
+
+pub mod bloom_filter;
+pub mod es_segment;
+pub mod translog;
+pub mod uid;

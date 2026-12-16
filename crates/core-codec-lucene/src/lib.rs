@@ -7,7 +7,6 @@
 // segments_N commit, per-segment .si, .fnm field infos, .cfe compound entries.
 // Postings/stored-fields/doc-values readers are the next increment.
 
-pub mod bloom_filter;
 pub mod codec_util;
 pub mod compound;
 pub mod doc_values;

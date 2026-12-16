@@ -1,0 +1,21 @@
+[package]
+name = "es-codec"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+description = "Elasticsearch-specific codec family (ES87BloomFilter, Elasticsearch96 segment assembly) over core-codec-lucene"
+
+[dependencies]
+core-codec-lucene = { path = "../core-codec-lucene" }
+
+[[bin]]
+name = "lucene-dump"
+path = "src/bin/lucene_dump.rs"
+
+[[bin]]
+name = "lucene-write"
+path = "src/bin/lucene_write.rs"
+
+[[bin]]
+name = "es-splice"
+path = "src/bin/es_splice.rs"
