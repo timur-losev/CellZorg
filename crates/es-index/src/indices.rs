@@ -9,6 +9,7 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
 //     (validateIndexName, validateIndexOrAliasName, aggregateIndexSettings, calculateNumRoutingShards)
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (tombstones)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java
 //     (writeDanglingIndicesInfo, AsyncRefreshTask, AsyncTrimTranslogTask, AsyncRetentionLeaseSyncTask)
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (inactivity check)
@@ -17,13 +18,15 @@
 //   server/src/main/java/org/elasticsearch/ResourceAlreadyExistsException.java,
 //   server/src/main/java/org/elasticsearch/indices/InvalidIndexNameException.java (messages)
 //
-// The indices this node holds. Without a cluster-state writer yet, an index
-// created here is persisted the way a data node persists every index it
-// holds besides the global state: `indices/<uuid>/_state/state-N.st` (the
-// "dangling indices info") next to its shard. At startup those files bring
-// the index back, with the primary term bumped as a restarted primary gets.
-// Indices recorded in an existing persisted cluster state (`_state`, written
-// by Elasticsearch) are served read-only until that state can be written.
+// The indices this node holds. The persisted cluster state (gateway.rs) is
+// the list of indices: at startup each of its indices this node can serve is
+// reopened as a restarted primary (primary term and metadata version + 1,
+// published with the next term); the others (other shard counts, closed,
+// mappings or metadata this port cannot carry) are served read-only from
+// their latest commit and written back to the state unchanged. Creating
+// and deleting an index publishes a new cluster state first, as the master
+// does, then the data-node side follows: `indices/<uuid>/_state/state-N.st`
+// (the dangling indices info) and the shard.
 //
 // The node lock, metadata versions and file layout follow Elasticsearch; the
 // periodic tasks (refresh, retention lease sync, idle flush, translog trim)
@@ -49,6 +52,7 @@ use serde_json::Value;
 
 use crate::engine::{BoxErr, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
+use crate::gateway::{GatewayState, LoadedIndex};
 use crate::settings::{
     parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
     INDEX_REFRESH_INTERVAL,
@@ -179,8 +183,9 @@ pub fn mapping_exception(e: MappingError) -> EsException {
 
 // ---------------------------------------------------------- index service
 
-/// An index created through the persisted cluster state Elasticsearch wrote
-/// (read-only on this node for now).
+/// An index of the persisted cluster state this node cannot serve as a
+/// writable primary (see `servable`): served read-only from its latest
+/// commit, its state documents kept unchanged.
 #[derive(Debug, Clone)]
 pub struct ForeignIndex {
     pub uuid: String,
@@ -458,49 +463,137 @@ pub struct IndicesService {
     env: NodeEnvironment,
     foreign: BTreeMap<String, ForeignIndex>,
     indices: RwLock<BTreeMap<String, Arc<IndexService>>>,
-    /// serialises creation and deletion (the master's cluster-state update thread)
-    admin: Mutex<()>,
+    /// the persisted cluster state; its lock serialises creation and
+    /// deletion (the master's cluster-state update thread)
+    gateway: Mutex<GatewayState>,
     stopped: AtomicBool,
 }
 
+/// Why an index of the cluster state is not reopened as a writable primary
+/// here (it is then served read-only).
+fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, String, Mapping), String> {
+    let meta = idx.parse().map_err(|e| e.to_string())?;
+    if meta.state != IndexState::Open {
+        return Err("closed indices are not supported yet".into());
+    }
+    if meta.number_of_shards() != 1 {
+        return Err(format!("indices with [{}] shards are not supported yet", meta.number_of_shards()));
+    }
+    let allocation_id = meta
+        .in_sync_allocations
+        .get(&0)
+        .and_then(|ids| ids.first())
+        .cloned()
+        .ok_or("no in-sync copy of shard 0")?;
+    if !env.index_path(&idx.uuid).join("0").is_dir() {
+        return Err("shard 0 is not on this node".into());
+    }
+    let mapping = load_mapping(&meta).map_err(|e| e.to_string())?;
+    Ok((meta, allocation_id, mapping))
+}
+
+fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
+    let number_of_shards = idx
+        .metadata
+        .pointer("/settings/index.number_of_shards")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    ForeignIndex {
+        uuid: idx.uuid.clone(),
+        path: env.index_path(&idx.uuid),
+        metadata: idx.metadata.clone(),
+        mapping: idx.mapping_source.as_ref().and_then(|s| serde_json::from_slice(s).ok()),
+        number_of_shards,
+    }
+}
+
 impl IndicesService {
-    /// Open the node's data path: lock it, read the persisted cluster state
-    /// (if any), reopen the indices this node created, and write the legacy
-    /// node metadata file as Elasticsearch does at every start.
+    /// Open the node's data path (GatewayMetaState.start + the first
+    /// cluster state this node publishes as the elected master): lock it,
+    /// load the persisted cluster state or bootstrap one, reopen the indices
+    /// it can serve as restarted primaries, publish, and write the legacy
+    /// node metadata and empty manifest as Elasticsearch does at every start.
     pub fn open(data: &Path) -> Result<Arc<IndicesService>, BoxErr> {
         let env = NodeEnvironment::open(data)?;
+        let (mut gateway, loaded) = GatewayState::load(data, &env.node_id)?;
         let mut foreign = BTreeMap::new();
-        let state_dir = data.join("_state");
-        if global_state_node_id(&state_dir)?.is_some() {
-            let state = es_codec::cluster_state::read(&state_dir)?;
-            for idx in state.indices {
-                let number_of_shards = idx
-                    .metadata
-                    .pointer("/settings/index.number_of_shards")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(1);
-                foreign.insert(
-                    idx.name.clone(),
-                    ForeignIndex {
-                        uuid: idx.uuid.clone(),
-                        path: env.index_path(&idx.uuid),
-                        metadata: idx.metadata,
-                        mapping: idx.mapping,
-                        number_of_shards,
-                    },
-                );
+        let mut candidates = Vec::new();
+        for idx in loaded {
+            match servable(&idx, &env) {
+                Ok((mut meta, allocation_id, mapping)) => {
+                    // the restarted primary: new primary term, metadata version + 1
+                    meta.primary_terms[0] += 1;
+                    meta.version += 1;
+                    candidates.push((meta, allocation_id, mapping, idx));
+                }
+                Err(reason) => {
+                    eprintln!("[{}] served read-only: {reason}", idx.name);
+                    gateway.keep_foreign(&idx);
+                    foreign.insert(idx.name.clone(), foreign_entry(&idx, &env));
+                }
             }
         }
+        let owned: Vec<IndexMetadata> = candidates.iter().map(|(m, ..)| m.clone()).collect();
+        gateway.elect_and_publish(&owned)?;
+
+        // the data node applies the state: dangling info, then the shard
+        let mut map = BTreeMap::new();
+        let mut failed = false;
+        for (meta, allocation_id, mapping, idx) in candidates {
+            let path = env.index_path(&idx.uuid);
+            let opened = (|| -> Result<IndexService, BoxErr> {
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
+                let mapping = Arc::new(mapping);
+                let shard = IndexShard::open(
+                    &path.join("0"),
+                    &idx.uuid,
+                    &env.node_id,
+                    &allocation_id,
+                    meta.primary_terms[0],
+                    mapping.clone(),
+                    EngineSettings::default(),
+                )?;
+                IndexService::new(meta.clone(), path.clone(), mapping, shard)
+            })();
+            match opened {
+                Ok(svc) => {
+                    map.insert(svc.name.clone(), Arc::new(svc));
+                }
+                Err(e) => {
+                    eprintln!("[{}] failed to open its shard, served read-only: {e}", idx.name);
+                    gateway.keep_foreign_metadata(&meta);
+                    foreign.insert(idx.name.clone(), foreign_entry(&idx, &env));
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            let owned: Vec<IndexMetadata> = map.values().map(|s| s.metadata()).collect();
+            gateway.publish(&owned, &[])?;
+        }
+        gateway.unreference_legacy_files()?;
+        // DanglingIndicesState: index folders the cluster state does not
+        // list stay out of the cluster (importing them is the dangling
+        // indices API, not implemented)
+        if let Ok(entries) = std::fs::read_dir(env.data.join("indices")) {
+            for e in entries.flatten() {
+                let uuid = e.file_name().to_string_lossy().into_owned();
+                if !map.values().any(|s| s.uuid() == uuid) && !foreign.values().any(|f| f.uuid == uuid) {
+                    eprintln!("dangling index [{uuid}] found on disk is not part of the cluster state; it is not imported");
+                }
+            }
+        }
+        let owned: Vec<IndexMetadata> = map.values().map(|s| s.metadata()).collect();
+        let oldest = gateway.oldest_index_version(&owned);
         let svc = IndicesService {
             env,
             foreign,
-            indices: RwLock::new(BTreeMap::new()),
-            admin: Mutex::new(()),
+            indices: RwLock::new(map),
+            gateway: Mutex::new(gateway),
             stopped: AtomicBool::new(false),
         };
-        svc.load_own_indices()?;
-        svc.write_node_metadata()?;
+        svc.write_node_metadata(oldest)?;
         Ok(Arc::new(svc))
     }
 
@@ -512,7 +605,12 @@ impl IndicesService {
         &self.env.data
     }
 
-    /// Indices of the persisted cluster state (served read-only).
+    /// The UUID of the cluster this node leads.
+    pub fn cluster_uuid(&self) -> String {
+        self.gateway.lock().unwrap().cluster_uuid().to_string()
+    }
+
+    /// Indices of the persisted cluster state served read-only.
     pub fn foreign(&self) -> &BTreeMap<String, ForeignIndex> {
         &self.foreign
     }
@@ -525,88 +623,30 @@ impl IndicesService {
         self.indices.read().unwrap().values().cloned().collect()
     }
 
-    /// GatewayMetaState: legacy NodeMetadata with the oldest index version.
-    fn write_node_metadata(&self) -> Result<(), BoxErr> {
-        let mut oldest = INDEX_VERSION_CURRENT;
-        for f in self.foreign.values() {
-            if let Some(v) = f.metadata.pointer("/settings/index.version.created").and_then(Value::as_str) {
-                oldest = oldest.min(v.parse().unwrap_or(INDEX_VERSION_CURRENT));
-            }
-        }
-        for idx in self.all() {
-            if let Some(v) = idx.metadata().setting("index.version.created") {
-                oldest = oldest.min(v.parse().unwrap_or(INDEX_VERSION_CURRENT));
-            }
-        }
+    /// GatewayMetaState: the legacy NodeMetadata file with the oldest index
+    /// version, against accidental downgrades.
+    fn write_node_metadata(&self, oldest_index_version: i32) -> Result<(), BoxErr> {
         let meta = NodeMetadata {
             node_id: self.env.node_id.clone(),
             node_version: NODE_VERSION_CURRENT,
-            oldest_index_version: oldest,
+            oldest_index_version,
         };
         state_format::write_and_cleanup(NODE_STATE_PREFIX, &self.env.data, &meta.to_state_bytes())?;
         Ok(())
     }
 
-    /// Reopen every index under `indices/` that the persisted cluster state
-    /// does not hold, as its restarted primary: primary term + 1, metadata
-    /// version + 1, same allocation id.
-    fn load_own_indices(&self) -> Result<(), BoxErr> {
-        let indices_dir = self.env.data.join("indices");
-        let Ok(entries) = std::fs::read_dir(&indices_dir) else {
-            return Ok(());
-        };
-        let foreign_uuids: Vec<&str> = self.foreign.values().map(|f| f.uuid.as_str()).collect();
-        let mut map = self.indices.write().unwrap();
-        for entry in entries {
-            let entry = entry?;
-            let uuid = entry.file_name().to_string_lossy().into_owned();
-            if foreign_uuids.contains(&uuid.as_str()) || !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let path = entry.path();
-            let Some((_, _, doc)) = state_format::load_latest(INDEX_STATE_PREFIX, &path)? else {
-                eprintln!("skipping [{}]: no index metadata", path.display());
-                continue;
-            };
-            let mut meta = IndexMetadata::from_document(&doc)?;
-            if meta.uuid() != uuid {
-                return Err(format!("index metadata in [{}] names uuid [{}]", path.display(), meta.uuid()).into());
-            }
-            if map.contains_key(&meta.name) || self.foreign.contains_key(&meta.name) {
-                return Err(format!("two indices named [{}] under [{}]", meta.name, indices_dir.display()).into());
-            }
-            if meta.state != IndexState::Open || meta.number_of_shards() != 1 {
-                return Err(format!("index [{}]: only open single-shard indices can be reopened", meta.name).into());
-            }
-            let allocation_id = meta
-                .in_sync_allocations
-                .get(&0)
-                .and_then(|ids| ids.first())
-                .cloned()
-                .ok_or_else(|| format!("index [{}] has no in-sync copy of shard 0", meta.name))?;
-            let mapping = Arc::new(load_mapping(&meta)?);
-            meta.primary_terms[0] += 1;
-            meta.version += 1;
-            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
-            let shard = IndexShard::open(
-                &path.join("0"),
-                &uuid,
-                &self.env.node_id,
-                &allocation_id,
-                meta.primary_terms[0],
-                mapping.clone(),
-                EngineSettings::default(),
-            )?;
-            let svc = IndexService::new(meta, path, mapping, shard)?;
-            map.insert(svc.name.clone(), Arc::new(svc));
-        }
-        Ok(())
+    /// The metadata of every index this node serves, plus `extra`.
+    fn owned_metadata(&self, extra: Option<&IndexMetadata>, without: Option<&str>) -> Vec<IndexMetadata> {
+        let mut out: Vec<IndexMetadata> =
+            self.all().iter().filter(|s| Some(s.name()) != without).map(|s| s.metadata()).collect();
+        out.extend(extra.cloned());
+        out
     }
 
     /// MetadataCreateIndexService + IndicesService.createIndex for a new
     /// one-shard index whose primary starts on this node.
     pub fn create_index(&self, req: &CreateIndexRequest) -> Result<Arc<IndexService>, EsException> {
-        let _admin = self.admin.lock().unwrap();
+        let mut gateway = self.gateway.lock().unwrap();
         validate_index_name(&req.name)?;
         if let Some(existing) = self.get(&req.name) {
             return Err(already_exists(&req.name, existing.uuid()));
@@ -660,6 +700,9 @@ impl IndicesService {
             system: false,
         };
         let path = self.env.index_path(&uuid);
+        let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
+        // the master publishes the new index (3) before any shard exists
+        gateway.publish(&self.owned_metadata(Some(&meta), None), &[]).map_err(publish_failed)?;
         let created = (|| -> Result<IndexService, BoxErr> {
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
             let shard = IndexShard::create(
@@ -673,6 +716,7 @@ impl IndicesService {
             // the started shard joins the in-sync set (4)
             meta.version += 1;
             meta.in_sync_allocations.insert(0, vec![allocation_id.clone()]);
+            gateway.publish(&self.owned_metadata(Some(&meta), None), &[])?;
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
             IndexService::new(meta.clone(), path.clone(), mapping.clone(), shard)
         })();
@@ -684,6 +728,8 @@ impl IndicesService {
             }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&path);
+                // the index leaves the cluster state again
+                gateway.publish(&self.owned_metadata(None, None), &[]).map_err(publish_failed)?;
                 Err(EsException::internal(format!("failed to create index [{}]: {e}", req.name)))
             }
         }
@@ -691,16 +737,21 @@ impl IndicesService {
 
     /// MetadataDeleteIndexService + IndicesService.removeIndex(DELETED).
     pub fn delete_index(&self, name: &str) -> Result<(), EsException> {
-        let _admin = self.admin.lock().unwrap();
-        let removed = self.indices.write().unwrap().remove(name);
-        let Some(svc) = removed else {
+        let mut gateway = self.gateway.lock().unwrap();
+        let Some(svc) = self.get(name) else {
             if self.foreign.contains_key(name) {
                 return Err(EsException::not_supported(format!(
-                    "deleting index [{name}] of the persisted cluster state is not supported yet"
+                    "deleting index [{name}], which this node serves read-only, is not supported yet"
                 )));
             }
             return Err(EsException::index_not_found(name));
         };
+        // the master publishes the deletion with a tombstone, then the data
+        // node removes the index
+        gateway
+            .publish(&self.owned_metadata(None, Some(name)), &[(svc.name().to_string(), svc.uuid().to_string())])
+            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        self.indices.write().unwrap().remove(name);
         svc.close();
         // a concurrent reader may hold a file for a moment (Windows)
         let mut last = None;
@@ -760,6 +811,27 @@ mod tests {
     use es_codec::translog_ops::UNSET_AUTO_GENERATED_TIMESTAMP;
 
     use crate::engine::{IndexOp, OpType};
+    use es_codec::cluster_state::{self, CommitData, DocKind};
+
+    /// (current term, accepted version, coordination term, metadata
+    /// version, global JSON, index docs by uuid) of the persisted state.
+    fn persisted(data: &Path) -> (CommitData, serde_json::Value, BTreeMap<String, Vec<u8>>, usize) {
+        let state = cluster_state::load(&data.join("_state")).unwrap().unwrap();
+        let commit = CommitData::from_user_data(&state.user_data).unwrap();
+        let mut global = None;
+        let mut indices = BTreeMap::new();
+        let mut mappings = 0;
+        for d in state.docs {
+            match d.kind {
+                DocKind::Global => global = Some(es_codec::smile::decode(&d.smile).unwrap()),
+                DocKind::Mapping => mappings += 1,
+                DocKind::Index => {
+                    indices.insert(d.key, d.smile);
+                }
+            }
+        }
+        (commit, global.unwrap(), indices, mappings)
+    }
 
     #[test]
     fn index_names_validate_like_elasticsearch() {
@@ -785,6 +857,17 @@ mod tests {
         let svc = IndicesService::open(&data).unwrap();
         let node_id = svc.node_id().to_string();
         assert!(data.join("_state").join("node-0.st").exists());
+        assert!(data.join("_state").join("manifest-0.st").exists());
+        // bootstrapped and elected: term 1, one published version
+        let (commit, global, indices, _) = persisted(&data);
+        assert_eq!((commit.current_term, commit.last_accepted_version), (1, 1));
+        assert_eq!(commit.node_id, node_id);
+        assert!(commit.cluster_uuid_committed && commit.cluster_uuid == svc.cluster_uuid());
+        let md = &global["meta-data"];
+        assert_eq!(md["cluster_coordination"]["term"], 1);
+        assert_eq!(md["cluster_coordination"]["last_committed_config"], serde_json::json!([node_id]));
+        assert_eq!(md["version"], 1);
+        assert!(indices.is_empty());
         let req = CreateIndexRequest {
             name: "t1".into(),
             settings: BTreeMap::from([("refresh_interval".into(), SettingRaw::Str("-1".into()))]),
@@ -798,6 +881,11 @@ mod tests {
         assert_eq!(meta.mapping.as_deref(), Some(&br#"{"_doc":{"properties":{"k":{"type":"keyword"}}}}"#[..]));
         let path = data.join("indices").join(idx.uuid());
         assert!(path.join("_state").join("state-1.st").exists());
+        // published twice: created, then started in sync
+        let (commit, _, indices, mappings) = persisted(&data);
+        assert_eq!(commit.last_accepted_version, 3);
+        assert_eq!(indices.get(idx.uuid()), Some(&meta.to_gateway_smile()));
+        assert_eq!(mappings, 1);
         let op = IndexOp {
             id: "1",
             source: br#"{"k":"v"}"#,
@@ -824,10 +912,62 @@ mod tests {
         assert_eq!((meta.version, meta.primary_terms.clone()), (5, vec![2]));
         assert!(path.join("_state").join("state-2.st").exists() && !path.join("_state").join("state-1.st").exists());
         assert_eq!(idx.shard().unwrap().engine.max_seq_no(), 0);
+        // the next term, published with the reopened primary
+        let (commit, global, indices, _) = persisted(&data);
+        assert_eq!((commit.current_term, commit.last_accepted_version), (2, 4));
+        assert_eq!(global["meta-data"]["cluster_coordination"]["term"], 2);
+        assert_eq!(indices.get(&uuid), Some(&meta.to_gateway_smile()));
         drop(idx);
         svc.delete_index("t1").unwrap();
         assert!(!path.exists());
         assert_eq!(svc.delete_index("t1").unwrap_err().status, 404);
+        let (_, global, indices, mappings) = persisted(&data);
+        assert!(indices.is_empty() && mappings == 0);
+        let tombstones = &global["meta-data"]["projects"][0]["index-graveyard"]["tombstones"];
+        assert_eq!(tombstones[0]["index"], serde_json::json!({"index_name": "t1", "index_uuid": uuid}));
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn indices_this_node_cannot_serve_are_kept_unchanged() {
+        let data = std::env::temp_dir().join(format!("cz-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "two".into(),
+            settings: BTreeMap::new(),
+            mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
+        };
+        let uuid = svc.create_index(&req).unwrap().uuid().to_string();
+        drop(svc);
+        // turn it into a two-shard index in the persisted state only
+        let state = cluster_state::load(&data.join("_state")).unwrap().unwrap();
+        let commit = CommitData::from_user_data(&state.user_data).unwrap();
+        let mut docs = state.docs;
+        let doc = docs.iter_mut().find(|d| d.kind == DocKind::Index).unwrap();
+        let mut v = es_codec::smile::decode(&doc.smile).unwrap();
+        let mut mappings = BTreeMap::new();
+        let source = br#"{"_doc":{"properties":{"k":{"type":"keyword"}}}}"#.to_vec();
+        mappings.insert(es_codec::index_metadata::mapping_sha256(&source), source);
+        v["two"]["settings"]["index.number_of_shards"] = "2".into();
+        let mut meta = IndexMetadata::from_gateway_document(&v, &mappings).unwrap();
+        meta.primary_terms.push(1);
+        meta.in_sync_allocations.insert(1, Vec::new());
+        doc.smile = meta.to_gateway_smile();
+        let foreign = doc.smile.clone();
+        cluster_state::StateWriter::open(&data.join("_state")).unwrap().write_full_state(&docs, &commit).unwrap();
+
+        let svc = IndicesService::open(&data).unwrap();
+        assert!(svc.get("two").is_none());
+        assert_eq!(svc.foreign()["two"].number_of_shards, 2);
+        let e = svc.create_index(&req).unwrap_err();
+        assert_eq!(e.reason, format!("index [two/{uuid}] already exists"));
+        assert_eq!(svc.delete_index("two").unwrap_err().status, 400);
+        let (commit2, _, indices, mappings) = persisted(&data);
+        assert_eq!(commit2.current_term, commit.current_term + 1);
+        assert_eq!(indices[&uuid], foreign);
+        assert_eq!(mappings, 1);
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

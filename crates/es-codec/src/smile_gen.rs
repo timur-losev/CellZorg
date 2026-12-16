@@ -14,6 +14,8 @@
 
 use serde_json::Value;
 
+use crate::smile::SmileValue;
+
 /// Shared-name back-reference table size; the table restarts empty when full.
 const MAX_SHARED_NAMES: usize = 1024;
 /// Short-name limits: ASCII names up to 64 bytes, non-ASCII up to 56 bytes;
@@ -239,6 +241,37 @@ impl SmileGenerator {
         }
     }
 
+    /// Write a decoded tree back token for token: integers keep their int /
+    /// long token (a long that fits 32 bits is written as an int, as the
+    /// generator always does), floats their width, binary stays binary.
+    pub fn tree(&mut self, v: &SmileValue) -> &mut Self {
+        match v {
+            SmileValue::Null => self.null(),
+            SmileValue::Bool(b) => self.bool(*b),
+            SmileValue::Int(i) => self.int(*i),
+            SmileValue::Long(l) => self.long(*l),
+            SmileValue::Float(f) => self.float(*f),
+            SmileValue::Double(d) => self.double(*d),
+            SmileValue::String(s) => self.string(s),
+            SmileValue::Binary(b) => self.binary(b),
+            SmileValue::Array(a) => {
+                self.start_array();
+                for x in a {
+                    self.tree(x);
+                }
+                self.end_array()
+            }
+            SmileValue::Object(fields) => {
+                self.start_object();
+                for (k, x) in fields {
+                    self.field_name(k);
+                    self.tree(x);
+                }
+                self.end_object()
+            }
+        }
+    }
+
     /// Smile VInt: big-endian 7-bit groups, the last byte carries 6 bits and
     /// has its top bit set.
     fn vint(&mut self, v: u64) {
@@ -287,6 +320,28 @@ mod tests {
             serde_json::json!({"primary":true,"index_uuid":"2Jk6W4iLRDWVVOZRq7VMeA","big":1_765_900_000_000_i64,
                 "neg":-17,"arr":[{"id":"a"},{"id":"b"}],"d":1.5,"long":"x".repeat(100),"uni":"h\u{e9}llo"})
         );
+    }
+
+    #[test]
+    fn trees_write_back_byte_for_byte() {
+        let mut g = SmileGenerator::new();
+        g.start_object();
+        g.field_name("meta-data").start_object();
+        g.field_long("version", 813);
+        g.field_long("big", 1_797_441_976_202);
+        g.field_name("f").float(0.5);
+        g.field_name("d").double(2.25);
+        g.field_name("bin").binary(b"DFL\0\x01\x02");
+        g.field_name("list").start_array().string("a").null().bool(false).end_array();
+        g.field_name("version").int(-3); // a repeated name: back-reference
+        g.end_object();
+        g.end_object();
+        let bytes = g.finish();
+        let tree = crate::smile::decode_tree(&bytes).unwrap();
+        assert_eq!(tree.get("meta-data").and_then(|m| m.get("big")), Some(&SmileValue::Long(1_797_441_976_202)));
+        let mut again = SmileGenerator::new();
+        again.tree(&tree);
+        assert_eq!(again.finish(), bytes);
     }
 
     #[test]

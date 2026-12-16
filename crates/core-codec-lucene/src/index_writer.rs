@@ -79,12 +79,13 @@ pub type NormFn<'a> = &'a dyn Fn(&str, IndexOptions, &InvertState) -> i64;
 
 #[derive(Debug, Clone)]
 pub struct WriterConfig {
-    /// IndexWriterConfig.softDeletesField
-    pub soft_deletes_field: String,
+    /// IndexWriterConfig.softDeletesField (None: soft deletes are off)
+    pub soft_deletes_field: Option<String>,
     /// SoftDeletesRetentionMergePolicy with a `field >= minimum` retention
     /// query: a fully deleted segment holding a document whose value of this
-    /// NUMERIC doc-values field reaches the minimum is kept
-    pub retention_field: String,
+    /// NUMERIC doc-values field reaches the minimum is kept (None: no
+    /// retention policy, fully deleted segments are always dropped)
+    pub retention_field: Option<String>,
 }
 
 /// SegmentCommitInfo plus the soft-deletes state of its ReadersAndUpdates.
@@ -207,6 +208,40 @@ pub struct IndexWriter {
     views: Vec<Weak<View>>,
 }
 
+fn list_files(dir: &Path) -> Result<Vec<String>, BoxErr> {
+    Ok(std::fs::read_dir(dir)?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
+}
+
+/// IndexFileDeleter.inflateGens: the highest segments_N generation, the
+/// highest segment name number and each segment's highest file generation
+/// among the files in the directory.
+fn inflate_gens(names: &[String]) -> (u64, i64, HashMap<String, i64>) {
+    let mut max_segment_gen = 0;
+    let mut max_segment_name: i64 = -1;
+    let mut max_per_segment_gen: HashMap<String, i64> = HashMap::new();
+    for name in names {
+        if name == WRITE_LOCK {
+            continue;
+        } else if let Some(g) = name.strip_prefix("segments_") {
+            if let Ok(g) = u64::from_str_radix(g, 36) {
+                max_segment_gen = max_segment_gen.max(g);
+            }
+        } else if let Some(g) = name.strip_prefix("pending_segments_") {
+            if let Ok(g) = u64::from_str_radix(g, 36) {
+                max_segment_gen = max_segment_gen.max(g);
+            }
+        } else if name.starts_with('_') && !name.ends_with(".tmp") {
+            let seg = segment_name_of(name);
+            if let Ok(n) = i64::from_str_radix(&seg[1..], 36) {
+                max_segment_name = max_segment_name.max(n);
+            }
+            let g = max_per_segment_gen.entry(seg.to_string()).or_insert(0);
+            *g = (*g).max(parse_generation(name));
+        }
+    }
+    (max_segment_gen, max_segment_name, max_per_segment_gen)
+}
+
 /// IndexFileNames.parseGeneration
 fn parse_generation(file: &str) -> i64 {
     let stem = file.split('.').next().unwrap_or(file);
@@ -305,40 +340,77 @@ impl IndexWriter {
     /// Open a writer on the latest commit of `dir` (OpenMode.APPEND).
     /// Returns the writer and the commit it starts from.
     pub fn open(dir: &Path, codec: Box<dyn SegmentCodec>, config: WriterConfig) -> Result<(IndexWriter, SegmentInfos), BoxErr> {
-        let names: Vec<String> = std::fs::read_dir(dir)?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .collect();
+        let names = list_files(dir)?;
         let (segments_file, generation) =
             segment_infos::latest_segments_file(&names).ok_or("no segments_N file in the index directory")?;
         let commit = segment_infos::read_commit(&std::fs::read(dir.join(&segments_file))?, generation)?;
+        let writer = Self::init(dir, codec, config, &names, &segments_file, generation, &commit, false)?;
+        Ok((writer, commit))
+    }
+
+    /// Open a writer that starts empty (OpenMode.CREATE), creating `dir` if
+    /// needed. An existing commit lends its generation, version and name
+    /// counter (SegmentInfos.updateGenerationVersionAndCounter) and stays the
+    /// last commit, files included, until this writer commits; the empty
+    /// segment list is a pending change.
+    pub fn create(dir: &Path, codec: Box<dyn SegmentCodec>, config: WriterConfig) -> Result<IndexWriter, BoxErr> {
+        std::fs::create_dir_all(dir)?;
+        let names = list_files(dir)?;
+        let mut writer = match segment_infos::latest_segments_file(&names) {
+            Some((segments_file, generation)) => {
+                let commit = segment_infos::read_commit(&std::fs::read(dir.join(&segments_file))?, generation)?;
+                Self::init(dir, codec, config, &names, &segments_file, generation, &commit, true)?
+            }
+            None => {
+                let numbers = FieldNumbers::new(config.soft_deletes_field.as_deref());
+                // IndexFileDeleter.inflateGens over leftovers of a crashed writer
+                let (max_segment_gen, max_segment_name, _) = inflate_gens(&names);
+                let mut w = IndexWriter {
+                    dir: dir.to_path_buf(),
+                    codec,
+                    config,
+                    segments: Vec::new(),
+                    buffer: IndexingChain::with_field_numbers(numbers),
+                    buffer_ord: None,
+                    buffer_soft_deletes: Vec::new(),
+                    pending_packet: false,
+                    counter: (max_segment_name + 1) as u64,
+                    version: 0,
+                    generation: 0,
+                    next_write_generation: max_segment_gen,
+                    change_count: 0,
+                    last_commit_change_count: 0,
+                    committed_files: HashSet::new(),
+                    unsynced: HashSet::new(),
+                    views: Vec::new(),
+                };
+                w.delete_unreferenced_files();
+                w
+            }
+        };
+        // changed(): the cleared segment list
+        writer.checkpoint();
+        Ok(writer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn init(
+        dir: &Path,
+        codec: Box<dyn SegmentCodec>,
+        config: WriterConfig,
+        names: &[String],
+        segments_file: &str,
+        generation: u64,
+        commit: &SegmentInfos,
+        create: bool,
+    ) -> Result<IndexWriter, BoxErr> {
 
         // IndexFileDeleter.inflateGens
-        let mut max_segment_gen = generation;
-        let mut max_segment_name: i64 = -1;
-        let mut max_per_segment_gen: HashMap<String, i64> = HashMap::new();
-        for name in &names {
-            if name == WRITE_LOCK {
-                continue;
-            } else if let Some(g) = name.strip_prefix("segments_") {
-                if let Ok(g) = u64::from_str_radix(g, 36) {
-                    max_segment_gen = max_segment_gen.max(g);
-                }
-            } else if let Some(g) = name.strip_prefix("pending_segments_") {
-                if let Ok(g) = u64::from_str_radix(g, 36) {
-                    max_segment_gen = max_segment_gen.max(g);
-                }
-            } else if name.starts_with('_') && !name.ends_with(".tmp") {
-                let seg = segment_name_of(name);
-                if let Ok(n) = i64::from_str_radix(&seg[1..], 36) {
-                    max_segment_name = max_segment_name.max(n);
-                }
-                let g = max_per_segment_gen.entry(seg.to_string()).or_insert(0);
-                *g = (*g).max(parse_generation(name));
-            }
-        }
+        let (max_segment_gen, max_segment_name, max_per_segment_gen) = inflate_gens(names);
+        let max_segment_gen = max_segment_gen.max(generation);
         let counter = (commit.counter as u64).max((max_segment_name + 1) as u64);
 
-        let mut numbers = FieldNumbers::new(Some(&config.soft_deletes_field));
+        let mut numbers = FieldNumbers::new(config.soft_deletes_field.as_deref());
         let mut segments = Vec::new();
         for sci in &commit.segments {
             let handle = SegmentHandle::open(dir, &sci.name, &sci.id, sci.del_gen, sci.field_infos_gen)?;
@@ -349,13 +421,18 @@ impl IndexWriter {
             let si = crate::segment_info::read(&std::fs::read(dir.join(format!("{}.si", sci.name)))?, &sci.id)?;
             let max_doc = handle.max_doc;
             let mut soft_values = vec![false; max_doc as usize];
-            for d in handle.numeric_dv_docs(&config.soft_deletes_field)?.unwrap_or_default() {
-                soft_values[d as usize] = true;
+            if let Some(soft) = &config.soft_deletes_field {
+                for d in handle.numeric_dv_docs(soft)?.unwrap_or_default() {
+                    soft_values[d as usize] = true;
+                }
             }
-            let retention_max = handle
-                .numeric_dv_by_doc(&config.retention_field)?
-                .map(|col| col.iter().flatten().copied().max().unwrap_or(i64::MIN))
-                .unwrap_or(i64::MIN);
+            let retention_max = match &config.retention_field {
+                Some(field) => handle
+                    .numeric_dv_by_doc(field)?
+                    .map(|col| col.iter().flatten().copied().max().unwrap_or(i64::MIN))
+                    .unwrap_or(i64::MIN),
+                None => i64::MIN,
+            };
             let disk_gen = max_per_segment_gen.get(&sci.name).copied().unwrap_or(0);
             let next_gen = |g: i64| (if g == -1 { 1 } else { g + 1 }).max(disk_gen + 1);
             segments.push(WriterSegment {
@@ -382,6 +459,13 @@ impl IndexWriter {
             });
         }
 
+        let committed: HashSet<String> = segments.iter().flat_map(|s| s.files()).collect();
+        let (segments, numbers) = if create {
+            // a fresh SegmentInfos: no segments, a fresh field number map
+            (Vec::new(), FieldNumbers::new(config.soft_deletes_field.as_deref()))
+        } else {
+            (segments, numbers)
+        };
         let mut writer = IndexWriter {
             dir: dir.to_path_buf(),
             codec,
@@ -401,10 +485,26 @@ impl IndexWriter {
             unsynced: HashSet::new(),
             views: Vec::new(),
         };
-        writer.committed_files = writer.segments.iter().flat_map(|s| s.files()).collect();
-        writer.committed_files.insert(segments_file);
+        writer.committed_files = committed;
+        writer.committed_files.insert(segments_file.to_string());
         writer.delete_unreferenced_files();
-        Ok((writer, commit))
+        Ok(writer)
+    }
+
+    /// IndexWriter.deleteAll: buffered documents are discarded (the name
+    /// their segment took stays consumed), every segment is dropped, field
+    /// numbering starts over; the files of the last commit stay until the
+    /// next commit.
+    pub fn delete_all(&mut self) {
+        self.buffer = IndexingChain::with_field_numbers(FieldNumbers::new(self.config.soft_deletes_field.as_deref()));
+        self.buffer_ord = None;
+        self.buffer_soft_deletes.clear();
+        self.pending_packet = false;
+        self.segments.clear();
+        // deleter.checkpoint(segmentInfos, false) leaves the version alone;
+        // changeCount and segmentInfos.changed() move once
+        self.delete_unreferenced_files();
+        self.checkpoint();
     }
 
     pub fn dir(&self) -> &Path {
@@ -489,7 +589,11 @@ impl IndexWriter {
         norm: NormFn,
     ) -> Result<DocAddress, String> {
         // buildDocValuesUpdate registers the field before the document
-        let soft = self.config.soft_deletes_field.clone();
+        let soft = self
+            .config
+            .soft_deletes_field
+            .clone()
+            .ok_or("softUpdateDocument can only be used with soft deletes enabled")?;
         self.buffer.field_numbers_mut().verify_or_create_dv_only_field(&soft);
         let addr = self.add_document(doc, norm)?;
         // the buffered update reaches the term's live documents before `addr`
@@ -543,13 +647,13 @@ impl IndexWriter {
         let id = new_segment_id(0x21);
         let files = self.codec.write_segment(&inverted, &name, &id);
         for (file, bytes) in &files {
-            std::fs::write(self.dir.join(file), bytes)?;
+            std::fs::write(self.dir.join(file), bytes).map_err(|e| format!("writing [{file}]: {e}"))?;
             self.unsynced.insert(file.clone());
         }
         let max_doc = inverted.max_doc;
         let mut soft_values = vec![false; max_doc as usize];
         let mut soft_del_count = 0;
-        if let Some(f) = inverted.fields.iter().find(|f| f.name == self.config.soft_deletes_field) {
+        if let Some(f) = inverted.fields.iter().find(|f| Some(&f.name) == self.config.soft_deletes_field.as_ref()) {
             for (doc, _) in f.dv_numbers.iter() {
                 soft_values[doc as usize] = true;
                 soft_del_count += 1;
@@ -558,7 +662,7 @@ impl IndexWriter {
         let retention_max = inverted
             .fields
             .iter()
-            .find(|f| f.name == self.config.retention_field)
+            .find(|f| Some(&f.name) == self.config.retention_field.as_ref())
             .and_then(|f| f.dv_numbers.iter().flat_map(|(_, vs)| vs.iter().copied()).max())
             .unwrap_or(i64::MIN);
         let si_name = format!("{name}.si");
@@ -616,12 +720,13 @@ impl IndexWriter {
 
     /// ReaderPool.writeAllDocValuesUpdates. Returns whether files were written.
     fn write_doc_values_updates(&mut self) -> Result<bool, BoxErr> {
-        let soft = self.config.soft_deletes_field.clone();
         let mut any = false;
         for i in 0..self.segments.len() {
             if self.segments[i].pending.is_empty() {
                 continue;
             }
+            // pending soft deletes exist only with a soft-deletes field
+            let soft = self.config.soft_deletes_field.clone().ok_or("soft deletes without a soft-deletes field")?;
             let seg = &self.segments[i];
             let handle = SegmentHandle::open(&self.dir, &seg.name, &seg.id, seg.del_gen, seg.field_infos_gen)?;
             let mut pending = seg.pending.clone();
@@ -726,7 +831,7 @@ impl IndexWriter {
 
     /// An NRT reader over `view`; the view's files stay while it lives.
     pub fn open_reader(&self, view: &Arc<View>) -> Result<IndexReader, BoxErr> {
-        IndexReader::open_view(&self.dir, &view.segments, Some(&self.config.soft_deletes_field), Some(view.clone()))
+        IndexReader::open_view(&self.dir, &view.segments, self.config.soft_deletes_field.as_deref(), Some(view.clone()))
     }
 
     /// setLiveCommitData + commit: flush, write pending updates, fsync and
@@ -741,7 +846,7 @@ impl IndexWriter {
         let files: Vec<String> = self.segments.iter().flat_map(WriterSegment::files).collect();
         for f in &files {
             if self.unsynced.remove(f) {
-                fsync_file(&self.dir.join(f))?;
+                fsync_file(&self.dir.join(f)).map_err(|e| format!("fsync of [{f}]: {e}"))?;
             }
         }
         let generation = self.next_write_generation.max(self.generation) + 1;

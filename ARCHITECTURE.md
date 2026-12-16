@@ -420,8 +420,83 @@ New divergences: D-0008 (a document that fails inside Lucene takes no doc
 slot) and D-0009 (no streamed stored-field files while documents are
 buffered).
 
-Next: writing the global cluster state (PersistedClusterStateService), so
-that ES adopts cz-node data without a dangling import.
+**MILESTONE W4 (2026-12-16): the persisted cluster state. ES and cz-node
+adopt each other's data paths, with no dangling import.**
+
+What was added:
+- core-codec-lucene:
+  - IndexWriter `OpenMode.CREATE` and `deleteAll`; soft deletes are now
+    optional (the `_state` index has none);
+  - `lucene104_codec.rs`, the plain Lucene104 codec configured the way
+    PersistedClusterStateService configures it (compound files,
+    BEST_SPEED stored fields).
+- es-codec:
+  - `cluster_state.rs` loads the `_state` index with
+    PaginatedDocumentReader's checks and writes full states; the commit
+    user data is written in Java HashMap order;
+  - a lossless SMILE tree (`SmileValue`), so ES's global metadata document
+    is written back token for token, with the customs cz does not model
+    (templates, ILM policies, ingest pipelines, data streams, persistent
+    tasks, licenses);
+  - the gateway form of IndexMetadata: `mappings_hash` plus separate
+    mapping documents keyed by CompressedXContent's SHA-256.
+- es-index `gateway.rs` ports GatewayMetaState for a single master-eligible
+  node:
+  - load the state, or bootstrap a cluster with this node as its only
+    voter;
+  - check the node id, the node version, the voting configuration and the
+    projects, failing explicitly on what is not supported;
+  - win an election at each start, then publish twice per index creation
+    and once per deletion. A deletion adds an index-graveyard tombstone,
+    purged at `cluster.indices.tombstones.size`;
+  - write the empty manifest and remove legacy global files
+    (MetaStateService.unreferenceAll).
+- IndicesService takes its indices from the state:
+  - an index cz can serve (open, one shard, metadata and mapping it
+    models) is reopened as a restarted primary, with primary term + 1;
+  - any other index is served read-only, and its documents are written
+    back byte for byte;
+  - index folders the state does not list are dangling: they are logged
+    and not imported.
+
+Contract findings:
+- **Gateway IndexMetadata** is the state-file form with the mapping
+  replaced by its hash. Of the ES test node's 32 index documents, 31 parse
+  and re-encode byte for byte (`es-state-dump <state> --roundtrip`). The
+  32nd carries ILM metadata, so it is refused and kept read-only.
+  Unknown keys are always refused, so adopting an index never drops
+  metadata.
+- **Varying-bits-per-value numeric doc values** (a reader bug, found by
+  adopting `w2`). Java reads the blocks through a slice that starts at
+  `valuesOffset`. cz reads the whole `.dvd` file, but started its block
+  walk at offset 0, so every numeric field stored in multi-block encoding
+  read garbage. `w2`'s `_seq_no` over 90,000 documents is one such field.
+  Fixed, with a regression test. Value arithmetic now wraps, like Java's
+  `long`.
+
+Results:
+- **ES → cz:** cz-node on a copy of the ES test node's data path adopts 29
+  of its 32 indices as writable, including `w2` with 90,000 documents. It
+  serves 3 read-only, each for a stated reason: a `geo_point` mapping,
+  `_data_stream_timestamp`, and ILM metadata.
+- **cz → ES → cz:** a second ES 9.6.0 started on the data path cz wrote
+  comes up green with all 40 primaries (the 32, plus 8 that cz created
+  during the disk differential) and no dangling indices. cz then
+  reopens the state ES wrote incrementally (many segments, hard deletes).
+  cz then creates, writes to and deletes indices, and ES sees all of it:
+  the new index and its documents, the deletion and its tombstone. The
+  term went 17 (ES), 18 (cz), 19 (ES), 20 (cz).
+- **Fresh cz cluster → ES:** ES keeps cz's cluster UUID, moves to term 2,
+  recovers a document cz never flushed from cz's translog, and lists no
+  dangling indices.
+- **Differentials:** the HTTP differential is unchanged at 337/337
+  byte-identical, plus the D-0001 cases. All four disk scenarios match.
+
+New divergence: D-0010 (every publication rewrites the whole state; ES
+writes incrementally).
+
+Next: `GET /`, `_cluster/health`, get index and get mapping; then dynamic
+mapping; then running ES's YAML REST test suite as the progress measure.
 
 ## 4. Build-vs-extend decision for Tantivy
 

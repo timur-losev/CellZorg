@@ -431,7 +431,9 @@ pub struct NumericValues<'a> {
 
 impl<'a> NumericValues<'a> {
     pub fn new(data: &'a [u8], entry: &'a NumericEntry) -> Self {
-        Self { data, entry, vbpv_block: -1, vbpv_delta: 0, vbpv_offset: 0, vbpv_end: 0, vbpv_bpv: 0 }
+        // VaryingBPVReader reads a slice starting at valuesOffset, where its
+        // first block begins; `data` here is the whole .dvd file
+        Self { data, entry, vbpv_block: -1, vbpv_delta: 0, vbpv_offset: 0, vbpv_end: entry.values_offset, vbpv_bpv: 0 }
     }
 
     pub fn get(&mut self, index: u64) -> Result<i64> {
@@ -475,13 +477,14 @@ impl<'a> NumericValues<'a> {
             } else {
                 direct_read(self.data, self.vbpv_offset, self.vbpv_bpv, index & mask)? as i64
             };
-            return Ok(e.gcd * packed + self.vbpv_delta);
+            // Java long arithmetic: wraps
+            return Ok(e.gcd.wrapping_mul(packed).wrapping_add(self.vbpv_delta));
         }
         let v = direct_read(self.data, e.values_offset, e.bits_per_value, index)? as i64;
         if let Some(table) = &e.table {
             Ok(table[v as usize])
         } else {
-            Ok(v * e.gcd + e.min_value)
+            Ok(v.wrapping_mul(e.gcd).wrapping_add(e.min_value))
         }
     }
 }
@@ -562,3 +565,47 @@ fn read_vint_at(buf: &[u8], mut pos: usize) -> Result<(i32, usize)> {
     Ok((i, pos))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dv_writer::{add_numeric, DvColumn, DvOutputs, NUMERIC};
+
+    /// Lucene90DocValuesFormat.NUMERIC_BLOCK_SHIFT
+    const NUMERIC_BLOCK_SHIFT: i32 = 14;
+
+    /// Values spread over varying-bits-per-value blocks (too many unique
+    /// values for a table, a much smaller range per block) are read back
+    /// sequentially and out of order (the first block starts at
+    /// valuesOffset, not at the start of the .dvd file).
+    #[test]
+    fn varying_bpv_blocks_read_back() {
+        let n = 40_000usize;
+        let values: Vec<i64> = (0..n)
+            .map(|i| match i >> NUMERIC_BLOCK_SHIFT {
+                0 => i as i64,
+                1 => 5_000_000_000_000,
+                _ => -(i as i64) - 1_000_000_000_000,
+            })
+            .collect();
+        let id = [7u8; ID_LENGTH];
+        let mut out = DvOutputs::new(&id, "Lucene90_0");
+        add_numeric(&mut out.meta, &mut out.data, 0, n as i32, &DvColumn::dense(&values));
+        let (dvm, dvd, _) = out.finish();
+
+        let mut meta = ByteSliceInput::new(&dvm);
+        codec_util::check_index_header(&mut meta, META_CODEC, VERSION_START, VERSION_CURRENT, Some(&id), "Lucene90_0").unwrap();
+        assert_eq!(meta.read_le_i32().unwrap(), 0);
+        assert_eq!(meta.read_u8().unwrap(), NUMERIC);
+        let entry = read_numeric(&mut meta).unwrap();
+        assert_eq!(entry.block_shift, NUMERIC_BLOCK_SHIFT, "expected the multi-block encoding");
+        let data = check_data_file(&dvd, &id, "Lucene90_0").unwrap();
+
+        let mut reader = NumericValues::new(data, &entry);
+        let read: Vec<i64> = (0..n as u64).map(|i| reader.get(i).unwrap()).collect();
+        assert_eq!(read, values);
+        for i in (0..n).rev().step_by(997) {
+            assert_eq!(reader.get(i as u64).unwrap(), values[i], "value {i}");
+        }
+    }
+}

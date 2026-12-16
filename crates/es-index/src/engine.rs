@@ -502,8 +502,8 @@ impl Engine {
         let index_dir = shard_path.join(INDEX_DIR);
         let lock = lock_index_dir(&index_dir)?;
         let config = WriterConfig {
-            soft_deletes_field: SOFT_DELETES_FIELD.to_string(),
-            retention_field: "_seq_no".to_string(),
+            soft_deletes_field: Some(SOFT_DELETES_FIELD.to_string()),
+            retention_field: Some("_seq_no".to_string()),
         };
         let codec = Box::new(Es96Codec { compound: settings.compound });
         let (mut writer, commit) = IndexWriter::open(&index_dir, codec, config)?;
@@ -1066,7 +1066,8 @@ impl Engine {
         let number = |n: &str| handle.field(n).map(|f| f.number);
         let (id_no, routing_no, source_no) = (number("_id"), number("_routing"), number("_source"));
         let mut docs = SegmentDocs::default();
-        for (doc, fields) in handle.stored_documents()?.into_iter().enumerate() {
+        let stored = handle.stored_documents().map_err(|e| format!("stored fields of segment [{}]: {e}", r.name))?;
+        for (doc, fields) in stored.into_iter().enumerate() {
             let mut d = StoredDoc::default();
             for f in fields {
                 match f.value {
@@ -1083,7 +1084,8 @@ impl Engine {
         let max_doc = handle.max_doc as usize;
         let col = |name: &str| -> Result<Vec<i64>, BoxErr> {
             Ok(handle
-                .numeric_dv_by_doc(name)?
+                .numeric_dv_by_doc(name)
+                .map_err(|e| format!("doc values [{name}] of segment [{}]: {e}", r.name))?
                 .map(|v| v.into_iter().map(|d| d.first().copied().unwrap_or(0)).collect())
                 .unwrap_or_else(|| vec![0; max_doc]))
         };

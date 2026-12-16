@@ -8,6 +8,7 @@
 //   server/src/main/java/org/elasticsearch/index/shard/IndexLongFieldRange.java (toXContent)
 //   server/src/main/java/org/elasticsearch/common/compress/DeflateCompressor.java (stream layout)
 //   server/src/main/java/org/elasticsearch/env/NodeMetadata.java (FORMAT, toXContent)
+//   server/src/main/java/org/elasticsearch/common/compress/CompressedXContent.java (getSha256)
 //
 // The per-index state file `indices/<uuid>/_state/state-N.st`
 // (IndexMetadata.FORMAT, written by IndexService.writeDanglingIndicesInfo)
@@ -25,6 +26,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::cluster_state::{base64_std_decode, uncompress, BoxErr, DEFLATE_HEADER};
+use crate::smile_gen::SmileGenerator;
 use crate::state_format;
 
 /// IndexMetadata.FORMAT's file prefix
@@ -39,6 +41,13 @@ pub const INDEX_VERSION_CURRENT: i32 = 9_127_000;
 pub const NODE_VERSION_CURRENT: i32 = 9_060_099;
 /// DeflateCompressor.LEVEL
 const DEFLATE_LEVEL: u8 = 3;
+
+/// CompressedXContent.getSha256: the base64 SHA-256 of the uncompressed
+/// source; the key of a mapping in the persisted cluster state.
+pub fn mapping_sha256(source: &[u8]) -> String {
+    use sha2::Digest;
+    crate::smile::base64_std(&sha2::Sha256::digest(source))
+}
 
 /// CompressorFactory.COMPRESSOR.compress: "DFL\0" + raw deflate written,
 /// sync-flushed, then finished.
@@ -121,7 +130,23 @@ impl IndexMetadata {
 
     /// IndexMetadata.FORMAT file bytes.
     pub fn to_state_bytes(&self) -> Vec<u8> {
-        state_format::encode(|g| {
+        state_format::encode(|g| self.to_xcontent(g, false))
+    }
+
+    /// The SMILE document PersistedClusterStateService stores for this
+    /// index: the GATEWAY context with deduplicated mappings, so the mapping
+    /// is referenced by its hash (mapping_sha256) and stored on its own.
+    pub fn to_gateway_smile(&self) -> Vec<u8> {
+        let mut g = SmileGenerator::new();
+        g.start_object();
+        self.to_xcontent(&mut g, true);
+        g.end_object();
+        g.finish()
+    }
+
+    /// IndexMetadata.Builder.toXContent in the GATEWAY context, binary=true.
+    fn to_xcontent(&self, g: &mut SmileGenerator, deduplicated_mappings: bool) {
+        {
             g.field_name(&self.name).start_object();
             g.field_long("version", self.version);
             g.field_string("transport_version", &self.transport_version);
@@ -146,11 +171,17 @@ impl IndexMetadata {
                 }
             }
             g.end_object();
-            g.field_name("mappings").start_array();
-            if let Some(m) = &self.mapping {
-                g.binary(&compress(m));
+            if deduplicated_mappings {
+                if let Some(m) = &self.mapping {
+                    g.field_string("mappings_hash", &mapping_sha256(m));
+                }
+            } else {
+                g.field_name("mappings").start_array();
+                if let Some(m) = &self.mapping {
+                    g.binary(&compress(m));
+                }
+                g.end_array();
             }
-            g.end_array();
             g.field_name("aliases").start_object().end_object();
             g.field_name("primary_terms").start_array();
             for t in &self.primary_terms {
@@ -176,7 +207,7 @@ impl IndexMetadata {
             g.field_bool("unknown", true);
             g.end_object();
             g.end_object();
-        })
+        }
     }
 
     /// IndexMetadata.fromXContent over a decoded state document
@@ -184,6 +215,13 @@ impl IndexMetadata {
     /// (aliases, rollover info, custom metadata, field ranges, stats,
     /// forecasts, inference fields, resharding) is an error, never dropped.
     pub fn from_document(doc: &Value) -> Result<IndexMetadata, BoxErr> {
+        Self::from_gateway_document(doc, &BTreeMap::new())
+    }
+
+    /// fromXContent with the persisted cluster state's mappings: a
+    /// `mappings_hash` resolves through `mappings` (mapping_sha256 ->
+    /// uncompressed mapping source).
+    pub fn from_gateway_document(doc: &Value, mappings: &BTreeMap<String, Vec<u8>>) -> Result<IndexMetadata, BoxErr> {
         let outer = doc.as_object().ok_or("index metadata must be an object")?;
         let (name, body) = outer.iter().next().ok_or("empty index metadata")?;
         let body = body.as_object().ok_or("index metadata body must be an object")?;
@@ -244,6 +282,11 @@ impl IndexMetadata {
                         let blob = base64_std_decode(m.as_str().ok_or("mapping must be binary")?)?;
                         md.mapping = Some(if blob.starts_with(DEFLATE_HEADER) { uncompress(&blob)? } else { blob });
                     }
+                }
+                "mappings_hash" => {
+                    let hash = v.as_str().ok_or("[mappings_hash] must be a string")?;
+                    let source = mappings.get(hash).ok_or_else(|| format!("index [{name}] references unknown mapping hash [{hash}]"))?;
+                    md.mapping = Some(source.clone());
                 }
                 "aliases" | "rollover_info" => {
                     if v.as_object().is_some_and(|o| !o.is_empty()) {

@@ -20,6 +20,7 @@ pub mod index_writer;
 pub mod indexing_chain;
 pub mod input;
 pub mod java_hash;
+pub mod lucene104_codec;
 pub mod lz4;
 pub mod norms;
 pub mod points;

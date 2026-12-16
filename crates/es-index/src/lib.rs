@@ -10,6 +10,7 @@
 
 pub mod engine;
 pub mod errors;
+pub mod gateway;
 pub mod indices;
 pub mod settings;
 pub mod shard;

@@ -3,9 +3,10 @@
 //
 // Usage: cz-node <listen-addr> --data <path.data>
 //        cz-node <listen-addr> <index-name>=<shard-index-dir> ...
-// With --data the node locks the data path, reopens the indices it created
-// there (writable: index, bulk, get, refresh, flush, delete) and serves the
-// indices of an existing persisted cluster state read-only. The name=dir
+// With --data the node locks the data path and leads its persisted cluster
+// state (bootstrapping one on an empty path): the indices it can serve are
+// writable (index, bulk, get, refresh, flush, delete), the others are served
+// read-only. The name=dir
 // form serves read-only _search/_count from each directory's latest commit.
 
 use std::collections::BTreeMap;

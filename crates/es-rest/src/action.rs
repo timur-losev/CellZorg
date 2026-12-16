@@ -58,8 +58,8 @@ pub enum Resolved<'a> {
 }
 
 impl Node {
-    /// Open a node data path: the indices this node created are writable;
-    /// those of a persisted cluster state Elasticsearch wrote are served
+    /// Open a node data path: the indices of its persisted cluster state
+    /// are writable when this node can serve them, the others are served
     /// read-only (names, UUIDs, shard counts and mappings from `_state`).
     pub fn from_data_path(data: &std::path::Path) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
         let indices = IndicesService::open(data)?;

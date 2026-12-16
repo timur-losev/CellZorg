@@ -26,8 +26,8 @@
 // bulk. A single-document index or delete request runs as a one-item bulk,
 // as in Elasticsearch. What this node cannot do yet (versioning other than
 // internal, ingest pipelines, auto-creating indices, update items, writes to
-// indices of the persisted cluster state, waiting for more than one active
-// copy) is an explicit feature_not_supported error.
+// indices served read-only, waiting for more than one active copy) is an
+// explicit feature_not_supported error.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -390,7 +390,7 @@ pub fn execute_writes(
             )),
             Some(Resolved::Managed(svc)) => Ok(svc),
             Some(Resolved::Static(_)) => Err(EsException::not_supported(format!(
-                "writing to index [{}] of the persisted cluster state is not supported yet",
+                "writing to index [{}], which this node serves read-only, is not supported yet",
                 item.index
             ))),
             // deletes never auto-create their index
@@ -688,7 +688,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
         Some(Resolved::Managed(svc)) => svc,
         Some(Resolved::Static(_)) => {
             return Err(EsException::not_supported(format!(
-                "get by id on index [{index}] of the persisted cluster state is not supported yet"
+                "get by id on index [{index}], which this node serves read-only, is not supported yet"
             )))
         }
         None => return Err(EsException::index_not_found(&index)),
