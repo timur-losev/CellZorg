@@ -29,6 +29,8 @@ pub enum FieldKind {
     Long,
     Int,
     Boolean,
+    /// ES `date`: epoch millis in 1D long points, default format
+    Date,
     Unmapped,
     Unsupported,
 }
@@ -68,6 +70,7 @@ fn mapped_kind(ty: &str) -> FieldKind {
         "long" => FieldKind::Long,
         "integer" | "short" | "byte" => FieldKind::Int,
         "boolean" => FieldKind::Boolean,
+        "date" => FieldKind::Date,
         _ => FieldKind::Unsupported,
     }
 }
@@ -296,6 +299,9 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
             let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
             check_keys("range", o, &["gte", "gt", "lte", "lt"])?;
             let kind = types.kind(field);
+            if kind == FieldKind::Date {
+                return date_range(field, o);
+            }
             let (min, max) = match kind {
                 FieldKind::Long => (i64::MIN, i64::MAX),
                 FieldKind::Int => (i32::MIN as i64, i32::MAX as i64),
@@ -374,6 +380,13 @@ fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, D
             term: value_to_string(value)?.into_bytes(),
         }),
         k @ (FieldKind::Long | FieldKind::Int) => exact_numeric(field, k, value_to_i64(value)?),
+        FieldKind::Date => {
+            // termQuery -> rangeQuery(v, v, true, true): [parse(v), parse_up(v)]
+            let text = value_to_string(value)?;
+            let lo = parse_date(&text, false)?;
+            let hi = parse_date(&text, true)?;
+            Ok(Query::LongRange { field: field.into(), lo, hi })
+        }
         FieldKind::Boolean => {
             let b = match value {
                 Value::Bool(b) => *b,
@@ -406,4 +419,32 @@ pub fn parse_uri_query(q: &str, types: &FieldTypes) -> Result<Query, DslError> {
         FieldKind::Text => parse_query(&serde_json::json!({ "match": body }), types),
         _ => parse_query(&serde_json::json!({ "term": body }), types),
     }
+}
+
+fn parse_date(text: &str, round_up: bool) -> Result<i64, DslError> {
+    crate::date::parse_to_millis(text, round_up).map_err(|e| err("parse_exception", e.0))
+}
+
+/// DateFieldType.dateRangeQuery: lower bound parsed with roundUp =
+/// !includeLower (then +1 if exclusive), upper with roundUp = includeUpper
+/// (then -1 if exclusive).
+fn date_range(field: &str, o: &serde_json::Map<String, Value>) -> Result<Query, DslError> {
+    let mut lo = i64::MIN;
+    let mut hi = i64::MAX;
+    if let Some(v) = o.get("gte") {
+        lo = parse_date(&value_to_string(v)?, false)?;
+    }
+    if let Some(v) = o.get("gt") {
+        lo = parse_date(&value_to_string(v)?, true)?.saturating_add(1);
+    }
+    if let Some(v) = o.get("lte") {
+        hi = parse_date(&value_to_string(v)?, true)?;
+    }
+    if let Some(v) = o.get("lt") {
+        hi = parse_date(&value_to_string(v)?, false)?.saturating_sub(1);
+    }
+    if lo > hi {
+        return Ok(Query::MatchNone);
+    }
+    Ok(Query::LongRange { field: field.into(), lo, hi })
 }

@@ -201,6 +201,18 @@ difference is the deliberate refusal of a `date` term query (ES date terms
 use round-up parsing — e.g. a day matches the whole day — to be ported as
 its own increment).
 
+**Date fields (2026-12-16):** es-rest/date.rs ports the default format
+`strict_date_optional_time||epoch_millis` (FastDateTimeParser grammar:
+fixed-width fields, '.'/',' fractions, Z / ±HH[:mm[:ss]] offsets, leading
+'-' years; a 4-digit input is a year before epoch_millis is tried) with ES's
+round-up defaults (MONTH=1, DAY=1, HOUR=23, MINUTE=59, SECOND=59,
+NANO=999999999 — so a month term covers only its first day) and
+DateFieldType bound rules (lower: roundUp = !includeLower then +1; upper:
+roundUp = includeUpper then -1; term = [parse, parseRoundUp]). Named zones
+and date math are explicit errors. 16/16 date queries byte-identical on a
+2000-event corpus mixing ISO, offset and epoch-millis timestamps; all four
+HTTP suites now 66/66 byte-identical.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

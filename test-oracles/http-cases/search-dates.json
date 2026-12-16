@@ -1,0 +1,18 @@
+[
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"term": {"@timestamp": "2026-12-01"}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"term": {"@timestamp": "2026-12"}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"term": {"@timestamp": "2026"}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"term": {"@timestamp": "2026-11-30T05"}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"term": {"@timestamp": "2026-11-30T05:30"}}}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"query": {"term": {"@timestamp": "2026-11-30T00:06:26Z"}}}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"query": {"term": {"@timestamp": "2026-11-30T00:06:26.074Z"}}}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"query": {"term": {"@timestamp": "2026-11-30T05:36:26+05:30"}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"range": {"@timestamp": {"gte": "2026-11-30", "lte": "2026-11-30"}}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"range": {"@timestamp": {"gt": "2026-11-30", "lt": "2026-12-01"}}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"range": {"@timestamp": {"gte": "2026-11-30T12:00:00+02:00", "lt": "2026-12-01T03:15"}}}}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"query": {"range": {"@timestamp": {"gte": 1796519000000, "lte": "1796520000000"}}}, "size": 3}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"query": {"bool": {"must": {"match": {"msg": "host3"}}, "filter": {"range": {"@timestamp": {"gte": "2026-12-01T00:00:00.000Z"}}}}}, "size": 4}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"query": {"bool": {"filter": [{"term": {"level": "error"}}, {"term": {"@timestamp": "2026-12-01T10"}}]}}, "size": 5}},
+  {"method": "GET",  "path": "/logs1/_search?q=@timestamp:2026-11-30&size=2", "body": null},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"range": {"@timestamp": {"lt": "2026-11-29T21:00:00.000Z"}}}}}
+]
