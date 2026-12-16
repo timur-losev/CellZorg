@@ -19,6 +19,7 @@ use std::path::Path;
 
 use crate::codec_util::ID_LENGTH;
 use crate::output::{self, Output};
+use crate::terms_writer;
 
 pub const LUCENE_VERSION: (u32, u32, u32) = (10, 5, 2);
 
@@ -146,94 +147,27 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     psm.write_footer();
     files.push((format!("{seg}_{pf_suffix}.psm"), psm.buf));
 
-    // ---- .tim: one leaf block per field ----
+    // ---- .tim/.tip/.tmd: real BlockTree writer with trie index ----
     let mut tim = Output::new();
     tim.write_index_header("BlockTreeTermsDict", 0, &seg_id, pf_suffix);
-    let mut field_root_fp: BTreeMap<i32, u64> = BTreeMap::new();
-    for (field, metas) in &field_terms {
-        let root_fp = tim.len();
-        field_root_fp.insert(*field, root_fp);
-
-        let ent_count = metas.len() as u32;
-        tim.write_vint(ent_count << 1 | 1); // isLastInFloor
-
-        let mut suffixes = Output::new();
-        let mut suffix_lengths = Output::new();
-        for m in metas {
-            suffixes.write_bytes(&m.term);
-            suffix_lengths.write_vint(m.term.len() as u32);
-        }
-        // codeL: numSuffixBytes << 3 | isLeaf(0x04) | compression NONE(0)
-        tim.write_vlong((suffixes.len() << 3) | 0x04);
-        tim.write_bytes(&suffixes.buf);
-        tim.write_vint((suffix_lengths.len() as u32) << 1); // allEqual = 0
-        tim.write_bytes(&suffix_lengths.buf);
-
-        // stats: runs of singletons, else docFreq<<1 (DOCS: no ttf delta)
-        let mut stats = Output::new();
-        let mut i = 0usize;
-        while i < metas.len() {
-            if metas[i].doc_freq == 1 {
-                let mut run = 0usize;
-                while i + run + 1 < metas.len() && metas[i + run + 1].doc_freq == 1 {
-                    run += 1;
-                }
-                stats.write_vint(((run as u32) << 1) | 1);
-                i += run + 1;
-            } else {
-                stats.write_vint((metas[i].doc_freq as u32) << 1);
-                i += 1;
-            }
-        }
-        tim.write_vint(stats.len() as u32);
-        tim.write_bytes(&stats.buf);
-
-        // metadata: Lucene104PostingsWriter per-term (DOCS, no positions)
-        let mut md = Output::new();
-        let mut last_fp = 0u64;
-        for m in metas {
-            if m.doc_freq == 1 {
-                let delta = m.doc_start_fp - last_fp; // singletons write no doc data
-                md.write_vlong(delta << 1);
-                md.write_vint(m.singleton as u32);
-                last_fp = m.doc_start_fp;
-            } else {
-                md.write_vlong((m.doc_start_fp - last_fp) << 1);
-                last_fp = m.doc_start_fp;
-            }
-        }
-        tim.write_vint(md.len() as u32);
-        tim.write_bytes(&md.buf);
-    }
-    tim.write_footer();
-    let tim_len = tim.len();
-    files.push((format!("{seg}_{pf_suffix}.tim"), tim.buf));
-
-    // ---- .tip: childless trie root per field ----
     let mut tip = Output::new();
     tip.write_index_header("BlockTreeTermsIndex", 0, &seg_id, pf_suffix);
-    let mut field_index_range: BTreeMap<i32, (u64, u64)> = BTreeMap::new();
-    for (field, _) in &field_terms {
-        let start = tip.len();
-        let out_fp = field_root_fp[field];
-        let fp_bytes = ((64 - u64::leading_zeros(out_fp.max(1)) + 7) / 8).max(1) as usize;
-        // leaf node: [1bit x][1bit floor=0][1bit terms=1][3bit fpBytes-1][2bit sign=0]
-        tip.write_u8((0x20 | ((fp_bytes as u8 - 1) << 2)) as u8);
-        tip.write_bytes(&out_fp.to_le_bytes()[..fp_bytes]);
-        tip.write_le_i64(0); // TrieBuilder.save: additional 8 bytes for over-reading
-        field_index_range.insert(*field, (start, tip.len()));
-    }
-    tip.write_footer();
-    let tip_len = tip.len();
-    files.push((format!("{seg}_{pf_suffix}.tip"), tip.buf));
+    let mut tmd_fields = Output::new(); // per-field meta chunks
 
-    // ---- .tmd ----
-    let mut tmd = Output::new();
-    tmd.write_index_header("BlockTreeTermsMeta", 0, &seg_id, pf_suffix);
-    tmd.write_index_header("Lucene104PostingsWriterTerms", 0, &seg_id, pf_suffix);
-    tmd.write_vint(256); // BLOCK_SIZE
-    tmd.write_vint(field_terms.len() as u32);
     for (field, metas) in &field_terms {
+        let mut tw = terms_writer::TermsWriter::new(&mut tim, true /* IndexOptions::DOCS */);
+        for m in metas {
+            let state = crate::postings::IntBlockTermState {
+                doc_freq: m.doc_freq,
+                total_term_freq: m.doc_freq as i64,
+                doc_start_fp: m.doc_start_fp as i64,
+                singleton_doc_id: m.singleton,
+                ..Default::default()
+            };
+            tw.write_term(m.term.clone(), state);
+        }
+        let trie = tw.finish();
+
         let num_terms = metas.len() as u64;
         let sum_doc_freq: u64 = metas.iter().map(|m| m.doc_freq as u64).sum();
         let doc_count = {
@@ -243,21 +177,32 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
             }
             set.len() as u32
         };
-        tmd.write_vint(*field as u32);
-        tmd.write_vlong(num_terms);
-        tmd.write_vlong(sum_doc_freq); // sumTotalTermFreq (== sumDocFreq for DOCS)
-        tmd.write_vint(doc_count);
+        tmd_fields.write_vint(*field as u32);
+        tmd_fields.write_vlong(num_terms);
+        tmd_fields.write_vlong(sum_doc_freq); // sumTotalTermFreq (== sumDocFreq for DOCS)
+        tmd_fields.write_vint(doc_count);
         let min_term = &metas.first().expect("non-empty").term;
         let max_term = &metas.last().expect("non-empty").term;
-        tmd.write_vint(min_term.len() as u32);
-        tmd.write_bytes(min_term);
-        tmd.write_vint(max_term.len() as u32);
-        tmd.write_bytes(max_term);
-        let (index_start, index_end) = field_index_range[field];
-        tmd.write_vlong(index_start);
-        tmd.write_vlong(0); // rootFP within the [indexStart, indexEnd) slice
-        tmd.write_vlong(index_end);
+        tmd_fields.write_vint(min_term.len() as u32);
+        tmd_fields.write_bytes(min_term);
+        tmd_fields.write_vint(max_term.len() as u32);
+        tmd_fields.write_bytes(max_term);
+        trie.save(&mut tmd_fields, &mut tip);
     }
+
+    tim.write_footer();
+    let tim_len = tim.len();
+    files.push((format!("{seg}_{pf_suffix}.tim"), tim.buf));
+    tip.write_footer();
+    let tip_len = tip.len();
+    files.push((format!("{seg}_{pf_suffix}.tip"), tip.buf));
+
+    let mut tmd = Output::new();
+    tmd.write_index_header("BlockTreeTermsMeta", 0, &seg_id, pf_suffix);
+    tmd.write_index_header("Lucene104PostingsWriterTerms", 0, &seg_id, pf_suffix);
+    tmd.write_vint(256); // BLOCK_SIZE
+    tmd.write_vint(field_terms.len() as u32);
+    tmd.write_bytes(&tmd_fields.buf);
     tmd.write_le_i64(tip_len as i64); // indexLength
     tmd.write_le_i64(tim_len as i64); // termsLength
     tmd.write_footer();
@@ -433,10 +378,10 @@ fn build_fnm(fields: &[FieldDef], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
     fnm.buf
 }
 
-/// StoredFieldsInts.writeInts mirror (count < 128: remainder-only encoding).
+/// StoredFieldsInts.writeInts mirror: 128-value blocks stored as interleaved
+/// LE longs (lane order matches readInts8/16/32), remainder as plain values.
 fn write_stored_ints(out: &mut Output, values: &[u32]) {
     assert!(values.len() > 1, "single-doc chunks use plain vints");
-    assert!(values.len() < 128, "spike writer: <128 docs per chunk");
     let all_equal = values.iter().all(|v| *v == values[0]);
     if all_equal {
         out.write_u8(0);
@@ -444,19 +389,47 @@ fn write_stored_ints(out: &mut Output, values: &[u32]) {
         return;
     }
     let max = values.iter().fold(0u32, |a, v| a | *v);
+    let mut k = 0usize;
     if max <= 0xFF {
         out.write_u8(8);
-        for v in values {
+        while k + 128 <= values.len() {
+            for i in 0..16 {
+                let mut l: u64 = 0;
+                for lane in 0..8 {
+                    l |= (values[k + i + 16 * lane] as u64) << (56 - 8 * lane);
+                }
+                out.write_le_i64(l as i64);
+            }
+            k += 128;
+        }
+        for v in &values[k..] {
             out.write_u8(*v as u8);
         }
     } else if max <= 0xFFFF {
         out.write_u8(16);
-        for v in values {
+        while k + 128 <= values.len() {
+            for i in 0..32 {
+                let mut l: u64 = 0;
+                for lane in 0..4 {
+                    l |= (values[k + i + 32 * lane] as u64) << (48 - 16 * lane);
+                }
+                out.write_le_i64(l as i64);
+            }
+            k += 128;
+        }
+        for v in &values[k..] {
             out.write_le_i16(*v as u16 as i16);
         }
     } else {
         out.write_u8(32);
-        for v in values {
+        while k + 128 <= values.len() {
+            for i in 0..64 {
+                let l = ((values[k + i] as u64) << 32) | values[k + i + 64] as u64;
+                out.write_le_i64(l as i64);
+            }
+            k += 128;
+        }
+        for v in &values[k..] {
             out.write_le_u32(*v);
         }
     }

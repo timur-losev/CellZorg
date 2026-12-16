@@ -13,18 +13,40 @@ fn main() {
         eprintln!("usage: lucene-write <output-directory>");
         std::process::exit(2);
     });
-    let docs: Vec<WriteDoc> = (0..60)
-        .map(|i| WriteDoc {
-            indexed: vec![
-                ("tag".to_string(), if i % 2 == 0 { "even" } else { "odd" }.to_string()),
-                ("uniq".to_string(), format!("u{i:03}")),
-            ],
-            stored: vec![("body".to_string(), format!("stored body of document {i}"))],
+    // Trie-stressing corpus: ~12k terms with clustered prefixes to force
+    // multi-level blocks, floor splitting, and all trie node shapes.
+    let docs: Vec<WriteDoc> = (0..1000)
+        .map(|i| {
+            let mut indexed = vec![
+                ("tag".to_string(), format!("t{:02}", i % 61)), // df ~16, < 256
+                ("uniq".to_string(), format!("u{i:04}")),
+            ];
+            for j in 0..10 {
+                // shared prefixes: cluster by (i % 37), then sparse labels
+                let cluster = i % 37;
+                indexed.push((
+                    "kw".to_string(),
+                    format!("c{cluster:02}-{:03}-{}", i / 37, (b'a' + j as u8) as char),
+                ));
+            }
+            // a couple of shared hot terms for df > 1 in kw
+            indexed.push(("kw".to_string(), format!("hot-{}", i % 7)));
+            // widely-spaced sibling prefixes (xa/xm/xz) to exercise the
+            // ARRAY child-save strategy in the trie
+            indexed.push((
+                "kw".to_string(),
+                format!("x{}{:03}", ['a', 'm', 'z'][i % 3], i / 3),
+            ));
+            WriteDoc {
+                indexed,
+                stored: vec![("body".to_string(), format!("stored body of document {i}"))],
+            }
         })
         .collect();
+    let n = docs.len();
     match write_index(std::path::Path::new(&dir), &docs) {
         Ok(files) => {
-            println!("wrote {} docs, {} files:", 60, files.len());
+            println!("wrote {} docs, {} files:", n, files.len());
             for f in files {
                 println!("  {f}");
             }

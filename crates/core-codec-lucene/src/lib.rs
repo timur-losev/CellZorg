@@ -23,6 +23,7 @@ pub mod stored_fields;
 pub mod segment_infos;
 pub mod segment_writer;
 pub mod terms;
+pub mod terms_writer;
 
 use input::ByteSliceInput;
 

@@ -222,8 +222,20 @@ TrieBuilder pads each field's trie with 8 zero bytes for readLong
 over-reading; Java's LZ4.decompress is a do-while that consumes one token
 byte even for empty input (our reader had diverged — fixed). Writer limits
 are explicit panics: <=1023 docs, docFreq<256, DOCS-only fields, no dv.
-Next write increments: freqs/positions, full blocks, doc values, multi-block
-terms dicts with a real trie, the Elasticsearch96 codec family. The standalone-crate approach
+**Spike result (2026-12-16), real trie + multi-block terms dicts:**
+terms_writer.rs ports TrieBuilder (frontier save: children frozen before
+parents; leaf / single-child / multi-children encodings with BITS / ARRAY /
+REVERSE_ARRAY child strategies chosen by byte cost) and the BlockTree
+pending-stack block writer (min 25 / max 48 items, floor splitting, sub-block
+entries, StatsWriter singleton runs). Writer-side freedom exercised: suffix
+compression is always NO_COMPRESSION (a heuristic choice in Java, not
+contract). Validation on a 1000-doc / 12k-term index with clustered and
+widely-spaced prefixes: CheckIndex -level 3 + assertions passes (its term
+seeks walk the trie), Java reads line-identical to the Rust reader, Java
+force-merge succeeds, and CODEC_DEBUG confirms all three child strategies and
+floor blocks occurred on disk. The 48-term single-block limit is gone.
+Next write increments: freqs/positions, full blocks, doc values, the
+Elasticsearch96 codec family. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)
