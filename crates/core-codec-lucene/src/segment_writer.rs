@@ -555,7 +555,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
 
     // ---- schema: collect fields ----
     let mut fields: Vec<FieldDef> = Vec::new();
-    let mut field_no =
+    let field_no =
         |name: &str, indexed: bool, positional: bool, dv: DvKind, fields: &mut Vec<FieldDef>| -> i32 {
             if let Some(f) = fields.iter_mut().find(|f| f.name == name) {
                 f.indexed |= indexed;
@@ -729,16 +729,10 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                             with_docs.push((doc as i32, *v));
                         }
                     }
-                    dvm.write_le_i32(f.number);
-                    dvm.write_u8(0); // NUMERIC
-                    if with_docs.len() == docs.len() {
-                        let values: Vec<i64> = with_docs.iter().map(|(_, v)| *v).collect();
-                        crate::dv_writer::write_numeric_dense(&mut dvm, &mut dvd, &values);
-                    } else {
-                        let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
-                        let values: Vec<i64> = with_docs.iter().map(|(_, v)| *v).collect();
-                        crate::dv_writer::write_numeric_sparse(&mut dvm, &mut dvd, &ds, &values);
-                    }
+                    let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
+                    let values: Vec<i64> = with_docs.iter().map(|(_, v)| *v).collect();
+                    let col = crate::dv_writer::DvColumn::single(&ds, &values);
+                    crate::dv_writer::add_numeric(&mut dvm, &mut dvd, f.number, docs.len() as i32, &col);
                 }
                 DvKind::SortedSet => {
                     let mut with_docs: Vec<(i32, &str)> = Vec::new();
@@ -759,17 +753,9 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                                 .expect("term present") as i64
                         })
                         .collect();
-                    dvm.write_le_i32(f.number);
-                    dvm.write_u8(3); // SORTED_SET
-                    dvm.write_u8(0); // multiValued = 0 (single-valued -> SORTED entry)
-                    if with_docs.len() == docs.len() {
-                        crate::dv_writer::write_sorted_single(&mut dvm, &mut dvd, &ords, &terms);
-                    } else {
-                        let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
-                        crate::dv_writer::write_sorted_single_sparse(
-                            &mut dvm, &mut dvd, &ds, &ords, &terms,
-                        );
-                    }
+                    let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
+                    let col = crate::dv_writer::DvColumn::single(&ds, &ords);
+                    crate::dv_writer::add_sorted_set(&mut dvm, &mut dvd, f.number, docs.len() as i32, &col, &terms);
                 }
             }
         }

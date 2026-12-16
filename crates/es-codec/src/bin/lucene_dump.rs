@@ -121,6 +121,18 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 f.index_options,
                 extras.join(" ")
             );
+            if std::env::var_os("FIELD_DETAIL").is_some() {
+                println!(
+                    "       omitNorms={} payloads={} termVectors={} skipIndex={} dvGen={} pointIndexDims={} attrs={:?}",
+                    f.omit_norms,
+                    f.store_payloads,
+                    f.store_term_vector,
+                    f.doc_values_skip_index,
+                    f.dv_gen,
+                    f.point_index_dims,
+                    f.attributes
+                );
+            }
         }
 
         // Stored fields: walk .fdt chunks sequentially, print every document.

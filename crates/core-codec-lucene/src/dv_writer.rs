@@ -1,78 +1,376 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesConsumer.java
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene90/IndexedDISI.java (writeBitSet)
+//   lucene/core/src/java/org/apache/lucene/util/MathUtil.java (gcd)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// Doc values writing (Lucene90): dense NUMERIC fields and single-valued
-// SORTED / SORTED_SET fields (ordinals + LZ4-block terms dictionary + reverse
-// index). Writer-side freedoms taken (all reader-legal): no gcd compression,
-// no value table, no multi-block values, literal-only LZ4 streams, and sparse
-// fields are an explicit panic until IndexedDISI writing lands.
+// Doc values writing (Lucene90): NUMERIC, SORTED, SORTED_SET and
+// SORTED_NUMERIC entries, dense or sparse (IndexedDISI), single- or
+// multi-valued (DirectMonotonic addresses). writeValues is ported in full —
+// GCD compression, the <=256-entry value table, and 16384-value blocks when
+// they save >=10% — so columns encode as Lucene encodes them. Remaining
+// writer freedom (reader-legal): LZ4 terms-dictionary blocks are stored as
+// literals.
+
+use std::collections::{HashMap, HashSet};
 
 use crate::output::{self, Output};
 
 pub const DIRECT_MONOTONIC_BLOCK_SHIFT: u32 = 16;
+const NUMERIC_BLOCK_SHIFT: i32 = 14;
+const NUMERIC_BLOCK_SIZE: i64 = 1 << NUMERIC_BLOCK_SHIFT;
 const TERMS_DICT_BLOCK_SHIFT: u64 = 6; // 64-term blocks
 const REVERSE_INDEX_SHIFT: u64 = 10; // every 1024 terms
+const DEFAULT_DENSE_RANK_POWER: i8 = 9;
 
-/// Dense NUMERIC field: one value for every doc in [0, max_doc).
-/// Emits the NumericEntry meta and the packed values into data.
-pub fn write_numeric_dense(meta: &mut Output, data: &mut Output, values: &[i64]) {
-    assert!(!values.is_empty(), "dense numeric needs maxDoc values; sparse DV not implemented");
-    meta.write_le_i64(-1); // docsWithFieldOffset: all documents have values
-    meta.write_le_i64(0); // docsWithFieldLength
-    meta.write_le_i16(-1); // jumpTableEntryCount
-    meta.write_u8(0xFF); // denseRankPower -1
-    meta.write_le_i64(values.len() as i64); // numValues
-    write_packed_values_pub(meta, data, values, false);
+/// Lucene90DocValuesFormat entry type bytes.
+pub const NUMERIC: u8 = 0;
+pub const BINARY: u8 = 1;
+pub const SORTED: u8 = 2;
+pub const SORTED_SET: u8 = 3;
+pub const SORTED_NUMERIC: u8 = 4;
+
+/// One doc-values field in docID order: each doc with values and its values
+/// in iteration order (sorted for SORTED_NUMERIC; sorted unique ordinals for
+/// SORTED_SET).
+#[derive(Clone, Debug, Default)]
+pub struct DvColumn {
+    docs: Vec<i32>,
+    ends: Vec<usize>,
+    values: Vec<i64>,
 }
 
-pub fn write_packed_values_pub(meta: &mut Output, data: &mut Output, values: &[i64], ords: bool) {
-    let min = *values.iter().min().expect("non-empty");
-    let max = *values.iter().max().expect("non-empty");
-    let min = if ords { 0 } else { min };
-    if min >= max {
-        // all values equal
-        meta.write_le_i32(-1); // tablesize
-        meta.write_u8(0); // bitsPerValue
-        meta.write_le_i64(min);
-        meta.write_le_i64(1); // gcd
-        meta.write_le_i64(data.len() as i64); // valuesOffset
-        meta.write_le_i64(0); // valuesLength
-        meta.write_le_i64(-1); // valueJumpTableOffset
-        return;
+impl DvColumn {
+    pub fn new() -> Self {
+        Self::default()
     }
-    let bpv = output::unsigned_bits_required((max - min) as u64);
-    meta.write_le_i32(-1); // tablesize: no table
-    meta.write_u8(bpv as u8);
-    meta.write_le_i64(min);
-    meta.write_le_i64(1); // gcd: writer freedom, uncompressed
-    let start = data.len();
-    meta.write_le_i64(start as i64); // valuesOffset
-    let packed: Vec<u64> = values.iter().map(|v| (v - min) as u64).collect();
-    output::direct_write(data, &packed, bpv);
-    meta.write_le_i64((data.len() - start) as i64); // valuesLength
-    meta.write_le_i64(-1); // valueJumpTableOffset (no blocks)
+
+    /// Single-valued column from parallel docs/values.
+    pub fn single(docs: &[i32], values: &[i64]) -> Self {
+        assert_eq!(docs.len(), values.len());
+        let mut c = Self::new();
+        for (d, v) in docs.iter().zip(values) {
+            c.push(*d, &[*v]);
+        }
+        c
+    }
+
+    /// Dense single-valued column: one value for each doc 0..values.len().
+    pub fn dense(values: &[i64]) -> Self {
+        let docs: Vec<i32> = (0..values.len() as i32).collect();
+        Self::single(&docs, values)
+    }
+
+    /// Append a doc (ascending docIDs) and its non-empty values.
+    pub fn push(&mut self, doc: i32, values: &[i64]) {
+        assert!(!values.is_empty(), "a doc in a DV column has at least one value");
+        assert!(self.docs.last().is_none_or(|d| *d < doc), "docs must ascend");
+        self.docs.push(doc);
+        self.values.extend_from_slice(values);
+        self.ends.push(self.values.len());
+    }
+
+    pub fn num_docs(&self) -> usize {
+        self.docs.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (i32, &[i64])> + '_ {
+        self.docs.iter().enumerate().map(move |(i, d)| {
+            let start = if i == 0 { 0 } else { self.ends[i - 1] };
+            (*d, &self.values[start..self.ends[i]])
+        })
+    }
+
+    fn is_single_valued(&self) -> bool {
+        self.values.len() == self.docs.len()
+    }
 }
 
-/// Single-valued SORTED entry body (ordinals + terms dictionary).
-/// `ords[doc]` must be a valid index into `terms` (sorted, unique) and cover
-/// every doc (dense). For SORTED_SET fields write the multiValued=0 byte first.
-pub fn write_sorted_single(
-    meta: &mut Output,
-    data: &mut Output,
-    ords: &[i64],
-    terms: &[Vec<u8>],
-) {
-    assert!(!terms.is_empty() && !ords.is_empty(), "sparse/empty sorted DV not implemented");
-    // ords as a dense numeric entry (min pinned to 0, gcd 1)
-    meta.write_le_i64(-1);
-    meta.write_le_i64(0);
-    meta.write_le_i16(-1);
-    meta.write_u8(0xFF);
-    meta.write_le_i64(ords.len() as i64);
-    write_packed_values_pub(meta, data, ords, true);
+/// MathUtil.gcd (binary GCD; Long.MIN_VALUE is treated as 2^64).
+fn gcd(a: i64, b: i64) -> i64 {
+    let mut a = a.unsigned_abs();
+    let mut b = b.unsigned_abs();
+    if a == 0 {
+        return b as i64;
+    } else if b == 0 {
+        return a as i64;
+    }
+    let common_trailing_zeros = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        if a == b {
+            break;
+        } else if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if a == 1 {
+            break;
+        }
+        b -= a;
+    }
+    (a << common_trailing_zeros) as i64
+}
+
+/// DirectWriter.unsignedBitsRequired over a Java long (negative = 64 bits).
+fn bits_required(v: i64) -> u32 {
+    output::unsigned_bits_required(v as u64)
+}
+
+struct MinMaxTracker {
+    min: i64,
+    max: i64,
+    num_values: i64,
+    space_in_bits: i64,
+}
+
+impl MinMaxTracker {
+    fn new() -> Self {
+        MinMaxTracker { min: i64::MAX, max: i64::MIN, num_values: 0, space_in_bits: 0 }
+    }
+    fn reset(&mut self) {
+        self.min = i64::MAX;
+        self.max = i64::MIN;
+        self.num_values = 0;
+    }
+    fn update(&mut self, v: i64) {
+        self.min = self.min.min(v);
+        self.max = self.max.max(v);
+        self.num_values += 1;
+    }
+    fn update_from(&mut self, other: &MinMaxTracker) {
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+        self.num_values += other.num_values;
+    }
+    fn finish(&mut self) {
+        if self.max > self.min {
+            self.space_in_bits += bits_required(self.max.wrapping_sub(self.min)) as i64 * self.num_values;
+        }
+    }
+    fn next_block(&mut self) {
+        self.finish();
+        self.reset();
+    }
+}
+
+/// Docs-with-field header of an entry: none / all / IndexedDISI.
+fn write_docs_with_field(meta: &mut Output, data: &mut Output, max_doc: i32, docs: &[i32]) {
+    if docs.is_empty() {
+        meta.write_le_i64(-2); // docsWithFieldOffset: no documents with values
+        meta.write_le_i64(0);
+        meta.write_le_i16(-1);
+        meta.write_u8(0xFF);
+    } else if docs.len() == max_doc as usize {
+        meta.write_le_i64(-1); // all documents have values
+        meta.write_le_i64(0);
+        meta.write_le_i16(-1);
+        meta.write_u8(0xFF);
+    } else {
+        let offset = data.len();
+        meta.write_le_i64(offset as i64);
+        let jump_table_entry_count = write_disi(data, docs, DEFAULT_DENSE_RANK_POWER);
+        meta.write_le_i64((data.len() - offset) as i64);
+        meta.write_le_i16(jump_table_entry_count);
+        meta.write_u8(DEFAULT_DENSE_RANK_POWER as u8);
+    }
+}
+
+/// writeValues: returns (numDocsWithValue, numValues).
+fn write_values(meta: &mut Output, data: &mut Output, max_doc: i32, col: &DvColumn, ords: bool) -> (i32, i64) {
+    let first_value = col.values.first().copied().unwrap_or(0);
+    let mut min_max = MinMaxTracker::new();
+    let mut block_min_max = MinMaxTracker::new();
+    let mut gcd_v: i64 = 0;
+    let mut unique: Option<HashSet<i64>> = if ords { None } else { Some(HashSet::new()) };
+    for &v in &col.values {
+        if gcd_v != 1 {
+            if !(i64::MIN / 2..=i64::MAX / 2).contains(&v) {
+                // v - firstValue might overflow: give up on GCD for extreme values
+                gcd_v = 1;
+            } else {
+                gcd_v = gcd(gcd_v, v.wrapping_sub(first_value));
+            }
+        }
+        block_min_max.update(v);
+        if block_min_max.num_values == NUMERIC_BLOCK_SIZE {
+            min_max.update_from(&block_min_max);
+            block_min_max.next_block();
+        }
+        if let Some(u) = unique.as_mut() {
+            if u.insert(v) && u.len() > 256 {
+                unique = None;
+            }
+        }
+    }
+    let num_docs_with_value = col.num_docs() as i32;
+    min_max.update_from(&block_min_max);
+    min_max.finish();
+    block_min_max.finish();
+
+    if ords && min_max.num_values > 0 {
+        assert_eq!(min_max.min, 0, "the min value for ordinals should always be 0");
+        assert!(min_max.max == 0 || gcd_v == 1, "GCD compression should never be used on ordinals");
+    }
+
+    let num_values = min_max.num_values;
+    let mut min = min_max.min;
+    let max = min_max.max;
+
+    write_docs_with_field(meta, data, max_doc, &col.docs);
+    meta.write_le_i64(num_values);
+
+    let num_bits_per_value: u32;
+    let mut do_blocks = false;
+    let mut encode: Option<HashMap<i64, i64>> = None;
+    if min >= max {
+        num_bits_per_value = 0; // all values are equal
+        meta.write_le_i32(-1); // tablesize
+    } else {
+        let range_bits = bits_required(max.wrapping_sub(min) / gcd_v);
+        let table = unique.filter(|u| u.len() > 1 && bits_required(u.len() as i64 - 1) < range_bits);
+        if let Some(u) = table {
+            num_bits_per_value = bits_required(u.len() as i64 - 1);
+            let mut sorted: Vec<i64> = u.into_iter().collect();
+            sorted.sort_unstable();
+            meta.write_le_i32(sorted.len() as i32); // tablesize
+            for v in &sorted {
+                meta.write_le_i64(*v);
+            }
+            encode = Some(sorted.iter().enumerate().map(|(i, v)| (*v, i as i64)).collect());
+            min = 0;
+            gcd_v = 1;
+        } else {
+            // blocks if that appears to save 10+% storage
+            do_blocks = min_max.space_in_bits > 0
+                && block_min_max.space_in_bits as f64 / min_max.space_in_bits as f64 <= 0.9;
+            if do_blocks {
+                num_bits_per_value = 0xFF;
+                meta.write_le_i32(-2 - NUMERIC_BLOCK_SHIFT); // tablesize
+            } else {
+                num_bits_per_value = range_bits;
+                if gcd_v == 1 && min > 0 && bits_required(max) == bits_required(max - min) {
+                    min = 0;
+                }
+                meta.write_le_i32(-1); // tablesize
+            }
+        }
+    }
+
+    meta.write_u8(num_bits_per_value as u8);
+    meta.write_le_i64(min);
+    meta.write_le_i64(gcd_v);
+    let start_offset = data.len();
+    meta.write_le_i64(start_offset as i64); // valueOffset
+    let mut jump_table_offset: i64 = -1;
+    if do_blocks {
+        jump_table_offset = write_values_multiple_blocks(data, col, gcd_v);
+    } else if num_bits_per_value != 0 {
+        let packed: Vec<u64> = col
+            .values
+            .iter()
+            .map(|v| match &encode {
+                None => (v.wrapping_sub(min) / gcd_v) as u64,
+                Some(e) => e[v] as u64,
+            })
+            .collect();
+        output::direct_write(data, &packed, num_bits_per_value);
+    }
+    meta.write_le_i64((data.len() - start_offset) as i64); // valuesLength
+    meta.write_le_i64(jump_table_offset);
+    (num_docs_with_value, num_values)
+}
+
+/// writeValuesMultipleBlocks: returns the offset of the block jump table.
+fn write_values_multiple_blocks(data: &mut Output, col: &DvColumn, gcd_v: i64) -> i64 {
+    let mut offsets: Vec<i64> = Vec::new();
+    for block in col.values.chunks(NUMERIC_BLOCK_SIZE as usize) {
+        offsets.push(data.len() as i64);
+        let min = *block.iter().min().expect("non-empty block");
+        let max = *block.iter().max().expect("non-empty block");
+        if min == max {
+            data.write_u8(0);
+            data.write_le_i64(min);
+        } else {
+            let bpv = bits_required(max.wrapping_sub(min) / gcd_v);
+            let mut buffer = Output::new();
+            let packed: Vec<u64> = block.iter().map(|v| (v.wrapping_sub(min) / gcd_v) as u64).collect();
+            output::direct_write(&mut buffer, &packed, bpv);
+            data.write_u8(bpv as u8);
+            data.write_le_i64(min);
+            data.write_le_i32(buffer.len() as i32);
+            data.write_bytes(&buffer.buf);
+        }
+    }
+    let offsets_origo = data.len() as i64;
+    for o in &offsets {
+        data.write_le_i64(*o);
+    }
+    data.write_le_i64(offsets_origo);
+    offsets_origo
+}
+
+/// addNumericField (single-valued column).
+pub fn add_numeric(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, col: &DvColumn) {
+    assert!(col.is_single_valued(), "NUMERIC doc values allow one value per doc");
+    meta.write_le_i32(field);
+    meta.write_u8(NUMERIC);
+    write_values(meta, data, max_doc, col, false);
+}
+
+/// doAddSortedNumericField body (after the type byte).
+fn do_add_sorted_numeric(meta: &mut Output, data: &mut Output, max_doc: i32, col: &DvColumn, ords: bool) {
+    if ords {
+        meta.write_u8(1); // multiValued
+    }
+    let (num_docs_with_field, num_values) = write_values(meta, data, max_doc, col, ords);
+    meta.write_le_i32(num_docs_with_field);
+    if num_values > num_docs_with_field as i64 {
+        let start = data.len();
+        meta.write_le_i64(start as i64);
+        meta.write_vint(DIRECT_MONOTONIC_BLOCK_SHIFT);
+        let mut addresses: Vec<i64> = Vec::with_capacity(col.num_docs() + 1);
+        let mut addr = 0i64;
+        addresses.push(addr);
+        for (_, vs) in col.iter() {
+            addr += vs.len() as i64;
+            addresses.push(addr);
+        }
+        output::direct_monotonic_write(meta, data, start as u64, &addresses, DIRECT_MONOTONIC_BLOCK_SHIFT);
+        meta.write_le_i64((data.len() - start) as i64);
+    }
+}
+
+/// addSortedNumericField: per-doc values sorted ascending (duplicates kept).
+pub fn add_sorted_numeric(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, col: &DvColumn) {
+    meta.write_le_i32(field);
+    meta.write_u8(SORTED_NUMERIC);
+    do_add_sorted_numeric(meta, data, max_doc, col, false);
+}
+
+/// addSortedField: one ordinal per doc into `terms` (sorted, unique).
+pub fn add_sorted(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, ords: &DvColumn, terms: &[Vec<u8>]) {
+    assert!(ords.is_single_valued(), "SORTED doc values allow one value per doc");
+    meta.write_le_i32(field);
+    meta.write_u8(SORTED);
+    write_values(meta, data, max_doc, ords, true);
+    write_terms_dict_pub(meta, data, terms);
+    write_terms_index_pub(meta, data, terms);
+}
+
+/// addSortedSetField: per-doc ordinals sorted ascending and unique. A field
+/// whose docs all hold one value is written as a SORTED entry.
+pub fn add_sorted_set(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, ords: &DvColumn, terms: &[Vec<u8>]) {
+    meta.write_le_i32(field);
+    meta.write_u8(SORTED_SET);
+    if ords.is_single_valued() {
+        meta.write_u8(0); // multiValued = 0
+        write_values(meta, data, max_doc, ords, true);
+    } else {
+        do_add_sorted_numeric(meta, data, max_doc, ords, true);
+    }
     write_terms_dict_pub(meta, data, terms);
     write_terms_index_pub(meta, data, terms);
 }
@@ -197,7 +495,7 @@ pub fn write_disi(out: &mut Output, docs: &[i32], dense_rank_power: i8) -> i16 {
     let mut last_block = 0i32;
     let mut total_cardinality = 0i32;
 
-    let mut add_jumps = |jumps: &mut Vec<(i32, i32)>, offset: i64, index: i32, start: i32, end: i32| {
+    let add_jumps = |jumps: &mut Vec<(i32, i32)>, offset: i64, index: i32, start: i32, end: i32| {
         for _ in start..end {
             jumps.push((index, offset as i32));
         }
@@ -272,43 +570,26 @@ fn flush_disi_block(out: &mut Output, block: i32, block_docs: &[i32], dense_rank
     }
 }
 
-/// Sparse NUMERIC field: values aligned with `docs` (ascending docIDs).
-pub fn write_numeric_sparse(
-    meta: &mut Output,
-    data: &mut Output,
-    docs: &[i32],
-    values: &[i64],
-) {
-    assert_eq!(docs.len(), values.len());
-    assert!(!docs.is_empty(), "empty dv fields not supported yet");
-    let offset = data.len();
-    meta.write_le_i64(offset as i64); // docsWithFieldOffset
-    let jump_entries = write_disi(data, docs, 9);
-    meta.write_le_i64((data.len() - offset) as i64); // docsWithFieldLength
-    meta.write_le_i16(jump_entries);
-    meta.write_u8(9); // denseRankPower
-    meta.write_le_i64(values.len() as i64); // numValues
-    write_packed_values_pub(meta, data, values, false);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Sparse single-valued SORTED (as SORTED_SET multiValued=0 body).
-pub fn write_sorted_single_sparse(
-    meta: &mut Output,
-    data: &mut Output,
-    docs: &[i32],
-    ords: &[i64],
-    terms: &[Vec<u8>],
-) {
-    assert_eq!(docs.len(), ords.len());
-    assert!(!terms.is_empty() && !ords.is_empty(), "empty dv fields not supported yet");
-    let offset = data.len();
-    meta.write_le_i64(offset as i64);
-    let jump_entries = write_disi(data, docs, 9);
-    meta.write_le_i64((data.len() - offset) as i64);
-    meta.write_le_i16(jump_entries);
-    meta.write_u8(9);
-    meta.write_le_i64(ords.len() as i64);
-    write_packed_values_pub(meta, data, ords, true);
-    write_terms_dict_pub(meta, data, terms);
-    write_terms_index_pub(meta, data, terms);
+    #[test]
+    fn gcd_matches_math_util() {
+        assert_eq!(gcd(0, 0), 0);
+        assert_eq!(gcd(0, 12), 12);
+        assert_eq!(gcd(-12, 18), 6);
+        assert_eq!(gcd(1000, 86_400_000), 1000);
+        assert_eq!(gcd(7, 13), 1);
+    }
+
+    #[test]
+    fn column_iteration() {
+        let mut c = DvColumn::new();
+        c.push(0, &[1, 2]);
+        c.push(3, &[5]);
+        let v: Vec<(i32, Vec<i64>)> = c.iter().map(|(d, vs)| (d, vs.to_vec())).collect();
+        assert_eq!(v, vec![(0, vec![1, 2]), (3, vec![5])]);
+        assert!(!c.is_single_valued());
+    }
 }

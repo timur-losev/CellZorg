@@ -509,7 +509,7 @@ pub fn all_terms(data: &[u8], e: &TermsDictEntry) -> Result<Vec<Vec<u8>>> {
     let data_end = (e.terms_data_offset + e.terms_data_length) as usize;
     let mut term: Vec<u8> = Vec::new();
     let mut block: Vec<u8> = Vec::new();
-    let mut block_in = ByteSliceInput::new(&[]);
+    let block_in = ByteSliceInput::new(&[]);
     let mut block_pos = 0usize; // manual cursor into `block`
     for ord in 0..e.terms_dict_size {
         if ord & ((1 << TERMS_DICT_BLOCK_LZ4_SHIFT) - 1) == 0 {

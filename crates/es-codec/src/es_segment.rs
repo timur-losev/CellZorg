@@ -160,10 +160,8 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
     let mut dvd = Output::new();
     dvd.write_index_header("Lucene90DocValuesData", 0, &seg_id, dv_suffix);
 
-    let mut write_numeric = |dvm: &mut Output, dvd: &mut Output, field: i32, values: Vec<i64>| {
-        dvm.write_le_i32(field);
-        dvm.write_u8(0); // NUMERIC
-        dv_writer::write_numeric_dense(dvm, dvd, &values);
+    let write_numeric = |dvm: &mut Output, dvd: &mut Output, field: i32, values: Vec<i64>| {
+        dv_writer::add_numeric(dvm, dvd, field, max_doc, &dv_writer::DvColumn::dense(&values));
     };
     write_numeric(&mut dvm, &mut dvd, 2, docs.iter().map(|d| d.version).collect());
     for (idx, name) in keyword_names.iter().enumerate() {
@@ -189,10 +187,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                     .expect("present") as i64
             })
             .collect();
-        dvm.write_le_i32(field);
-        dvm.write_u8(3); // SORTED_SET
-        dvm.write_u8(0); // single-valued
-        dv_writer::write_sorted_single(&mut dvm, &mut dvd, &ords, &terms);
+        dv_writer::add_sorted_set(&mut dvm, &mut dvd, field, max_doc, &dv_writer::DvColumn::dense(&ords), &terms);
     }
     write_numeric(&mut dvm, &mut dvd, seq_no_num, docs.iter().map(|d| d.seq_no).collect());
     write_numeric(&mut dvm, &mut dvd, primary_term_num, docs.iter().map(|d| d.primary_term).collect());
