@@ -66,6 +66,82 @@ pub struct FieldInfo {
     pub vector_similarity: u8, // ordinal
 }
 
+impl IndexOptions {
+    fn to_byte(self) -> u8 {
+        match self {
+            IndexOptions::None => 0,
+            IndexOptions::Docs => 1,
+            IndexOptions::DocsAndFreqs => 2,
+            IndexOptions::DocsAndFreqsAndPositions => 3,
+            IndexOptions::DocsAndFreqsAndPositionsAndOffsets => 4,
+            IndexOptions::DocsAndCustomFreqs => 5,
+        }
+    }
+}
+
+impl DocValuesType {
+    fn to_byte(self) -> u8 {
+        match self {
+            DocValuesType::None => 0,
+            DocValuesType::Numeric => 1,
+            DocValuesType::Binary => 2,
+            DocValuesType::Sorted => 3,
+            DocValuesType::SortedSet => 4,
+            DocValuesType::SortedNumeric => 5,
+        }
+    }
+}
+
+impl FieldInfo {
+    fn bits(&self) -> u8 {
+        let mut bits = 0;
+        if self.store_term_vector {
+            bits |= STORE_TERMVECTOR;
+        }
+        if self.omit_norms {
+            bits |= OMIT_NORMS;
+        }
+        if self.store_payloads {
+            bits |= STORE_PAYLOADS;
+        }
+        if self.soft_deletes {
+            bits |= SOFT_DELETES_FIELD;
+        }
+        if self.parent_field {
+            bits |= PARENT_FIELD_FIELD;
+        }
+        bits
+    }
+}
+
+/// Lucene94FieldInfosFormat.write: `fields` in field-number order, each
+/// with its attributes in the iteration order of its java.util map.
+pub fn write(fields: &[(&FieldInfo, Vec<(&str, &str)>)], segment_id: &[u8; ID_LENGTH], suffix: &str) -> Vec<u8> {
+    let mut out = crate::output::Output::new();
+    out.write_index_header(CODEC_NAME, FORMAT_CURRENT, segment_id, suffix);
+    out.write_vint(fields.len() as u32);
+    for (fi, attrs) in fields {
+        out.write_string(&fi.name);
+        out.write_vint(fi.number as u32);
+        out.write_u8(fi.bits());
+        out.write_u8(fi.index_options.to_byte());
+        out.write_u8(fi.doc_values.to_byte());
+        out.write_u8(fi.doc_values_skip_index);
+        out.write_le_i64(fi.dv_gen);
+        out.write_map_of_strings(attrs);
+        out.write_vint(fi.point_data_dims as u32);
+        if fi.point_data_dims != 0 {
+            out.write_vint(fi.point_index_dims as u32);
+            out.write_vint(fi.point_num_bytes as u32);
+        }
+        out.write_vint(fi.vector_dimension as u32);
+        out.write_u8(fi.vector_encoding);
+        out.write_u8(fi.vector_similarity);
+    }
+    out.write_footer();
+    out.buf
+}
+
 /// Lucene94FieldInfosFormat.read over a fully loaded .fnm file.
 pub fn read(file: &[u8], segment_id: &[u8; ID_LENGTH], suffix: &str) -> Result<Vec<FieldInfo>> {
     codec_util::check_footer(file)?;

@@ -21,7 +21,7 @@
 // pair (the engine serialises access), ChannelFactory indirection.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use es_codec::translog::{self as ckp_codec, Checkpoint};
@@ -212,6 +212,22 @@ impl Translog {
         };
         self.current.max_seq_no = self.current.max_seq_no.max(seq_no);
         Ok(loc)
+    }
+
+    /// Translog.readOperation: the operation at `location`, or None once its
+    /// generation is gone.
+    pub fn read_operation(&self, location: Location) -> Result<Option<Operation>, BoxErr> {
+        let known = location.generation == self.current.generation
+            || self.readers.iter().any(|r| r.generation == location.generation);
+        if location.generation < self.min_file_generation() || !known {
+            return Ok(None);
+        }
+        let mut f = File::open(self.dir.join(translog_file_name(location.generation)))?;
+        f.seek(SeekFrom::Start(location.offset as u64))?;
+        let mut bytes = vec![0u8; location.size as usize];
+        f.read_exact(&mut bytes)?;
+        let (op, _) = translog_ops::read_operation(&bytes, 0)?;
+        Ok(Some(op))
     }
 
     fn min_file_generation(&self) -> i64 {

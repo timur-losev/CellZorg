@@ -18,6 +18,8 @@ use core_codec_lucene::{CorruptIndex, Result};
 pub const BLOOM_CODEC_NAME: &str = "ES87BloomFilter";
 pub const VERSION_START: i32 = 0;
 pub const VERSION_CURRENT: i32 = 0;
+/// Bits per indexed document (BITS_PER_ENTRY).
+pub const BITS_PER_ENTRY: i64 = 10;
 pub const NUM_HASH_FUNCTIONS: usize = 7;
 
 #[derive(Debug)]
@@ -202,10 +204,13 @@ pub fn num_bytes_for_bloom_filter(bloom_filter_size: i32) -> usize {
     ((bloom_filter_size as i64 + 7) / 8) as usize
 }
 
-/// Bloom filter size for a segment (ES87BloomFilterPostingsFormat: 10 bits
-/// per entry, driven by maxDocs).
+/// bloomFilterSize: 10 bits per document (10% saturation), rounded up to a
+/// whole number of bytes, capped at Integer.MAX_VALUE. No lower bound: a
+/// one-document segment gets a 16-bit filter.
 pub fn bloom_filter_size(max_docs: i32) -> i32 {
-    (max_docs as i64 * 10).min(i32::MAX as i64).max(64) as i32
+    assert!(max_docs >= 1, "maxDocs must be greater than or equal to 1, got {max_docs}");
+    let num_bits = ((max_docs as i64 * BITS_PER_ENTRY - 1) | 0x07) + 1;
+    num_bits.min(i32::MAX as i64) as i32
 }
 
 /// Build the .bfm/.bfi pair. `groups`: delegate postings formats
@@ -258,4 +263,44 @@ pub fn build_bloom_files(
     bfm.write_vlong(index_file_length);
     bfm.write_footer();
     (bfm.buf, bfi.buf)
+}
+
+/// Postings resolver for the search reader: an ES87BloomFilter field's terms
+/// live in its delegate's files, named by the delegate group's suffix.
+pub fn postings_resolver(
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    info: &core_codec_lucene::field_infos::FieldInfo,
+) -> std::result::Result<Option<String>, core_codec_lucene::reader::BoxErr> {
+    let (Some(fmt), Some(sfx)) = (
+        info.attributes.get("PerFieldPostingsFormat.format"),
+        info.attributes.get("PerFieldPostingsFormat.suffix"),
+    ) else {
+        return Ok(None);
+    };
+    if fmt != BLOOM_CODEC_NAME {
+        return Ok(None);
+    }
+    let suffix = format!("{fmt}_{sfx}");
+    let bfm = seg.load(&format!("_{suffix}.bfm"))?;
+    let meta = read_meta(&bfm, &seg.seg_id, &suffix)?;
+    Ok(meta
+        .groups
+        .iter()
+        .find(|g| g.postings_format == "Lucene104" && g.field_numbers.contains(&info.number))
+        .map(|g| g.suffix.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_size_is_ten_bits_per_doc_rounded_to_bytes() {
+        assert_eq!(bloom_filter_size(1), 16);
+        assert_eq!(bloom_filter_size(2), 24);
+        assert_eq!(bloom_filter_size(3), 32);
+        assert_eq!(bloom_filter_size(90_000), 900_000);
+        assert_eq!(bloom_filter_size(i32::MAX), i32::MAX);
+        assert_eq!(num_bytes_for_bloom_filter(bloom_filter_size(1)), 2);
+    }
 }

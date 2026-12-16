@@ -210,8 +210,16 @@ impl Node {
                 let head = method == "HEAD";
                 Box::new(move |r| crate::documents::get_document(self, r, head))
             }
-            ("DELETE", [_, "_doc", _]) => {
-                Box::new(|_| Err(EsException::not_supported("deleting documents is not supported yet")))
+            ("DELETE", [index, "_doc", id]) => {
+                bind(r, &[("index", index), ("id", id)]);
+                Box::new(|r| crate::documents::delete_document(self, r))
+            }
+            ("DELETE", [index, slice, "_doc", id]) => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
+                Box::new(|r| crate::documents::delete_document(self, r))
+            }
+            ("POST", [_, "_update", _]) | ("POST", [_, _, "_update", _]) => {
+                Box::new(|_| Err(EsException::not_supported("the update API is not supported yet")))
             }
             ("GET" | "POST", [index, "_search"]) => {
                 bind(r, &[("index", index)]);

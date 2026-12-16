@@ -36,6 +36,21 @@ pub fn hash_map_order(keys: &[&str]) -> Vec<usize> {
     idx
 }
 
+/// Indices of `keys` (distinct, in the source map's iteration order) in the
+/// order `new HashMap<>(source)` iterates: JDK 19+ pre-sizes the table to
+/// tableSizeFor(ceil(n / 0.75)) before inserting (the copy keeps fewer
+/// buckets than a default map, so the order can differ from hash_map_order).
+pub fn hash_map_copy_order(keys: &[&str]) -> Vec<usize> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let mut set = JavaHashSet::with_capacity((keys.len() as f64 / 0.75).ceil() as usize);
+    for k in keys {
+        set.insert(k);
+    }
+    set.iter().map(|k| keys.iter().position(|x| *x == k).expect("inserted key")).collect()
+}
+
 /// Iteration-order model of a java.util.HashSet<String> (HashMap-backed).
 /// Only the order is modelled: bucket by bucket, insertion order within a
 /// bucket; a resize re-splits buckets preserving relative order, which is
@@ -185,5 +200,20 @@ mod tests {
         assert_eq!(d.iter().collect::<Vec<_>>().join(" "), jdk);
         let c13 = JavaHashSet::from_collection(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]);
         assert_eq!(c13.capacity, 32);
+    }
+
+    #[test]
+    fn hash_map_copy_presizes_the_table() {
+        // two keys: a 4-bucket copy versus a 16-bucket default map
+        let keys = ["PerFieldDocValuesFormat.format", "PerFieldDocValuesFormat.suffix"];
+        let copy = hash_map_copy_order(&keys);
+        let mut expect: Vec<usize> = vec![0, 1];
+        let bucket = |k: &str| {
+            let h = string_hash_code(k) as u32;
+            (h ^ (h >> 16)) as usize & 3
+        };
+        expect.sort_by_key(|&i| (bucket(keys[i]), i));
+        assert_eq!(copy, expect);
+        assert!(hash_map_copy_order(&[]).is_empty());
     }
 }

@@ -37,6 +37,8 @@ pub struct FieldSpec {
     /// (data_dims, index_dims, bytes_per_dim) when the field has points
     pub points: Option<(u32, u32, u32)>,
     pub attrs: Vec<(String, String)>,
+    /// doc-values generation (-1 until a doc-values update is written)
+    pub dv_gen: i64,
 }
 
 /// Lucene94FieldInfosFormat.write mirror.
@@ -51,7 +53,7 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
         fnm.write_u8(f.index_options);
         fnm.write_u8(f.dv_type);
         fnm.write_u8(0); // DocValuesSkipIndexType NONE
-        fnm.write_le_i64(-1); // dvGen
+        fnm.write_le_i64(f.dv_gen);
         // FieldInfo.attributes is a java.util.HashMap: written in its iteration order
         let keys: Vec<&str> = f.attrs.iter().map(|(k, _)| k.as_str()).collect();
         let refs: Vec<(&str, &str)> = crate::java_hash::hash_map_order(&keys)
@@ -579,14 +581,43 @@ pub fn seal_flushed_segment(
     out
 }
 
-/// One SegmentCommitInfo of a commit point (no deletes, no updates).
+/// One SegmentCommitInfo of a commit point.
 #[derive(Debug, Clone)]
 pub struct CommitSegment {
     pub name: String,
     pub id: [u8; ID_LENGTH],
-    /// SegmentCommitInfo id (Lucene 10 writes one per segment)
+    /// SegmentCommitInfo id (Lucene 10 writes one per segment; a new random
+    /// id whenever a deletes / field-infos / doc-values generation advances)
     pub sci_id: [u8; ID_LENGTH],
     pub codec: String,
+    pub del_gen: i64,
+    pub del_count: i32,
+    pub field_infos_gen: i64,
+    pub dv_gen: i64,
+    pub soft_del_count: i32,
+    /// fieldInfosFiles, in java.util.HashSet iteration order
+    pub field_infos_files: Vec<String>,
+    /// dvUpdatesFiles: field number -> files (HashSet iteration order),
+    /// in the Integer-keyed HashMap's iteration order
+    pub dv_update_files: Vec<(i32, Vec<String>)>,
+}
+
+impl Default for CommitSegment {
+    fn default() -> Self {
+        CommitSegment {
+            name: String::new(),
+            id: [0; ID_LENGTH],
+            sci_id: [0; ID_LENGTH],
+            codec: String::new(),
+            del_gen: -1,
+            del_count: 0,
+            field_infos_gen: -1,
+            dv_gen: -1,
+            soft_del_count: 0,
+            field_infos_files: Vec::new(),
+            dv_update_files: Vec::new(),
+        }
+    }
 }
 
 pub struct CommitParams<'a> {
@@ -599,8 +630,7 @@ pub struct CommitParams<'a> {
     pub user_data: Vec<(String, String)>,
 }
 
-/// SegmentInfos.write mirror (segments without deletions or updates).
-/// Returns (file_name, bytes).
+/// SegmentInfos.write mirror. Returns (file_name, bytes).
 pub fn build_segments_n(p: &CommitParams) -> (String, Vec<u8>) {
     let mut sis = Output::new();
     sis.write_index_header("segments", 10, p.commit_id, &to_base36(p.generation));
@@ -620,15 +650,21 @@ pub fn build_segments_n(p: &CommitParams) -> (String, Vec<u8>) {
         sis.write_string(&seg.name);
         sis.write_bytes(&seg.id);
         sis.write_string(&seg.codec);
-        sis.write_be_i64(-1); // delGen
-        sis.write_be_i32(0); // delCount
-        sis.write_be_i64(-1); // fieldInfosGen
-        sis.write_be_i64(-1); // dvGen
-        sis.write_be_i32(0); // softDelCount
+        sis.write_be_i64(seg.del_gen);
+        sis.write_be_i32(seg.del_count);
+        sis.write_be_i64(seg.field_infos_gen);
+        sis.write_be_i64(seg.dv_gen);
+        sis.write_be_i32(seg.soft_del_count);
         sis.write_u8(1); // SegmentCommitInfo id present
         sis.write_bytes(&seg.sci_id);
-        sis.write_set_of_strings(&[]); // fieldInfosFiles
-        sis.write_be_i32(0); // numDVFields
+        let fi_files: Vec<&str> = seg.field_infos_files.iter().map(String::as_str).collect();
+        sis.write_set_of_strings(&fi_files);
+        sis.write_be_i32(seg.dv_update_files.len() as i32);
+        for (field, files) in &seg.dv_update_files {
+            sis.write_be_i32(*field);
+            let names: Vec<&str> = files.iter().map(String::as_str).collect();
+            sis.write_set_of_strings(&names);
+        }
     }
     let ud: Vec<(&str, &str)> = p.user_data.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     sis.write_map_of_strings(&ud);
@@ -636,15 +672,29 @@ pub fn build_segments_n(p: &CommitParams) -> (String, Vec<u8>) {
     (format!("segments_{}", to_base36(p.generation)), sis.buf)
 }
 
+/// StringHelper.randomId: a 128-bit id unique within this process and
+/// unlikely to repeat across processes (clock, process id and a counter run
+/// through splitmix64; the JVM's xorshift128 state is an artifact).
 pub fn new_segment_id(salt: u8) -> [u8; ID_LENGTH] {
-    let mut id = [0u8; ID_LENGTH];
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    fn splitmix(mut z: u64) -> u64 {
+        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
-        .as_nanos();
-    id[..16].copy_from_slice(&t.to_le_bytes());
-    id[0] |= 1;
-    id[15] ^= salt;
+        .as_nanos() as u64;
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seed = t ^ ((std::process::id() as u64) << 32) ^ (salt as u64);
+    let a = splitmix(seed ^ splitmix(n));
+    let b = splitmix(a ^ n.rotate_left(17));
+    let mut id = [0u8; ID_LENGTH];
+    id[..8].copy_from_slice(&a.to_le_bytes());
+    id[8..].copy_from_slice(&b.to_le_bytes());
     id
 }
 
@@ -1067,6 +1117,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 },
                 points: if f.has_points { Some((1, 1, 8)) } else { None },
                 attrs,
+                dv_gen: -1,
             }
         })
         .collect();
@@ -1097,6 +1148,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         id: seg_id,
         sci_id: new_segment_id(3),
         codec: "Lucene104".into(),
+        ..Default::default()
     }];
     let (sis_name, sis) = build_segments_n(&CommitParams {
         commit_id: &commit_id,

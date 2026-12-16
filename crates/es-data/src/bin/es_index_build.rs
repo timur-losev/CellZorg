@@ -72,6 +72,7 @@ fn run(mapping_path: &str, bulk_path: &str, out_dir: &str, seg_id: Option<&str>,
             id: seg_id,
             sci_id: new_segment_id(3),
             codec: "Elasticsearch96".into(),
+            ..Default::default()
         }],
         user_data: Vec::new(),
     });

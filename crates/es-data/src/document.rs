@@ -14,6 +14,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
 //   VersionFieldMapper.java, SeqNoFieldMapper.java, IgnoredFieldMapper.java, FieldNamesFieldMapper.java,
 //   RoutingFieldMapper.java
+//   server/src/main/java/org/elasticsearch/index/mapper/ParsedDocument.java (deleteTombstone, noopTombstone)
 //   server/src/main/java/org/elasticsearch/index/similarity/NonZeroNormSimilarity.java
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (coercion)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
@@ -183,6 +184,49 @@ pub fn parse_routed_document(
     primary_term.doc_value = Some(DocValue::Numeric(seq.primary_term));
     ctx.fields.push(primary_term);
     Ok(ctx.fields)
+}
+
+/// SequenceIDFields.tombstone(POINTS_AND_DOC_VALUES).addFields after
+/// updateSeqID: _seq_no, _primary_term, _tombstone.
+fn tombstone_seq_fields(seq_no: i64, primary_term: i64) -> Vec<DocField> {
+    let mut seq = DocField::new("_seq_no");
+    seq.point = Some(long_to_sortable_bytes(seq_no));
+    seq.doc_value = Some(DocValue::Numeric(seq_no));
+    let mut term = DocField::new("_primary_term");
+    term.doc_value = Some(DocValue::Numeric(primary_term));
+    let mut tombstone = DocField::new("_tombstone");
+    tombstone.doc_value = Some(DocValue::Numeric(1));
+    vec![seq, term, tombstone]
+}
+
+/// ParsedDocument.deleteTombstone for a standard index (indexed and stored
+/// _id), with the engine's sequence number, primary term and version set.
+/// The engine appends the soft-deletes marker.
+pub fn delete_tombstone(id: &str, seq: &SeqNos) -> Vec<DocField> {
+    let mut fields = tombstone_seq_fields(seq.seq_no, seq.primary_term);
+    let mut version = DocField::new("_version");
+    version.doc_value = Some(DocValue::Numeric(seq.version));
+    fields.push(version);
+    let uid = es_codec::uid::encode_id(id);
+    let mut id_field = DocField::new("_id");
+    id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
+    id_field.stored = Some(StoredW::Bin(uid));
+    fields.push(id_field);
+    fields
+}
+
+/// ParsedDocument.noopTombstone: the reason is stored raw in _source; the
+/// engine sets version 1 (a dense _version column) and appends the
+/// soft-deletes marker.
+pub fn noop_tombstone(reason: &str, seq_no: i64, primary_term: i64) -> Vec<DocField> {
+    let mut fields = tombstone_seq_fields(seq_no, primary_term);
+    let mut version = DocField::new("_version");
+    version.doc_value = Some(DocValue::Numeric(1));
+    fields.push(version);
+    let mut source = DocField::new("_source");
+    source.stored = Some(StoredW::Bin(reason.as_bytes().to_vec()));
+    fields.push(source);
+    fields
 }
 
 fn object_name(o: &ObjectMapping) -> &str {

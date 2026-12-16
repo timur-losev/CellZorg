@@ -12,8 +12,9 @@
 // fields (Lucene IndexableFields: an inverted part, a doc value, a point and
 // a stored value, each optional) and are accumulated per field — postings
 // with positions and per-doc norms, doc-values columns, points, stored docs —
-// exactly as IndexingChain builds them: field numbers in order of first
-// appearance, positions from -1 plus increments, end() increments and the
+// exactly as IndexingChain builds them: field numbers from the writer's
+// global map (field_numbers.rs; new fields in order of first appearance),
+// positions from -1 plus increments, end() increments and the
 // analyzer's position-increment gap between values, length/overlap/unique
 // term counts for norms, per-doc sorting of SORTED_NUMERIC values and
 // sort+dedup of SORTED_SET values. The chained field hash table
@@ -28,6 +29,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::dv_writer::DvColumn;
+use crate::field_numbers::FieldNumbers;
 use crate::postings_writer::Posting;
 use crate::segment_writer::StoredW;
 
@@ -164,6 +166,8 @@ pub struct FieldData {
     pub number: i32,
     pub index_options: IndexOptions,
     pub omit_norms: bool,
+    /// the writer's soft-deletes field (FieldInfo.isSoftDeletesField)
+    pub soft_deletes: bool,
     pub dv_kind: DocValuesKind,
     /// bytes per dimension of the 1D points (0 = no points)
     pub point_bytes: usize,
@@ -185,6 +189,7 @@ impl FieldData {
             number,
             index_options: IndexOptions::None,
             omit_norms: false,
+            soft_deletes: false,
             dv_kind: DocValuesKind::None,
             point_bytes: 0,
             postings: BTreeMap::new(),
@@ -200,13 +205,16 @@ impl FieldData {
     }
 
     /// Lucene94FieldInfosFormat field bits (OMIT_NORMS = 0x2 for indexed
-    /// fields without norms).
+    /// fields without norms, SOFT_DELETES_FIELD = 0x8).
     pub fn bits(&self) -> u8 {
+        let mut bits = 0;
         if self.index_options != IndexOptions::None && self.omit_norms {
-            0x02
-        } else {
-            0
+            bits |= 0x02;
         }
+        if self.soft_deletes {
+            bits |= 0x08;
+        }
+        bits
     }
 
     /// SORTED / SORTED_SET column as (ordinals per doc, sorted unique terms).
@@ -251,6 +259,8 @@ pub struct InvertedSegment {
 }
 
 pub struct IndexingChain {
+    /// the writer's global field numbers (carried from buffer to buffer)
+    numbers: FieldNumbers,
     fields: Vec<FieldData>,
     by_name: HashMap<String, usize>,
     /// fieldHash: buckets of field indices, chain head first
@@ -283,7 +293,13 @@ fn immense_term(field: &str, term: &[u8], analyzed: bool) -> String {
 
 impl IndexingChain {
     pub fn new() -> Self {
+        Self::with_field_numbers(FieldNumbers::new(None))
+    }
+
+    /// A buffer of an IndexWriter whose global field numbers are `numbers`.
+    pub fn with_field_numbers(numbers: FieldNumbers) -> Self {
         IndexingChain {
+            numbers,
             fields: Vec::new(),
             by_name: HashMap::new(),
             field_hash: vec![Vec::new(); 2],
@@ -296,12 +312,24 @@ impl IndexingChain {
         self.max_doc
     }
 
+    pub fn field_numbers(&self) -> &FieldNumbers {
+        &self.numbers
+    }
+
+    pub fn field_numbers_mut(&mut self) -> &mut FieldNumbers {
+        &mut self.numbers
+    }
+
     fn field_index(&mut self, name: &str) -> usize {
         if let Some(i) = self.by_name.get(name) {
             return *i;
         }
         let i = self.fields.len();
-        self.fields.push(FieldData::new(name, i as i32));
+        // FieldInfos.Builder.add: the global number (consumed even when the
+        // document fails later, as Lucene's initializeFieldInfo does)
+        let mut fd = FieldData::new(name, self.numbers.add_or_get(name, -1));
+        fd.soft_deletes = self.numbers.is_soft_deletes_field(name);
+        self.fields.push(fd);
         self.by_name.insert(name.to_string(), i);
         // getOrAddPerField: head insertion, rehash at 50% load
         let mask = self.field_hash.len() - 1;
@@ -417,7 +445,7 @@ impl IndexingChain {
                     }
                 }
                 if let Some(s) = &f.stored {
-                    stored.push((fi as i32, s.clone()));
+                    stored.push((self.fields[fi].number, s.clone()));
                 }
             }
             Ok(())
@@ -494,8 +522,16 @@ impl IndexingChain {
     }
 
     pub fn finish(self) -> InvertedSegment {
-        let flush_order = self.field_hash.iter().flatten().map(|&fi| fi as i32).collect();
-        InvertedSegment { max_doc: self.max_doc, fields: self.fields, flush_order, stored: self.stored }
+        self.into_parts().0
+    }
+
+    /// The flushed segment (fields in field-number order, as FieldInfos
+    /// iterates them) and the global field numbers for the next buffer.
+    pub fn into_parts(self) -> (InvertedSegment, FieldNumbers) {
+        let flush_order = self.field_hash.iter().flatten().map(|&fi| self.fields[fi].number).collect();
+        let mut fields = self.fields;
+        fields.sort_by_key(|f| f.number);
+        (InvertedSegment { max_doc: self.max_doc, fields, flush_order, stored: self.stored }, self.numbers)
     }
 }
 

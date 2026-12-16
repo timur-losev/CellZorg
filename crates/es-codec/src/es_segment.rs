@@ -233,6 +233,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldPostingsFormat.format".into(), "ES87BloomFilter".into()),
                 ("PerFieldPostingsFormat.suffix".into(), "0".into()),
             ],
+            dv_gen: -1,
         },
         FieldSpec {
             name: "_source".into(),
@@ -242,6 +243,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             dv_type: 0,
             points: None,
             attrs: vec![],
+            dv_gen: -1,
         },
         FieldSpec {
             name: "_version".into(),
@@ -254,6 +256,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldDocValuesFormat.format".into(), "Lucene90".into()),
                 ("PerFieldDocValuesFormat.suffix".into(), "0".into()),
             ],
+            dv_gen: -1,
         },
     ];
     for (idx, name) in keyword_names.iter().enumerate() {
@@ -270,6 +273,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldPostingsFormat.format".into(), "Lucene104".into()),
                 ("PerFieldPostingsFormat.suffix".into(), "0".into()),
             ],
+            dv_gen: -1,
         });
     }
     for (name, number, points) in [
@@ -287,6 +291,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldDocValuesFormat.format".into(), "Lucene90".into()),
                 ("PerFieldDocValuesFormat.suffix".into(), "0".into()),
             ],
+            dv_gen: -1,
         });
     }
     files.push((format!("{seg}.fnm"), build_fnm(&specs, &seg_id)));
@@ -319,6 +324,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
         id: seg_id,
         sci_id: core_codec_lucene::segment_writer::new_segment_id(0x33),
         codec: "Elasticsearch96".into(),
+        ..Default::default()
     }];
     let (sis_name, sis) = build_segments_n(&CommitParams {
         commit_id: &commit_id,

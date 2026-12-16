@@ -6,6 +6,8 @@
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestIndexAction.java
 //     (CreateHandler, AutoIdHandler, parameter order)
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestGetAction.java
+//   server/src/main/java/org/elasticsearch/rest/action/document/RestDeleteAction.java
+//   server/src/main/java/org/elasticsearch/action/delete/DeleteRequest.java (validate), DeleteResponse.java (status)
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestBulkAction.java
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequest.java (validate)
@@ -20,12 +22,12 @@
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java (parseFromRestRequest)
 //   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java (require_alias message)
 //
-// Document write and read APIs: index / create / auto-id, get, bulk. A
-// single-document index request runs as a one-item bulk, as in
-// Elasticsearch. What this node cannot do yet (versioning other than
-// internal, ingest pipelines, auto-creating indices, update and delete
-// items, writes to indices of the persisted cluster state, waiting for more
-// than one active copy) is an explicit feature_not_supported error.
+// Document write and read APIs: index / create / auto-id, delete, get,
+// bulk. A single-document index or delete request runs as a one-item bulk,
+// as in Elasticsearch. What this node cannot do yet (versioning other than
+// internal, ingest pipelines, auto-creating indices, update items, writes to
+// indices of the persisted cluster state, waiting for more than one active
+// copy) is an explicit feature_not_supported error.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -33,7 +35,7 @@ use std::time::Instant;
 use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::string_long_value;
 use es_data::json::{parse_prefix, JVal};
-use es_index::engine::{IndexOp, IndexResult, OpType};
+use es_index::engine::{DeleteOp, IndexOp, OpType, WriteOp, WriteResult};
 use es_index::errors::EsException;
 use es_index::indices::{validate_index_name, IndexService};
 use es_index::settings::parse_active_shard_count;
@@ -140,13 +142,14 @@ fn parse_version(req: &RestRequest) -> Result<i64, EsException> {
     }
 }
 
-/// One index / create operation of a request.
+/// One index / create / delete operation of a request.
 #[derive(Debug, Clone)]
 pub struct WriteItem {
     pub index: String,
     pub id: Option<String>,
     pub routing: Option<String>,
     pub create: bool,
+    pub delete: bool,
     pub version: i64,
     pub version_type: VersionType,
     pub if_seq_no: i64,
@@ -168,6 +171,7 @@ impl WriteItem {
             id: None,
             routing: None,
             create: false,
+            delete: false,
             version: MATCH_ANY,
             version_type: VersionType::Internal,
             if_seq_no: UNASSIGNED_SEQ_NO,
@@ -183,16 +187,51 @@ impl WriteItem {
     }
 
     fn op_name(&self) -> &'static str {
-        if self.create {
+        if self.delete {
+            "delete"
+        } else if self.create {
             "create"
         } else {
             "index"
         }
     }
 
-    /// IndexRequest.validate (ReplicationRequest.validate first)
+    /// DocWriteRequest.validateSeqNoBasedCASParams
+    fn validate_cas_params(&self, errors: &mut Vec<String>) {
+        if !self.version_type.validate_version_for_writes(self.version) {
+            errors.push(format!("illegal version value [{}] for version type [{}]", self.version, self.version_type.name()));
+        }
+        if self.version_type == VersionType::Internal && self.version != MATCH_ANY && self.version != MATCH_DELETED {
+            errors.push(
+                "internal versioning can not be used for optimistic concurrency control. Please use `if_seq_no` and `if_primary_term` instead"
+                    .to_string(),
+            );
+        }
+        if self.if_seq_no != UNASSIGNED_SEQ_NO && (self.version_type != VersionType::Internal || self.version != MATCH_ANY) {
+            errors.push("compare and write operations can not use versioning".to_string());
+        }
+        if self.if_primary_term == UNASSIGNED_PRIMARY_TERM && self.if_seq_no != UNASSIGNED_SEQ_NO {
+            errors.push("ifSeqNo is set, but primary term is [0]".to_string());
+        }
+        if self.if_primary_term != UNASSIGNED_PRIMARY_TERM && self.if_seq_no == UNASSIGNED_SEQ_NO {
+            errors.push(format!("ifSeqNo is unassigned, but primary term is [{}]", self.if_primary_term));
+        }
+    }
+
+    /// IndexRequest.validate / DeleteRequest.validate (ReplicationRequest
+    /// .validate first)
     fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
+        if self.delete {
+            if self.index_missing {
+                errors.push("index is missing".to_string());
+            }
+            if self.id.as_deref().unwrap_or("").is_empty() {
+                errors.push("id is missing".to_string());
+            }
+            self.validate_cas_params(&mut errors);
+            return errors;
+        }
         if self.index_missing {
             errors.push("index is missing".to_string());
         }
@@ -216,25 +255,7 @@ impl WriteItem {
         {
             errors.push("an id must be provided if version type or value are set".to_string());
         }
-        // DocWriteRequest.validateSeqNoBasedCASParams
-        if !self.version_type.validate_version_for_writes(self.version) {
-            errors.push(format!("illegal version value [{}] for version type [{}]", self.version, self.version_type.name()));
-        }
-        if self.version_type == VersionType::Internal && self.version != MATCH_ANY && self.version != MATCH_DELETED {
-            errors.push(
-                "internal versioning can not be used for optimistic concurrency control. Please use `if_seq_no` and `if_primary_term` instead"
-                    .to_string(),
-            );
-        }
-        if self.if_seq_no != UNASSIGNED_SEQ_NO && (self.version_type != VersionType::Internal || self.version != MATCH_ANY) {
-            errors.push("compare and write operations can not use versioning".to_string());
-        }
-        if self.if_primary_term == UNASSIGNED_PRIMARY_TERM && self.if_seq_no != UNASSIGNED_SEQ_NO {
-            errors.push("ifSeqNo is set, but primary term is [0]".to_string());
-        }
-        if self.if_primary_term != UNASSIGNED_PRIMARY_TERM && self.if_seq_no == UNASSIGNED_SEQ_NO {
-            errors.push(format!("ifSeqNo is unassigned, but primary term is [{}]", self.if_primary_term));
-        }
+        self.validate_cas_params(&mut errors);
         if let Some(id) = &self.id {
             if id.len() > MAX_DOCUMENT_ID_LENGTH_IN_BYTES {
                 errors.push(format!(
@@ -255,19 +276,19 @@ pub struct ItemOutcome {
     op: &'static str,
     index: String,
     id: Option<String>,
-    result: Result<(IndexResult, u32), EsException>,
+    result: Result<(WriteResult, u32), EsException>,
     forced_refresh: bool,
 }
 
 impl ItemOutcome {
     /// DocWriteResponse.innerToXContent
-    fn response_fields(&self, r: &IndexResult, total: u32) -> String {
+    fn response_fields(&self, r: &WriteResult, total: u32) -> String {
         format!(
             r#""_index":{},"_id":{},"_version":{},"result":"{}",{}"_shards":{{"total":{total},"successful":1,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
             string(&self.index),
             string(self.id.as_deref().unwrap_or("")),
             r.version,
-            if r.created { "created" } else { "updated" },
+            r.result.lowercase(),
             if self.forced_refresh { r#""forced_refresh":true,"# } else { "" },
             r.seq_no,
             r.primary_term
@@ -277,7 +298,7 @@ impl ItemOutcome {
     /// BulkItemResponse.toXContent
     fn bulk_item(&self) -> String {
         let inner = match &self.result {
-            Ok((r, total)) => format!(r#"{},"status":{}"#, self.response_fields(r, *total), if r.created { 201 } else { 200 }),
+            Ok((r, total)) => format!(r#"{},"status":{}"#, self.response_fields(r, *total), r.result.status()),
             Err(e) => format!(
                 r#""_index":{},"_id":{},"status":{},"error":{{{}}}"#,
                 string(&self.index),
@@ -333,7 +354,7 @@ pub struct Rejected {
     pub error: EsException,
 }
 
-/// TransportBulkAction for index / create items: resolve each target
+/// TransportBulkAction for index / create / delete items: resolve each target
 /// index, run each index's items as one shard request, apply the refresh
 /// policy per shard. Items keep their order.
 pub fn execute_writes(
@@ -362,7 +383,8 @@ pub fn execute_writes(
             forced_refresh: false,
         };
         let target = match node.resolve(&item.index) {
-            _ if item.require_alias => Err(index_not_found_because(
+            // DeleteRequest.isRequireAlias() is false
+            _ if item.require_alias && !item.delete => Err(index_not_found_because(
                 &item.index,
                 &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
             )),
@@ -371,6 +393,8 @@ pub fn execute_writes(
                 "writing to index [{}] of the persisted cluster state is not supported yet",
                 item.index
             ))),
+            // deletes never auto-create their index
+            None if item.delete => Err(EsException::index_not_found(&item.index)),
             None => match validate_index_name(&item.index) {
                 Err(e) => Err(e),
                 Ok(()) => Err(EsException::not_supported(format!(
@@ -388,6 +412,8 @@ pub fn execute_writes(
         };
         let unsupported = if item.version_type != VersionType::Internal {
             Some("external versioning is not supported yet")
+        } else if item.delete {
+            None
         } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
             Some("ingest pipelines are not supported yet")
         } else if item.require_data_stream {
@@ -411,7 +437,7 @@ pub fn execute_writes(
         // IndexRequest.autoGenerateId
         let mut item = item;
         let mut timestamp = UNSET_AUTO_GENERATED_TIMESTAMP;
-        if item.id.is_none() {
+        if item.id.is_none() && !item.delete {
             timestamp = now_millis().max(0);
             item.id = Some(base64_uuid());
         }
@@ -422,15 +448,23 @@ pub fn execute_writes(
     }
 
     for (svc, list) in groups {
-        let ops: Vec<IndexOp> = list
+        let ops: Vec<WriteOp> = list
             .iter()
-            .map(|(_, item, ts)| IndexOp {
-                id: item.id.as_deref().expect("assigned"),
-                source: &item.source,
-                routing: item.routing.as_deref(),
-                op_type: if item.create { OpType::Create } else { OpType::Index },
-                if_seq_no: (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term)),
-                auto_generated_id_timestamp: *ts,
+            .map(|(_, item, ts)| {
+                let id = item.id.as_deref().expect("assigned");
+                let if_seq_no = (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term));
+                if item.delete {
+                    WriteOp::Delete(DeleteOp { id, if_seq_no })
+                } else {
+                    WriteOp::Index(IndexOp {
+                        id,
+                        source: &item.source,
+                        routing: item.routing.as_deref(),
+                        op_type: if item.create { OpType::Create } else { OpType::Index },
+                        if_seq_no,
+                        auto_generated_id_timestamp: *ts,
+                    })
+                }
             })
             .collect();
         let total = 1 + svc.number_of_replicas();
@@ -544,7 +578,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     match &outcome.result {
         Err(e) => Err(e.clone()),
         Ok((r, total)) => {
-            let status = if r.created { 201 } else { 200 };
+            let status = r.result.status();
             let mut resp = Response::json(status, format!("{{{}}}", outcome.response_fields(r, *total)));
             if status == 201 {
                 let mut location = format!(
@@ -559,6 +593,42 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
             }
             Ok(resp)
         }
+    }
+}
+
+// ------------------------------------------------------------ delete API
+
+/// RestDeleteAction.prepareRequest (+ the transport action's validation and
+/// execution).
+pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let routing = parse_routing(req)?;
+    let mut item = WriteItem::new(req.param("index").unwrap_or_default());
+    item.delete = true;
+    item.id = req.param("id");
+    item.routing = routing;
+    let _timeout = req.param_as_time("timeout")?;
+    let refresh = parse_refresh(req.param("refresh"))?;
+    item.version = parse_version(req)?;
+    if let Some(vt) = req.param("version_type") {
+        item.version_type = VersionType::from_string(&vt)?;
+    }
+    item.if_seq_no = check_if_seq_no(req.param_as_long("if_seq_no", UNASSIGNED_SEQ_NO)?)?;
+    item.if_primary_term = check_if_primary_term(req.param_as_long("if_primary_term", UNASSIGNED_PRIMARY_TERM)?)?;
+    let wait_for = match req.param("wait_for_active_shards") {
+        Some(w) => Some(parse_active_shard_count(&w)?),
+        None => None,
+    };
+    req.finish_prepare()?;
+
+    let errors = item.validate();
+    if !errors.is_empty() {
+        return Err(EsException::validation(&errors));
+    }
+    let mut outcome = execute_writes(node, vec![Ok(item)], refresh, wait_for);
+    let outcome = outcome.pop().expect("one item");
+    match &outcome.result {
+        Err(e) => Err(e.clone()),
+        Ok((r, total)) => Ok(Response::json(r.result.status(), format!("{{{}}}", outcome.response_fields(r, *total)))),
     }
 }
 
@@ -690,7 +760,7 @@ fn bool_value(v: &JVal) -> Result<bool, EsException> {
 /// key and target index are still known.
 enum Parsed {
     Write(WriteItem),
-    Other { op: &'static str, index: String, id: Option<String>, has_doc: bool, index_missing: bool },
+    Other { op: &'static str, index: String, id: Option<String>, index_missing: bool },
 }
 
 struct BulkDefaults {
@@ -808,6 +878,10 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
             item.create = op == "create" || op_type.as_deref() == Some("create");
             Parsed::Write(item)
         }
+        "delete" => {
+            item.delete = true;
+            Parsed::Write(item)
+        }
         "update" => {
             if item.version != MATCH_ANY || item.version_type != VersionType::Internal {
                 return Err(EsException::illegal_argument(
@@ -819,9 +893,9 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
                     "Update requests do not support the `require_data_stream` flag, as data streams do not support update operations",
                 ));
             }
-            Parsed::Other { op, index: item.index, id: item.id, has_doc: true, index_missing: item.index_missing }
+            Parsed::Other { op, index: item.index, id: item.id, index_missing: item.index_missing }
         }
-        _ => Parsed::Other { op, index: item.index, id: item.id, has_doc: false, index_missing: item.index_missing },
+        _ => unreachable!("op is one of the four actions"),
     }))
 }
 
@@ -871,7 +945,7 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         match pending.take() {
             None => match parse_action_line(slice, line, &defaults)? {
                 None => {}
-                Some(p @ Parsed::Other { has_doc: false, .. }) => parsed.push((p, Vec::new())),
+                Some(p @ Parsed::Write(WriteItem { delete: true, .. })) => parsed.push((p, Vec::new())),
                 Some(p) => pending = Some(p),
             },
             Some(p) => {
@@ -895,8 +969,8 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     for (p, _) in &parsed {
         match p {
             Parsed::Write(item) => errors.extend(item.validate()),
-            // DeleteRequest / UpdateRequest.validate, as far as they go
-            // before the item is refused as unsupported
+            // UpdateRequest.validate, as far as it goes before the item is
+            // refused as unsupported
             Parsed::Other { index_missing, id, .. } => {
                 if *index_missing {
                     errors.push("index is missing".to_string());

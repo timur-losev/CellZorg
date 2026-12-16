@@ -4,56 +4,69 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java
-//     (index/planIndexingAsPrimary, refresh scopes, refreshIfNeeded,
-//      flushHoldingLock, shouldPeriodicallyFlush, commitIndexWriter,
-//      recoverFromTranslogInternal, realtime get)
+//     (index/planIndexingAsPrimary, delete/planDeletionAsPrimary/deleteInLucene,
+//      innerNoOp, resolveDocVersion, refresh scopes, refreshIfNeeded,
+//      maybePruneDeletes/pruneDeletedTombstones, flushHoldingLock,
+//      shouldPeriodicallyFlush, commitIndexWriter, recoverFromTranslogInternal,
+//      planIndexingAsNonPrimary/planDeletionAsNonPrimary, realtime get)
 //   server/src/main/java/org/elasticsearch/index/engine/LiveVersionMap.java
+//     (putIndex/putDelete, tombstones, canRemoveTombstone, refresh rotation)
+//   server/src/main/java/org/elasticsearch/index/engine/DeleteVersionValue.java
 //   server/src/main/java/org/elasticsearch/index/seqno/LocalCheckpointTracker.java
 //   server/src/main/java/org/elasticsearch/index/engine/SoftDeletesPolicy.java (getMinRetainedSeqNo)
 //   server/src/main/java/org/elasticsearch/index/store/Store.java (createEmpty, associateIndexWithNewTranslog)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java, VersionConflictEngineException.java (messages)
+//   server/src/main/java/org/elasticsearch/common/lucene/uid/VersionsAndSeqNoResolver.java (loadDocIdAndVersion)
 //
-// One shard's write path. Documents are parsed by es-data and buffered in an
-// in-memory IndexingChain (Lucene's DocumentsWriterPerThread). A refresh
-// flushes the buffer into a new Elasticsearch96 segment on disk and makes
-// it visible to one of two reader scopes: INTERNAL (version lookups,
-// realtime get) or EXTERNAL (search). A flush rolls the translog, writes
-// the next segments_N with Elasticsearch's commit user data, and trims the
-// translog generations the new safe commit no longer needs. Opening an
-// existing shard replays the translog operations above the commit's local
-// checkpoint.
+// One shard's write path over Lucene's IndexWriter (core-codec-lucene
+// index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
+// added; an existing live id is soft-updated (the new copy is added and the
+// old one gets a soft-deletes doc value); a delete writes a tombstone the
+// same way; a document that fails inside Lucene after its sequence number was
+// assigned leaves a no-op tombstone. Refreshes open point-in-time views for
+// the INTERNAL (version lookups, realtime get) and EXTERNAL (search) scopes;
+// a flush commits segments_N with Elasticsearch's user data and trims the
+// translog. Fully deleted segments are kept while SoftDeletesPolicy retains
+// any of their operations. Opening a shard replays the translog above the
+// commit's local checkpoint, deletes and no-ops included.
 //
-// Explicit limits (feature_not_supported, never silent): overwriting or
-// deleting an existing document (soft-delete doc-values updates are not
-// ported yet), external versioning, translog delete operations on replay,
-// shards holding deleted documents written by Elasticsearch.
+// Explicit limits (feature_not_supported, never silent): external
+// versioning; nested documents (one Lucene document per _id is assumed);
+// merges are not run.
+//
+// The version map's safe-access modes are kept because they decide when
+// internal refreshes write segments: appends with fresh auto-generated ids
+// outside safe access turn the map unsafe, and the next explicit-id write,
+// delete or realtime get refreshes first. Realtime gets read unrefreshed
+// documents from the translog once the first get has switched location
+// tracking on.
 //
 // JVM artifacts not carried over: the engine/flush/refresh lock zoo and
-// ReferenceManager reader handoff (one mutex serialises a shard here), the
-// version map's archive/tombstone pruning (all live ids are tracked),
-// the indexing memory controller's buffer accounting.
+// ReferenceManager reader handoff (one mutex serialises a shard here); the
+// version map keeps every live id instead of only the unrefreshed ones and
+// falling back to an _id lookup in the internal reader (same answers: a live
+// document of the internal reader is always in the map; which ids
+// Elasticsearch's map would hold is tracked separately), its RAM accounting;
+// the indexing memory controller.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use core_codec_lucene::codec_util::ID_LENGTH;
-use core_codec_lucene::indexing_chain::{DocField, DocValue, IndexingChain};
+use core_codec_lucene::index_writer::{self, DocAddress, IndexWriter, SegmentCodec, View, WriterConfig};
+use core_codec_lucene::indexing_chain::{DocField, DocValue, InvertedSegment};
 use core_codec_lucene::java_hash::hash_map_order;
-use core_codec_lucene::reader::{IndexReader, SegmentHandle};
-use core_codec_lucene::segment_infos;
-use core_codec_lucene::segment_writer::{
-    build_segments_n, long_to_sortable_bytes, new_segment_id, to_base36, CommitParams, CommitSegment,
-};
+use core_codec_lucene::reader::{IndexReader, SegmentHandle, SegmentRef};
+use core_codec_lucene::segment_writer::long_to_sortable_bytes;
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
-use es_data::document::{es_norm, parse_routed_document, DocError, SeqNos};
+use es_data::document::{delete_tombstone, es_norm, noop_tombstone, parse_routed_document, DocError, SeqNos};
 use es_data::mapping::Mapping;
 
-use crate::translog::Translog;
+use crate::translog::{Location, Translog};
 
 pub const SOFT_DELETES_FIELD: &str = "__soft_deletes";
 pub const CODEC_NAME: &str = "Elasticsearch96";
@@ -67,6 +80,9 @@ pub const MAX_SEQ_NO: &str = "max_seq_no";
 pub const MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID: &str = "max_unsafe_auto_id_timestamp";
 pub const MIN_RETAINED_SEQNO: &str = "min_retained_seq_no";
 pub const ES_VERSION_KEY: &str = "es_version";
+
+/// Versions.NOT_FOUND
+const NOT_FOUND: i64 = -1;
 
 const INDEX_DIR: &str = "index";
 const TRANSLOG_DIR: &str = "translog";
@@ -138,38 +154,139 @@ pub struct IndexResult {
     pub created: bool,
 }
 
+/// A delete operation on the primary (DeleteRequest after routing).
+#[derive(Debug, Clone)]
+pub struct DeleteOp<'a> {
+    pub id: &'a str,
+    /// if_seq_no / if_primary_term (both or neither)
+    pub if_seq_no: Option<(i64, i64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteResult {
+    pub version: i64,
+    pub seq_no: i64,
+    pub primary_term: i64,
+    pub found: bool,
+}
+
+/// One operation of a shard-level bulk request.
+#[derive(Debug, Clone)]
+pub enum WriteOp<'a> {
+    Index(IndexOp<'a>),
+    Delete(DeleteOp<'a>),
+}
+
+/// DocWriteResponse.Result
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocResult {
+    Created,
+    Updated,
+    Deleted,
+    NotFound,
+}
+
+impl DocResult {
+    pub fn lowercase(self) -> &'static str {
+        match self {
+            DocResult::Created => "created",
+            DocResult::Updated => "updated",
+            DocResult::Deleted => "deleted",
+            DocResult::NotFound => "not_found",
+        }
+    }
+
+    /// DocWriteResponse.status / DeleteResponse.status
+    pub fn status(self) -> u16 {
+        match self {
+            DocResult::Created => 201,
+            DocResult::Updated | DocResult::Deleted => 200,
+            DocResult::NotFound => 404,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteResult {
+    pub version: i64,
+    pub seq_no: i64,
+    pub primary_term: i64,
+    pub result: DocResult,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Internal,
     External,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DocLoc {
-    /// docID within the in-memory buffer
-    Buffer(i32),
-    /// (index into segments, docID within the segment)
-    Segment(usize, i32),
-}
-
-/// LiveVersionMap entry (every live id is tracked here).
+/// LiveVersionMap entry: IndexVersionValue (a live document at `loc`) or
+/// DeleteVersionValue (`loc` None, `time` the relative time of the delete).
 #[derive(Debug, Clone, Copy)]
 struct VersionValue {
     version: i64,
     seq_no: i64,
     term: i64,
-    loc: DocLoc,
+    loc: Option<DocAddress>,
+    time: i64,
+    /// the operation's translog location, recorded once realtime gets
+    /// track locations (IndexVersionValue.getOperationLocation)
+    tlog: Option<Location>,
 }
 
-#[derive(Debug, Clone)]
-struct SegmentEntry {
-    name: String,
-    id: [u8; ID_LENGTH],
-    sci_id: [u8; ID_LENGTH],
-    max_doc: i32,
+/// LiveVersionMap's safe-access bookkeeping. Elasticsearch skips the map
+/// for appends with auto-generated ids unless safe access is required, and
+/// marks the map unsafe instead; a later lookup of an unsafe map refreshes
+/// the internal reader first. The refresh writes a segment, so when it
+/// happens is part of the on-disk contract.
+#[derive(Debug, Default)]
+struct SafeAccess {
+    /// Maps.needsSafeAccess
+    needs: bool,
+    /// Maps.previousMapsNeededSafeAccess
+    previous: bool,
+    /// the current VersionLookup was marked unsafe
+    current_unsafe: bool,
+    /// ids of the index entries in the current VersionLookup (what
+    /// Elasticsearch's map holds; this engine's map keeps every live id)
+    current_ids: HashSet<String>,
 }
 
-/// A realtime get result.
+impl SafeAccess {
+    /// Maps.isSafeAccessMode
+    fn safe_access_mode(&self) -> bool {
+        self.needs || self.previous
+    }
+
+    /// LiveVersionMap.isUnsafe (the old lookup is empty between refreshes)
+    fn is_unsafe(&self) -> bool {
+        self.current_unsafe
+    }
+
+    /// LiveVersionMap.enforceSafeAccess
+    fn enforce(&mut self) {
+        self.needs = true;
+    }
+
+    /// beforeRefresh (buildTransitionMap) and afterRefresh
+    /// (invalidateOldMap): a fresh current lookup inherits safe access if
+    /// the last one needed it, or saw nothing and its predecessor needed it.
+    fn rotate(&mut self) {
+        let saw_nothing = self.current_ids.is_empty() && !self.current_unsafe;
+        self.previous = self.needs || (saw_nothing && self.previous);
+        self.needs = false;
+        self.current_unsafe = false;
+        self.current_ids.clear();
+    }
+}
+
+impl VersionValue {
+    fn is_delete(&self) -> bool {
+        self.loc.is_none()
+    }
+}
+
+/// A get result.
 #[derive(Debug, Clone)]
 pub struct GetResult {
     pub version: i64,
@@ -189,6 +306,8 @@ pub struct EngineSettings {
     pub flush_threshold_age_ms: u64,
     /// index.translog.generation_threshold_size
     pub generation_threshold_size: i64,
+    /// index.gc_deletes
+    pub gc_deletes_ms: i64,
 }
 
 impl Default for EngineSettings {
@@ -198,8 +317,42 @@ impl Default for EngineSettings {
             flush_threshold_size: 10 * 1024 * 1024 * 1024,
             flush_threshold_age_ms: 60_000,
             generation_threshold_size: 64 * 1024 * 1024,
+            gc_deletes_ms: 60_000,
         }
     }
+}
+
+/// The Elasticsearch96 codec as IndexWriter's codec.
+struct Es96Codec {
+    compound: bool,
+}
+
+impl SegmentCodec for Es96Codec {
+    fn name(&self) -> &str {
+        CODEC_NAME
+    }
+
+    fn write_segment(&self, seg: &InvertedSegment, name: &str, id: &[u8; ID_LENGTH]) -> Vec<(String, Vec<u8>)> {
+        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound)
+    }
+}
+
+/// Per-segment data the get paths read (stored fields and the metadata
+/// doc values never change over a segment's life).
+#[derive(Debug, Default)]
+struct SegmentDocs {
+    stored: Vec<StoredDoc>,
+    /// docs carrying each _id (tombstones included)
+    ids: HashMap<String, Vec<i32>>,
+    version: Vec<i64>,
+    seq_no: Vec<i64>,
+    term: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StoredDoc {
+    routing: Option<String>,
+    source: Vec<u8>,
 }
 
 pub struct Engine {
@@ -218,40 +371,32 @@ pub struct Engine {
     max_unsafe_auto_id_timestamp: i64,
     global_checkpoint: i64,
 
-    // IndexWriter state
-    segments: Vec<SegmentEntry>,
-    committed_segments: usize,
-    counter: u64,
-    sis_version: i64,
-    commit_generation: u64,
+    writer: IndexWriter,
     committed_local_checkpoint: i64,
-    buffer: IndexingChain,
-    internal_visible: usize,
-    external_visible: usize,
+    internal_view: Arc<View>,
+    external_view: Arc<View>,
     last_refreshed_checkpoint: i64,
     /// processed checkpoint at the last EXTERNAL refresh: every operation at
     /// or below it is searchable (RefreshListeners' last refreshed location)
     external_refreshed_checkpoint: i64,
 
     versions: HashMap<String, VersionValue>,
+    vm: SafeAccess,
+    /// InternalEngine.trackTranslogLocation: switched on by the first
+    /// realtime get that finds its id in the map without a location
+    track_translog_location: bool,
+    /// LiveVersionMap maps' minimum delete timestamp: deletes not yet through
+    /// a refresh cannot be pruned
+    min_unrefreshed_delete_time: i64,
+    last_delete_prune: i64,
+    clock: Instant,
     /// SoftDeletesPolicy
     min_retained_seq_no: i64,
     /// minimum retaining seq_no over the retention leases (set by the shard)
     min_lease_retaining_seq_no: i64,
     last_flush: Instant,
-    stored_cache: HashMap<usize, Arc<Vec<StoredDoc>>>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct StoredDoc {
-    routing: Option<String>,
-    source: Vec<u8>,
-}
-
-/// IOUtils.fsync for a file: opened for writing (Windows' FlushFileBuffers
-/// requires write access), never truncated.
-fn fsync_file(path: &Path) -> std::io::Result<()> {
-    OpenOptions::new().write(true).open(path)?.sync_all()
+    seg_cache: HashMap<String, Arc<SegmentDocs>>,
+    live_cache: HashMap<(String, i64, i64), Arc<Vec<bool>>>,
 }
 
 /// Commit user data in the order Lucene writes it: IndexWriter copies the
@@ -267,40 +412,45 @@ fn lock_index_dir(index_dir: &Path) -> Result<std::fs::File, BoxErr> {
     Ok(f)
 }
 
-/// Write one commit point: pending_segments_N, fsync, rename (Lucene's
-/// two-phase commit), then drop older segments_N files.
-fn write_commit(
-    index_dir: &Path,
-    generation: u64,
-    sis_version: i64,
-    counter: u64,
-    segments: &[CommitSegment],
-    user_data: Vec<(String, String)>,
-) -> Result<(), BoxErr> {
-    let commit_id = new_segment_id(0x5A);
-    let (name, bytes) = build_segments_n(&CommitParams {
-        commit_id: &commit_id,
-        generation,
-        sis_version,
-        counter,
-        segments,
-        user_data,
-    });
-    let pending = index_dir.join(format!("pending_{name}"));
-    {
-        let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(&pending)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
+/// Lucene.newSoftDeletesField()
+fn soft_deletes_field() -> DocField {
+    let mut f = DocField::new(SOFT_DELETES_FIELD);
+    f.doc_value = Some(DocValue::Numeric(1));
+    f
+}
+
+fn version_conflict_no_doc(id: &str, if_seq_no: i64, if_term: i64) -> EngineError {
+    EngineError::VersionConflict {
+        reason: format!(
+            "[{id}]: version conflict, required seqNo [{if_seq_no}], primary term [{if_term}]. but no document was found"
+        ),
     }
-    std::fs::rename(&pending, index_dir.join(&name))?;
-    es_codec::state_format::fsync_dir(index_dir)?;
-    for e in std::fs::read_dir(index_dir)? {
-        let f = e?.file_name().to_string_lossy().into_owned();
-        if f.starts_with("segments_") && f != name {
-            let _ = std::fs::remove_file(index_dir.join(&f));
+}
+
+fn version_conflict_seq_no(id: &str, if_seq_no: i64, if_term: i64, v: &VersionValue) -> EngineError {
+    EngineError::VersionConflict {
+        reason: format!(
+            "[{id}]: version conflict, required seqNo [{if_seq_no}], primary term [{if_term}]. current document has seqNo [{}] and primary term [{}]",
+            v.seq_no, v.term
+        ),
+    }
+}
+
+/// The compare-and-set checks of planIndexingAsPrimary /
+/// planDeletionAsPrimary.
+fn check_if_seq_no(id: &str, if_seq_no: Option<(i64, i64)>, current: Option<VersionValue>) -> Result<(), EngineError> {
+    let Some((seq_no, term)) = if_seq_no else {
+        return Ok(());
+    };
+    match current {
+        Some(v) if !v.is_delete() => {
+            if v.seq_no != seq_no || v.term != term {
+                return Err(version_conflict_seq_no(id, seq_no, term, &v));
+            }
+            Ok(())
         }
+        _ => Err(version_conflict_no_doc(id, seq_no, term)),
     }
-    Ok(())
 }
 
 impl Engine {
@@ -333,10 +483,10 @@ impl Engine {
                 (MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID, "-1".to_string()),
                 (ES_VERSION_KEY, ES_VERSION.to_string()),
             ];
-            write_commit(&index_dir, 1, 2, 0, &[], hash_map_ordered(data.clone()))?;
+            index_writer::write_commit_point(&index_dir, 1, 2, 0, &[], hash_map_ordered(data.clone()))?;
             let translog_uuid = Translog::create_empty(&shard_path.join(TRANSLOG_DIR), NO_OPS_PERFORMED, primary_term)?;
             data.push((TRANSLOG_UUID_KEY, translog_uuid));
-            write_commit(&index_dir, 2, 5, 0, &[], hash_map_ordered(data))?;
+            index_writer::write_commit_point(&index_dir, 2, 5, 0, &[], hash_map_ordered(data))?;
         }
         Self::open(shard_path, primary_term, mapping, settings)
     }
@@ -351,12 +501,12 @@ impl Engine {
     ) -> Result<Engine, BoxErr> {
         let index_dir = shard_path.join(INDEX_DIR);
         let lock = lock_index_dir(&index_dir)?;
-        let names: Vec<String> = std::fs::read_dir(&index_dir)?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .collect();
-        let (segments_file, generation) =
-            segment_infos::latest_segments_file(&names).ok_or("no segments_N file in the shard's index directory")?;
-        let commit = segment_infos::read_commit(&std::fs::read(index_dir.join(&segments_file))?, generation)?;
+        let config = WriterConfig {
+            soft_deletes_field: SOFT_DELETES_FIELD.to_string(),
+            retention_field: "_seq_no".to_string(),
+        };
+        let codec = Box::new(Es96Codec { compound: settings.compound });
+        let (mut writer, commit) = IndexWriter::open(&index_dir, codec, config)?;
         let ud = &commit.user_data;
         let get = |k: &str| ud.get(k).cloned().ok_or_else(|| format!("commit has no [{k}] user data"));
         let translog_uuid = get(TRANSLOG_UUID_KEY)?;
@@ -365,51 +515,9 @@ impl Engine {
         let max_seq_no: i64 = get(MAX_SEQ_NO)?.parse()?;
         let max_unsafe: i64 = get(MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID)?.parse()?;
         let min_retained: i64 = ud.get(MIN_RETAINED_SEQNO).map(|v| v.parse()).transpose()?.unwrap_or(0);
-        for sci in &commit.segments {
-            if sci.del_count > 0 || sci.soft_del_count > 0 || sci.del_gen != -1 || sci.dv_gen != -1 {
-                return Err(format!(
-                    "segment [{}] holds deleted or updated documents; opening such shards for writing is not supported yet",
-                    sci.name
-                )
-                .into());
-            }
-        }
-
-        // IndexFileDeleter: drop files no commit references, keep the name
-        // counter ahead of any segment name already used on disk
-        let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
-        referenced.insert(segments_file.clone());
-        referenced.insert(WRITE_LOCK.to_string());
-        let committed: Vec<&str> = commit.segments.iter().map(|s| s.name.as_str()).collect();
-        let mut counter = commit.counter;
-        for name in &names {
-            if let Some(rest) = name.strip_prefix('_') {
-                let seg = &name[..1 + rest.find(|c: char| c == '.' || c == '_').unwrap_or(rest.len())];
-                if let Ok(n) = i64::from_str_radix(&seg[1..], 36) {
-                    counter = counter.max(n + 1);
-                }
-                if committed.contains(&seg) {
-                    referenced.insert(name.clone());
-                }
-            }
-        }
-        for name in &names {
-            if !referenced.contains(name) {
-                let _ = std::fs::remove_file(index_dir.join(name));
-            }
-        }
 
         let translog = Translog::open(&shard_path.join(TRANSLOG_DIR), &translog_uuid, primary_term, local_checkpoint)?;
-        let mut segments = Vec::new();
-        for sci in &commit.segments {
-            let handle = SegmentHandle::open(&index_dir, &sci.name, &sci.id, -1, -1)?;
-            segments.push(SegmentEntry {
-                name: sci.name.clone(),
-                id: sci.id,
-                sci_id: sci.sci_id.unwrap_or_else(|| new_segment_id(0x11)),
-                max_doc: handle.max_doc,
-            });
-        }
+        let view = writer.current_view();
         let mut engine = Engine {
             shard_path: shard_path.to_path_buf(),
             index_dir,
@@ -423,63 +531,69 @@ impl Engine {
             processed_checkpoint: local_checkpoint,
             max_unsafe_auto_id_timestamp: max_unsafe,
             global_checkpoint: local_checkpoint,
-            committed_segments: segments.len(),
-            internal_visible: segments.len(),
-            external_visible: segments.len(),
-            segments,
-            counter: counter as u64,
-            sis_version: commit.version,
-            commit_generation: generation,
+            writer,
             committed_local_checkpoint: local_checkpoint,
-            buffer: IndexingChain::new(),
+            internal_view: view.clone(),
+            external_view: view,
             last_refreshed_checkpoint: local_checkpoint,
             external_refreshed_checkpoint: local_checkpoint,
             versions: HashMap::new(),
+            vm: SafeAccess::default(),
+            track_translog_location: false,
+            min_unrefreshed_delete_time: i64::MAX,
+            last_delete_prune: 0,
+            clock: Instant::now(),
             min_retained_seq_no: min_retained,
             min_lease_retaining_seq_no: i64::MAX,
             last_flush: Instant::now(),
-            stored_cache: HashMap::new(),
+            seg_cache: HashMap::new(),
+            live_cache: HashMap::new(),
         };
         engine.load_versions()?;
         engine.recover_from_translog()?;
         Ok(engine)
     }
 
-    /// Fill the version map from the committed segments.
+    /// ThreadPool.relativeTimeInMillis
+    fn now_ms(&self) -> i64 {
+        self.clock.elapsed().as_millis() as i64
+    }
+
+    /// Fill the version map with the live documents of the committed
+    /// segments (deletes older than the commit are not remembered, as in
+    /// Elasticsearch, whose map starts empty).
     fn load_versions(&mut self) -> Result<(), BoxErr> {
-        for (seg_idx, entry) in self.segments.iter().enumerate() {
-            let handle = SegmentHandle::open(&self.index_dir, &entry.name, &entry.id, -1, -1)?;
-            let id_field = handle.field("_id").map(|f| f.number);
-            let docs = handle.stored_documents()?;
-            let col = |name: &str| -> Result<Vec<i64>, BoxErr> {
-                Ok(handle
-                    .numeric_dv_by_doc(name)?
-                    .map(|v| v.into_iter().map(|d| d.first().copied().unwrap_or(0)).collect())
-                    .unwrap_or_else(|| vec![0; docs.len()]))
-            };
-            let (versions, seq_nos, terms) = (col("_version")?, col("_seq_no")?, col("_primary_term")?);
-            for (doc, fields) in docs.iter().enumerate() {
-                let Some(id) = fields.iter().find_map(|f| match (&f.value, Some(f.field_number) == id_field) {
-                    (StoredValue::Binary(b), true) => Some(es_codec::uid::decode_id(b)),
-                    _ => None,
-                }) else {
-                    continue; // nested/child docs carry no _id
-                };
-                self.versions.insert(
-                    id,
-                    VersionValue {
-                        version: versions[doc],
-                        seq_no: seq_nos[doc],
-                        term: terms[doc],
-                        loc: DocLoc::Segment(seg_idx, doc as i32),
-                    },
-                );
+        let segments: Vec<(u64, SegmentRef)> =
+            self.writer.segments().iter().map(|s| (s.ord, s.segment_ref())).collect();
+        for (ord, r) in segments {
+            let docs = self.segment_docs(&r)?;
+            let seg = self.writer.segment(ord).expect("listed");
+            for (id, list) in &docs.ids {
+                for &doc in list {
+                    if seg.is_live(doc) {
+                        let d = doc as usize;
+                        self.versions.insert(
+                            id.clone(),
+                            VersionValue {
+                                version: docs.version[d],
+                                seq_no: docs.seq_no[d],
+                                term: docs.term[d],
+                                loc: Some(DocAddress { segment: ord, doc }),
+                                time: 0,
+                                tlog: None,
+                            },
+                        );
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    /// InternalEngine.recoverFromTranslogInternal (LOCAL_TRANSLOG_RECOVERY).
+    /// InternalEngine.recoverFromTranslogInternal (LOCAL_TRANSLOG_RECOVERY):
+    /// operations are applied as on a replica (planIndexingAsNonPrimary /
+    /// planDeletionAsNonPrimary): an id the version map knows, live or
+    /// deleted, is soft-updated, any other is added.
     fn recover_from_translog(&mut self) -> Result<(), BoxErr> {
         let ops = self.translog.snapshot(self.processed_checkpoint + 1, i64::MAX)?;
         for op in ops {
@@ -487,26 +601,36 @@ impl Engine {
             match op {
                 Operation::Index { uid, seq_no, primary_term, version, source, routing, auto_generated_id_timestamp } => {
                     let id = es_codec::uid::decode_id(&uid);
-                    if self.versions.contains_key(&id) {
-                        return Err(format!(
-                            "translog replays an update of [{id}]; document updates are not supported yet"
-                        )
-                        .into());
-                    }
                     let seq = SeqNos { version, seq_no, primary_term };
                     let fields = parse_routed_document(&self.mapping, &id, routing.as_deref(), &source, &seq)
                         .map_err(|e| format!("translog replay of [{id}]: {}: {}", e.error_type, e.reason))?;
-                    let doc = self.buffer.max_doc();
-                    self.buffer.add_document(&fields, &es_norm)?;
-                    self.versions.insert(id, VersionValue { version, seq_no, term: primary_term, loc: DocLoc::Buffer(doc) });
+                    // planIndexingAsNonPrimary: the replayed operations are at or
+                    // below maxSeqNoOfUpdatesOrDeletes (the translog's max), so
+                    // each one is compared against the document in safe access
+                    self.vm.enforce();
+                    let addr = match self.versions.get(&id).copied() {
+                        Some(v) => self.writer.soft_update_document(v.loc, &fields, &es_norm)?,
+                        None => self.writer.add_document(&fields, &es_norm)?,
+                    };
+                    self.put_index(id, VersionValue { version, seq_no, term: primary_term, loc: Some(addr), time: 0, tlog: None });
                     if auto_generated_id_timestamp != UNSET_AUTO_GENERATED_TIMESTAMP {
                         self.max_unsafe_auto_id_timestamp = self.max_unsafe_auto_id_timestamp.max(auto_generated_id_timestamp);
                     }
                 }
-                Operation::Delete { .. } => {
-                    return Err("translog replays a delete; document deletes are not supported yet".into());
+                Operation::Delete { uid, seq_no, primary_term, version } => {
+                    let id = es_codec::uid::decode_id(&uid);
+                    let mut fields = delete_tombstone(&id, &SeqNos { version, seq_no, primary_term });
+                    fields.push(soft_deletes_field());
+                    self.vm.enforce();
+                    match self.versions.get(&id).copied() {
+                        Some(v) => self.writer.soft_update_document(v.loc, &fields, &es_norm)?,
+                        None => self.writer.add_document(&fields, &es_norm)?,
+                    };
+                    self.put_delete(id, version, seq_no, primary_term);
                 }
-                Operation::NoOp { .. } => {}
+                Operation::NoOp { seq_no, primary_term, reason } => {
+                    self.add_noop_tombstone(seq_no, primary_term, &reason)?;
+                }
             }
             // markSeqNoAsProcessed: the snapshot is in seq_no order
             self.max_seq_no = self.max_seq_no.max(seq_no);
@@ -555,13 +679,16 @@ impl Engine {
         self.min_lease_retaining_seq_no = v;
     }
 
+    fn view(&self, scope: Scope) -> &Arc<View> {
+        match scope {
+            Scope::Internal => &self.internal_view,
+            Scope::External => &self.external_view,
+        }
+    }
+
     /// Number of live documents visible to `scope`.
     pub fn doc_count(&self, scope: Scope) -> usize {
-        let visible = match scope {
-            Scope::Internal => self.internal_visible,
-            Scope::External => self.external_visible,
-        };
-        self.segments[..visible].iter().map(|s| s.max_doc as usize).sum()
+        self.view(scope).num_docs as usize
     }
 
     /// Highest sequence number known to be searchable (EXTERNAL scope).
@@ -569,22 +696,75 @@ impl Engine {
         self.external_refreshed_checkpoint
     }
 
+    /// InternalEngine.refreshNeeded: the external reader is not current.
     pub fn has_pending_refresh(&self) -> bool {
-        self.buffer.max_doc() > 0 || self.external_visible < self.segments.len()
-    }
-
-    /// Segments of the `scope` reader: (name, id).
-    pub fn searchable_segments(&self, scope: Scope) -> Vec<(String, [u8; ID_LENGTH])> {
-        let visible = match scope {
-            Scope::Internal => self.internal_visible,
-            Scope::External => self.external_visible,
-        };
-        self.segments[..visible].iter().map(|s| (s.name.clone(), s.id)).collect()
+        !self.writer.is_current(&self.external_view)
     }
 
     pub fn open_reader(&self, scope: Scope) -> Result<IndexReader, BoxErr> {
-        IndexReader::open_segments(&self.index_dir, &self.searchable_segments(scope), Some(SOFT_DELETES_FIELD))
-            .map_err(|e| e.to_string().into())
+        let mut reader = self.writer.open_reader(self.view(scope))?;
+        reader.set_postings_resolver(es_codec::bloom_filter::postings_resolver);
+        Ok(reader)
+    }
+
+    /// getVersionForWrite: an unsafe map is made safe by an internal
+    /// refresh ("unsafe_version_map") before it is read.
+    fn make_safe_for_write(&mut self) -> Result<(), EngineError> {
+        if self.vm.is_unsafe() {
+            self.refresh(Scope::Internal)?;
+            self.vm.enforce();
+        }
+        Ok(())
+    }
+
+    /// resolveDocVersion: the version map entry, a delete older than
+    /// index.gc_deletes counting as not found.
+    fn resolve_doc_version(&mut self, id: &str) -> Result<Option<VersionValue>, EngineError> {
+        self.make_safe_for_write()?;
+        let Some(v) = self.versions.get(id).copied() else {
+            return Ok(None);
+        };
+        if v.is_delete() && self.now_ms() - v.time > self.settings.gc_deletes_ms {
+            return Ok(None);
+        }
+        Ok(Some(v))
+    }
+
+    /// mayHaveBeenIndexedBefore on the primary (requests are never retries
+    /// here: there is no replication to retry): an auto-generated id is
+    /// fresh unless its timestamp is at or below the newest unsafe one.
+    fn may_have_been_indexed_before(&self, auto_generated_id_timestamp: i64) -> bool {
+        self.max_unsafe_auto_id_timestamp >= auto_generated_id_timestamp
+    }
+
+    /// LiveVersionMap.maybePutIndexUnderLock: outside safe access the entry
+    /// is not kept by Elasticsearch (any tombstone of the id is dropped) and
+    /// the map turns unsafe. This engine keeps the entry either way.
+    fn put_index(&mut self, id: String, v: VersionValue) {
+        if self.vm.safe_access_mode() {
+            self.vm.current_ids.insert(id.clone());
+        } else {
+            self.vm.current_unsafe = true;
+        }
+        self.versions.insert(id, v);
+    }
+
+    /// One bulk item on the primary.
+    pub fn write(&mut self, op: &WriteOp) -> Result<WriteResult, EngineError> {
+        match op {
+            WriteOp::Index(op) => self.index(op).map(|r| WriteResult {
+                version: r.version,
+                seq_no: r.seq_no,
+                primary_term: r.primary_term,
+                result: if r.created { DocResult::Created } else { DocResult::Updated },
+            }),
+            WriteOp::Delete(op) => self.delete(op).map(|r| WriteResult {
+                version: r.version,
+                seq_no: r.seq_no,
+                primary_term: r.primary_term,
+                result: if r.found { DocResult::Deleted } else { DocResult::NotFound },
+            }),
+        }
     }
 
     /// InternalEngine.index for an operation on the primary.
@@ -595,64 +775,56 @@ impl Engine {
         let mut fields = parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder)
             .map_err(EngineError::Document)?;
 
-        // planIndexingAsPrimary
-        let current = self.versions.get(op.id).copied();
-        if let Some((if_seq_no, if_term)) = op.if_seq_no {
-            match current {
-                None => {
-                    return Err(EngineError::VersionConflict {
-                        reason: format!(
-                            "[{}]: version conflict, required seqNo [{if_seq_no}], primary term [{if_term}]. but no document was found",
-                            op.id
-                        ),
-                    })
-                }
-                Some(v) if v.seq_no != if_seq_no || v.term != if_term => {
-                    return Err(EngineError::VersionConflict {
-                        reason: format!(
-                            "[{}]: version conflict, required seqNo [{if_seq_no}], primary term [{if_term}]. current document has seqNo [{}] and primary term [{}]",
-                            op.id, v.seq_no, v.term
-                        ),
-                    })
-                }
-                Some(_) => {}
-            }
+        // planIndexingAsPrimary: an append with a fresh auto-generated id
+        // skips the version lookup (optimizedAppendOnly)
+        let auto_id = op.auto_generated_id_timestamp != UNSET_AUTO_GENERATED_TIMESTAMP;
+        let optimize_append_only = auto_id && !self.may_have_been_indexed_before(op.auto_generated_id_timestamp);
+        let current = if optimize_append_only {
+            None
+        } else {
+            self.vm.enforce();
+            self.resolve_doc_version(op.id)?
+        };
+        let current_version = current.map_or(NOT_FOUND, |v| v.version);
+        let not_found_or_deleted = current.is_none_or(|v| v.is_delete());
+        check_if_seq_no(op.id, op.if_seq_no, current)?;
+        // VersionType.INTERNAL: a create expects MATCH_DELETED
+        if op.op_type == OpType::Create && !not_found_or_deleted {
+            return Err(EngineError::VersionConflict {
+                reason: format!(
+                    "[{}]: version conflict, document already exists (current version [{current_version}])",
+                    op.id
+                ),
+            });
         }
-        if let Some(v) = current {
-            if op.op_type == OpType::Create {
-                return Err(EngineError::VersionConflict {
-                    reason: format!(
-                        "[{}]: version conflict, document already exists (current version [{}])",
-                        op.id, v.version
-                    ),
-                });
-            }
-            return Err(EngineError::NotSupported(format!(
-                "overwriting existing document [{}] is not supported yet (soft-delete doc-values updates are not ported)",
-                op.id
-            )));
-        }
+        // canOptimizeAddDocument ? 1 : VersionType.INTERNAL.updateVersion
+        let version = if auto_id || current_version == NOT_FOUND { 1 } else { current_version + 1 };
 
         let seq_no = self.max_seq_no + 1;
-        let version = 1;
         set_seq_id(&mut fields, version, seq_no, self.primary_term);
-        let doc = self.buffer.max_doc();
-        if let Err(e) = self.buffer.add_document(&fields, &es_norm) {
-            // a Lucene-level failure after the seq_no was assigned becomes a
-            // no-op in the translog, as Elasticsearch records it
-            self.translog.add(&Operation::NoOp {
-                seq_no,
-                primary_term: self.primary_term,
-                reason: format!("Document failed to index: {e}"),
-            })?;
-            self.advance(seq_no);
-            return Err(EngineError::Document(DocError {
-                error_type: "illegal_argument_exception".into(),
-                reason: e,
-                caused_by: None,
-            }));
-        }
-        self.translog.add(&Operation::Index {
+        // useLuceneUpdateDocument = !currentNotFoundOrDeleted
+        let added = if not_found_or_deleted {
+            self.writer.add_document(&fields, &es_norm)
+        } else {
+            self.writer.soft_update_document(current.and_then(|v| v.loc), &fields, &es_norm)
+        };
+        let addr = match added {
+            Ok(a) => a,
+            Err(e) => {
+                // a Lucene-level failure after the seq_no was assigned: a
+                // no-op whose reason is the failure's toString()
+                let reason = format!("java.lang.IllegalArgumentException: {e}");
+                self.add_noop_tombstone(seq_no, self.primary_term, &reason)?;
+                self.translog.add(&Operation::NoOp { seq_no, primary_term: self.primary_term, reason })?;
+                self.advance(seq_no);
+                return Err(EngineError::Document(DocError {
+                    error_type: "illegal_argument_exception".into(),
+                    reason: e,
+                    caused_by: None,
+                }));
+            }
+        };
+        let location = self.translog.add(&Operation::Index {
             uid: es_codec::uid::encode_id(op.id),
             seq_no,
             primary_term: self.primary_term,
@@ -661,12 +833,69 @@ impl Engine {
             routing: op.routing.map(str::to_string),
             auto_generated_id_timestamp: op.auto_generated_id_timestamp,
         })?;
-        self.versions.insert(
+        let tlog = self.track_translog_location.then_some(location);
+        self.put_index(
             op.id.to_string(),
-            VersionValue { version, seq_no, term: self.primary_term, loc: DocLoc::Buffer(doc) },
+            VersionValue { version, seq_no, term: self.primary_term, loc: Some(addr), time: 0, tlog },
         );
         self.advance(seq_no);
-        Ok(IndexResult { version, seq_no, primary_term: self.primary_term, created: true })
+        Ok(IndexResult { version, seq_no, primary_term: self.primary_term, created: not_found_or_deleted })
+    }
+
+    /// InternalEngine.delete for an operation on the primary.
+    pub fn delete(&mut self, op: &DeleteOp) -> Result<DeleteResult, EngineError> {
+        self.vm.enforce();
+        // planDeletionAsPrimary
+        let current = self.resolve_doc_version(op.id)?;
+        let current_version = current.map_or(NOT_FOUND, |v| v.version);
+        let currently_deleted = current.is_none_or(|v| v.is_delete());
+        check_if_seq_no(op.id, op.if_seq_no, current)?;
+        let version = if current_version == NOT_FOUND { 1 } else { current_version + 1 };
+        let seq_no = self.max_seq_no + 1;
+
+        // deleteInLucene: the tombstone, soft-updating a live document
+        let mut fields = delete_tombstone(op.id, &SeqNos { version, seq_no, primary_term: self.primary_term });
+        fields.push(soft_deletes_field());
+        let added = if currently_deleted {
+            self.writer.add_document(&fields, &es_norm)
+        } else {
+            self.writer.soft_update_document(current.and_then(|v| v.loc), &fields, &es_norm)
+        };
+        added.map_err(|e| {
+            EngineError::Internal(format!(
+                "delete id[{}] origin [PRIMARY] seq#[{seq_no}] failed at the document level: {e}",
+                op.id
+            ))
+        })?;
+        self.put_delete(op.id.to_string(), version, seq_no, self.primary_term);
+        self.translog.add(&Operation::Delete {
+            uid: es_codec::uid::encode_id(op.id),
+            seq_no,
+            primary_term: self.primary_term,
+            version,
+        })?;
+        self.advance(seq_no);
+        self.maybe_prune_deletes();
+        Ok(DeleteResult { version, seq_no, primary_term: self.primary_term, found: !currently_deleted })
+    }
+
+    /// LiveVersionMap.putDeleteUnderLock: a tombstone, and the id leaves the
+    /// current lookup
+    fn put_delete(&mut self, id: String, version: i64, seq_no: i64, term: i64) {
+        let time = self.now_ms();
+        self.vm.current_ids.remove(&id);
+        self.versions.insert(id, VersionValue { version, seq_no, term, loc: None, time, tlog: None });
+        self.min_unrefreshed_delete_time = self.min_unrefreshed_delete_time.min(time);
+    }
+
+    /// applyNoOpToLucene: ParsedDocument.noopTombstone with version 1.
+    fn add_noop_tombstone(&mut self, seq_no: i64, primary_term: i64, reason: &str) -> Result<(), EngineError> {
+        let mut fields = noop_tombstone(reason, seq_no, primary_term);
+        fields.push(soft_deletes_field());
+        self.writer
+            .add_document(&fields, &es_norm)
+            .map_err(|e| EngineError::Internal(format!("no-op seq#[{seq_no}] failed at document level: {e}")))?;
+        Ok(())
     }
 
     fn advance(&mut self, seq_no: i64) {
@@ -678,6 +907,25 @@ impl Engine {
         self.translog.set_global_checkpoint(self.global_checkpoint);
     }
 
+    /// InternalEngine.maybePruneDeletes: at most every gc_deletes / 4.
+    fn maybe_prune_deletes(&mut self) {
+        if (self.now_ms() - self.last_delete_prune) as f64 > self.settings.gc_deletes_ms as f64 * 0.25 {
+            self.prune_deleted_tombstones();
+        }
+    }
+
+    /// InternalEngine.pruneDeletedTombstones / LiveVersionMap.pruneTombstones
+    fn prune_deleted_tombstones(&mut self) {
+        let now = self.now_ms();
+        let max_timestamp_to_prune = now - self.settings.gc_deletes_ms;
+        let max_seq_no_to_prune = self.processed_checkpoint;
+        let min_unrefreshed = self.min_unrefreshed_delete_time;
+        self.versions.retain(|_, v| {
+            !(v.is_delete() && v.time < max_timestamp_to_prune && v.seq_no <= max_seq_no_to_prune && v.time < min_unrefreshed)
+        });
+        self.last_delete_prune = now;
+    }
+
     /// IndexShard.sync for durability=request: fsync the translog once per
     /// request.
     pub fn sync_translog(&mut self) -> Result<(), EngineError> {
@@ -685,49 +933,47 @@ impl Engine {
         Ok(())
     }
 
-    /// Flush the in-memory buffer into a new segment (DWPT flush).
-    fn flush_buffer(&mut self) -> Result<(), BoxErr> {
-        if self.buffer.max_doc() == 0 {
-            return Ok(());
-        }
-        let chain = std::mem::take(&mut self.buffer);
-        let inverted = chain.finish();
-        let name = format!("_{}", to_base36(self.counter));
-        self.counter += 1;
-        let id = new_segment_id(0x21);
-        let files = es_codec::es_writer::write_es96_segment(&inverted, &name, &id, self.settings.compound);
-        for (file, bytes) in &files {
-            std::fs::write(self.index_dir.join(file), bytes)?;
-        }
-        let seg_idx = self.segments.len();
-        self.segments.push(SegmentEntry { name, id, sci_id: new_segment_id(0x22), max_doc: inverted.max_doc });
-        self.sis_version += 1;
-        for v in self.versions.values_mut() {
-            if let DocLoc::Buffer(doc) = v.loc {
-                v.loc = DocLoc::Segment(seg_idx, doc);
-            }
-        }
-        Ok(())
-    }
-
-    /// InternalEngine.refresh(source, scope): flush the buffer and widen the
-    /// scope's view. Returns whether the view changed.
+    /// InternalEngine.refresh(source, scope). Returns whether the scope's
+    /// reader changed.
     pub fn refresh(&mut self, scope: Scope) -> Result<bool, EngineError> {
         let pending_checkpoint = self.processed_checkpoint;
-        self.flush_buffer()?;
-        let n = self.segments.len();
-        let changed = match scope {
-            Scope::Internal => std::mem::replace(&mut self.internal_visible, n) != n,
-            Scope::External => {
-                let c = self.external_visible != n;
-                self.external_visible = n;
-                self.internal_visible = n;
-                self.external_refreshed_checkpoint = self.external_refreshed_checkpoint.max(pending_checkpoint);
-                c
-            }
-        };
+        let min_retained = self.min_retained_seq_no();
+        let mut changed = false;
+        if let Some(view) = self.writer.get_reader(&self.internal_view, min_retained)? {
+            self.internal_view = view;
+            changed = true;
+        }
+        if scope == Scope::External {
+            changed = !Arc::ptr_eq(&self.external_view, &self.internal_view);
+            self.external_view = self.internal_view.clone();
+            self.external_refreshed_checkpoint = self.external_refreshed_checkpoint.max(pending_checkpoint);
+        }
         self.last_refreshed_checkpoint = self.last_refreshed_checkpoint.max(pending_checkpoint);
+        // LiveVersionMap.beforeRefresh/afterRefresh: the maps holding the
+        // deletes made so far are gone once the reader includes them
+        self.min_unrefreshed_delete_time = i64::MAX;
+        self.vm.rotate();
+        if changed {
+            // the replaced reader is closed: its files are released
+            self.drop_stale_caches();
+            self.writer.delete_unreferenced_files();
+        }
+        self.maybe_prune_deletes();
         Ok(changed)
+    }
+
+    fn drop_stale_caches(&mut self) {
+        let mut names: HashSet<String> = self.writer.segments().iter().map(|s| s.name.clone()).collect();
+        names.extend(self.external_view.segments.iter().map(|s| s.name.clone()));
+        self.seg_cache.retain(|n, _| names.contains(n));
+        let current: HashSet<(String, i64, i64)> = self
+            .external_view
+            .segments
+            .iter()
+            .chain(self.internal_view.segments.iter())
+            .map(|s| (s.name.clone(), s.del_gen, s.field_infos_gen))
+            .collect();
+        self.live_cache.retain(|k, _| current.contains(k));
     }
 
     /// InternalEngine.refreshIfNeeded
@@ -736,10 +982,6 @@ impl Engine {
             self.refresh(Scope::Internal)?;
         }
         Ok(())
-    }
-
-    fn has_uncommitted_changes(&self) -> bool {
-        self.buffer.max_doc() > 0 || self.segments.len() > self.committed_segments
     }
 
     /// InternalEngine.shouldPeriodicallyFlush
@@ -774,15 +1016,15 @@ impl Engine {
     /// SoftDeletesPolicy.getMinRetainedSeqNo (no retention locks, no
     /// retained operations beyond the leases)
     fn min_retained_seq_no(&mut self) -> i64 {
-        let for_changes = (1 + self.committed_local_checkpoint).min(self.min_lease_retaining_seq_no);
-        let to_retain = for_changes.min(1 + self.global_checkpoint);
+        let for_changes = (1 + self.global_checkpoint).min(self.min_lease_retaining_seq_no);
+        let to_retain = for_changes.min(1 + self.committed_local_checkpoint);
         self.min_retained_seq_no = self.min_retained_seq_no.max(to_retain);
         self.min_retained_seq_no
     }
 
     /// InternalEngine.flushHoldingLock. Returns whether a commit was made.
     pub fn flush(&mut self, force: bool) -> Result<bool, EngineError> {
-        if !(self.has_uncommitted_changes()
+        if !(self.writer.has_uncommitted_changes()
             || force
             || self.should_periodically_flush()
             || self.processed_checkpoint > self.committed_local_checkpoint)
@@ -792,7 +1034,6 @@ impl Engine {
         self.translog.roll_generation(self.primary_term)?;
         // commitIndexWriter: the commit flushes buffered documents first
         let local_checkpoint = self.processed_checkpoint;
-        self.flush_buffer()?;
         let min_retained = self.min_retained_seq_no();
         let user_data = hash_map_ordered(vec![
             (TRANSLOG_UUID_KEY, self.translog.uuid().to_string()),
@@ -803,107 +1044,148 @@ impl Engine {
             (MIN_RETAINED_SEQNO, min_retained.to_string()),
             (ES_VERSION_KEY, ES_VERSION.to_string()),
         ]);
-        // Lucene fsyncs every file of the new commit before publishing it
-        for seg in &self.segments[self.committed_segments..] {
-            for e in std::fs::read_dir(&self.index_dir)? {
-                let name = e?.file_name().to_string_lossy().into_owned();
-                if name.starts_with(&format!("{}.", seg.name)) || name.starts_with(&format!("{}_", seg.name)) {
-                    fsync_file(&self.index_dir.join(&name))?;
-                }
-            }
-        }
-        self.sis_version += 2; // setLiveCommitData + commit
-        let generation = self.commit_generation + 1;
-        let commit_segments: Vec<CommitSegment> = self
-            .segments
-            .iter()
-            .map(|s| CommitSegment { name: s.name.clone(), id: s.id, sci_id: s.sci_id, codec: CODEC_NAME.into() })
-            .collect();
-        write_commit(&self.index_dir, generation, self.sis_version, self.counter, &commit_segments, user_data)?;
-        self.commit_generation = generation;
-        self.committed_segments = self.segments.len();
+        self.writer.commit(user_data, min_retained)?;
         self.committed_local_checkpoint = local_checkpoint;
         self.refresh(Scope::Internal)?; // "version_table_flush"
         // with no replicas the new commit is the safe commit at once
         self.translog.set_local_checkpoint_of_safe_commit(local_checkpoint);
         self.translog.trim_unreferenced_readers()?;
         self.last_flush = Instant::now();
+        // afterFlush: prune regardless of the last prune time
+        self.prune_deleted_tombstones();
         Ok(true)
     }
 
-    /// Realtime get (InternalEngine.get with realtime=true): an id found in
-    /// the version map whose operation is not yet in the internal reader
-    /// triggers an internal refresh, then the document is read from the
-    /// internal searcher.
-    pub fn get(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
-        let Some(v) = self.versions.get(id).copied() else {
-            return Ok(None);
-        };
-        self.refresh_if_needed(v.seq_no)?;
-        let v = self.versions[id];
-        let DocLoc::Segment(seg_idx, doc) = v.loc else {
-            return Err(EngineError::Internal(format!("document [{id}] is not in a segment after refresh")));
-        };
-        let docs = self.stored_docs(seg_idx)?;
-        let d = &docs[doc as usize];
-        Ok(Some(GetResult {
-            version: v.version,
-            seq_no: v.seq_no,
-            primary_term: v.term,
-            routing: d.routing.clone(),
-            source: d.source.clone(),
-        }))
-    }
-
-    /// Non-realtime get (realtime=false): the document as the EXTERNAL
-    /// searcher sees it, without refreshing.
-    pub fn get_from_searcher(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
-        let Some(v) = self.versions.get(id).copied() else {
-            return Ok(None);
-        };
-        let DocLoc::Segment(seg_idx, doc) = v.loc else {
-            return Ok(None);
-        };
-        if seg_idx >= self.external_visible {
-            return Ok(None);
-        }
-        let docs = self.stored_docs(seg_idx)?;
-        let d = &docs[doc as usize];
-        Ok(Some(GetResult {
-            version: v.version,
-            seq_no: v.seq_no,
-            primary_term: v.term,
-            routing: d.routing.clone(),
-            source: d.source.clone(),
-        }))
-    }
-
-    fn stored_docs(&mut self, seg_idx: usize) -> Result<Arc<Vec<StoredDoc>>, BoxErr> {
-        if let Some(c) = self.stored_cache.get(&seg_idx) {
+    /// Stored fields, ids and metadata doc values of a segment (cached by
+    /// segment name: none of them change over the segment's life).
+    fn segment_docs(&mut self, r: &SegmentRef) -> Result<Arc<SegmentDocs>, BoxErr> {
+        if let Some(c) = self.seg_cache.get(&r.name) {
             return Ok(c.clone());
         }
-        let entry = &self.segments[seg_idx];
-        let handle = SegmentHandle::open(&self.index_dir, &entry.name, &entry.id, -1, -1)?;
+        let handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
         let number = |n: &str| handle.field(n).map(|f| f.number);
-        let (routing_no, source_no) = (number("_routing"), number("_source"));
-        let docs: Vec<StoredDoc> = handle
-            .stored_documents()?
-            .into_iter()
-            .map(|fields| {
-                let mut d = StoredDoc::default();
-                for f in fields {
-                    match f.value {
-                        StoredValue::Binary(b) if Some(f.field_number) == source_no => d.source = b,
-                        StoredValue::Str(s) if Some(f.field_number) == routing_no => d.routing = Some(s),
-                        _ => {}
+        let (id_no, routing_no, source_no) = (number("_id"), number("_routing"), number("_source"));
+        let mut docs = SegmentDocs::default();
+        for (doc, fields) in handle.stored_documents()?.into_iter().enumerate() {
+            let mut d = StoredDoc::default();
+            for f in fields {
+                match f.value {
+                    StoredValue::Binary(b) if Some(f.field_number) == source_no => d.source = b,
+                    StoredValue::Binary(b) if Some(f.field_number) == id_no => {
+                        docs.ids.entry(es_codec::uid::decode_id(&b)).or_default().push(doc as i32)
+                    }
+                    StoredValue::Str(s) if Some(f.field_number) == routing_no => d.routing = Some(s),
+                    _ => {}
+                }
+            }
+            docs.stored.push(d);
+        }
+        let max_doc = handle.max_doc as usize;
+        let col = |name: &str| -> Result<Vec<i64>, BoxErr> {
+            Ok(handle
+                .numeric_dv_by_doc(name)?
+                .map(|v| v.into_iter().map(|d| d.first().copied().unwrap_or(0)).collect())
+                .unwrap_or_else(|| vec![0; max_doc]))
+        };
+        docs.version = col("_version")?;
+        docs.seq_no = col("_seq_no")?;
+        docs.term = col("_primary_term")?;
+        let docs = Arc::new(docs);
+        self.seg_cache.insert(r.name.clone(), docs.clone());
+        Ok(docs)
+    }
+
+    /// Live docs of a segment as a view sees it (hard and soft deletes).
+    fn live_docs(&mut self, r: &SegmentRef) -> Result<Arc<Vec<bool>>, BoxErr> {
+        let key = (r.name.clone(), r.del_gen, r.field_infos_gen);
+        if let Some(c) = self.live_cache.get(&key) {
+            return Ok(c.clone());
+        }
+        let handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+        let mut live = handle.hard_live_docs()?.unwrap_or_else(|| vec![true; handle.max_doc as usize]);
+        for d in handle.numeric_dv_docs(SOFT_DELETES_FIELD)?.unwrap_or_default() {
+            live[d as usize] = false;
+        }
+        let live = Arc::new(live);
+        self.live_cache.insert(key, live.clone());
+        Ok(live)
+    }
+
+    /// Realtime get (InternalEngine.get with realtime=true, which REST gets
+    /// always read from the translog when they can). getVersionForRead
+    /// refreshes an unsafe map first. An id in the map: a tombstone is not
+    /// found; a live entry with a translog location is answered from the
+    /// translog operation, one without switches location tracking on and
+    /// refreshes the internal reader if it does not hold the operation yet.
+    /// Everything else is read from the internal reader as it is.
+    pub fn get(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
+        if self.vm.is_unsafe() {
+            self.refresh(Scope::Internal)?; // "realtime_get"
+            self.vm.enforce();
+        }
+        let Some(v) = self.versions.get(id).copied() else {
+            return Ok(None);
+        };
+        // Elasticsearch's map: the tombstones, and the index entries put in
+        // safe access since the last refresh
+        if v.is_delete() {
+            return Ok(None);
+        }
+        if self.vm.current_ids.contains(id) {
+            match v.tlog {
+                Some(location) => {
+                    if let Some(Operation::Index { version, seq_no, primary_term, source, routing, .. }) =
+                        self.translog.read_operation(location)?
+                    {
+                        return Ok(Some(GetResult { version, seq_no, primary_term, routing, source }));
                     }
                 }
-                d
-            })
-            .collect();
-        let docs = Arc::new(docs);
-        self.stored_cache.insert(seg_idx, docs.clone());
-        Ok(docs)
+                None => self.track_translog_location = true,
+            }
+            self.refresh_if_needed(v.seq_no)?;
+        }
+        let v = self.versions[id];
+        let loc = v.loc.expect("a live entry");
+        let r = self
+            .writer
+            .segment(loc.segment)
+            .map(|s| s.segment_ref())
+            .ok_or_else(|| EngineError::Internal(format!("document [{id}] is not in a segment after refresh")))?;
+        let docs = self.segment_docs(&r)?;
+        let d = &docs.stored[loc.doc as usize];
+        Ok(Some(GetResult {
+            version: v.version,
+            seq_no: v.seq_no,
+            primary_term: v.term,
+            routing: d.routing.clone(),
+            source: d.source.clone(),
+        }))
+    }
+
+    /// Non-realtime get (realtime=false): VersionsAndSeqNoResolver over the
+    /// EXTERNAL reader without refreshing: leaves newest first, the last live
+    /// document carrying the _id; version, seq_no and term from its doc
+    /// values.
+    pub fn get_from_searcher(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
+        let view = self.external_view.clone();
+        for r in view.segments.iter().rev() {
+            let docs = self.segment_docs(r)?;
+            let Some(candidates) = docs.ids.get(id) else {
+                continue;
+            };
+            let live = self.live_docs(r)?;
+            if let Some(&doc) = candidates.iter().rev().find(|&&d| live[d as usize]) {
+                let d = doc as usize;
+                return Ok(Some(GetResult {
+                    version: docs.version[d],
+                    seq_no: docs.seq_no[d],
+                    primary_term: docs.term[d],
+                    routing: docs.stored[d].routing.clone(),
+                    source: docs.stored[d].source.clone(),
+                }));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -926,6 +1208,7 @@ fn set_seq_id(fields: &mut [DocField], version: i64, seq_no: i64, primary_term: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_codec_lucene::segment_infos;
 
     fn temp_shard(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("cz-engine-{tag}-{}", std::process::id()));
@@ -956,6 +1239,15 @@ mod tests {
         }
     }
 
+    fn del(id: &str) -> DeleteOp<'_> {
+        DeleteOp { id, if_seq_no: None }
+    }
+
+    fn commit_of(shard: &Path, generation: u64) -> segment_infos::SegmentInfos {
+        let name = format!("segments_{generation}");
+        segment_infos::read_commit(&std::fs::read(shard.join("index").join(name)).unwrap(), generation).unwrap()
+    }
+
     #[test]
     fn write_path_lifecycle() {
         let shard = temp_shard("life");
@@ -970,7 +1262,7 @@ mod tests {
         assert_eq!(e.index(&routed).unwrap().seq_no, 1);
         e.sync_translog().unwrap();
 
-        // create on an existing id conflicts; overwriting is not ported yet
+        // create on an existing id conflicts
         let mut create = op("1", br#"{"t":"x"}"#);
         create.op_type = OpType::Create;
         match e.index(&create) {
@@ -979,7 +1271,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(matches!(e.index(&op("1", br#"{"t":"x"}"#)), Err(EngineError::NotSupported(_))));
         // parse failures consume no sequence number
         assert!(matches!(e.index(&op("3", br#"{"n":"abc"}"#)), Err(EngineError::Document(_))));
 
@@ -997,8 +1288,7 @@ mod tests {
         assert!(e.flush(false).unwrap());
         assert_eq!(files(&shard.join("index")), ["_0.cfe", "_0.cfs", "_0.si", "segments_3", "write.lock"]);
         assert_eq!(files(&shard.join("translog")), ["translog-3.tlog", "translog.ckp"]);
-        let commit =
-            segment_infos::read_commit(&std::fs::read(shard.join("index/segments_3")).unwrap(), 3).unwrap();
+        let commit = commit_of(&shard, 3);
         assert_eq!(commit.user_data[LOCAL_CHECKPOINT_KEY], "1");
         assert_eq!(commit.user_data[MAX_SEQ_NO], "1");
         assert_eq!(commit.user_data[MIN_RETAINED_SEQNO], "0");
@@ -1020,6 +1310,171 @@ mod tests {
         // replayed operations are not re-added, so the empty generation 4 is not rolled
         assert_eq!(files(&shard.join("translog")), ["translog-4.tlog", "translog.ckp"]);
         assert_eq!(e.index(&op("6", br#"{"t":"f"}"#)).unwrap().seq_no, 4);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn overwrite_and_delete_follow_elasticsearch() {
+        let shard = temp_shard("del");
+        let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"t":"a"}"#)).unwrap();
+        e.index(&op("2", br#"{"t":"b"}"#)).unwrap();
+        assert!(e.refresh(Scope::External).unwrap());
+
+        // overwrite: version 2, "updated"
+        let r = e.index(&op("1", br#"{"t":"a2"}"#)).unwrap();
+        assert_eq!(r, IndexResult { version: 2, seq_no: 2, primary_term: 1, created: false });
+        // the searcher still sees the first copy until a refresh
+        assert_eq!(e.get_from_searcher("1").unwrap().unwrap().version, 1);
+        let g = e.get("1").unwrap().unwrap();
+        assert_eq!((g.version, &g.source[..]), (2, &br#"{"t":"a2"}"#[..]));
+        assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"t":"a"}"#);
+        // the realtime get's internal refresh wrote the first soft-delete generation
+        let names = files(&shard.join("index"));
+        for f in ["_0_1.fnm", "_0_1_Lucene90_0.dvd", "_0_1_Lucene90_0.dvm"] {
+            assert!(names.contains(&f.to_string()), "{f} missing from {names:?}");
+        }
+        assert!(e.refresh(Scope::External).unwrap());
+        let g = e.get_from_searcher("1").unwrap().unwrap();
+        assert_eq!((g.version, g.seq_no), (2, 2));
+        assert_eq!(e.doc_count(Scope::External), 2);
+
+        // delete, delete of a missing id, compare-and-set on a deleted id
+        let d = e.delete(&del("2")).unwrap();
+        assert_eq!(d, DeleteResult { version: 2, seq_no: 3, primary_term: 1, found: true });
+        let d = e.delete(&del("3")).unwrap();
+        assert_eq!(d, DeleteResult { version: 1, seq_no: 4, primary_term: 1, found: false });
+        assert!(e.get("2").unwrap().is_none());
+        match e.delete(&DeleteOp { id: "2", if_seq_no: Some((3, 1)) }) {
+            Err(EngineError::VersionConflict { reason }) => assert_eq!(
+                reason,
+                "[2]: version conflict, required seqNo [3], primary term [1]. but no document was found"
+            ),
+            other => panic!("{other:?}"),
+        }
+        match e.index(&IndexOp { if_seq_no: Some((0, 1)), ..op("1", br#"{"t":"z"}"#) }) {
+            Err(EngineError::VersionConflict { reason }) => assert_eq!(
+                reason,
+                "[1]: version conflict, required seqNo [0], primary term [1]. current document has seqNo [2] and primary term [1]"
+            ),
+            other => panic!("{other:?}"),
+        }
+        // a create after the delete continues the deleted document's versions
+        let mut create = op("2", br#"{"t":"b2"}"#);
+        create.op_type = OpType::Create;
+        assert_eq!(e.index(&create).unwrap(), IndexResult { version: 3, seq_no: 5, primary_term: 1, created: true });
+        assert!(e.refresh(Scope::External).unwrap());
+        assert_eq!(e.doc_count(Scope::External), 2);
+        assert_eq!(e.open_reader(Scope::External).unwrap().num_docs(), 2);
+        // generation 1 went away with the reader that used it
+        let names = files(&shard.join("index"));
+        assert!(names.contains(&"_0_2.fnm".to_string()) && !names.contains(&"_0_1.fnm".to_string()), "{names:?}");
+
+        // the commit records the update generations; _0 is fully deleted
+        // but retained (the retention lease still covers its operations)
+        assert!(e.flush(false).unwrap());
+        let commit = commit_of(&shard, 3);
+        let s0 = &commit.segments[0];
+        assert_eq!((s0.name.as_str(), s0.dv_gen, s0.field_infos_gen, s0.soft_del_count), ("_0", 2, 2, 2));
+        assert_eq!(s0.field_infos_files, ["_0_2.fnm"]);
+        let names: Vec<&str> = commit.segments.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["_0", "_1", "_2"]);
+        assert_eq!(commit.segments[2].soft_del_count, 2, "two tombstones");
+
+        // a crash after more writes: deletes replay from the translog
+        e.delete(&del("1")).unwrap();
+        e.index(&op("7", br#"{"t":"g"}"#)).unwrap();
+        e.sync_translog().unwrap();
+        drop(e);
+        let mut e = Engine::open(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        assert!(e.get("1").unwrap().is_none());
+        assert_eq!(e.get("2").unwrap().unwrap().version, 3);
+        assert_eq!(e.get("7").unwrap().unwrap().seq_no, 7);
+        e.refresh(Scope::External).unwrap();
+        assert_eq!(e.doc_count(Scope::External), 2);
+        // once the lease and the safe commit move past them, fully deleted
+        // segments are dropped at the next commit
+        e.set_min_lease_retaining_seq_no(e.global_checkpoint() + 1);
+        e.index(&op("8", br#"{"t":"h"}"#)).unwrap();
+        e.flush(false).unwrap();
+        e.index(&op("9", br#"{"t":"i"}"#)).unwrap();
+        e.flush(false).unwrap();
+        let names = files(&shard.join("index"));
+        assert!(!names.iter().any(|n| n.starts_with("_0.") || n.starts_with("_0_")), "{names:?}");
+        e.refresh(Scope::External).unwrap();
+        assert_eq!(e.doc_count(Scope::External), 4);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    /// Segment names on disk: which operations refreshed (checked against
+    /// Elasticsearch 9.6.0 step by step).
+    fn segments_on_disk(shard: &Path) -> Vec<String> {
+        files(&shard.join("index")).into_iter().filter_map(|f| f.strip_suffix(".si").map(str::to_string)).collect()
+    }
+
+    #[test]
+    fn realtime_gets_read_tracked_operations_from_the_translog() {
+        let shard = temp_shard("gets");
+        let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"n":1}"#)).unwrap();
+        // the first get finds no location: tracking starts, the reader refreshes
+        assert_eq!(e.get("1").unwrap().unwrap().source, br#"{"n":1}"#);
+        assert_eq!(segments_on_disk(&shard), ["_0"]);
+        e.index(&op("2", br#"{"n":2}"#)).unwrap();
+        let g = e.get("2").unwrap().unwrap();
+        assert_eq!((g.seq_no, g.version, g.source.as_slice()), (1, 1, br#"{"n":2}"#.as_slice()));
+        assert_eq!(segments_on_disk(&shard), ["_0"], "served from the translog");
+        e.index(&op("1", br#"{"n":3}"#)).unwrap();
+        let g = e.get("1").unwrap().unwrap();
+        assert_eq!((g.seq_no, g.version, g.source.as_slice()), (2, 2, br#"{"n":3}"#.as_slice()));
+        assert!(e.get("7").unwrap().is_none());
+        assert_eq!(segments_on_disk(&shard), ["_0"]);
+        e.refresh(Scope::External).unwrap();
+        assert_eq!(segments_on_disk(&shard), ["_0", "_1"]);
+        assert_eq!(e.get("1").unwrap().unwrap().version, 2);
+        e.delete(&del("2")).unwrap();
+        assert!(e.get("2").unwrap().is_none());
+        assert_eq!(segments_on_disk(&shard), ["_0", "_1"]);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn auto_id_appends_make_the_version_map_unsafe() {
+        let shard = temp_shard("autoid");
+        let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        let ids: Vec<String> = (0..9).map(|i| format!("auto{i}")).collect();
+        let auto = |i: usize| {
+            let mut o = op(&ids[i], br#"{"n":1}"#);
+            o.op_type = OpType::Create;
+            o.auto_generated_id_timestamp = 1_000 + i as i64;
+            o
+        };
+        e.index(&auto(1)).unwrap();
+        e.index(&auto(2)).unwrap();
+        assert!(segments_on_disk(&shard).is_empty());
+        // an explicit id on an unsafe map: refresh first
+        e.index(&op("x", br#"{"n":3}"#)).unwrap();
+        assert_eq!(segments_on_disk(&shard), ["_0"]);
+        e.index(&auto(3)).unwrap(); // safe access now: recorded
+        e.get("x").unwrap().unwrap(); // in the map, no location: refresh
+        assert_eq!(segments_on_disk(&shard), ["_0", "_1"]);
+        e.index(&auto(4)).unwrap(); // still safe (inherited)
+        e.refresh(Scope::External).unwrap(); // the map saw an op: safe access lapses
+        assert_eq!(segments_on_disk(&shard), ["_0", "_1", "_2"]);
+        e.index(&auto(5)).unwrap(); // unsafe again
+        e.get("x").unwrap().unwrap(); // unsafe map: refresh
+        assert_eq!(segments_on_disk(&shard), ["_0", "_1", "_2", "_3"]);
+        e.index(&auto(6)).unwrap();
+        e.refresh(Scope::External).unwrap();
+        e.refresh(Scope::External).unwrap(); // nothing seen: safe access inherited
+        e.index(&auto(7)).unwrap();
+        assert_eq!(e.delete(&del("zz")).unwrap().found, false);
+        e.index(&auto(8)).unwrap();
+        assert!(e.get("zz").unwrap().is_none());
+        assert_eq!(segments_on_disk(&shard), ["_0", "_1", "_2", "_3", "_4"]);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

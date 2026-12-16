@@ -47,7 +47,7 @@ use es_data::mapping::{Mapping, MappingError};
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
 
-use crate::engine::{BoxErr, EngineSettings, IndexOp, IndexResult};
+use crate::engine::{BoxErr, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
 use crate::settings::{
     parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
@@ -330,10 +330,10 @@ impl IndexService {
     /// TransportShardBulkAction on the primary: every operation of the
     /// request in order, then one translog fsync (durability=request) and
     /// the after-write flush/roll check.
-    pub fn write(&self, ops: &[IndexOp]) -> Result<Vec<Result<IndexResult, EsException>>, EsException> {
+    pub fn write(&self, ops: &[WriteOp]) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
         let mut shard = self.shard()?;
-        let results: Vec<Result<IndexResult, EsException>> =
-            ops.iter().map(|op| shard.index(op).map_err(|e| self.engine_error(e))).collect();
+        let results: Vec<Result<WriteResult, EsException>> =
+            ops.iter().map(|op| shard.write(op).map_err(|e| self.engine_error(e))).collect();
         shard.engine.sync_translog().map_err(|e| self.engine_error(e))?;
         shard.after_write_operation().map_err(|e| self.engine_error(e))?;
         Ok(results)
@@ -759,7 +759,7 @@ mod tests {
     use super::*;
     use es_codec::translog_ops::UNSET_AUTO_GENERATED_TIMESTAMP;
 
-    use crate::engine::OpType;
+    use crate::engine::{IndexOp, OpType};
 
     #[test]
     fn index_names_validate_like_elasticsearch() {
@@ -806,7 +806,7 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
         };
-        let r = idx.write(std::slice::from_ref(&op)).unwrap();
+        let r = idx.write(&[WriteOp::Index(op)]).unwrap();
         assert_eq!(r[0].as_ref().unwrap().seq_no, 0);
         // refresh_interval -1: nothing refreshes until asked
         assert_eq!(idx.shard().unwrap().engine.external_refreshed_checkpoint(), -1);

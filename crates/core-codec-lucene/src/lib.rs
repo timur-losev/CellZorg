@@ -10,10 +10,13 @@
 pub mod codec_util;
 pub mod compound;
 pub mod doc_values;
+pub mod dv_updates;
 pub mod dv_writer;
 pub mod field_infos;
+pub mod field_numbers;
 pub mod for_util;
 pub mod impacts;
+pub mod index_writer;
 pub mod indexing_chain;
 pub mod input;
 pub mod java_hash;

@@ -54,6 +54,13 @@ state — the runner refuses anonymous skips.
   policy per COMPATIBILITY §2.3; `error.reason` compared by template.
 - Every mismatch is a bug or a DIVERGENCES row — triage mandatory, no third
   state.
+- Current tools (single node): `tools/diff_http.py` replays the case files
+  under `test-oracles/http-cases/` and compares status, Location and body
+  bytes. `tools/diff_disk.py` runs a write scenario against both nodes and
+  compares the shard's index directory after every step (file names), at
+  the end (lucene-dump), and byte by byte (codec ids and checksums masked;
+  `.si` diagnostics and gen'd `.fnm` attribute order reported as expected,
+  see its docstring).
 
 ## 5. L3 — storage corpora
 

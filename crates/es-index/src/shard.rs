@@ -36,7 +36,7 @@ use es_codec::state_format::{
 };
 use es_data::mapping::Mapping;
 
-use crate::engine::{BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope};
+use crate::engine::{BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope, WriteOp, WriteResult};
 
 /// IndexSettings.INDEX_SEARCH_IDLE_AFTER default
 pub const SEARCH_IDLE_AFTER: Duration = Duration::from_secs(30);
@@ -200,6 +200,13 @@ impl IndexShard {
         self.active = true;
         self.last_write = Instant::now();
         self.engine.index(op)
+    }
+
+    /// One bulk item on the primary; marks the shard active.
+    pub fn write(&mut self, op: &WriteOp) -> Result<WriteResult, EngineError> {
+        self.active = true;
+        self.last_write = Instant::now();
+        self.engine.write(op)
     }
 
     /// IndexShard.afterWriteOperation (run inline instead of on the flush

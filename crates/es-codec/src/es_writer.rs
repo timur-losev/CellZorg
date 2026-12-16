@@ -81,6 +81,8 @@ pub fn write_es96_segment(
 ) -> Vec<(String, Vec<u8>)> {
     let max_doc = seg_data.max_doc;
     let fields = &seg_data.fields;
+    // field numbers are global to the writer: a segment may have gaps
+    let by_number: std::collections::HashMap<i32, &FieldData> = fields.iter().map(|f| (f.number, f)).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
 
@@ -94,7 +96,7 @@ pub fn write_es96_segment(
             group.push((f.number, postings_input(f)));
         }
     }
-    sort_by_field_name(&mut group, |n| fields[n as usize].name.clone());
+    sort_by_field_name(&mut group, |n| by_number[&n].name.clone());
     if let Some((id_number, id_in)) = id_group.first() {
         let id_number = *id_number;
         push_group(&mut files, seg, seg_id, ID_POSTINGS_SUFFIX, &id_group, has_prox);
@@ -125,7 +127,7 @@ pub fn write_es96_segment(
     if fields.iter().any(|f| f.dv_kind != DocValuesKind::None) {
         let mut dv = dv_writer::DvOutputs::new(seg_id, DV_SUFFIX);
         let (dvm, dvd) = (&mut dv.meta, &mut dv.data);
-        for f in seg_data.flush_order.iter().map(|&n| &fields[n as usize]) {
+        for f in seg_data.flush_order.iter().map(|n| by_number[n]) {
             match f.dv_kind {
                 DocValuesKind::None => {}
                 DocValuesKind::Numeric => dv_writer::add_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
@@ -167,7 +169,7 @@ pub fn write_es96_segment(
     let point_fields: Vec<PointsFieldIn> = seg_data
         .flush_order
         .iter()
-        .map(|&n| &fields[n as usize])
+        .map(|n| by_number[n])
         .filter(|f| f.point_bytes > 0)
         .map(|f| {
             let mut points = f.points.clone();
@@ -204,6 +206,7 @@ pub fn write_es96_segment(
                 dv_type: f.dv_kind.to_byte(),
                 points: (f.point_bytes > 0).then_some((1, 1, f.point_bytes as u32)),
                 attrs,
+                dv_gen: -1,
             }
         })
         .collect();

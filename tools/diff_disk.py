@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Method: original.
+"""Disk differential (TESTING.md L2): run the same write scenario against a
+live ES 9.6.0 (:9200) and cz-node (:9201) and compare what lands on disk.
+
+Usage: python -I diff_disk.py --cz-data <cz indices dir> [--es-data <dir>]
+                              <index-name> <scenario>
+
+Three checks:
+  1. after every step, the shard's index directory holds the same file
+     names (segments, gen'd doc-values updates, commit points);
+  2. at the end, lucene-dump of both directories is identical once segment
+     ids and uuids are masked;
+  3. every file (compound files expanded) is byte-identical with the codec
+     header id, its repeats inside embedded headers and the footer checksum
+     masked.
+
+Expected byte differences, reported but not failing:
+  .si             diagnostics (DIVERGENCES D-0002)
+  _N_G.fnm        gen'd field infos: Elasticsearch interns attribute maps
+                  with Map.copyOf, so their order varies with each node
+                  start; compared as maps per field instead
+Scenarios with auto-generated ids differ in every file holding an _id; for
+them the dump masks 15-byte ids and the byte check is informational.
+
+ES keeps documents it is still buffering in _N.fdt/_N.fdm and temp files
+before the segment exists; those are left out of the per-step listing.
+"""
+import argparse
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HEADER_MAGIC = 0x3FD76C17
+FOOTER_LEN = 16
+
+BULK = '{"index":{"_id":"1"}}\n{"n":1,"t":"a"}\n{"index":{"_id":"2"}}\n{"n":2,"t":"b"}\n'
+MAPPING = {"properties": {"n": {"type": "long"}, "t": {"type": "keyword"}, "x": {"type": "long"}}}
+
+# (label, method, path under the index, JSON body, raw NDJSON body)
+SCENARIOS = {
+    # refresh / overwrite / delete / flush in separate segments
+    "probe": [
+        ("index 1,2", "POST", "/_bulk", None, BULK),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("overwrite 1", "PUT", "/_doc/1", {"n": 10, "t": "a2"}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("delete 2", "DELETE", "/_doc/2", None, None),
+        ("delete missing 3", "DELETE", "/_doc/3", None, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("flush", "POST", "/_flush", None, None),
+        ("overwrite 1 again", "PUT", "/_doc/1", {"n": 11}, None),
+        ("flush", "POST", "/_flush", None, None),
+    ],
+    # updates inside one buffer, a tombstone-only segment, a field first
+    # seen in a later segment
+    "buffer": [
+        ("index 1,2", "POST", "/_bulk", None, BULK),
+        ("overwrite 1", "PUT", "/_doc/1", {"n": 3, "t": "c"}, None),
+        ("get 1", "GET", "/_doc/1", None, None),
+        ("delete 1", "DELETE", "/_doc/1", None, None),
+        ("delete 1 again", "DELETE", "/_doc/1", None, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("delete 2 (alone)", "DELETE", "/_doc/2", None, None),
+        ("delete 9 (alone)", "DELETE", "/_doc/9", None, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("create 1", "PUT", "/_create/1", {"n": 4, "t": "d"}, None),
+        ("index 5 with field x", "PUT", "/_doc/5", {"n": 5, "x": 1}, None),
+        ("flush", "POST", "/_flush", None, None),
+        ("overwrite 5", "PUT", "/_doc/5", {"n": 6}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("overwrite 5 again", "PUT", "/_doc/5", {"n": 7}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("flush", "POST", "/_flush", None, None),
+    ],
+    # realtime gets: the first one switches on translog-location tracking,
+    # later ones read unrefreshed documents from the translog
+    "gets": [
+        ("index 1", "PUT", "/_doc/1", {"n": 1}, None),
+        ("get 1 (first)", "GET", "/_doc/1", None, None),
+        ("index 2", "PUT", "/_doc/2", {"n": 2}, None),
+        ("get 2 (tracked)", "GET", "/_doc/2", None, None),
+        ("get 1 (refreshed)", "GET", "/_doc/1", None, None),
+        ("overwrite 1", "PUT", "/_doc/1", {"n": 3}, None),
+        ("get 1 (tracked)", "GET", "/_doc/1", None, None),
+        ("get 7 (missing)", "GET", "/_doc/7", None, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("get 1 (refreshed)", "GET", "/_doc/1", None, None),
+        ("delete 2", "DELETE", "/_doc/2", None, None),
+        ("get 2 (deleted)", "GET", "/_doc/2", None, None),
+        ("index 3", "PUT", "/_doc/3", {"n": 4}, None),
+        ("flush", "POST", "/_flush", None, None),
+        ("get 3", "GET", "/_doc/3", None, None),
+    ],
+    # auto-generated ids: appends outside safe access make the version map
+    # unsafe; the next explicit-id write or realtime get refreshes first
+    "autoid": [
+        ("auto 1", "POST", "/_doc", {"n": 1}, None),
+        ("auto 2", "POST", "/_doc", {"n": 2}, None),
+        ("index x", "PUT", "/_doc/x", {"n": 3}, None),
+        ("auto 3", "POST", "/_doc", {"n": 4}, None),
+        ("get x", "GET", "/_doc/x", None, None),
+        ("auto 4", "POST", "/_doc", {"n": 5}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("auto 5", "POST", "/_doc", {"n": 6}, None),
+        ("get x", "GET", "/_doc/x", None, None),
+        ("auto 6", "POST", "/_doc", {"n": 7}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("auto 7", "POST", "/_doc", {"n": 8}, None),
+        ("delete missing", "DELETE", "/_doc/zz", None, None),
+        ("auto 8", "POST", "/_doc", {"n": 9}, None),
+        ("get missing", "GET", "/_doc/zz", None, None),
+        ("bulk auto+x", "POST", "/_bulk", None, '{"index":{}}\n{"n":10}\n{"index":{"_id":"x"}}\n{"n":11}\n'),
+        ("flush", "POST", "/_flush", None, None),
+    ],
+}
+RANDOM_IDS = {"autoid"}
+
+
+def call(base, method, path, body=None, raw=None):
+    data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    ctype = "application/x-ndjson" if raw is not None else "application/json"
+    req = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": ctype} if data else {})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def listing(index_dir):
+    names = [f for f in os.listdir(index_dir) if f != "write.lock"]
+    sis = {f[:-3] for f in names if f.endswith(".si")}
+
+    def buffered(f):
+        seg = "_" + f.split(".")[0].split("_")[1]
+        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm"))
+
+    return sorted(f for f in names if not buffered(f))
+
+
+# ---- byte comparison ----
+
+def read_vint(b, p):
+    v = shift = 0
+    while True:
+        x = b[p]
+        p += 1
+        v |= (x & 0x7F) << shift
+        if x < 0x80:
+            return v, p
+        shift += 7
+
+
+def read_string(b, p):
+    n, p = read_vint(b, p)
+    return b[p:p + n].decode(), p + n
+
+
+def header_end(b):
+    """offset after the index header (magic, name, version, id, suffix)"""
+    _, p = read_string(b, 4)
+    p += 4 + 16
+    return p + 1 + b[p]
+
+
+def masked(b):
+    """bytes with the header id (and its repeats) and footer checksum zeroed"""
+    b = bytearray(b)
+    if len(b) >= 4 and struct.unpack(">I", b[:4])[0] == HEADER_MAGIC:
+        _, p = read_string(b, 4)
+        p += 4
+        seg_id = bytes(b[p:p + 16])
+        q = b.find(seg_id)
+        while q >= 0:
+            b[q:q + 16] = bytes(16)
+            q = b.find(seg_id, q + 16)
+    if len(b) >= FOOTER_LEN:
+        b[-8:] = bytes(8)
+    return bytes(b)
+
+
+def field_infos(b):
+    """Lucene94FieldInfosFormat records with attributes as dicts"""
+    p = header_end(b)
+    n, p = read_vint(b, p)
+    out = []
+    for _ in range(n):
+        name, p = read_string(b, p)
+        number, p = read_vint(b, p)
+        fixed = b[p:p + 12]  # bits, index options, dv type, dv skip, dv gen
+        p += 12
+        count, p = read_vint(b, p)
+        attrs = {}
+        for _ in range(count):
+            k, p = read_string(b, p)
+            v, p = read_string(b, p)
+            attrs[k] = v
+        dims, p = read_vint(b, p)
+        point = [dims]
+        if dims:
+            idx, p = read_vint(b, p)
+            nb, p = read_vint(b, p)
+            point += [idx, nb]
+        vdim, p = read_vint(b, p)
+        out.append((name, number, fixed, attrs, point, vdim, b[p:p + 2]))
+        p += 2
+    return out
+
+
+def expand(d, name):
+    """(sub-name, bytes) of a file; .cfs/.cfe become their entries"""
+    data = open(os.path.join(d, name), "rb").read()
+    if name.endswith(".cfs"):
+        return []
+    if not name.endswith(".cfe"):
+        return [(name, data)]
+    seg = name[:-4]
+    cfs = open(os.path.join(d, seg + ".cfs"), "rb").read()
+    p = header_end(data)
+    n, p = read_vint(data, p)
+    out = []
+    for _ in range(n):
+        suffix, p = read_string(data, p)
+        off, length = struct.unpack("<qq", data[p:p + 16])  # DataOutput.writeLong is little-endian
+        p += 16
+        out.append((seg + suffix, cfs[off:off + length]))
+    return sorted(out)
+
+
+def all_files(d):
+    names = sorted(f for f in os.listdir(d) if f != "write.lock" and not f.startswith("segments_"))
+    return [e for n in names for e in expand(d, n)]
+
+
+def compare_bytes(es_dir, cz_dir):
+    es, cz = all_files(es_dir), all_files(cz_dir)
+    ok = True
+    if [n for n, _ in es] != [n for n, _ in cz]:
+        print("file lists differ:\n es:", [n for n, _ in es], "\n cz:", [n for n, _ in cz])
+        return False
+    for (n, a), (_, b) in zip(es, cz):
+        ma, mb = masked(a), masked(b)
+        if ma == mb:
+            print(f"SAME {n} ({len(a)} bytes)")
+        elif n.endswith(".si"):
+            print(f"KNOWN {n}: diagnostics (D-0002)")
+        elif re.fullmatch(r"_[0-9a-z]+_[0-9a-z]+\.fnm", n) and field_infos(a) == field_infos(b):
+            print(f"SAME {n} (attribute order aside: per-JVM in Elasticsearch)")
+        else:
+            ok = False
+            first = next((i for i in range(min(len(ma), len(mb))) if ma[i] != mb[i]), min(len(ma), len(mb)))
+            print(f"DIFF {n}: es {len(a)} bytes, cz {len(b)} bytes, first difference at {first}")
+            print("   es:", ma[max(0, first - 8):first + 24].hex())
+            print("   cz:", mb[max(0, first - 8):first + 24].hex())
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--es", default="http://127.0.0.1:9200")
+    ap.add_argument("--cz", default="http://127.0.0.1:9201")
+    ap.add_argument("--es-data", default=os.path.join(ROOT, "sources/es-dist/elasticsearch-9.6.0/data/indices"))
+    ap.add_argument("--cz-data", required=True)
+    ap.add_argument("--dump", default=os.path.join(ROOT, "target/release/lucene-dump"))
+    ap.add_argument("index")
+    ap.add_argument("scenario", choices=sorted(SCENARIOS))
+    a = ap.parse_args()
+    nodes = {"es": (a.es, a.es_data), "cz": (a.cz, a.cz_data)}
+
+    dirs = {}
+    for node, (base, data) in nodes.items():
+        call(base, "DELETE", "/" + a.index)
+        before = set(os.listdir(data))
+        st, body = call(base, "PUT", "/" + a.index,
+                        {"settings": {"number_of_replicas": 0, "refresh_interval": "-1"}, "mappings": MAPPING})
+        new = set(os.listdir(data)) - before
+        if st != 200 or len(new) != 1:
+            sys.exit(f"{node}: create index failed: {st} {body}")
+        dirs[node] = os.path.join(data, new.pop(), "0", "index")
+
+    ok = True
+    for label, method, path, body, raw in SCENARIOS[a.scenario]:
+        out = {}
+        for node, (base, _) in nodes.items():
+            st, _ = call(base, method, f"/{a.index}{path}", body, raw)
+            out[node] = (st, listing(dirs[node]))
+        same = out["es"] == out["cz"]
+        ok &= same
+        print(f"{'SAME' if same else 'DIFF'} {label}: {out['es'][0]}")
+        print("   es:", " ".join(out["es"][1]))
+        if not same:
+            print("   cz:", " ".join(out["cz"][1]), out["cz"][0])
+
+    dumps = {}
+    for node in nodes:
+        text = subprocess.run([a.dump, dirs[node]], capture_output=True, text=True).stdout
+        text = re.sub(r"\b[0-9a-f]{32}\b", "<id>", text)
+        text = re.sub(r"(history_uuid|translog_uuid) = \S+", r"\1 = <uuid>", text)
+        if a.scenario in RANDOM_IDS:
+            text = re.sub(r"0x[0-9a-f]{30}\b", "<auto-id>", text)
+        dumps[node] = text.splitlines()
+    diff = [(i, x, y) for i, (x, y) in enumerate(zip(dumps["es"], dumps["cz"])) if x != y]
+    if len(dumps["es"]) != len(dumps["cz"]):
+        print("dump lengths differ", len(dumps["es"]), len(dumps["cz"]))
+        ok = False
+    for i, x, y in diff[:40]:
+        print(f"dump line {i}: es: {x}\n             cz: {y}")
+    ok &= not diff
+    print("final dump:", "IDENTICAL (modulo ids)" if not diff else f"{len(diff)} lines differ",
+          f"({len(dumps['es'])} lines)")
+
+    same_bytes = compare_bytes(dirs["es"], dirs["cz"])
+    if a.scenario in RANDOM_IDS:
+        print("bytes: informational (auto-generated ids differ)")
+    else:
+        ok &= same_bytes
+    print("RESULT:", "MATCH" if ok else "MISMATCH")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -343,6 +343,86 @@ Next: overwriting and deleting documents (soft-delete doc-values updates),
 and writing the global cluster state (PersistedClusterStateService), so that
 ES adopts cz-node data without a dangling import.
 
+**MILESTONE W3 (2026-12-16): overwrite and delete, identical on disk to what
+Elasticsearch writes.**
+
+What was added:
+- core-codec-lucene ports the parts of IndexWriter that soft deletes need
+  (`index_writer.rs`, `dv_updates.rs`, `field_numbers.rs`):
+  - segment naming and the SegmentInfos version count;
+  - `softUpdateDocument`;
+  - buffered doc-values updates, written at refresh and at commit as gen'd
+    `_N_G.fnm` and `_N_G_Lucene90_0.dvd/.dvm/.dvs` files;
+  - dropping fully deleted segments unless SoftDeletesRetentionMergePolicy
+    still retains one of their operations;
+  - IndexFileDeleter.
+- The es-index engine ports these InternalEngine paths:
+  - planIndexingAsPrimary and planDeletionAsPrimary;
+  - delete tombstones;
+  - no-op tombstones for documents that fail inside Lucene;
+  - LiveVersionMap tombstones with `gc_deletes` pruning;
+  - translog replay of deletes and no-ops.
+- es-rest serves `DELETE /{index}/_doc/{id}` and bulk `delete` items. A
+  not_found item is answered with 404 and is not a bulk error. Deletes never
+  auto-create an index.
+
+Contract findings:
+- **SegmentInfos.version** also moves when a buffer takes a new segment
+  name (its first document), not only when a segment is published. Before
+  this was ported, commits carried a lower version than ES's.
+- **Bloom filter size.** ES87BloomFilter sizes its filter as maxDoc × 10
+  bits rounded up to whole bytes, with no minimum, so a one-document segment
+  gets 2 bytes. The W1 port had a 64-bit floor that 2,000- and 90,000-document
+  segments never reached.
+- **Attribute order in gen'd `.fnm`.** ES's field-infos wrapper interns
+  attribute maps with `Map.copyOf`, whose order follows a per-JVM random
+  salt, so this order changes with each node start: 8 runs of the bundled
+  JDK 27 gave 3 orders. cz writes plain Lucene's order, which is one of
+  them. tools/diff_disk.py compares these files field by field, as maps.
+- **When internal refreshes happen.** Each internal refresh writes a
+  segment, so its timing is part of the disk contract. Two version-map rules
+  decide it:
+  - An append with a fresh auto-generated id outside safe-access mode is
+    not recorded and marks the map unsafe. The next explicit-id write,
+    delete or realtime GET refreshes first. Safe access is inherited across
+    refreshes only while the map keeps needing it.
+  - The first realtime GET that finds its id in the map without a translog
+    location switches on location tracking (REST gets always ask to read
+    from the translog). After that, realtime GETs of unrefreshed documents
+    are answered from the translog operation, without a refresh.
+
+Results:
+- **HTTP differential:** `write-deletes.json` is 65/65 byte-identical. It
+  covers overwrite, realtime and non-realtime get, delete and not_found,
+  `if_seq_no` conflicts, create after delete, searches over deleted
+  documents, bulk deletes and their validation errors. With the earlier
+  files that makes 337 cases.
+- **Disk differential:** new tool `tools/diff_disk.py`, with four
+  scenarios:
+  - `probe`: refresh, overwrite, delete and flush in separate segments;
+  - `buffer`: updates inside one buffer, a tombstone-only segment, a field
+    first seen in a later segment;
+  - `gets`: translog-served realtime gets;
+  - `autoid`: unsafe-map refreshes.
+
+  In all four, the file names in the index directory match ES after every
+  step, and the final lucene-dump is identical. Every byte matches too,
+  apart from D-0002 (`.si` diagnostics) and the gen'd `.fnm` attribute
+  order. In `autoid`, the auto-generated ids differ by nature.
+- **CheckIndex** finds no problems in cz shards with soft deletes and gen'd
+  updates.
+- **Dangling import:** ES imports a cz shard that holds overwrites, deletes
+  and a deleted buffered document. It serves the same GETs (versions,
+  seq_nos, 404s) and the same `_count`, and its own next writes continue
+  the history: seq_no 8 under primary term 2.
+
+New divergences: D-0008 (a document that fails inside Lucene takes no doc
+slot) and D-0009 (no streamed stored-field files while documents are
+buffered).
+
+Next: writing the global cluster state (PersistedClusterStateService), so
+that ES adopts cz-node data without a dangling import.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

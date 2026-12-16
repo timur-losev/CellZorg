@@ -2,6 +2,7 @@
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90LiveDocsFormat.java
 //   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
+//   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
 //   (composition over the ported format readers in this crate)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -11,13 +12,18 @@
 // value in the soft-deletes doc-values field, generation-aware), and — like
 // SoftDeletesDirectoryReaderWrapper — DROPS segments whose live count is 0,
 // which removes them from docID numbering AND from collection statistics.
+// A writer's point-in-time view (open_view) keeps such segments instead: the
+// writer already dropped every fully deleted segment its merge policy does
+// not retain, and an NRT reader includes all the others.
 //
 // JVM artifact note: Lucene picks a sparse or dense in-memory bitset for live
 // docs by deletion rate; the on-disk format is a plain LE-long bitset (bit
 // set = live), so a Vec<bool> is the faithful representation here.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::codec_util::{self, ID_LENGTH};
 use crate::field_infos::{DocValuesType, FieldInfo, IndexOptions};
@@ -41,6 +47,11 @@ pub struct FieldSearchData {
     pub sum_doc_freq: u64,
 }
 
+/// Resolves the Lucene104 file suffix behind a field whose per-field
+/// postings format wraps Lucene104 (a format of another codec); None when
+/// the format is unknown to the resolver.
+pub type PostingsResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<String>, BoxErr>;
+
 pub struct SegmentHandle {
     dir: PathBuf,
     pub seg_name: String,
@@ -52,6 +63,7 @@ pub struct SegmentHandle {
     field_cache: BTreeMap<String, Option<FieldSearchData>>,
     doc_file_cache: BTreeMap<String, Vec<u8>>, // per postings suffix
     pos_file_cache: BTreeMap<String, Vec<u8>>,
+    postings_resolver: Option<PostingsResolver>,
 }
 
 impl SegmentHandle {
@@ -100,6 +112,7 @@ impl SegmentHandle {
             field_cache: BTreeMap::new(),
             doc_file_cache: BTreeMap::new(),
             pos_file_cache: BTreeMap::new(),
+            postings_resolver: None,
         })
     }
 
@@ -183,8 +196,15 @@ impl SegmentHandle {
         let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
         match fmt.as_str() {
             "Lucene104" => Ok(format!("{fmt}_{sfx}")),
-            other => Err(format!("postings format {other} not supported by the search reader").into()),
+            other => match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
+                Some(suffix) => Ok(suffix),
+                None => Err(format!("postings format {other} not supported by the search reader").into()),
+            },
         }
+    }
+
+    pub fn set_postings_resolver(&mut self, resolver: PostingsResolver) {
+        self.postings_resolver = Some(resolver);
     }
 
     /// Terms + stats + norms of one field; None when this segment has no
@@ -452,29 +472,50 @@ pub struct Leaf {
 
 pub struct IndexReader {
     pub leaves: Vec<Leaf>,
+    /// held for the reader's lifetime: a writer keeps the files of the view
+    /// alive while any reader of it exists (IndexFileDeleter reference)
+    pub keep_alive: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+/// One segment of a writer's point-in-time view (SegmentCommitInfo state
+/// needed to read it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentRef {
+    pub name: String,
+    pub id: [u8; ID_LENGTH],
+    pub del_gen: i64,
+    pub field_infos_gen: i64,
 }
 
 impl IndexReader {
     /// Open the latest commit like Elasticsearch does: hard deletes plus
     /// soft deletes via `soft_deletes_field`, dropping fully-deleted segments.
     pub fn open(dir: &Path, soft_deletes_field: Option<&str>) -> Result<IndexReader, BoxErr> {
-        Self::from_segments(SegmentHandle::open_all(dir)?, soft_deletes_field)
+        Self::from_segments(SegmentHandle::open_all(dir)?, soft_deletes_field, true)
     }
 
-    /// A reader over an explicit segment list (an NRT view of a writer).
-    pub fn open_segments(
+    /// A writer's NRT view (StandardDirectoryReader.open(IndexWriter, ...)):
+    /// every listed segment becomes a leaf, fully deleted ones included.
+    pub fn open_view(
         dir: &Path,
-        segments: &[(String, [u8; ID_LENGTH])],
+        segments: &[SegmentRef],
         soft_deletes_field: Option<&str>,
+        keep_alive: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Result<IndexReader, BoxErr> {
         let handles = segments
             .iter()
-            .map(|(name, id)| SegmentHandle::open(dir, name, id, -1, -1))
+            .map(|s| SegmentHandle::open(dir, &s.name, &s.id, s.del_gen, s.field_infos_gen))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::from_segments(handles, soft_deletes_field)
+        let mut reader = Self::from_segments(handles, soft_deletes_field, false)?;
+        reader.keep_alive = keep_alive;
+        Ok(reader)
     }
 
-    fn from_segments(segments: Vec<SegmentHandle>, soft_deletes_field: Option<&str>) -> Result<IndexReader, BoxErr> {
+    fn from_segments(
+        segments: Vec<SegmentHandle>,
+        soft_deletes_field: Option<&str>,
+        drop_fully_deleted: bool,
+    ) -> Result<IndexReader, BoxErr> {
         let mut leaves = Vec::new();
         let mut doc_base = 0i32;
         for seg in segments {
@@ -491,14 +532,21 @@ impl IndexReader {
                 None => seg.max_doc as usize,
                 Some(bits) => bits.iter().filter(|b| **b).count(),
             };
-            if num_live == 0 {
+            if num_live == 0 && drop_fully_deleted {
                 continue; // SoftDeletesDirectoryReaderWrapper drops numDocs()==0 leaves
             }
             let max_doc = seg.max_doc;
             leaves.push(Leaf { seg, doc_base, live });
             doc_base += max_doc;
         }
-        Ok(IndexReader { leaves })
+        Ok(IndexReader { leaves, keep_alive: None })
+    }
+
+    /// Let every leaf resolve wrapped postings formats with `resolver`.
+    pub fn set_postings_resolver(&mut self, resolver: PostingsResolver) {
+        for leaf in &mut self.leaves {
+            leaf.seg.set_postings_resolver(resolver);
+        }
     }
 
     pub fn num_docs(&self) -> usize {
