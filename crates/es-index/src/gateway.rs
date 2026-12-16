@@ -169,6 +169,27 @@ fn string_list(v: Option<&SmileValue>) -> Vec<String> {
     }
 }
 
+/// A data stream of the default project, as far as index expressions need
+/// it (DataStream.toXContent fields: name, indices, failure_indices,
+/// hidden, system).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataStreamInfo {
+    pub name: String,
+    pub hidden: bool,
+    pub system: bool,
+    /// backing index names, oldest first
+    pub indices: Vec<String>,
+    /// failure-store index names, oldest first
+    pub failure_indices: Vec<String>,
+}
+
+/// The data streams and data stream alias names of the default project.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DataStreams {
+    pub streams: Vec<DataStreamInfo>,
+    pub aliases: Vec<String>,
+}
+
 /// The node's view of the persisted cluster state and its writer.
 pub struct GatewayState {
     writer: StateWriter,
@@ -335,6 +356,11 @@ impl GatewayState {
         &self.cluster_uuid
     }
 
+    /// The default project's data streams.
+    pub fn data_streams(&self) -> Result<DataStreams, BoxErr> {
+        data_streams(&self.global)
+    }
+
     pub fn current_term(&self) -> i64 {
         self.current_term
     }
@@ -479,6 +505,48 @@ fn set_long(obj: &mut SmileValue, name: &str, v: i64) {
         Err(_) => SmileValue::Long(v),
     };
     set_field(obj, name, token);
+}
+
+/// The default project's data streams (DataStreamMetadata, the
+/// "data_stream" custom: {"data_stream": {name: DataStream},
+/// "data_stream_aliases": {name: DataStreamAlias}}).
+pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
+    let Some(SmileValue::Array(projects)) = global.get("meta-data").and_then(|m| m.get("projects")) else {
+        return Ok(DataStreams::default());
+    };
+    let Some(project) = projects.iter().find(|p| p.get("id").and_then(SmileValue::as_str) == Some(DEFAULT_PROJECT_ID)) else {
+        return Ok(DataStreams::default());
+    };
+    let Some(custom) = project.get("data_stream") else {
+        return Ok(DataStreams::default());
+    };
+    let custom = custom.to_json();
+    let names = |v: Option<&Value>, what: &str| -> Result<Vec<String>, BoxErr> {
+        let Some(v) = v else { return Ok(Vec::new()) };
+        v.as_array()
+            .ok_or_else(|| format!("[{what}] must be an array"))?
+            .iter()
+            .map(|i| {
+                i.get("index_name").and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("[{what}] entry without [index_name]").into())
+            })
+            .collect()
+    };
+    let mut out = DataStreams::default();
+    if let Some(streams) = custom.get("data_stream").and_then(Value::as_object) {
+        for (name, ds) in streams {
+            out.streams.push(DataStreamInfo {
+                name: name.clone(),
+                hidden: ds.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+                system: ds.get("system").and_then(Value::as_bool).unwrap_or(false),
+                indices: names(ds.get("indices"), "indices")?,
+                failure_indices: names(ds.get("failure_indices"), "failure_indices")?,
+            });
+        }
+    }
+    if let Some(aliases) = custom.get("data_stream_aliases").and_then(Value::as_object) {
+        out.aliases = aliases.keys().cloned().collect();
+    }
+    Ok(out)
 }
 
 /// IndexGraveyard.Builder.addTombstone + build(settings): append, then purge

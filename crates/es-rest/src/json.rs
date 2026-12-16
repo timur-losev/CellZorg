@@ -75,6 +75,29 @@ pub fn pretty(compact: &str) -> String {
     out
 }
 
+/// A JSON tree written the way XContentBuilder writes the equivalent Java
+/// map: members in order, strings escaped like Jackson, integers as
+/// written, floating-point numbers with Double.toString.
+pub fn value(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(i), _, _) => i.to_string(),
+            (_, Some(u), _) => u.to_string(),
+            (_, _, Some(f)) => java_double(f),
+            _ => n.to_string(),
+        },
+        Value::String(s) => string(s),
+        Value::Array(items) => format!("[{}]", items.iter().map(value).collect::<Vec<_>>().join(",")),
+        Value::Object(members) => format!(
+            "{{{}}}",
+            members.iter().map(|(k, v)| format!("{}:{}", string(k), value(v))).collect::<Vec<_>>().join(",")
+        ),
+    }
+}
+
 /// JSON string literal with Jackson-style escaping.
 pub fn string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);

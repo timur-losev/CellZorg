@@ -13,11 +13,21 @@ A case is an object:
                          paths containing _bulk, else application/json)
   headers                extra request headers
   compare                false for setup / teardown steps (default true)
+  unordered_keys         true when ES itself does not fix the order of the
+                         top-level keys (maps whose iteration order depends
+                         on per-JVM identity hashes): the top-level members
+                         are compared as a set, each value still byte for
+                         byte
+
+A connection closed without any response (ES does this when encoding the
+first chunk of a response fails) is recorded as status 0.
 
 Normalized before comparing:
   "took":N                      -> 0
   "index_uuid":"<22 chars>"     -> <uuid>   ("_na_" kept)
-  "uuid" / "cluster_uuid":"<22 chars>" -> <uuid>
+  "uuid" / "cluster_uuid" / "index.uuid":"<22 chars>" -> <uuid>
+  "creation_date" / "index.creation_date":"<millis>"  -> <date>
+  "creation_date_string" / "index.creation_date_string":"..." -> <date>
   "build_hash" / "build_date" / "build_type":"..." -> <build>  (GET /: each
                                 build describes itself)
   [name/<22 chars>]             -> [name/<uuid>]
@@ -31,6 +41,7 @@ fails when it starts matching (time to drop the DIVERGENCES row).
 Exit status: 0 when every compared case matched (or every known-divergent
 case differed), 1 otherwise.
 """
+import http.client
 import json
 import os
 import re
@@ -59,6 +70,8 @@ def call(port, case):
             return r.status, r.headers.get("Location"), r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.headers.get("Location"), e.read().decode()
+    except (http.client.RemoteDisconnected, ConnectionResetError):
+        return 0, None, "<connection closed without a response>"
 
 
 SEP = r"(\s*:\s*)"
@@ -66,11 +79,36 @@ SEP = r"(\s*:\s*)"
 
 def norm(body):
     body = re.sub(r'"took"' + SEP + r'\d+', r'"took"\g<1>0', body)
-    body = re.sub(r'"(index_uuid|uuid|cluster_uuid)"' + SEP + '"' + UUID + '"', r'"\1"\2"<uuid>"', body)
+    body = re.sub(r'"(index_uuid|uuid|cluster_uuid|index\.uuid)"' + SEP + '"' + UUID + '"', r'"\1"\2"<uuid>"', body)
+    body = re.sub(r'"((?:index\.)?creation_date)"' + SEP + r'"\d+"', r'"\1"\2"<date>"', body)
+    body = re.sub(r'"((?:index\.)?creation_date_string)"' + SEP + r'"[^"]*"', r'"\1"\2"<date>"', body)
     body = re.sub(r'"(build_hash|build_date|build_type)"' + SEP + r'"[^"]*"', r'"\1"\2"<build>"', body)
     body = re.sub(r"\[([^/\[\]\s\"]+)/" + UUID + r"\]", r"[\1/<uuid>]", body)
     body = re.sub(r'"_id"' + SEP + '"' + AUTO_ID + '"', r'"_id"\g<1>"<auto>"', body)
     return body
+
+
+def sort_top_level(body):
+    """The top-level members of a JSON object in key order, each value kept
+    as the exact text the server wrote."""
+    try:
+        pairs = json.loads(body, object_pairs_hook=lambda p: p)
+    except ValueError:
+        return body
+    if not isinstance(pairs, list):
+        return body
+    decoder = json.JSONDecoder()
+    members = []
+    # re-locate each top-level value's original text, so values are still
+    # compared byte for byte
+    pos = body.index("{") + 1
+    for _ in pairs:
+        key, end = decoder.raw_decode(body, re.compile(r"[\s,]*").match(body, pos).end())
+        colon = re.compile(r"\s*:\s*").match(body, end).end()
+        _, vend = decoder.raw_decode(body, colon)
+        members.append((key, body[colon:vend]))
+        pos = vend
+    return "{" + ",".join(json.dumps(k) + ":" + v for k, v in sorted(members)) + "}"
 
 
 def norm_location(loc):
@@ -94,8 +132,11 @@ def run(path):
         if not c.get("compare", True):
             continue
         compared += 1
+        es_body, cz_body = norm(es[2]), norm(cz[2])
+        if c.get("unordered_keys"):
+            es_body, cz_body = sort_top_level(es_body), sort_top_level(cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
-                and norm(es[2]) == norm(cz[2]))
+                and es_body == cz_body)
         if same:
             ok += 1
             print(f"MATCH {es[0]} {label(c)}")

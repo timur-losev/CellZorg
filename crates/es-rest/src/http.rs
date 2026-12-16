@@ -29,11 +29,20 @@ pub struct Response {
     pub status: u16,
     pub body: String,
     pub headers: Vec<(String, String)>,
+    /// close the connection without sending anything: what Elasticsearch's
+    /// HTTP layer does when encoding the first chunk of a chunked response
+    /// throws (Netty4HttpPipeliningHandler "caught exception while encoding
+    /// response chunk, closing connection")
+    pub close_without_reply: bool,
 }
 
 impl Response {
     pub fn json(status: u16, body: String) -> Response {
-        Response { status, body, headers: Vec::new() }
+        Response { status, body, headers: Vec::new(), close_without_reply: false }
+    }
+
+    pub fn close_without_reply() -> Response {
+        Response { close_without_reply: true, ..Response::json(500, String::new()) }
     }
 }
 
@@ -101,6 +110,9 @@ fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()>
     let head = method == "HEAD";
     let resp = handler(Request { method, raw_uri, headers, body });
     let mut stream = stream;
+    if resp.close_without_reply {
+        return stream.shutdown(std::net::Shutdown::Both);
+    }
     let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, reason_phrase(resp.status));
     for (k, v) in &resp.headers {
         out.push_str(&format!("{k}: {v}\r\n"));

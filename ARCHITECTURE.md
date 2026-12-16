@@ -543,6 +543,56 @@ Results: `rest-root.json` 23/24 and `cluster-health.json` 40/40. The
 remaining root case is `GET /_nope?pretty`, which ES answers from the
 get-index route. Every earlier differential file is still byte-identical.
 
+**MILESTONE (2026-12-17): index metadata APIs and index expressions,
+byte-identical to ES.**
+
+What was added (es-rest):
+- `resolver.rs` ports IndexNameExpressionResolver over the node's project
+  view: indices served writable and read-only, plus the data streams of an
+  adopted cluster state. It handles:
+  - wildcards and `-` exclusions, `_all`, and `*,-*`;
+  - the `::data` and `::failures` selectors and static `<...>` names;
+  - the hidden-index dot rule, and data streams expanding to their
+    backing indices;
+  - the `must not start with '_'` and remote-expression checks;
+  - every IndexNotFoundException form: single name, `[null]` with an
+    expression list, and `and no indices exist`.
+- `indices_options.rs` ports IndicesOptions.fromRequest (`expand_wildcards`,
+  `ignore_unavailable`, `allow_no_indices`, `ignore_throttled`), including
+  its error texts.
+- `GET/HEAD /{index}`, `_mapping` and `_settings` (with `{name}` patterns).
+  `settings_xcontent.rs` renders Settings in both layouts and adds
+  `?human`'s `creation_date_string` and `version.created_string`; the
+  latter comes from the embedded IndexVersions release table.
+- Literal top-level API paths of rest-api-spec that cz does not serve
+  answer feature_not_supported naming the API, rather than falling into
+  get index.
+
+Contract findings:
+- **Nested settings** (the default layout) are built from Java HashMaps
+  created for two entries, one per level. Members print in HashMap
+  iteration order, which the bucket model reproduces exactly; a level keyed
+  `0..n-1` becomes an array.
+- **Response map orders:**
+  - get index sorts its names.
+  - get settings fills a HashMap sized for the indices. Within a bucket,
+    the order follows insertion, and for wildcards that order comes from a
+    HashSet of records hashed with an enum's identity hash, so it changes
+    from one JVM to the next.
+  - get mapping fills an HPPC 0.8.1 map. Over `_all` its order changed
+    between two identical requests; over explicit names it is stable but
+    not modelled (D-0011). The differential compares such cases as member
+    sets (`unordered_keys`).
+- **`?human` quirk:** get settings tests `hasParam("human")`, so
+  `?human=false` still adds the human fields.
+- **Invalid `flat_settings` on get index** is read only while the first
+  index is encoded. The exception then makes Netty close the connection
+  without a response, and cz does the same. With `features=mappings` the
+  bad value goes unnoticed.
+
+Results: `get-index.json` 156/156, and `rest-root.json` is now 24/24.
+Every other differential file is unchanged.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

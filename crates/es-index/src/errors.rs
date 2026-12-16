@@ -25,8 +25,9 @@ pub struct EsException {
     pub error_type: String,
     pub reason: String,
     pub status: u16,
-    /// metadata keys without the "es." prefix, in HashMap order
-    pub metadata: Vec<(String, String)>,
+    /// metadata keys without the "es." prefix, in HashMap order; a value
+    /// list of one renders as a string, a longer one as an array
+    pub metadata: Vec<(String, Vec<String>)>,
     pub caused_by: Option<Box<EsException>>,
     /// an ElasticsearchException (as opposed to a plain Java exception)
     pub is_elasticsearch: bool,
@@ -87,15 +88,43 @@ impl EsException {
             .with_index(index, "_na_")
     }
 
+    /// IndexNotFoundException(String customMessage, String index):
+    /// "no such index [index] and customMessage".
+    pub fn index_not_found_because(index: &str, message: &str) -> Self {
+        Self::new("index_not_found_exception", format!("no such index [{index}] and {message}"), 404)
+            .with_resource("index_or_alias", index)
+            .with_index(index, "_na_")
+    }
+
+    /// IndexNotFoundException((String) null) with the resources
+    /// ("index_expression", expressions): no index metadata, the expressions
+    /// as a list.
+    pub fn index_expressions_not_found(expressions: &[String]) -> Self {
+        Self::new("index_not_found_exception", "no such index [null]", 404)
+            .with_meta("resource.type", "index_expression")
+            .with_meta_list("resource.id", expressions)
+    }
+
+    /// InvalidIndexNameException(name, description).
+    pub fn invalid_index_name(name: &str, description: &str) -> Self {
+        Self::new("invalid_index_name_exception", format!("Invalid index name [{name}], {description}"), 400)
+            .with_index(name, "_na_")
+    }
+
     pub fn with_cause(mut self, cause: EsException) -> Self {
         self.caused_by = Some(Box::new(cause));
         self
     }
 
     /// add `es.<key>` metadata keeping java.util.HashMap iteration order
-    pub fn with_meta(mut self, key: &str, value: &str) -> Self {
+    pub fn with_meta(self, key: &str, value: &str) -> Self {
+        self.with_meta_list(key, &[value.to_string()])
+    }
+
+    /// addMetadata(key, List<String>)
+    pub fn with_meta_list(mut self, key: &str, values: &[String]) -> Self {
         self.metadata.retain(|(k, _)| k != key);
-        self.metadata.push((key.to_string(), value.to_string()));
+        self.metadata.push((key.to_string(), values.to_vec()));
         let prefixed: Vec<String> = self.metadata.iter().map(|(k, _)| format!("es.{k}")).collect();
         let keys: Vec<&str> = prefixed.iter().map(String::as_str).collect();
         let order = hash_map_order(&keys);

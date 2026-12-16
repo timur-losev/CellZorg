@@ -387,8 +387,17 @@ pub fn number_format(s: &str) -> EsException {
 /// metadata, then the cause unless skipped.
 pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
     let mut s = format!(r#""type":{},"reason":{}"#, string(&e.error_type), string(&e.reason));
+    // ElasticsearchException.headerToXContent
     for (k, v) in &e.metadata {
-        s.push_str(&format!(",{}:{}", string(k), string(v)));
+        match v.as_slice() {
+            [] => {}
+            [one] => s.push_str(&format!(",{}:{}", string(k), string(one))),
+            many => s.push_str(&format!(
+                ",{}:[{}]",
+                string(k),
+                many.iter().map(|x| string(x)).collect::<Vec<_>>().join(",")
+            )),
+        }
     }
     if !skip_cause {
         if let Some(c) = &e.caused_by {

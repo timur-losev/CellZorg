@@ -142,6 +142,58 @@ impl Node {
     }
 }
 
+/// rest-api-spec 9.6.0: the APIs served at a single literal path segment
+/// (GET or HEAD), other than those routed above.
+const TOP_LEVEL_APIS: &[(&str, &str)] = &[
+    ("_alias", "indices.get_alias"),
+    ("_analyze", "indices.analyze"),
+    ("_capabilities", "capabilities"),
+    ("_cat", "cat.help"),
+    ("_component_template", "cluster.get_component_template"),
+    ("_connector", "connector.list"),
+    ("_count", "count"),
+    ("_dangling", "dangling_indices.list_dangling_indices"),
+    ("_data_stream", "indices.get_data_stream"),
+    ("_features", "features.get_features"),
+    ("_field_caps", "field_caps"),
+    ("_health_report", "health_report"),
+    ("_index_template", "indices.get_index_template"),
+    ("_inference", "inference.get"),
+    ("_license", "license.get"),
+    ("_mget", "mget"),
+    ("_msearch", "msearch"),
+    ("_mtermvectors", "mtermvectors"),
+    ("_nodes", "nodes.info"),
+    ("_project_routing", "project.get_many_routing"),
+    ("_query_rules", "query_rules.list_rulesets"),
+    ("_rank_eval", "rank_eval"),
+    ("_recovery", "indices.recovery"),
+    ("_reindex", "reindex_list"),
+    ("_script_context", "get_script_context"),
+    ("_script_language", "get_script_languages"),
+    ("_search", "search"),
+    ("_search_shards", "search_shards"),
+    ("_segments", "indices.segments"),
+    ("_shard_stores", "indices.shard_stores"),
+    ("_snapshot", "snapshot.get_repository"),
+    ("_sql", "sql.query"),
+    ("_stats", "indices.stats"),
+    ("_synonyms", "synonyms.get_synonyms_sets"),
+    ("_tasks", "tasks.list"),
+    ("_template", "indices.get_template"),
+    ("_transform", "transform.get_transform"),
+    ("_xpack", "xpack.info"),
+];
+
+fn top_level_api(segment: &str) -> Option<&'static str> {
+    TOP_LEVEL_APIS.iter().find(|(s, _)| *s == segment).map(|(_, api)| *api)
+}
+
+/// COMPATIBILITY §5: an Elasticsearch API this node does not serve yet.
+fn api_not_supported(api: &str) -> EsException {
+    EsException::not_supported(format!("the [{api}] API is not supported yet"))
+}
+
 const TRACK_TOTAL_HITS: usize = 10_000;
 
 /// Elasticsearch's default "BM25" similarity is LegacyBM25Similarity, which
@@ -176,7 +228,7 @@ impl Node {
         };
         // AbstractRestChannel: ?pretty lays out every response it builds,
         // errors included
-        if r.pretty_requested() {
+        if r.pretty_requested() && !resp.close_without_reply {
             resp.body = crate::json::pretty(&resp.body);
         }
         resp
@@ -276,6 +328,39 @@ impl Node {
             ("GET" | "POST", [index, "_count"]) => {
                 bind(r, &[("index", index)]);
                 Box::new(|r| self.search_or_count(r, false))
+            }
+            ("GET", ["_mapping" | "_mappings"]) => Box::new(|r| crate::get_index::get_mapping(self, r)),
+            ("GET", ["_mapping" | "_mappings", "field", _]) | ("GET", [_, "_mapping" | "_mappings", "field", _]) => {
+                Box::new(|_| Err(api_not_supported("indices.get_field_mapping")))
+            }
+            ("GET", [index, "_mapping" | "_mappings"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::get_index::get_mapping(self, r))
+            }
+            ("GET", ["_settings"]) => Box::new(|r| crate::get_index::get_settings(self, r)),
+            // PathTrie tries a wildcard first segment before a wildcard
+            // last one: /_settings/_settings is index "_settings"
+            ("GET", [index, "_settings"]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::get_index::get_settings(self, r))
+            }
+            ("GET", ["_settings", name]) => {
+                bind(r, &[("name", name)]);
+                Box::new(|r| crate::get_index::get_settings(self, r))
+            }
+            ("GET", [index, "_settings" | "_setting", name]) => {
+                bind(r, &[("index", index), ("name", name)]);
+                Box::new(|r| crate::get_index::get_settings(self, r))
+            }
+            // Elasticsearch APIs at a literal top-level path: they take the
+            // path before the get index route does
+            ("GET" | "HEAD", [segment]) if top_level_api(segment).is_some() => {
+                let api = top_level_api(segment).expect("checked");
+                Box::new(move |_| Err(api_not_supported(api)))
+            }
+            ("GET" | "HEAD", [index]) => {
+                bind(r, &[("index", index)]);
+                Box::new(|r| crate::get_index::get_index(self, r))
             }
             _ => return None,
         };

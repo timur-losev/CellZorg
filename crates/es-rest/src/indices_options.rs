@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/action/support/IndicesOptions.java
+//     (ConcreteTargetOptions, WildcardOptions, GatekeeperOptions, STRICT_EXPAND_OPEN,
+//     fromRequest, fromParameters)
+//   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
+//     (nodeBooleanValue, nodeStringArrayValue)
+//
+// How an index expression resolves: which concrete names may be missing,
+// what wildcards expand to, and the per-API gates. Only the four request
+// parameters are user-facing; the rest are fixed by each API.
+//
+// `ignore_throttled` and `expand_wildcards` mixing `none` with other states
+// also log a deprecation warning in Elasticsearch; response warning headers
+// are not implemented yet (DIVERGENCES D-0006). Their effect is.
+
+use es_index::errors::EsException;
+
+use crate::rest::{parse_boolean, RestRequest};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndicesOptions {
+    /// ConcreteTargetOptions.allowUnavailableTargets (`ignore_unavailable`)
+    pub ignore_unavailable: bool,
+    /// WildcardOptions
+    pub match_open: bool,
+    pub match_closed: bool,
+    pub include_hidden: bool,
+    /// WildcardOptions.allowEmptyExpressions (`allow_no_indices`)
+    pub allow_no_indices: bool,
+    /// GatekeeperOptions
+    pub allow_alias_to_multiple_indices: bool,
+    pub allow_closed_indices: bool,
+    pub allow_selectors: bool,
+    pub include_failure_indices: bool,
+    pub ignore_throttled: bool,
+    /// IndexAbstractionOptions.resolveAliases == false
+    pub ignore_aliases: bool,
+}
+
+impl IndicesOptions {
+    /// IndicesOptions.STRICT_EXPAND_OPEN (strictExpandOpen()).
+    pub const STRICT_EXPAND_OPEN: IndicesOptions = IndicesOptions {
+        ignore_unavailable: false,
+        match_open: true,
+        match_closed: false,
+        include_hidden: false,
+        allow_no_indices: true,
+        allow_alias_to_multiple_indices: true,
+        allow_closed_indices: true,
+        allow_selectors: true,
+        include_failure_indices: false,
+        ignore_throttled: false,
+        ignore_aliases: false,
+    };
+
+    /// expandWildcardExpressions: hidden alone expands nothing.
+    pub fn expand_wildcard_expressions(&self) -> bool {
+        self.match_open || self.match_closed
+    }
+
+    pub fn forbid_closed_indices(&self) -> bool {
+        !self.allow_closed_indices
+    }
+
+    /// IndicesOptions.fromRequest(request, defaults) -> fromParameters.
+    pub fn from_request(req: &RestRequest, defaults: IndicesOptions) -> Result<IndicesOptions, EsException> {
+        let expand_wildcards = req.param("expand_wildcards");
+        let ignore_unavailable = req.param("ignore_unavailable");
+        let allow_no_indices = req.param("allow_no_indices");
+        let ignore_throttled = req.param("ignore_throttled");
+        if expand_wildcards.is_none() && ignore_unavailable.is_none() && allow_no_indices.is_none() && ignore_throttled.is_none() {
+            return Ok(defaults);
+        }
+        let mut out = defaults;
+        // WildcardOptions.parseParameters
+        if let Some(states) = &expand_wildcards {
+            out.expand_states(states)?;
+        }
+        if let Some(v) = &allow_no_indices {
+            out.allow_no_indices = node_boolean_value(v, "allow_no_indices")?;
+        }
+        // GatekeeperOptions.parseParameter
+        if let Some(v) = &ignore_throttled {
+            out.ignore_throttled = node_boolean_value(v, "ignore_throttled")?;
+        }
+        // ConcreteTargetOptions.fromParameter
+        if let Some(v) = &ignore_unavailable {
+            out.ignore_unavailable = node_boolean_value(v, "ignore_unavailable")?;
+        }
+        Ok(out)
+    }
+
+    /// WildcardOptions.Builder.matchNone + expandStates over
+    /// nodeStringArrayValue (a comma-separated string).
+    fn expand_states(&mut self, value: &str) -> Result<(), EsException> {
+        self.match_none();
+        for state in split_string_by_comma(value) {
+            match state.as_str() {
+                "open" => self.match_open = true,
+                "closed" => self.match_closed = true,
+                "hidden" => self.include_hidden = true,
+                "all" => {
+                    self.match_open = true;
+                    self.match_closed = true;
+                    self.include_hidden = true;
+                }
+                "none" => self.match_none(),
+                other => return Err(EsException::illegal_argument(format!("No valid expand wildcard value [{other}]"))),
+            }
+        }
+        Ok(())
+    }
+
+    fn match_none(&mut self) {
+        self.match_open = false;
+        self.match_closed = false;
+        self.include_hidden = false;
+    }
+}
+
+/// XContentMapValues.nodeBooleanValue(node, name): Booleans.parseBoolean
+/// (no empty-means-true rule), wrapped with the parameter's name.
+pub fn node_boolean_value(value: &str, name: &str) -> Result<bool, EsException> {
+    parse_boolean(value)
+        .map_err(|cause| EsException::illegal_argument(format!("Could not convert [{name}] to boolean")).with_cause(cause))
+}
+
+/// Strings.splitStringByCommaToArray: String.split(","), which keeps
+/// leading and inner empty strings and drops trailing ones; no trimming.
+pub fn split_string_by_comma(s: &str) -> Vec<String> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut parts: Vec<String> = s.split(',').map(str::to_string).collect();
+    while parts.last().is_some_and(String::is_empty) {
+        parts.pop();
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comma_split_follows_java_string_split() {
+        assert_eq!(split_string_by_comma(""), Vec::<String>::new());
+        assert_eq!(split_string_by_comma(","), Vec::<String>::new());
+        assert_eq!(split_string_by_comma("a,,b,"), ["a", "", "b"]);
+        assert_eq!(split_string_by_comma(",a"), ["", "a"]);
+        assert_eq!(split_string_by_comma(" a"), [" a"]);
+    }
+
+    #[test]
+    fn boolean_errors_name_the_parameter() {
+        let e = node_boolean_value("", "ignore_unavailable").unwrap_err();
+        assert_eq!(e.reason, "Could not convert [ignore_unavailable] to boolean");
+        assert_eq!(e.caused_by.unwrap().reason, "Failed to parse value [] as only [true] or [false] are allowed.");
+    }
+}

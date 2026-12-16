@@ -131,7 +131,7 @@ fn global_state_node_id(state_dir: &Path) -> Result<Option<String>, BoxErr> {
 // ------------------------------------------------------------- validation
 
 fn invalid_index_name(name: &str, desc: &str) -> EsException {
-    EsException::new("invalid_index_name_exception", format!("Invalid index name [{name}], {desc}"), 400).with_index(name, "_na_")
+    EsException::invalid_index_name(name, desc)
 }
 
 /// MetadataCreateIndexService.validateIndexOrAliasName + the lowercase rule
@@ -608,6 +608,12 @@ impl IndicesService {
     /// The UUID of the cluster this node leads.
     pub fn cluster_uuid(&self) -> String {
         self.gateway.lock().unwrap().cluster_uuid().to_string()
+    }
+
+    /// The data streams of the cluster state (this node creates none; an
+    /// adopted state may hold some, over indices served read-only).
+    pub fn data_streams(&self) -> Result<crate::gateway::DataStreams, EsException> {
+        self.gateway.lock().unwrap().data_streams().map_err(|e| EsException::internal(e.to_string()))
     }
 
     /// Indices of the persisted cluster state served read-only.

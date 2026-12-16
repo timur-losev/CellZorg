@@ -1,0 +1,850 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/gi-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/gi-b",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/gi-a",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "refresh_interval": "5s"
+   },
+   "mappings": {
+    "dynamic": "strict",
+    "properties": {
+     "t": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword",
+      "ignore_above": 64
+     },
+     "n": {
+      "type": "long"
+     },
+     "o": {
+      "properties": {
+       "x": {
+        "type": "integer"
+       }
+      }
+     },
+     "b": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/gi-b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?pretty",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?human",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?human=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?flat_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?flat_settings=true&human",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?flat_settings=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=mappings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=settings,aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=MAPPINGS",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=bogus,x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=,",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,gi-b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-b,gi-a",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*,-gi-b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,gi-a",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope,gi-a?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope1,nope2?ignore_unavailable=true&allow_no_indices=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope*?allow_no_indices=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_nope?pretty",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/a:b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/x,a:b,c:d",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a::failures",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a::data",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a::bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a::data::data",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/%3Cgi-a%3E",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/%3Cgi-a%7D%3E",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/%3C%3E",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,,gi-b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,-",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/-gi-a",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/*,-*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?ignore_unavailable=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?ignore_unavailable",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?expand_wildcards=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?expand_wildcards=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*?expand_wildcards=none",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*?expand_wildcards=closed",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*?expand_wildcards=open,hidden",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*?expand_wildcards=all",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*?expand_wildcards=none,open",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?allow_no_indices=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?ignore_throttled=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?ignore_throttled=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?local=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?local",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?local=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?include_defaults=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?include_defaults=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?flat_settings=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?features=mappings&flat_settings=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope*?flat_settings=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?settings_filter=index.uuid,*.provided*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?settings_filter=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?master_timeout=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?master_timeout=10s",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?bogus=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?flat_setting=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a?human&features=settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/w1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike6",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike6?human&flat_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/logs1,w2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/.ds-ilm-history-7-2026.12.15-000001",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ilm-history-7",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ilm-history-7::failures",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ilm*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/.ds-ilm*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/.ds-*?features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/*?features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_all?features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_all?features=settings&flat_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/*?expand_wildcards=all&features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_all?expand_wildcards=none&allow_no_indices=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_all::data?features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_all::failures?features=aliases",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/gi-a",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/nope",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/_nope",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/gi-*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a",
+  "body": {
+   "query": {}
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mappings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-b/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,gi-b/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/nope/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_nope/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?human",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?pretty",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?local=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?master_timeout=1m",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?expand_wildcards=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/w1/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike6/_mappings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/.ds-ilm*/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ilm-history-7/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope*/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope*/_mapping?allow_no_indices=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_mapping?include_defaults=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/_mappings",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/_all/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/*/_mapping?expand_wildcards=all",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?flat_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?flat_settings=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?human",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?human=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?pretty&human",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings/index.number*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_setting/index.uuid",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings/index.uuid,index.refresh*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings/nomatch",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings/_all",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings/*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings/index.creation*?human",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,gi-b/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-b,gi-a/_settings/index.provided_name",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike6,w1,logs1,w2/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/w1,spike6,w2,logs1/_settings/index.uuid",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/nope/_settings?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_nope/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?settings_filter=index.uuid",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?include_defaults=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?include_defaults=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?local=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?master_timeout=bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a/_settings?bogus",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/spike6/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ilm-history-7/_settings/index.uuid",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ilm*/_settings/index.uuid",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/.ds-ilm*/_settings/index.uuid",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_settings/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_settings/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/gi-a,nope/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_settings",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/_settings/index.uuid",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/gi-*/_settings",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/_all/_settings/index.number_of_shards",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/*/_settings/index.uuid?expand_wildcards=all",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "GET",
+  "path": "/_settings?flat_settings&human",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/gi-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/gi-b",
+  "body": null,
+  "compare": false
+ }
+]

@@ -19,3 +19,4 @@ Thumbs.db
 
 # Compiled oracle classes
 *.class
+__pycache__/

@@ -3,17 +3,24 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port (http.rs and json.rs are original)
 //
-// Elasticsearch-compatible REST layer: index administration, document
-// writes and reads, search and count.
+// Elasticsearch-compatible REST layer: index administration and metadata
+// (get index, mappings, settings), cluster health, document writes and
+// reads, search and count.
 
 pub mod action;
 pub mod admin;
 pub mod aggs;
 pub mod documents;
-pub mod health;
 pub mod dsl;
+pub mod get_index;
+pub mod glob;
+pub mod health;
 pub mod http;
+pub mod index_versions;
+pub mod indices_options;
 pub mod json;
+pub mod resolver;
 pub mod rest;
 pub mod root;
 pub mod search_params;
+pub mod settings_xcontent;
