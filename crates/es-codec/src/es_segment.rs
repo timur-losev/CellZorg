@@ -10,9 +10,8 @@
 // _id (bloom-wrapped Lucene104 postings + stored binary), _source (stored
 // binary), _version/_seq_no/_primary_term (dense NUMERIC doc values) and
 // user keyword fields (DOCS postings + single-valued SORTED_SET doc values).
-// Known limit (explicit, not silent): _seq_no is written without its BKD
-// points index — point-based seq_no range queries (peer recovery paths)
-// would not find data until points writing lands.
+// _seq_no carries its BKD points index (1D longs, sortable-bytes), matching
+// real ES segments.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +19,8 @@ use core_codec_lucene::output::Output;
 use core_codec_lucene::postings_writer::{IndexOpts, Posting};
 use core_codec_lucene::segment_writer::{
     build_fnm, build_postings_group, build_segments_n, build_si, build_stored_files,
-    encode_stored_doc, to_base36, CommitParams, FieldPostingsIn, FieldSpec, SiParams, StoredW,
+    encode_stored_doc, long_to_sortable_bytes, to_base36, CommitParams, FieldPostingsIn,
+    FieldSpec, SiParams, StoredW,
 };
 use core_codec_lucene::{dv_writer, output};
 
@@ -202,6 +202,28 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
     files.push((format!("{seg}_{dv_suffix}.dvm"), dvm.buf));
     files.push((format!("{seg}_{dv_suffix}.dvd"), dvd.buf));
 
+    // ---- _seq_no BKD points ----
+    {
+        let mut pts: Vec<(Vec<u8>, i32)> = docs
+            .iter()
+            .enumerate()
+            .map(|(doc, d)| (long_to_sortable_bytes(d.seq_no), doc as i32))
+            .collect();
+        pts.sort();
+        let (kdm, kdi, kdd) = core_codec_lucene::points_writer::build_points_files(
+            &seg_id,
+            "",
+            &[core_codec_lucene::points_writer::PointsFieldIn {
+                field_number: seq_no_num,
+                bytes_per_dim: 8,
+                points: pts,
+            }],
+        );
+        files.push((format!("{seg}.kdm"), kdm));
+        files.push((format!("{seg}.kdi"), kdi));
+        files.push((format!("{seg}.kdd"), kdd));
+    }
+
     // ---- .fnm ----
     let mut specs: Vec<FieldSpec> = vec![
         FieldSpec {
@@ -254,14 +276,17 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             ],
         });
     }
-    for (name, number) in [("_seq_no", seq_no_num), ("_primary_term", primary_term_num)] {
+    for (name, number, points) in [
+        ("_seq_no", seq_no_num, Some((1u32, 1u32, 8u32))),
+        ("_primary_term", primary_term_num, None),
+    ] {
         specs.push(FieldSpec {
             name: name.into(),
             number,
             index_options: 0,
             bits: 0,
             dv_type: 1,
-            points: None,
+            points,
             attrs: vec![
                 ("PerFieldDocValuesFormat.format".into(), "Lucene90".into()),
                 ("PerFieldDocValuesFormat.suffix".into(), "0".into()),

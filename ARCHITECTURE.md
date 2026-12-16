@@ -280,8 +280,16 @@ and full-block impacts use real (maxFreq, min unsigned norm) pairs.
 (5) Level1 skip entries (every 32 blocks / 8192 docs) with level1 impacts,
 lifting the docFreq cap. Validation at 20,000 docs: CheckIndex -level 3,
 line-identical reads across 240k term lines / 147k dv lines / 20k norms,
-Java force-merge. Remaining explicit limits: no payloads/offsets, no BKD
-points, sliced stored chunks unwritten, dv skippers unwritten. The standalone-crate approach
+Java force-merge. (6) BKD points, 1D read and write
+(points.rs / points_writer.rs): recursive packed index, leaf doc-id
+encodings (CONTINUOUS/BITSET/DELTA16/BPV_32/legacy read; BPV_32 written),
+all-equal / low-cardinality / high-cardinality leaf values. 40k points over
+multi-level trees pass CheckIndex, line-identical diffs and Java merge.
+The ES segment now writes _seq_no WITH its points index, re-verified
+end-to-end against live ES (search/GET over the re-spliced shard).
+Remaining explicit limits: no payloads/offsets, BPV_21/24 point doc-id
+READ decodings, sliced stored chunks, dv skippers, Zstd814/deflate stored
+fields, KNN vectors, term vectors. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)
