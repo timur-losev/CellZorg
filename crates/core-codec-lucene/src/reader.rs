@@ -1,25 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Method: original composition over the ported readers in this crate.
+// Derived from: apache/lucene releases/lucene/10.5.2
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90LiveDocsFormat.java
+//   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
+//   (composition over the ported format readers in this crate)
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
 //
-// Minimal reusable index reader: opens a (single-segment, non-deleted)
-// index directory and exposes per-field terms, postings, norms and stats
-// for the search runtime. Explicit limits are panics/errors, not silence.
+// Index reader for the search runtime: opens every segment of the latest
+// commit, applies hard deletes (.liv) and soft deletes (docs carrying a
+// value in the soft-deletes doc-values field, generation-aware), and — like
+// SoftDeletesDirectoryReaderWrapper — DROPS segments whose live count is 0,
+// which removes them from docID numbering AND from collection statistics.
+//
+// JVM artifact note: Lucene picks a sparse or dense in-memory bitset for live
+// docs by deletion rate; the on-disk format is a plain LE-long bitset (bit
+// set = live), so a Vec<bool> is the faithful representation here.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::codec_util::ID_LENGTH;
-use crate::field_infos::{FieldInfo, IndexOptions};
+use crate::codec_util::{self, ID_LENGTH};
+use crate::field_infos::{DocValuesType, FieldInfo, IndexOptions};
+use crate::input::ByteSliceInput;
 use crate::postings::IntBlockTermState;
-use crate::{compound, field_infos, norms, positions, postings, segment_info, segment_infos, terms};
+use crate::segment_writer::to_base36;
+use crate::{
+    compound, doc_values, field_infos, norms, points, positions, postings, segment_info,
+    segment_infos, terms,
+};
+
+pub type BoxErr = Box<dyn std::error::Error>;
 
 pub struct FieldSearchData {
-    pub info_index: usize,
     /// sorted term -> state
     pub terms: BTreeMap<Vec<u8>, IntBlockTermState>,
-    /// per-doc norm (dense by docID; 1 where absent/omitted)
+    /// per-doc norm (dense by local docID; 1 where absent/omitted)
     pub norms: Vec<i64>,
-    pub doc_count: u32,
+    pub doc_count: u64,
     pub sum_total_term_freq: u64,
     pub sum_doc_freq: u64,
 }
@@ -30,14 +47,16 @@ pub struct SegmentHandle {
     pub seg_id: [u8; ID_LENGTH],
     pub max_doc: i32,
     pub is_compound: bool,
+    pub del_gen: i64,
     pub fields: Vec<FieldInfo>,
+    field_cache: BTreeMap<String, Option<FieldSearchData>>,
     doc_file_cache: BTreeMap<String, Vec<u8>>, // per postings suffix
     pos_file_cache: BTreeMap<String, Vec<u8>>,
 }
 
 impl SegmentHandle {
-    /// Open the single segment of the latest commit in `dir`.
-    pub fn open(dir: &Path) -> Result<SegmentHandle, Box<dyn std::error::Error>> {
+    /// Open every segment of the latest commit in `dir`.
+    pub fn open_all(dir: &Path) -> Result<Vec<SegmentHandle>, BoxErr> {
         let names: Vec<String> = std::fs::read_dir(dir)?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .collect();
@@ -45,68 +64,136 @@ impl SegmentHandle {
             segment_infos::latest_segments_file(&names).ok_or("no segments_N")?;
         let commit =
             segment_infos::read_commit(&std::fs::read(dir.join(&segments_file))?, generation)?;
-        if commit.segments.len() != 1 {
-            return Err(format!("expected 1 segment, found {}", commit.segments.len()).into());
+        let mut out = Vec::with_capacity(commit.segments.len());
+        for sci in &commit.segments {
+            let si_bytes = std::fs::read(dir.join(format!("{}.si", sci.name)))?;
+            let si = segment_info::read(&si_bytes, &sci.id)?;
+            let (fnm, fnm_suffix) = if sci.field_infos_gen != -1 {
+                let g = to_base36(sci.field_infos_gen as u64);
+                (std::fs::read(dir.join(format!("{}_{g}.fnm", sci.name)))?, g)
+            } else {
+                (
+                    load_virtual(dir, &sci.name, ".fnm", si.is_compound_file, &sci.id)?,
+                    String::new(),
+                )
+            };
+            let fields = field_infos::read(&fnm, &sci.id, &fnm_suffix)?;
+            out.push(SegmentHandle {
+                dir: dir.to_path_buf(),
+                seg_name: sci.name.clone(),
+                seg_id: sci.id,
+                max_doc: si.max_doc,
+                is_compound: si.is_compound_file,
+                del_gen: sci.del_gen,
+                fields,
+                field_cache: BTreeMap::new(),
+                doc_file_cache: BTreeMap::new(),
+                pos_file_cache: BTreeMap::new(),
+            });
         }
-        let sci = &commit.segments[0];
-        if sci.del_gen != -1 {
-            return Err("segments with deletions not supported yet".into());
-        }
-        let si_bytes = std::fs::read(dir.join(format!("{}.si", sci.name)))?;
-        let si = segment_info::read(&si_bytes, &sci.id)?;
-        let (fnm, fnm_suffix) = if sci.field_infos_gen != -1 {
-            let g = crate::segment_writer::to_base36(sci.field_infos_gen as u64);
-            (std::fs::read(dir.join(format!("{}_{g}.fnm", sci.name)))?, g)
-        } else {
-            (
-                load_virtual(dir, &sci.name, ".fnm", si.is_compound_file, &sci.id)?,
-                String::new(),
-            )
-        };
-        let fields = field_infos::read(&fnm, &sci.id, &fnm_suffix)?;
-        Ok(SegmentHandle {
-            dir: dir.to_path_buf(),
-            seg_name: sci.name.clone(),
-            seg_id: sci.id,
-            max_doc: si.max_doc,
-            is_compound: si.is_compound_file,
-            fields,
-            doc_file_cache: BTreeMap::new(),
-            pos_file_cache: BTreeMap::new(),
-        })
+        Ok(out)
     }
 
     pub fn field(&self, name: &str) -> Option<&FieldInfo> {
         self.fields.iter().find(|f| f.name == name)
     }
 
-    /// Resolve the Lucene104 postings suffix for a field (following the
-    /// ES87BloomFilter wrapper to its delegate when needed).
-    fn postings_suffix(&self, info: &FieldInfo) -> Result<String, Box<dyn std::error::Error>> {
+    /// Hard deletes: Lucene90LiveDocs bitset, bit set = live.
+    pub fn hard_live_docs(&self) -> Result<Option<Vec<bool>>, BoxErr> {
+        if self.del_gen == -1 {
+            return Ok(None);
+        }
+        let g = to_base36(self.del_gen as u64);
+        let bytes = std::fs::read(self.dir.join(format!("{}_{g}.liv", self.seg_name)))?;
+        codec_util::check_footer(&bytes)?;
+        let mut input = ByteSliceInput::new(&bytes);
+        codec_util::check_index_header(&mut input, "Lucene90LiveDocs", 0, 0, Some(&self.seg_id), &g)?;
+        let words = (self.max_doc as usize).div_ceil(64);
+        let mut live = vec![false; self.max_doc as usize];
+        for w in 0..words {
+            let word = input.read_le_i64()? as u64;
+            for bit in 0..64 {
+                let doc = w * 64 + bit;
+                if doc < live.len() {
+                    live[doc] = word >> bit & 1 == 1;
+                }
+            }
+        }
+        Ok(Some(live))
+    }
+
+    /// Docs carrying a value in a NUMERIC doc-values field (generation-aware).
+    pub fn numeric_dv_docs(&self, name: &str) -> Result<Option<Vec<i32>>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.doc_values != DocValuesType::Numeric {
+            return Err(format!("field {name} is not NUMERIC doc values").into());
+        }
+        let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
+        let sfx = info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no dv suffix")?;
+        if fmt != "Lucene90" {
+            return Err(format!("dv format {fmt} unsupported").into());
+        }
+        let suffix = format!("{fmt}_{sfx}");
+        let (dvm, dvd, header_suffix) = if info.dv_gen == -1 {
+            (
+                self.load(&format!("_{suffix}.dvm"))?,
+                self.load(&format!("_{suffix}.dvd"))?,
+                suffix.clone(),
+            )
+        } else {
+            let g = to_base36(info.dv_gen as u64);
+            (
+                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvm", self.seg_name)))?,
+                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvd", self.seg_name)))?,
+                format!("{g}_{suffix}"),
+            )
+        };
+        let entries = doc_values::read_meta(&dvm, &self.seg_id, &header_suffix, &self.fields)?;
+        doc_values::check_data_file(&dvd, &self.seg_id, &header_suffix)?;
+        let Some(doc_values::DvEntry::Numeric(e)) = entries.get(&info.number) else {
+            return Err(format!("no numeric dv entry for {name}").into());
+        };
+        let docs = doc_values::docs_with_field(
+            &dvd,
+            e.docs_with_field_offset,
+            e.docs_with_field_length,
+            e.dense_rank_power,
+            e.num_values,
+        )?;
+        Ok(Some(docs.unwrap_or_else(|| (0..self.max_doc).collect())))
+    }
+
+    /// Resolve the Lucene104 postings suffix of a field.
+    fn postings_suffix(&self, info: &FieldInfo) -> Result<String, BoxErr> {
         let fmt = info
             .attributes
             .get("PerFieldPostingsFormat.format")
             .ok_or_else(|| format!("field {} has no postings format", info.name))?;
-        let sfx = info
-            .attributes
-            .get("PerFieldPostingsFormat.suffix")
-            .ok_or("missing postings suffix")?;
+        let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
         match fmt.as_str() {
             "Lucene104" => Ok(format!("{fmt}_{sfx}")),
             other => Err(format!("postings format {other} not supported by the search reader").into()),
         }
     }
 
-    /// Load all terms + states + stats of one field.
-    pub fn load_field(&mut self, name: &str) -> Result<FieldSearchData, Box<dyn std::error::Error>> {
-        let info_index = self
-            .fields
-            .iter()
-            .position(|f| f.name == name)
-            .ok_or_else(|| format!("unknown field {name}"))?;
-        let info = self.fields[info_index].clone();
+    /// Terms + stats + norms of one field; None when this segment has no
+    /// indexed data for the field.
+    pub fn field_data(&mut self, name: &str) -> Result<Option<&FieldSearchData>, BoxErr> {
+        if !self.field_cache.contains_key(name) {
+            let data = self.load_field(name)?;
+            self.field_cache.insert(name.to_string(), data);
+        }
+        Ok(self.field_cache[name].as_ref())
+    }
+
+    fn load_field(&mut self, name: &str) -> Result<Option<FieldSearchData>, BoxErr> {
+        let Some(info) = self.field(name).cloned() else {
+            return Ok(None);
+        };
         if info.index_options == IndexOptions::None {
-            return Err(format!("field {name} is not indexed").into());
+            return Ok(None);
         }
         let suffix = self.postings_suffix(&info)?;
         let tmd = self.load(&format!("_{suffix}.tmd"))?;
@@ -115,21 +202,17 @@ impl SegmentHandle {
         let fields = self.fields.clone();
         let lookup = |num: i32| fields.iter().find(|f| f.number == num).map(|f| f.index_options);
         let metas = terms::read_terms_meta(&tmd, &self.seg_id, &suffix, &lookup)?;
-        let meta = metas
-            .iter()
-            .find(|m| m.field_number == info.number)
-            .ok_or_else(|| format!("field {name} missing from terms meta"))?;
+        let Some(meta) = metas.iter().find(|m| m.field_number == info.number) else {
+            return Ok(None);
+        };
         let root_fp = terms::trie_root_block_fp(&tip, meta)?;
         let mut entries = Vec::new();
         terms::enumerate_terms(&tim, root_fp, &info, &mut entries)?;
-        let mut map = BTreeMap::new();
-        for e in entries {
-            map.insert(e.term, e.state);
-        }
+        let terms_map: BTreeMap<Vec<u8>, IntBlockTermState> =
+            entries.into_iter().map(|e| (e.term, e.state)).collect();
 
-        // norms: dense by docID, defaulting to 1 (omitted norms / absent docs)
         let mut norm_by_doc = vec![1i64; self.max_doc as usize];
-        if !info.omit_norms && info.index_options != IndexOptions::None {
+        if !info.omit_norms {
             let nvm = self.load(".nvm")?;
             let nvd = self.load(".nvd")?;
             norms::check_data_file(&nvd, &self.seg_id)?;
@@ -140,23 +223,17 @@ impl SegmentHandle {
                 }
             }
         }
-
-        Ok(FieldSearchData {
-            info_index,
-            terms: map,
+        Ok(Some(FieldSearchData {
+            terms: terms_map,
             norms: norm_by_doc,
-            doc_count: meta.doc_count as u32,
+            doc_count: meta.doc_count as u64,
             sum_total_term_freq: meta.sum_total_term_freq as u64,
             sum_doc_freq: meta.sum_doc_freq as u64,
-        })
+        }))
     }
 
     /// Postings (doc, freq) for one term state of a field.
-    pub fn postings(
-        &mut self,
-        name: &str,
-        state: &IntBlockTermState,
-    ) -> Result<Vec<(i32, i32)>, Box<dyn std::error::Error>> {
+    pub fn postings(&mut self, name: &str, state: &IntBlockTermState) -> Result<Vec<(i32, i32)>, BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
         let suffix = self.postings_suffix(&info)?;
         if !self.doc_file_cache.contains_key(&suffix) {
@@ -164,17 +241,16 @@ impl SegmentHandle {
             postings::check_doc_file(&doc, &self.seg_id, &suffix)?;
             self.doc_file_cache.insert(suffix.clone(), doc);
         }
-        let doc_file = &self.doc_file_cache[&suffix];
-        Ok(postings::read_postings(doc_file, &info, state)?)
+        Ok(postings::read_postings(&self.doc_file_cache[&suffix], &info, state)?)
     }
 
-    /// Positions aligned with `postings` for a positional field.
+    /// Positions aligned with `plist` for a positional field.
     pub fn positions(
         &mut self,
         name: &str,
         state: &IntBlockTermState,
         plist: &[(i32, i32)],
-    ) -> Result<Vec<Vec<i32>>, Box<dyn std::error::Error>> {
+    ) -> Result<Vec<Vec<i32>>, BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
         let suffix = self.postings_suffix(&info)?;
         if !self.pos_file_cache.contains_key(&suffix) {
@@ -182,12 +258,84 @@ impl SegmentHandle {
             positions::check_pos_file(&pos, &self.seg_id, &suffix)?;
             self.pos_file_cache.insert(suffix.clone(), pos);
         }
-        let pos_file = &self.pos_file_cache[&suffix];
-        Ok(positions::read_positions(pos_file, &info, state, plist)?)
+        Ok(positions::read_positions(&self.pos_file_cache[&suffix], &info, state, plist)?)
     }
 
-    pub fn load(&self, ext: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    /// All (packed value, local doc) points of a field; None if absent.
+    pub fn points(&self, name: &str) -> Result<Option<Vec<(Vec<u8>, i32)>>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.point_data_dims == 0 {
+            return Ok(None);
+        }
+        let kdm = self.load(".kdm")?;
+        let kdi = self.load(".kdi")?;
+        let kdd = self.load(".kdd")?;
+        points::check_data_file(&kdd, &self.seg_id, "")?;
+        for meta in points::read_meta(&kdm, &kdi, &self.seg_id, "")? {
+            if meta.field_number == info.number {
+                let pts = points::read_all_points(&kdd, &meta)?;
+                return Ok(Some(pts.into_iter().map(|p| (p.value, p.doc)).collect()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn load(&self, ext: &str) -> Result<Vec<u8>, BoxErr> {
         load_virtual(&self.dir, &self.seg_name, ext, self.is_compound, &self.seg_id)
+    }
+}
+
+/// One searchable leaf: segment + global doc base + live docs (None = all live).
+pub struct Leaf {
+    pub seg: SegmentHandle,
+    pub doc_base: i32,
+    pub live: Option<Vec<bool>>,
+}
+
+pub struct IndexReader {
+    pub leaves: Vec<Leaf>,
+}
+
+impl IndexReader {
+    /// Open the latest commit like Elasticsearch does: hard deletes plus
+    /// soft deletes via `soft_deletes_field`, dropping fully-deleted segments.
+    pub fn open(dir: &Path, soft_deletes_field: Option<&str>) -> Result<IndexReader, BoxErr> {
+        let mut leaves = Vec::new();
+        let mut doc_base = 0i32;
+        for seg in SegmentHandle::open_all(dir)? {
+            let mut live = seg.hard_live_docs()?;
+            if let Some(field) = soft_deletes_field {
+                if let Some(deleted) = seg.numeric_dv_docs(field)? {
+                    let bits = live.get_or_insert_with(|| vec![true; seg.max_doc as usize]);
+                    for d in deleted {
+                        bits[d as usize] = false;
+                    }
+                }
+            }
+            let num_live = match &live {
+                None => seg.max_doc as usize,
+                Some(bits) => bits.iter().filter(|b| **b).count(),
+            };
+            if num_live == 0 {
+                continue; // SoftDeletesDirectoryReaderWrapper drops numDocs()==0 leaves
+            }
+            let max_doc = seg.max_doc;
+            leaves.push(Leaf { seg, doc_base, live });
+            doc_base += max_doc;
+        }
+        Ok(IndexReader { leaves })
+    }
+
+    pub fn num_docs(&self) -> usize {
+        self.leaves
+            .iter()
+            .map(|l| match &l.live {
+                None => l.seg.max_doc as usize,
+                Some(bits) => bits.iter().filter(|b| **b).count(),
+            })
+            .sum()
     }
 }
 
@@ -197,7 +345,7 @@ fn load_virtual(
     ext: &str,
     is_compound: bool,
     seg_id: &[u8; ID_LENGTH],
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, BoxErr> {
     let direct = dir.join(format!("{segment}{ext}"));
     if direct.exists() {
         return Ok(std::fs::read(direct)?);
@@ -207,9 +355,7 @@ fn load_virtual(
     }
     let cfe = std::fs::read(dir.join(format!("{segment}.cfe")))?;
     let entries = compound::read_entries(&cfe, seg_id)?;
-    let entry = entries
-        .get(ext)
-        .ok_or_else(|| format!("{ext} not in compound entries"))?;
+    let entry = entries.get(ext).ok_or_else(|| format!("{ext} not in compound entries"))?;
     let cfs = std::fs::read(dir.join(format!("{segment}.cfs")))?;
     let start = entry.offset as usize;
     let end = start + entry.length as usize;

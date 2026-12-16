@@ -2,17 +2,24 @@
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/search/similarities/BM25Similarity.java
 //   lucene/core/src/java/org/apache/lucene/util/SmallFloat.java (byte4ToInt)
-//   (TermQuery / BooleanQuery scoring semantics)
+//   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
+//   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery}.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// Minimal search runtime: TermQuery and BooleanQuery (must / should /
-// must_not) scored with BM25 (k1=1.2, b=0.75), top-k by (score desc, doc
-// asc). Float operations mirror Lucene's exactly so scores are bit-equal.
+// Search runtime over IndexReader leaves:
+// - TermQuery scored with BM25 (k1 1.2, b 0.75) using corpus-wide stats
+//   (docFreq / docCount / sumTotalTermFreq summed over the kept leaves;
+//   deleted docs still count, exactly like Lucene);
+// - LongRange (PointRangeQuery) as a constant-score (1.0) query;
+// - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
+//   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
+//   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
+// Top-k by (score desc, global docID asc). Scores are bit-equal to Lucene.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use crate::reader::SegmentHandle;
+use crate::reader::{BoxErr, IndexReader};
 
 // ---------------- SmallFloat decode ----------------
 
@@ -73,7 +80,11 @@ impl Bm25Scorer {
 
 pub enum Query {
     Term { field: String, term: Vec<u8> },
-    Bool { must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query> },
+    /// PointRangeQuery over 1D longs, inclusive bounds; constant score 1.0
+    LongRange { field: String, lo: i64, hi: i64 },
+    /// PointRangeQuery over 1D ints (IntPoint), inclusive; constant score 1.0
+    IntRange { field: String, lo: i32, hi: i32 },
+    Bool { must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query>, filter: Vec<Query> },
 }
 
 pub struct Hit {
@@ -81,73 +92,144 @@ pub struct Hit {
     pub score: f32,
 }
 
-/// Per-doc scored match set (None score contribution for pure filters).
+/// local docID -> score
 type Matches = BTreeMap<i32, f32>;
+type ScorerMap = HashMap<(String, Vec<u8>), Option<Bm25Scorer>>;
 
-fn execute(
-    seg: &mut SegmentHandle,
-    fields: &mut BTreeMap<String, crate::reader::FieldSearchData>,
-    q: &Query,
-) -> Result<Matches, Box<dyn std::error::Error>> {
+/// Corpus-wide BM25 scorers for every term in the query (IndexSearcher's
+/// collectionStatistics + TermStates.build, summed over leaves).
+fn build_scorers(reader: &mut IndexReader, q: &Query, out: &mut ScorerMap) -> Result<(), BoxErr> {
     match q {
         Query::Term { field, term } => {
-            if !fields.contains_key(field) {
-                let data = seg.load_field(field)?;
-                fields.insert(field.clone(), data);
+            let key = (field.clone(), term.clone());
+            if out.contains_key(&key) {
+                return Ok(());
             }
-            let data = &fields[field];
-            let mut out = Matches::new();
-            if let Some(state) = data.terms.get(term) {
-                let scorer = Bm25Scorer::new(
-                    state.doc_freq as u64,
-                    data.doc_count as u64,
-                    data.sum_total_term_freq,
-                );
-                let plist = seg.postings(field, &state.clone())?;
-                let data = &fields[field];
-                for (doc, freq) in plist {
-                    let norm = data.norms[doc as usize];
-                    out.insert(doc, scorer.score(freq as f32, norm));
+            let (mut df, mut doc_count, mut sum_ttf) = (0u64, 0u64, 0u64);
+            for leaf in reader.leaves.iter_mut() {
+                if let Some(data) = leaf.seg.field_data(field)? {
+                    doc_count += data.doc_count;
+                    sum_ttf += data.sum_total_term_freq;
+                    if let Some(state) = data.terms.get(term) {
+                        df += state.doc_freq as u64;
+                    }
                 }
+            }
+            let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(df, doc_count, sum_ttf));
+            out.insert(key, scorer);
+        }
+        Query::LongRange { .. } | Query::IntRange { .. } => {}
+        Query::Bool { must, should, must_not, filter } => {
+            for sub in must.iter().chain(should).chain(must_not).chain(filter) {
+                build_scorers(reader, sub, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sortable(v: i64) -> [u8; 8] {
+    ((v ^ i64::MIN) as u64).to_be_bytes()
+}
+
+fn sortable_int(v: i32) -> [u8; 4] {
+    ((v ^ i32::MIN) as u32).to_be_bytes()
+}
+
+fn range_matches(
+    seg: &crate::reader::SegmentHandle,
+    field: &str,
+    lo: &[u8],
+    hi: &[u8],
+) -> Result<Matches, BoxErr> {
+    let mut out = Matches::new();
+    if let Some(info) = seg.field(field) {
+        if info.point_num_bytes as usize != lo.len() {
+            return Err(format!(
+                "field {field} has {}-byte points; range query uses {} bytes",
+                info.point_num_bytes,
+                lo.len()
+            )
+            .into());
+        }
+    }
+    if let Some(points) = seg.points(field)? {
+        for (value, doc) in points {
+            if value.as_slice() >= lo && value.as_slice() <= hi {
+                out.insert(doc, 1.0f32);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn eval_leaf(
+    seg: &mut crate::reader::SegmentHandle,
+    q: &Query,
+    scorers: &ScorerMap,
+) -> Result<Matches, BoxErr> {
+    match q {
+        Query::Term { field, term } => {
+            let mut out = Matches::new();
+            let Some(Some(scorer)) = scorers.get(&(field.clone(), term.clone())) else {
+                return Ok(out);
+            };
+            let state = match seg.field_data(field)? {
+                Some(data) => match data.terms.get(term) {
+                    Some(s) => s.clone(),
+                    None => return Ok(out),
+                },
+                None => return Ok(out),
+            };
+            let plist = seg.postings(field, &state)?;
+            let data = seg.field_data(field)?.expect("loaded above");
+            for (doc, freq) in plist {
+                out.insert(doc, scorer.score(freq as f32, data.norms[doc as usize]));
             }
             Ok(out)
         }
-        Query::Bool { must, should, must_not } => {
-            let mut acc: Option<Matches> = None;
-            // must: intersection, scores summed
-            for sub in must {
-                let m = execute(seg, fields, sub)?;
-                acc = Some(match acc {
-                    None => m,
+        Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi)),
+        Query::IntRange { field, lo, hi } => {
+            range_matches(seg, field, &sortable_int(*lo), &sortable_int(*hi))
+        }
+        Query::Bool { must, should, must_not, filter } => {
+            // required part: MUST (scored) and FILTER (unscored), summed in f64
+            let mut req: Option<BTreeMap<i32, f64>> = None;
+            for (sub, scored) in must.iter().map(|q| (q, true)).chain(filter.iter().map(|q| (q, false))) {
+                let m = eval_leaf(seg, sub, scorers)?;
+                req = Some(match req {
+                    None => m.into_iter().map(|(d, s)| (d, if scored { s as f64 } else { 0.0 })).collect(),
                     Some(prev) => prev
                         .into_iter()
-                        .filter_map(|(d, s)| m.get(&d).map(|s2| (d, s + s2)))
+                        .filter_map(|(d, acc)| {
+                            m.get(&d).map(|s| (d, acc + if scored { *s as f64 } else { 0.0 }))
+                        })
                         .collect(),
                 });
             }
-            // should: union; with must present, only adds score to existing docs
-            let mut should_scores = Matches::new();
+            // optional part: SHOULD disjunction summed in f64
+            let mut opt: BTreeMap<i32, f64> = BTreeMap::new();
             for sub in should {
-                let m = execute(seg, fields, sub)?;
-                for (d, s) in m {
-                    *should_scores.entry(d).or_insert(0f32) += s;
+                for (d, s) in eval_leaf(seg, sub, scorers)? {
+                    *opt.entry(d).or_insert(0.0) += s as f64;
                 }
             }
-            let mut result = match acc {
-                Some(musted) => {
-                    let mut r = musted;
-                    for (d, s) in &should_scores {
-                        if let Some(v) = r.get_mut(d) {
-                            *v += *s;
+            let mut result: Matches = match req {
+                Some(req) => req
+                    .into_iter()
+                    .map(|(d, acc)| {
+                        let req_score = acc as f32;
+                        match opt.get(&d) {
+                            // ReqOptSumScorer: float add of the two partial scores
+                            Some(o) => (d, req_score + *o as f32),
+                            None => (d, req_score),
                         }
-                    }
-                    r
-                }
-                None => should_scores,
+                    })
+                    .collect(),
+                None => opt.into_iter().map(|(d, s)| (d, s as f32)).collect(),
             };
             for sub in must_not {
-                let m = execute(seg, fields, sub)?;
-                for d in m.keys() {
+                for d in eval_leaf(seg, sub, scorers)?.keys() {
                     result.remove(d);
                 }
             }
@@ -156,21 +238,38 @@ fn execute(
     }
 }
 
-/// Run a query, returning the top-k hits (score desc, docID asc).
-pub fn search(
-    seg: &mut SegmentHandle,
-    q: &Query,
-    k: usize,
-) -> Result<Vec<Hit>, Box<dyn std::error::Error>> {
-    let mut fields = BTreeMap::new();
-    let matches = execute(seg, &mut fields, q)?;
-    let mut hits: Vec<Hit> = matches.into_iter().map(|(doc, score)| Hit { doc, score }).collect();
+/// Run a query over all leaves, returning the top-k hits.
+pub fn search(reader: &mut IndexReader, q: &Query, k: usize) -> Result<Vec<Hit>, BoxErr> {
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, &mut scorers)?;
+    let mut hits: Vec<Hit> = Vec::new();
+    for leaf in reader.leaves.iter_mut() {
+        let matches = eval_leaf(&mut leaf.seg, q, &scorers)?;
+        for (doc, score) in matches {
+            if leaf.live.as_ref().is_some_and(|bits| !bits[doc as usize]) {
+                continue;
+            }
+            hits.push(Hit { doc: leaf.doc_base + doc, score });
+        }
+    }
     hits.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .expect("scores are finite")
-            .then(a.doc.cmp(&b.doc))
+        b.score.partial_cmp(&a.score).expect("finite scores").then(a.doc.cmp(&b.doc))
     });
     hits.truncate(k);
     Ok(hits)
+}
+
+/// Number of live docs matching the query (like IndexSearcher.count).
+pub fn count(reader: &mut IndexReader, q: &Query) -> Result<usize, BoxErr> {
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, &mut scorers)?;
+    let mut n = 0usize;
+    for leaf in reader.leaves.iter_mut() {
+        for doc in eval_leaf(&mut leaf.seg, q, &scorers)?.keys() {
+            if leaf.live.as_ref().is_none_or(|bits| bits[*doc as usize]) {
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }

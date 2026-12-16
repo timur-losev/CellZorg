@@ -137,8 +137,23 @@ prints raw f32 score bits for bit-exact differential against a Java
 IndexSearcher oracle (test-oracles/SearchTest.java). Result: 16/16 queries
 bit-identical in docs, ranks AND score bits — on the 20k-doc Rust-written
 index (text norms, freqs, keywords) and on a real ES-9.6.0-written shard.
-Known simplifications: one segment, no deletions, eager per-field term maps
-(seek via the trie comes with the real query planner).
+**Multi-segment + deletions (2026-12-16):** IndexReader opens every segment
+of a commit, applies hard deletes (.liv bitsets) and Elasticsearch soft
+deletes (docs with a value in `__soft_deletes`, read through generation-
+updated .fnm/.dvm files) and — mirroring SoftDeletesDirectoryReaderWrapper —
+drops segments whose live count is zero, removing them from docID numbering
+AND corpus statistics (score-observable). BM25 stats are summed over kept
+leaves with deleted docs still counted, as Lucene does. Boolean scoring
+mirrors Lucene's accumulation exactly: conjunction and disjunction sums in
+f64 cast to f32, MUST+SHOULD combined by an f32 add (ReqOptSumScorer),
+FILTER unscored, long/int point ranges constant-score 1.0; mismatched point
+widths fail loudly. Differential (scores bit-exact + counts): 13/13 on a
+mixed Rust+Java index (Java hard-deleted, soft-updated into our segment and
+flushed a compound segment), 6/6 on a real ES shard with a fully
+soft-deleted segment, 11/11 on a 4-segment real ES index with ~730
+updates/deletes — where counts also equal Elasticsearch's own _count.
+Remaining simplification: eager per-field term maps (trie seek comes with
+the query planner).
 
 ## 4. Build-vs-extend decision for Tantivy
 
