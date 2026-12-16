@@ -22,6 +22,8 @@ pub mod output;
 pub mod positions;
 pub mod postings;
 pub mod postings_writer;
+pub mod reader;
+pub mod search;
 pub mod segment_info;
 pub mod stored_fields;
 pub mod segment_infos;

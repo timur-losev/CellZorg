@@ -127,6 +127,19 @@ Clean-room: grammar and semantics from public docs + elasticsearch-specification
 (own vectorized executor vs. DataFusion) is deferred until M1 provides real
 data structures to benchmark against. No code or structure from x-pack/esql.
 
+**MILESTONE (2026-12-16): first queries answered — BM25 bit-equal to
+Lucene.** reader.rs (reusable single-segment index handle over the ported
+readers: per-field terms maps, postings, norms, stats, bloom-delegate suffix
+resolution) + search.rs (TermQuery, BooleanQuery must/should/must_not, BM25
+k1=1.2 b=0.75 with Lucene's exact float operation order and the SmallFloat
+byte4ToInt norm table, top-k by score desc / doc asc). lucene-search CLI
+prints raw f32 score bits for bit-exact differential against a Java
+IndexSearcher oracle (test-oracles/SearchTest.java). Result: 16/16 queries
+bit-identical in docs, ranks AND score bits — on the 20k-doc Rust-written
+index (text norms, freqs, keywords) and on a real ES-9.6.0-written shard.
+Known simplifications: one segment, no deletions, eager per-field term maps
+(seek via the trie comes with the real query planner).
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

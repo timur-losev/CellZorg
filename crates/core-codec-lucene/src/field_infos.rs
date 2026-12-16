@@ -44,7 +44,7 @@ pub enum DocValuesType {
     SortedNumeric,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FieldInfo {
     pub name: String,
     pub number: i32,

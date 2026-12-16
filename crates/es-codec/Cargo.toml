@@ -19,3 +19,7 @@ path = "src/bin/lucene_write.rs"
 [[bin]]
 name = "es-splice"
 path = "src/bin/es_splice.rs"
+
+[[bin]]
+name = "lucene-search"
+path = "src/bin/lucene_search.rs"
