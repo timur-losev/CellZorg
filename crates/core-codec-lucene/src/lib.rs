@@ -11,6 +11,7 @@ pub mod bloom_filter;
 pub mod codec_util;
 pub mod compound;
 pub mod doc_values;
+pub mod dv_writer;
 pub mod field_infos;
 pub mod for_util;
 pub mod input;

@@ -234,8 +234,19 @@ widely-spaced prefixes: CheckIndex -level 3 + assertions passes (its term
 seeks walk the trie), Java reads line-identical to the Rust reader, Java
 force-merge succeeds, and CODEC_DEBUG confirms all three child strategies and
 floor blocks occurred on disk. The 48-term single-block limit is gone.
-Next write increments: freqs/positions, full blocks, doc values, the
-Elasticsearch96 codec family. The standalone-crate approach
+**Spike result (2026-12-16), doc values WRITING:** dv_writer.rs ports the
+Lucene90 consumer for dense NUMERIC and single-valued SORTED_SET fields:
+packed values via DirectWriter (writer freedoms taken, all reader-legal: no
+gcd, no table, no value blocks), the 64-term LZ4-block terms dictionary
+(literal-only streams), block addresses and the reverse terms index
+(1024-term sort keys) via DirectMonotonicWriter. Sparse fields are an
+explicit panic until IndexedDISI writing lands. Validation: CheckIndex
+-level 3 passes with 6 dv fields (lookupOrd/lookupTerm walk our dictionary
+and reverse index); Rust/Java reads are line-identical (6,000 dv lines); a
+Java force-merge re-encodes the dv segment and the result passes CheckIndex
+again.
+Next write increments: freqs/positions, full blocks, IndexedDISI (sparse dv),
+the Elasticsearch96 codec family. The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

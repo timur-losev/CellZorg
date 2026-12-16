@@ -40,6 +40,16 @@ fn main() {
             WriteDoc {
                 indexed,
                 stored: vec![("body".to_string(), format!("stored body of document {i}"))],
+                dv_numeric: vec![
+                    ("seqno".to_string(), i as i64),
+                    ("views".to_string(), (i as i64) * 7 - 3000),
+                    ("constant".to_string(), 42),
+                ],
+                dv_keyword: vec![
+                    ("tag".to_string(), format!("t{:02}", i % 61)), // indexed + dv, like ES keyword
+                    ("color".to_string(), ["red", "green", "blue"][i % 3].to_string()),
+                    ("uniqkw".to_string(), format!("val-{i:04}-x")),
+                ],
             }
         })
         .collect();

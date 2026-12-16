@@ -17,6 +17,7 @@ public class MergeTest {
       try (IndexWriter w = new IndexWriter(dir, cfg)) {
         Document d = new Document();
         d.add(new StringField("tag", "java", Field.Store.NO));
+        d.add(new SortedSetDocValuesField("tag", new org.apache.lucene.util.BytesRef("java")));
         d.add(new StringField("uniq", "u-java", Field.Store.NO));
         d.add(new StoredField("body", "added by java"));
         w.addDocument(d);

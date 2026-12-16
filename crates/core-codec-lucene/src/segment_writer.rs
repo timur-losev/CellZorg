@@ -23,17 +23,30 @@ use crate::terms_writer;
 
 pub const LUCENE_VERSION: (u32, u32, u32) = (10, 5, 2);
 
+#[derive(Default)]
 pub struct WriteDoc {
     /// (field_name, term) single-valued keyword-like indexed values
     pub indexed: Vec<(String, String)>,
     /// (field_name, value) stored strings
     pub stored: Vec<(String, String)>,
+    /// (field_name, value) dense NUMERIC doc values (value required per doc)
+    pub dv_numeric: Vec<(String, i64)>,
+    /// (field_name, value) single-valued SORTED_SET doc values (required per doc)
+    pub dv_keyword: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DvKind {
+    None,
+    Numeric,
+    SortedSet,
 }
 
 struct FieldDef {
     name: String,
     number: i32,
     indexed: bool,
+    dv: DvKind,
 }
 
 /// Write a complete one-segment index into `dir`. Returns the file list.
@@ -57,23 +70,36 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         id
     };
 
-    // ---- schema: collect fields (indexed first, then stored-only) ----
+    // ---- schema: collect fields ----
     let mut fields: Vec<FieldDef> = Vec::new();
-    let mut field_no = |name: &str, indexed: bool, fields: &mut Vec<FieldDef>| -> i32 {
-        if let Some(f) = fields.iter().find(|f| f.name == name) {
-            assert_eq!(f.indexed, indexed, "field {name} role must be consistent");
+    let mut field_no = |name: &str, indexed: bool, dv: DvKind, fields: &mut Vec<FieldDef>| -> i32 {
+        if let Some(f) = fields.iter_mut().find(|f| f.name == name) {
+            f.indexed |= indexed;
+            if dv != DvKind::None {
+                assert!(
+                    f.dv == DvKind::None || f.dv == dv,
+                    "field {name} dv kind must be consistent"
+                );
+                f.dv = dv;
+            }
             return f.number;
         }
         let number = fields.len() as i32;
-        fields.push(FieldDef { name: name.to_string(), number, indexed });
+        fields.push(FieldDef { name: name.to_string(), number, indexed, dv });
         number
     };
     for d in docs {
         for (f, _) in &d.indexed {
-            field_no(f, true, &mut fields);
+            field_no(f, true, DvKind::None, &mut fields);
         }
         for (f, _) in &d.stored {
-            field_no(f, false, &mut fields);
+            field_no(f, false, DvKind::None, &mut fields);
+        }
+        for (f, _) in &d.dv_numeric {
+            field_no(f, false, DvKind::Numeric, &mut fields);
+        }
+        for (f, _) in &d.dv_keyword {
+            field_no(f, false, DvKind::SortedSet, &mut fields);
         }
     }
 
@@ -276,6 +302,66 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     files.push((format!("{seg}.fdx"), fdx.buf));
     files.push((format!("{seg}.fdm"), fdm.buf));
 
+    // ---- doc values: .dvm/.dvd (per-field format Lucene90, suffix 0) ----
+    let has_dv = fields.iter().any(|f| f.dv != DvKind::None);
+    if has_dv {
+        let dv_suffix = "Lucene90_0";
+        let mut dvm = Output::new();
+        dvm.write_index_header("Lucene90DocValuesMetadata", 0, &seg_id, dv_suffix);
+        let mut dvd = Output::new();
+        dvd.write_index_header("Lucene90DocValuesData", 0, &seg_id, dv_suffix);
+        for f in &fields {
+            match f.dv {
+                DvKind::None => {}
+                DvKind::Numeric => {
+                    let mut values = Vec::with_capacity(docs.len());
+                    for d in docs {
+                        let v = d
+                            .dv_numeric
+                            .iter()
+                            .find(|(n, _)| n == &f.name)
+                            .unwrap_or_else(|| panic!("dense dv {} missing in a doc", f.name));
+                        values.push(v.1);
+                    }
+                    dvm.write_le_i32(f.number);
+                    dvm.write_u8(0); // NUMERIC
+                    crate::dv_writer::write_numeric_dense(&mut dvm, &mut dvd, &values);
+                }
+                DvKind::SortedSet => {
+                    let mut raw: Vec<&str> = Vec::with_capacity(docs.len());
+                    for d in docs {
+                        let v = d
+                            .dv_keyword
+                            .iter()
+                            .find(|(n, _)| n == &f.name)
+                            .unwrap_or_else(|| panic!("dense dv {} missing in a doc", f.name));
+                        raw.push(&v.1);
+                    }
+                    let mut terms: Vec<Vec<u8>> =
+                        raw.iter().map(|s| s.as_bytes().to_vec()).collect();
+                    terms.sort();
+                    terms.dedup();
+                    let ords: Vec<i64> = raw
+                        .iter()
+                        .map(|s| {
+                            terms.binary_search_by(|t| t.as_slice().cmp(s.as_bytes()))
+                                .expect("term present") as i64
+                        })
+                        .collect();
+                    dvm.write_le_i32(f.number);
+                    dvm.write_u8(3); // SORTED_SET
+                    dvm.write_u8(0); // multiValued = 0 (single-valued -> SORTED entry)
+                    crate::dv_writer::write_sorted_single(&mut dvm, &mut dvd, &ords, &terms);
+                }
+            }
+        }
+        dvm.write_le_i32(-1); // field terminator
+        dvm.write_footer();
+        dvd.write_footer();
+        files.push((format!("{seg}_{dv_suffix}.dvm"), dvm.buf));
+        files.push((format!("{seg}_{dv_suffix}.dvd"), dvd.buf));
+    }
+
     // ---- .fnm ----
     files.push((format!("{seg}.fnm"), build_fnm(&fields, &seg_id)));
 
@@ -358,17 +444,24 @@ fn build_fnm(fields: &[FieldDef], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
         fnm.write_vint(f.number as u32);
         fnm.write_u8(if f.indexed { 0x02 } else { 0 }); // bits: OMIT_NORMS for indexed
         fnm.write_u8(if f.indexed { 1 } else { 0 }); // IndexOptions: DOCS / NONE
-        fnm.write_u8(0); // DocValuesType NONE
+        fnm.write_u8(match f.dv {
+            DvKind::None => 0,
+            DvKind::Numeric => 1,
+            DvKind::SortedSet => 4, // DocValuesType SORTED_SET
+        });
         fnm.write_u8(0); // DocValuesSkipIndexType NONE
         fnm.write_le_i64(-1); // dvGen
+        let mut attrs: Vec<(&str, &str)> = Vec::new();
         if f.indexed {
-            fnm.write_map_of_strings(&[
-                ("PerFieldPostingsFormat.format", "Lucene104"),
-                ("PerFieldPostingsFormat.suffix", "0"),
-            ]);
-        } else {
-            fnm.write_map_of_strings(&[]);
+            attrs.push(("PerFieldPostingsFormat.format", "Lucene104"));
+            attrs.push(("PerFieldPostingsFormat.suffix", "0"));
         }
+        if f.dv != DvKind::None {
+            attrs.push(("PerFieldDocValuesFormat.format", "Lucene90"));
+            attrs.push(("PerFieldDocValuesFormat.suffix", "0"));
+        }
+        attrs.sort();
+        fnm.write_map_of_strings(&attrs);
         fnm.write_vint(0); // pointDataDimensionCount
         fnm.write_vint(0); // vectorDimension
         fnm.write_u8(1); // VectorEncoding FLOAT32 (default when no vectors)
