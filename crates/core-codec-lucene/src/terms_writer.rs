@@ -14,9 +14,9 @@
 // JVM artifact note: Java accumulates entries in a prefix-coded byte buffer
 // to save heap; the on-disk contract is only the freezeNode encoding, so this
 // port keeps a plain sorted Vec of (key, output).
-// Writer-side freedom: suffix compression (LZ4 / lowercase-ASCII) is a
-// heuristic choice in Java; this port always writes NO_COMPRESSION, which
-// every reader must accept.
+// Suffix compression follows Lucene's heuristic exactly (LZ4 with one
+// HighCompressionHashTable per field, else lowercase-ASCII), since the choice
+// and the compressed bytes are part of the files ES writes.
 
 use crate::output::Output;
 use crate::postings::IntBlockTermState;
@@ -93,15 +93,19 @@ impl TrieBuilder {
                 let child_delta = bottom_fp - node.child_fps[0];
                 let child_fp_bytes = bytes_required_vlong(child_delta);
                 let (sign, encoded_bytes) = match &node.output {
-                    Some(o) => (0x01usize, bytes_required_vlong(encode_fp(o))),
-                    None => (0x02usize, 1),
+                    Some(o) => (0x01i32, bytes_required_vlong(encode_fp(o)) as i32),
+                    None => (0x02i32, 0),
                 };
-                let header = sign | ((child_fp_bytes - 1) << 2) | ((encoded_bytes - 1) << 5);
+                // Contract quirk: without an output Java computes
+                // (0 - 1) << 5, so the top three header bits come out set
+                // (0xE0); readers ignore them for this sign, but they are on disk.
+                let header =
+                    sign | ((child_fp_bytes as i32 - 1) << 2) | ((encoded_bytes - 1) << 5);
                 index.write_u8(header as u8);
                 index.write_u8(node.child_labels[0]);
                 write_long_n_bytes(child_delta, child_fp_bytes, index);
                 if let Some(o) = &node.output {
-                    write_long_n_bytes(encode_fp(o), encoded_bytes, index);
+                    write_long_n_bytes(encode_fp(o), encoded_bytes as usize, index);
                     if let Some(fd) = &o.floor_data {
                         index.write_bytes(fd);
                     }
@@ -127,7 +131,7 @@ impl TrieBuilder {
                     | ((min_label as u64) << 16);
                 write_long_n_bytes(header, 3, index);
                 if let Some(o) = &node.output {
-                    write_long_n_bytes(encode_fp(o), encoded_bytes, index);
+                    write_long_n_bytes(encode_fp(o), encoded_bytes as usize, index);
                     if o.floor_data.is_some() {
                         index.write_u8((children - 1) as u8);
                     }
@@ -290,11 +294,20 @@ pub struct TermsWriter<'a> {
     pending: Vec<Pending>,
     prefix_starts: Vec<usize>,
     last_term: Vec<u8>,
+    /// TermsWriter.compressionHashTable: created lazily, kept for the field
+    compression_hash_table: Option<crate::lz4::HighHashTable>,
 }
 
 impl<'a> TermsWriter<'a> {
     pub fn new(tim: &'a mut Output, opts: crate::postings_writer::IndexOpts) -> Self {
-        Self { tim, opts, pending: Vec::new(), prefix_starts: Vec::new(), last_term: Vec::new() }
+        Self {
+            tim,
+            opts,
+            pending: Vec::new(),
+            prefix_starts: Vec::new(),
+            last_term: Vec::new(),
+            compression_hash_table: None,
+        }
     }
 
     /// Terms must arrive in sorted order.
@@ -457,6 +470,7 @@ impl<'a> TermsWriter<'a> {
         let mut absolute = true;
         let mut last_doc_fp = 0u64;
         let mut last_pos_fp = 0u64;
+        let mut last_singleton: i32 = -1;
         let flush_singletons = |stats: &mut Output, singleton_count: &mut u32| {
             if *singleton_count > 0 {
                 stats.write_vint(((*singleton_count - 1) << 1) | 1);
@@ -492,13 +506,24 @@ impl<'a> TermsWriter<'a> {
                     if absolute {
                         last_doc_fp = 0;
                         last_pos_fp = 0;
+                        last_singleton = -1;
                     }
                     let fp = t.state.doc_start_fp as u64;
-                    meta.write_vlong((fp - last_doc_fp) << 1);
-                    if df == 1 {
-                        meta.write_vint(t.state.singleton_doc_id as u32);
+                    let singleton = t.state.singleton_doc_id;
+                    if last_singleton != -1 && singleton != -1 && fp == last_doc_fp {
+                        // runs of rare terms (IDs): the .doc pointer does not
+                        // move, so encode the singleton doc delta instead
+                        let delta = singleton as i64 - last_singleton as i64;
+                        let zz = ((delta << 1) ^ (delta >> 63)) as u64;
+                        meta.write_vlong((zz << 1) | 1);
+                    } else {
+                        meta.write_vlong((fp - last_doc_fp) << 1);
+                        if singleton != -1 {
+                            meta.write_vint(singleton as u32);
+                        }
                     }
                     last_doc_fp = fp;
+                    last_singleton = singleton;
                     if has_pos {
                         let pfp = t.state.pos_start_fp as u64;
                         meta.write_vlong(pfp - last_pos_fp);
@@ -529,12 +554,45 @@ impl<'a> TermsWriter<'a> {
             }
         }
 
-        // suffix bytes: always NO_COMPRESSION (writer-side choice)
-        self.tim.write_vlong((suffixes.len() << 3) | if is_leaf { 0x04 } else { 0 });
-        self.tim.write_bytes(&suffixes.buf);
-        // suffix lengths with allEqual optimization
+        // suffix bytes: NO_COMPRESSION (0), LOWERCASE_ASCII (1) or LZ4 (2).
+        // Only blocks averaging > 2 suffix bytes per entry with a prefix
+        // longer than 2 are tried; LZ4 only above 6 bytes per entry, and is
+        // kept when it saves more than 25%.
+        let suffix_len = suffixes.len();
+        let mut compressed: Option<(u64, Vec<u8>)> = None;
+        if suffix_len > 2 * num_entries as u64 && prefix_length > 2 {
+            if suffix_len > 6 * num_entries as u64 {
+                let ht = self
+                    .compression_hash_table
+                    .get_or_insert_with(crate::lz4::HighHashTable::new);
+                let mut spare = Output::new();
+                crate::lz4::compress(&suffixes.buf, 0, suffixes.buf.len(), &mut spare, ht);
+                if spare.len() < suffix_len - (suffix_len >> 2) {
+                    compressed = Some((2, spare.buf));
+                }
+            }
+            if compressed.is_none() {
+                if let Some(packed) = crate::lz4::lowercase_ascii_compress(&suffixes.buf) {
+                    compressed = Some((1, packed));
+                }
+            }
+        }
+        let mut token = (suffix_len << 3) | if is_leaf { 0x04 } else { 0 };
+        match &compressed {
+            Some((code, bytes)) => {
+                token |= code;
+                self.tim.write_vlong(token);
+                self.tim.write_bytes(bytes);
+            }
+            None => {
+                self.tim.write_vlong(token);
+                self.tim.write_bytes(&suffixes.buf);
+            }
+        }
+        // suffix lengths with allEqual optimization (vacuously true for a
+        // single byte, as in Java)
         let sl = &suffix_lengths.buf;
-        if sl.len() > 1 && sl[1..].iter().all(|b| *b == sl[0]) {
+        if sl[1..].iter().all(|b| *b == sl[0]) {
             self.tim.write_vint(((sl.len() as u32) << 1) | 1);
             self.tim.write_u8(sl[0]);
         } else {

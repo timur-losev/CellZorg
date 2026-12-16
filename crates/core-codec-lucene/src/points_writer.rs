@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/util/bkd/BKDWriter.java
-//   (OneDimensionBKDWriter, packIndex/recursePackIndex, writeIndex)
+//   (OneDimensionBKDWriter, writeLeafBlockPackedValues and its low/high
+//   cardinality encodings, packIndex/recursePackIndex, writeIndex)
+//   lucene/core/src/java/org/apache/lucene/util/bkd/DocIdsWriter.java
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90PointsWriter.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// 1D BKD points writing: 512-point leaves, doc ids as BPV_32 (writer-side
-// choice; every reader accepts it), leaf values as all-equal (-1) or
-// low-cardinality (-2) encodings, the recursive delta-coded packed index,
-// and the Lucene90 .kdm/.kdi/.kdd framing.
+// 1D BKD points writing: 512-point leaves, doc ids in DocIdsWriter's
+// encodings (continuous / bitset / delta-16 / 21 / 24 / 32 bits), leaf
+// values as all-equal (-1), low-cardinality (-2) or run-length high-
+// cardinality blocks chosen by Lucene's cost estimate, the recursive
+// delta-coded packed index, and the Lucene90 .kdm/.kdi/.kdd framing.
 
 use crate::codec_util::ID_LENGTH;
 use crate::output::Output;
@@ -58,35 +61,20 @@ pub fn build_points_files(
         for chunk in f.points.chunks(MAX_POINTS_IN_LEAF) {
             let fp = kdd.len() as i64;
             leaves.push(Leaf { fp, start_value: chunk[0].0.clone() });
-            // leaf docs: vint count + BPV_32
-            kdd.write_vint(chunk.len() as u32);
-            kdd.write_u8(32);
-            for (_, d) in chunk {
-                kdd.write_le_i32(*d);
-                docs_seen.insert(*d);
-            }
-            // common prefix (single dim)
+            let count = chunk.len();
+            let docs: Vec<i32> = chunk.iter().map(|(_, d)| *d).collect();
+            docs_seen.extend(docs.iter().copied());
+            kdd.write_vint(count as u32);
+            write_doc_ids(&docs, &mut kdd);
+            // writeCommonPrefixes (single dim): first vs last value
             let first = &chunk[0].0;
-            let last = &chunk[chunk.len() - 1].0;
+            let last = &chunk[count - 1].0;
             let prefix = first.iter().zip(last.iter()).take_while(|(a, b)| a == b).count();
             kdd.write_vint(prefix as u32);
             kdd.write_bytes(&first[..prefix]);
-            if prefix == bpd {
-                kdd.write_u8(0xFF); // -1: all values equal
-            } else {
-                // low cardinality: runs of equal values
-                kdd.write_u8(0xFE); // -2
-                let mut i = 0usize;
-                while i < chunk.len() {
-                    let mut j = i;
-                    while j < chunk.len() && chunk[j].0 == chunk[i].0 {
-                        j += 1;
-                    }
-                    kdd.write_vint((j - i) as u32);
-                    kdd.write_bytes(&chunk[i].0[prefix..]);
-                    i = j;
-                }
-            }
+            // OneDimensionBKDWriter.add counts value changes
+            let cardinality = 1 + chunk.windows(2).filter(|w| w[0].0 != w[1].0).count();
+            write_leaf_values(&mut kdd, chunk, bpd, prefix, cardinality);
         }
 
         // packed index
@@ -117,6 +105,162 @@ pub fn build_points_files(
     kdm.write_le_i64(kdd.len() as i64);
     kdm.write_footer();
     (kdm.buf, kdi.buf, kdd.buf)
+}
+
+/// writeLeafBlockPackedValues for one dimension (sortedDim 0).
+fn write_leaf_values(
+    out: &mut Output,
+    chunk: &[(Vec<u8>, i32)],
+    bpd: usize,
+    prefix: usize,
+    cardinality: usize,
+) {
+    let count = chunk.len();
+    if prefix == bpd {
+        out.write_u8(0xFF); // -1: all values equal
+        return;
+    }
+    let compressed_byte_offset = prefix;
+    // runLen: values sharing the byte at the first non-common position,
+    // capped at 255 per run
+    let run_len = |start: usize, end: usize| -> usize {
+        let b = chunk[start].0[compressed_byte_offset];
+        (start + 1..end).find(|&i| chunk[i].0[compressed_byte_offset] != b).unwrap_or(end) - start
+    };
+    let (high_cost, low_cost) = if count == cardinality {
+        (0usize, 1usize)
+    } else {
+        let mut num_run_lens = 0usize;
+        let mut i = 0usize;
+        while i < count {
+            i += run_len(i, (i + 0xFF).min(count));
+            num_run_lens += 1;
+        }
+        (count * (bpd - prefix - 1) + 2 * num_run_lens, cardinality * (bpd - prefix + 1))
+    };
+    if low_cost <= high_cost {
+        out.write_u8(0xFE); // -2: (run count, suffix) per distinct value
+        let mut i = 0usize;
+        while i < count {
+            let mut j = i + 1;
+            while j < count && chunk[j].0 == chunk[i].0 {
+                j += 1;
+            }
+            out.write_vint((j - i) as u32);
+            out.write_bytes(&chunk[i].0[prefix..]);
+            i = j;
+        }
+    } else {
+        out.write_u8(0); // sortedDim: run-length coded leading suffix byte
+        let mut i = 0usize;
+        while i < count {
+            let run = run_len(i, (i + 0xFF).min(count));
+            out.write_u8(chunk[i].0[compressed_byte_offset]);
+            out.write_u8(run as u8);
+            for (v, _) in &chunk[i..i + run] {
+                out.write_bytes(&v[prefix + 1..]);
+            }
+            i += run;
+        }
+    }
+}
+
+/// DocIdsWriter.writeDocIds (BKD version 10) for one leaf.
+fn write_doc_ids(docs: &[i32], out: &mut Output) {
+    const CONTINUOUS_IDS: u8 = 0xFE; // -2
+    const BITSET_IDS: u8 = 0xFF; // -1
+    let count = docs.len();
+    let strictly_sorted = docs.windows(2).all(|w| w[0] < w[1]);
+    let min = *docs.iter().min().expect("non-empty leaf");
+    let max = *docs.iter().max().expect("non-empty leaf");
+    let min2max = max - min + 1;
+    if strictly_sorted {
+        if min2max as usize == count {
+            out.write_u8(CONTINUOUS_IDS);
+            out.write_vint(docs[0] as u32);
+            return;
+        } else if min2max as usize <= count << 4 {
+            out.write_u8(BITSET_IDS);
+            // writeIdsAsBitSet: words from min/64 up to max, streamed
+            let offset_words = docs[0] >> 6;
+            let offset_bits = offset_words << 6;
+            let total_word_count = (docs[count - 1] - offset_bits + 1 + 63) / 64;
+            out.write_vint(offset_words as u32);
+            out.write_vint(total_word_count as u32);
+            let mut words = vec![0u64; total_word_count as usize];
+            for d in docs {
+                let index = d - offset_bits;
+                words[(index >> 6) as usize] |= 1u64 << (index & 63);
+            }
+            for w in words {
+                out.write_le_i64(w as i64);
+            }
+            return;
+        }
+    }
+    if min2max <= 0xFFFF {
+        out.write_u8(16); // DELTA_BPV_16: two 16-bit deltas per int
+        let mut scratch: Vec<i32> = docs.iter().map(|d| d - min).collect();
+        out.write_vint(min as u32);
+        let half_len = count >> 1;
+        for i in 0..half_len {
+            scratch[i] = scratch[half_len + i] | (scratch[i] << 16);
+        }
+        for v in &scratch[..half_len] {
+            out.write_le_i32(*v);
+        }
+        if count & 1 == 1 {
+            out.write_le_i16(scratch[count - 1] as i16);
+        }
+    } else if max <= 0x1FFFFF {
+        out.write_u8(21); // BPV_21
+        let one_third = (count / 3) & !0xF;
+        let num_ints = one_third * 2;
+        let mut scratch: Vec<i32> = docs[..num_ints].iter().map(|d| d << 11).collect();
+        for i in 0..one_third {
+            let long_idx = i + num_ints;
+            scratch[i] |= docs[long_idx] & 0x7FF;
+            scratch[i + one_third] |= ((docs[long_idx] as u32 >> 11) & 0x7FF) as i32;
+        }
+        for v in &scratch {
+            out.write_le_i32(*v);
+        }
+        let mut i = one_third * 3;
+        while (i as i64) < count as i64 - 2 {
+            let l = docs[i] as i64 | ((docs[i + 1] as i64) << 21) | ((docs[i + 2] as i64) << 42);
+            out.write_le_i64(l);
+            i += 3;
+        }
+        while i < count {
+            out.write_le_i16(docs[i] as i16);
+            out.write_u8((docs[i] as u32 >> 16) as u8);
+            i += 1;
+        }
+    } else if max <= 0xFFFFFF {
+        out.write_u8(24); // BPV_24, vectorizable layout
+        let quarter = count >> 2;
+        let num_ints = quarter * 3;
+        let mut scratch: Vec<i32> = docs[..num_ints].iter().map(|d| d << 8).collect();
+        for i in 0..quarter {
+            let long_idx = i + num_ints;
+            let d = docs[long_idx] as u32;
+            scratch[i] |= (d & 0xFF) as i32;
+            scratch[i + quarter] |= ((d >> 8) & 0xFF) as i32;
+            scratch[i + quarter * 2] |= (d >> 16) as i32;
+        }
+        for v in &scratch {
+            out.write_le_i32(*v);
+        }
+        for d in &docs[quarter << 2..] {
+            out.write_le_i16(*d as i16);
+            out.write_u8((*d as u32 >> 16) as u8);
+        }
+    } else {
+        out.write_u8(32); // BPV_32
+        for d in docs {
+            out.write_le_i32(*d);
+        }
+    }
 }
 
 fn num_left_leaves(num_leaves: usize) -> usize {
@@ -249,4 +393,44 @@ fn recurse(
     last_split[prefix..].copy_from_slice(&sav);
 
     num_bytes + mid_len + left_num_bytes + right_num_bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::ByteSliceInput;
+
+    fn round_trip(docs: &[i32]) -> u8 {
+        let mut out = Output::new();
+        write_doc_ids(docs, &mut out);
+        let mut input = ByteSliceInput::new(&out.buf);
+        let back = crate::points::read_doc_ids(&mut input, docs.len(), BKD_VERSION).unwrap();
+        assert_eq!(back, docs, "encoding {}", out.buf[0] as i8);
+        assert_eq!(input.position(), out.buf.len());
+        out.buf[0]
+    }
+
+    #[test]
+    fn doc_id_encodings_round_trip() {
+        // unsorted ids spread over ~`range`: i -> base + (101*i mod n) * range/n
+        // (101 is coprime with every count used and not 1 modulo any)
+        let scramble = |n: usize, base: i32, range: i32| -> Vec<i32> {
+            let stride = range / n as i32;
+            (0..n).map(|i| base + ((i * 101) % n) as i32 * stride).collect()
+        };
+        for count in [1usize, 2, 3, 37, 255, 512] {
+            let continuous: Vec<i32> = (0..count as i32).map(|d| d + 100).collect();
+            assert_eq!(round_trip(&continuous), 0xFE);
+            if count > 1 {
+                let gappy: Vec<i32> = (0..count as i32).map(|d| d * 3 + 5).collect();
+                assert_eq!(round_trip(&gappy), 0xFF); // bitset
+            }
+            if count > 2 {
+                assert_eq!(round_trip(&scramble(count, 1000, 30_000)), 16);
+                assert_eq!(round_trip(&scramble(count, 0, 1_500_000)), 21);
+                assert_eq!(round_trip(&scramble(count, 0, 15_000_000)), 24);
+                assert_eq!(round_trip(&scramble(count, 20_000_000, 100_000_000)), 32);
+            }
+        }
+    }
 }

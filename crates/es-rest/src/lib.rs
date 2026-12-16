@@ -7,7 +7,6 @@
 
 pub mod action;
 pub mod aggs;
-pub mod date;
 pub mod dsl;
 pub mod http;
 pub mod json;

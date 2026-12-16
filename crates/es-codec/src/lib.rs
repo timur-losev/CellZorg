@@ -10,6 +10,7 @@
 pub mod bloom_filter;
 pub mod cluster_state;
 pub mod es_segment;
+pub mod es_writer;
 pub mod smile;
 pub mod translog;
 pub mod uid;

@@ -1,0 +1,17 @@
+[package]
+name = "es-data"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Elasticsearch-compatible mappings and document parsing into Lucene fields"
+
+[dependencies]
+core-analysis-lucene = { path = "../core-analysis-lucene" }
+core-codec-lucene = { path = "../core-codec-lucene" }
+es-codec = { path = "../es-codec" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[[bin]]
+name = "es-index-build"
+path = "src/bin/es_index_build.rs"

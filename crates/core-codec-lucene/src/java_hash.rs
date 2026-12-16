@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Method: original (reproduces the iteration order of java.util.HashMap and
+// HashSet, a JVM behaviour that leaks into on-disk bytes: Lucene writes
+// FieldInfo attribute maps, segment file sets and compound-file entry order
+// from such collections, and ES renders some maps in that order)
+//
+// java.util.HashMap iterates its table bucket by bucket; a key's bucket is
+// (h ^ (h >>> 16)) & (capacity - 1) with h = String.hashCode(), and keys
+// sharing a bucket keep insertion order. The table starts at 16 buckets and
+// doubles whenever the size exceeds 3/4 of the capacity. (Buckets that turn
+// into trees after 8 collisions in a 64+ table are not modelled; maps that
+// reach this code are far smaller.)
+
+/// String.hashCode over UTF-16 code units.
+pub fn string_hash_code(s: &str) -> i32 {
+    let mut h: i32 = 0;
+    for u in s.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as i32);
+    }
+    h
+}
+
+/// Indices of `keys` (distinct, in insertion order) in the order a
+/// `new HashMap<>()` filled with them iterates.
+pub fn hash_map_order(keys: &[&str]) -> Vec<usize> {
+    let mut capacity = 16usize;
+    while keys.len() * 4 > capacity * 3 {
+        capacity *= 2;
+    }
+    let bucket = |k: &str| {
+        let h = string_hash_code(k) as u32;
+        (h ^ (h >> 16)) as usize & (capacity - 1)
+    };
+    let mut idx: Vec<usize> = (0..keys.len()).collect();
+    idx.sort_by_key(|&i| (bucket(keys[i]), i));
+    idx
+}
+
+/// Iteration-order model of a java.util.HashSet<String> (HashMap-backed).
+/// Only the order is modelled: bucket by bucket, insertion order within a
+/// bucket; a resize re-splits buckets preserving relative order, which is
+/// the same as re-inserting in iteration order.
+#[derive(Clone, Debug)]
+pub struct JavaHashSet {
+    capacity: usize,
+    buckets: Vec<Vec<String>>,
+    len: usize,
+}
+
+impl Default for JavaHashSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JavaHashSet {
+    /// `new HashSet<>()`: 16 buckets.
+    pub fn new() -> Self {
+        Self::with_table_size(16)
+    }
+
+    /// `new HashSet<>(int initialCapacity)`: tableSizeFor(initialCapacity).
+    pub fn with_capacity(initial_capacity: usize) -> Self {
+        Self::with_table_size(initial_capacity.max(1).next_power_of_two())
+    }
+
+    /// `new HashSet<>(Collection c)` as of JDK 19+ (ES bundles JDK 27):
+    /// HashMap.newHashMap(max(c.size(), 12)), i.e. ceil(n / 0.75) slots
+    /// rounded up to a power of two, then filled in c's iteration order.
+    /// (Older JDKs sized it max(n/.75 + 1, 16), which differs at n = 12.)
+    pub fn from_collection<'a>(items: impl IntoIterator<Item = &'a str>) -> Self {
+        let items: Vec<&str> = items.into_iter().collect();
+        let n = items.len().max(12) as f64;
+        let mut set = Self::with_capacity((n / 0.75).ceil() as usize);
+        for i in items {
+            set.insert(i);
+        }
+        set
+    }
+
+    fn with_table_size(capacity: usize) -> Self {
+        Self { capacity, buckets: vec![Vec::new(); capacity], len: 0 }
+    }
+
+    fn bucket(&self, k: &str) -> usize {
+        let h = string_hash_code(k) as u32;
+        (h ^ (h >> 16)) as usize & (self.capacity - 1)
+    }
+
+    pub fn insert(&mut self, k: &str) {
+        let b = self.bucket(k);
+        if self.buckets[b].iter().any(|x| x == k) {
+            return;
+        }
+        self.buckets[b].push(k.to_string());
+        self.len += 1;
+        let bin_len = self.buckets[b].len();
+        if bin_len > 8 {
+            // HashMap.treeifyBin: resizes small tables instead of treeifying;
+            // tree bins in 64+ tables iterate in an order not modelled here
+            assert!(self.capacity < 64, "treeified HashMap bin: iteration order not modelled");
+            self.resize();
+        }
+        if self.len > self.capacity * 3 / 4 {
+            self.resize();
+        }
+    }
+
+    fn resize(&mut self) {
+        let items = self.iter_owned();
+        self.capacity *= 2;
+        self.buckets = vec![Vec::new(); self.capacity];
+        self.len = 0;
+        for i in &items {
+            let b = self.bucket(i);
+            self.buckets[b].push(i.clone());
+            self.len += 1;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.buckets.iter().flat_map(|b| b.iter().map(String::as_str))
+    }
+
+    fn iter_owned(&self) -> Vec<String> {
+        self.iter().map(str::to_string).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_field_attribute_order() {
+        // the order Lucene 10.5.2 writes a keyword field's attributes in
+        let keys = [
+            "PerFieldDocValuesFormat.format",
+            "PerFieldDocValuesFormat.suffix",
+            "PerFieldPostingsFormat.format",
+            "PerFieldPostingsFormat.suffix",
+        ];
+        let order: Vec<&str> = hash_map_order(&keys).into_iter().map(|i| keys[i]).collect();
+        assert_eq!(
+            order,
+            vec![
+                "PerFieldPostingsFormat.format",
+                "PerFieldDocValuesFormat.format",
+                "PerFieldPostingsFormat.suffix",
+                "PerFieldDocValuesFormat.suffix"
+            ]
+        );
+        assert_eq!(string_hash_code("hello"), 99162322);
+        assert_eq!(hash_map_order(&["b", "a", "c"]), vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn hash_set_capacity_semantics() {
+        // "_0.nvm" and "_0.fnm" share bucket 63 of a 64-bucket table: the
+        // earlier insertion iterates first
+        let mut a = JavaHashSet::with_capacity(64);
+        a.insert("_0.fnm");
+        a.insert("_0.nvm");
+        let order: Vec<&str> = a.iter().collect();
+        assert_eq!(order, vec!["_0.fnm", "_0.nvm"]);
+        // 12 items: both stay at 16 buckets on JDK 27 (checked against
+        // `new HashSet<>(LinkedHashSet)` on the bundled JDK: same order)
+        let names: Vec<String> = (0..12).map(|i| format!("_0_{i}.x")).collect();
+        let mut d = JavaHashSet::new();
+        for n in &names {
+            d.insert(n);
+        }
+        let c = JavaHashSet::from_collection(names.iter().map(String::as_str));
+        assert_eq!((d.capacity, c.capacity), (16, 16));
+        let jdk = "_0_0.x _0_1.x _0_2.x _0_11.x _0_3.x _0_8.x _0_9.x _0_4.x _0_5.x _0_10.x _0_6.x _0_7.x";
+        assert_eq!(c.iter().collect::<Vec<_>>().join(" "), jdk);
+        assert_eq!(d.iter().collect::<Vec<_>>().join(" "), jdk);
+        let c13 = JavaHashSet::from_collection(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]);
+        assert_eq!(c13.capacity, 32);
+    }
+}

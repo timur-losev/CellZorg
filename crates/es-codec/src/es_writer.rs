@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0
+//   server/src/main/java/org/elasticsearch/index/codec/Elasticsearch96Codec.java
+//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java
+//   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES87BloomFilterPostingsFormat.java
+//   (per-field format attributes observed from real 9.6.0 segments)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// Writes one Elasticsearch96-codec segment from an in-memory inverted
+// segment (core_codec_lucene::indexing_chain): `_id` postings go through the
+// ES87BloomFilter wrapper over Lucene104 (suffix "0"), every other indexed
+// field through Lucene104 (suffix "Lucene104_0"); doc values are Lucene90
+// ("Lucene90_0"), norms Lucene90, points Lucene90 (1D BKD), stored fields
+// Lucene90 BEST_SPEED in ES's LUCENE stored-fields mode. Returns the segment
+// files (compound .cfs/.cfe or loose) and the .si; the commit point
+// (segments_N) is written separately.
+//
+// JVM artifact not carried over: the per-field format supplier's lazy
+// format instances and caching; the routing is a pure function of the field.
+
+use core_codec_lucene::codec_util::ID_LENGTH;
+use core_codec_lucene::dv_writer;
+use core_codec_lucene::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment};
+use core_codec_lucene::points_writer::{build_points_files, PointsFieldIn};
+use core_codec_lucene::postings_writer::IndexOpts;
+use core_codec_lucene::segment_writer::{
+    build_fnm, build_postings_group, build_stored_files, seal_flushed_segment, sort_by_field_name, FieldPostingsIn,
+    FieldSpec,
+};
+
+use crate::bloom_filter;
+
+/// Lucene field that holds the document id (bloom-filtered postings).
+pub const ID_FIELD: &str = "_id";
+
+const POSTINGS_SUFFIX: &str = "Lucene104_0";
+const ID_POSTINGS_SUFFIX: &str = "0";
+const DV_SUFFIX: &str = "Lucene90_0";
+
+fn opts(o: IndexOptions) -> IndexOpts {
+    match o {
+        IndexOptions::Docs => IndexOpts::Docs,
+        IndexOptions::DocsAndFreqs => IndexOpts::Freqs,
+        IndexOptions::DocsAndFreqsAndPositions => IndexOpts::Positions,
+        IndexOptions::None => unreachable!("not indexed"),
+    }
+}
+
+fn postings_input(f: &FieldData) -> FieldPostingsIn {
+    FieldPostingsIn { opts: opts(f.index_options), terms: f.postings.clone() }
+}
+
+fn push_group(
+    files: &mut Vec<(String, Vec<u8>)>,
+    seg: &str,
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+    fields: &[(i32, FieldPostingsIn)],
+    has_prox: bool,
+) {
+    let g = build_postings_group(seg_id, suffix, fields, has_prox);
+    files.push((format!("{seg}_{suffix}.doc"), g.doc));
+    if let Some(pos) = g.pos {
+        files.push((format!("{seg}_{suffix}.pos"), pos));
+    }
+    files.push((format!("{seg}_{suffix}.psm"), g.psm));
+    files.push((format!("{seg}_{suffix}.tim"), g.tim));
+    files.push((format!("{seg}_{suffix}.tip"), g.tip));
+    files.push((format!("{seg}_{suffix}.tmd"), g.tmd));
+}
+
+/// All files of one Elasticsearch96 segment named `seg` (e.g. "_0").
+/// `compound` mirrors index.use_compound_file (default true: flushed
+/// segments are packed into .cfs/.cfe).
+pub fn write_es96_segment(
+    seg_data: &InvertedSegment,
+    seg: &str,
+    seg_id: &[u8; ID_LENGTH],
+    compound: bool,
+) -> Vec<(String, Vec<u8>)> {
+    let max_doc = seg_data.max_doc;
+    let fields = &seg_data.fields;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
+
+    // ---- postings: _id through the bloom filter, the rest plain Lucene104
+    let mut id_group: Vec<(i32, FieldPostingsIn)> = Vec::new();
+    let mut group: Vec<(i32, FieldPostingsIn)> = Vec::new();
+    for f in fields.iter().filter(|f| f.index_options != IndexOptions::None) {
+        if f.name == ID_FIELD {
+            id_group.push((f.number, postings_input(f)));
+        } else {
+            group.push((f.number, postings_input(f)));
+        }
+    }
+    sort_by_field_name(&mut group, |n| fields[n as usize].name.clone());
+    if let Some((id_number, id_in)) = id_group.first() {
+        let id_number = *id_number;
+        push_group(&mut files, seg, seg_id, ID_POSTINGS_SUFFIX, &id_group, has_prox);
+        let id_terms: Vec<Vec<u8>> = id_in.terms.keys().cloned().collect();
+        let (bfm, bfi) = bloom_filter::build_bloom_files(
+            seg_id,
+            "ES87BloomFilter_0",
+            &[("Lucene104", ID_POSTINGS_SUFFIX, vec![id_number])],
+            &[(id_number, &id_terms)],
+            max_doc,
+        );
+        files.push((format!("{seg}_ES87BloomFilter_0.bfm"), bfm));
+        files.push((format!("{seg}_ES87BloomFilter_0.bfi"), bfi));
+    }
+    if !group.is_empty() {
+        push_group(&mut files, seg, seg_id, POSTINGS_SUFFIX, &group, has_prox);
+    }
+
+    // ---- stored fields
+    let blobs: Vec<Vec<u8>> = seg_data.stored.iter().map(|(b, _)| b.clone()).collect();
+    let counts: Vec<u32> = seg_data.stored.iter().map(|(_, n)| *n).collect();
+    let (fdt, fdx, fdm) = build_stored_files(seg_id, &blobs, &counts);
+    files.push((format!("{seg}.fdt"), fdt));
+    files.push((format!("{seg}.fdx"), fdx));
+    files.push((format!("{seg}.fdm"), fdm));
+
+    // ---- doc values
+    if fields.iter().any(|f| f.dv_kind != DocValuesKind::None) {
+        let mut dv = dv_writer::DvOutputs::new(seg_id, DV_SUFFIX);
+        let (dvm, dvd) = (&mut dv.meta, &mut dv.data);
+        for f in seg_data.flush_order.iter().map(|&n| &fields[n as usize]) {
+            match f.dv_kind {
+                DocValuesKind::None => {}
+                DocValuesKind::Numeric => dv_writer::add_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
+                DocValuesKind::SortedNumeric => dv_writer::add_sorted_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
+                DocValuesKind::Sorted => {
+                    let (ords, terms) = f.ordinals();
+                    dv_writer::add_sorted(dvm, dvd, f.number, max_doc, &ords, &terms)
+                }
+                DocValuesKind::SortedSet => {
+                    let (ords, terms) = f.ordinals();
+                    dv_writer::add_sorted_set(dvm, dvd, f.number, max_doc, &ords, &terms)
+                }
+            }
+        }
+        let (dvm, dvd, dvs) = dv.finish();
+        files.push((format!("{seg}_{DV_SUFFIX}.dvm"), dvm));
+        files.push((format!("{seg}_{DV_SUFFIX}.dvd"), dvd));
+        files.push((format!("{seg}_{DV_SUFFIX}.dvs"), dvs));
+    }
+
+    // ---- norms
+    let norm_fields: Vec<(i32, Option<Vec<i32>>, Vec<i64>)> = fields
+        .iter()
+        .filter(|f| f.has_norms() && !f.norms.is_empty())
+        .map(|f| {
+            let docs: Vec<i32> = f.norms.iter().map(|(d, _)| *d).collect();
+            let values: Vec<i64> = f.norms.iter().map(|(_, v)| *v).collect();
+            let docs = if docs.len() == max_doc as usize { None } else { Some(docs) };
+            (f.number, docs, values)
+        })
+        .collect();
+    if !norm_fields.is_empty() {
+        let (nvm, nvd) = core_codec_lucene::norms::build_norms_files(seg_id, &norm_fields, max_doc);
+        files.push((format!("{seg}.nvm"), nvm));
+        files.push((format!("{seg}.nvd"), nvd));
+    }
+
+    // ---- points (1D)
+    let point_fields: Vec<PointsFieldIn> = seg_data
+        .flush_order
+        .iter()
+        .map(|&n| &fields[n as usize])
+        .filter(|f| f.point_bytes > 0)
+        .map(|f| {
+            let mut points = f.points.clone();
+            points.sort();
+            PointsFieldIn { field_number: f.number, bytes_per_dim: f.point_bytes, points }
+        })
+        .collect();
+    if !point_fields.is_empty() {
+        let (kdm, kdi, kdd) = build_points_files(seg_id, "", &point_fields);
+        files.push((format!("{seg}.kdm"), kdm));
+        files.push((format!("{seg}.kdi"), kdi));
+        files.push((format!("{seg}.kdd"), kdd));
+    }
+
+    // ---- field infos
+    let specs: Vec<FieldSpec> = fields
+        .iter()
+        .map(|f| {
+            let mut attrs: Vec<(String, String)> = Vec::new();
+            if f.dv_kind != DocValuesKind::None {
+                attrs.push(("PerFieldDocValuesFormat.format".into(), "Lucene90".into()));
+                attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
+            }
+            if f.index_options != IndexOptions::None {
+                let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { "Lucene104" };
+                attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
+                attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
+            }
+            FieldSpec {
+                name: f.name.clone(),
+                number: f.number,
+                index_options: f.index_options.to_byte(),
+                bits: f.bits(),
+                dv_type: f.dv_kind.to_byte(),
+                points: (f.point_bytes > 0).then_some((1, 1, f.point_bytes as u32)),
+                attrs,
+            }
+        })
+        .collect();
+    files.push((format!("{seg}.fnm"), build_fnm(&specs, seg_id)));
+
+    // ---- seal: creation order, compound file, .si
+    files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..]));
+    seal_flushed_segment(
+        seg,
+        seg_id,
+        max_doc,
+        files,
+        compound,
+        vec![
+            ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
+            ("es.stored_fields.mode".into(), "LUCENE".into()),
+        ],
+        flush_diagnostics(),
+    )
+}
+
+/// The order a Lucene flush of this codec creates segment files in (it
+/// decides the HashSet insertion order behind SegmentInfo.files(), hence
+/// the order of names that share a bucket): stored-fields .fdm/.fdt when the
+/// first document arrives; then IndexingChain.flush writes norms, doc values,
+/// points, finishes stored fields (.fdx), postings, field infos. Postings
+/// formats are flushed in the order of an identity-keyed HashMap in
+/// PerFieldPostingsFormat, which differs between JVM runs; Lucene104 is
+/// placed first here. Within the bloom format: .bfi, the delegate's files,
+/// then .bfm on close.
+fn flush_creation_rank(file_suffix: &str) -> usize {
+    const ORDER: [&str; 26] = [
+        ".fdm",
+        ".fdt",
+        ".nvd",
+        ".nvm",
+        "_Lucene90_0.dvd",
+        "_Lucene90_0.dvm",
+        "_Lucene90_0.dvs",
+        ".kdd",
+        ".kdm",
+        ".kdi",
+        ".fdx",
+        "_Lucene104_0.psm",
+        "_Lucene104_0.doc",
+        "_Lucene104_0.pos",
+        "_Lucene104_0.tim",
+        "_Lucene104_0.tip",
+        "_Lucene104_0.tmd",
+        "_ES87BloomFilter_0.bfi",
+        "_0.psm",
+        "_0.doc",
+        "_0.pos",
+        "_0.tim",
+        "_0.tip",
+        "_0.tmd",
+        "_ES87BloomFilter_0.bfm",
+        ".fnm",
+    ];
+    ORDER.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"))
+}
+
+/// IndexWriter.setDiagnostics for a flush. The java.* keys describe the JVM
+/// and have no counterpart here; os/arch come from this process.
+fn flush_diagnostics() -> Vec<(String, String)> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    vec![
+        ("source".into(), "flush".into()),
+        ("lucene.version".into(), "10.5.2".into()),
+        ("os".into(), std::env::consts::OS.into()),
+        ("os.arch".into(), std::env::consts::ARCH.into()),
+        ("timestamp".into(), timestamp.to_string()),
+    ]
+}

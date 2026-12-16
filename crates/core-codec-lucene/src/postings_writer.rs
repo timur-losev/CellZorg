@@ -11,6 +11,7 @@
 // Explicit limits: no payloads/offsets.
 
 use crate::for_util;
+use crate::impacts::{write_impacts, CompetitiveImpactAccumulator};
 use crate::output::{self, Output};
 use crate::postings::IntBlockTermState;
 
@@ -26,6 +27,7 @@ pub enum IndexOpts {
 
 /// One posting as fed by the caller: docID, freq, and (for Positions) the
 /// in-document positions (len == freq).
+#[derive(Clone, Debug)]
 pub struct Posting {
     pub doc: i32,
     pub freq: i32,
@@ -106,8 +108,7 @@ impl<'a> PostingsWriter<'a> {
         let mut level1_buf = Output::new();
         let mut level1_last_doc = -1i32;
         let mut level1_last_pos_fp = pos_start_fp;
-        let mut level1_max_freq = 0i32;
-        let mut level1_min_norm = u64::MAX;
+        let mut level1_acc = CompetitiveImpactAccumulator::new();
         let mut blocks_in_level1 = 0usize;
         let mut docs_written = 0usize;
         let mut i = 0usize;
@@ -117,30 +118,19 @@ impl<'a> PostingsWriter<'a> {
             // prefix = impacts section (+ pos skip); data = doc deltas + freqs
             let mut prefix = Output::new();
             if has_freqs {
-                // impacts: norms are omitted everywhere we write, so the
-                // competitive set collapses to one (maxFreq, norm=1) impact;
-                // writeImpacts: freqDelta = freq-0-1, normDelta = 1-0-1 = 0
-                let max_freq = block.iter().map(|p| p.freq).max().expect("non-empty");
-                let min_norm = block
-                    .iter()
-                    .map(|p| p.norm as u64)
-                    .min()
-                    .expect("non-empty") as i64;
-                let mut impacts = Output::new();
-                // writeImpacts, single pair (maxFreq, minNorm): dominates every
-                // (freq, norm) in the block. freqDelta = maxFreq-0-1;
-                // normDelta = minNorm-0-1, folded when it is 0.
-                let norm_delta = min_norm.wrapping_sub(1);
-                if norm_delta == 0 {
-                    impacts.write_vint(((max_freq - 1) as u32) << 1);
-                } else {
-                    impacts.write_vint((((max_freq - 1) as u32) << 1) | 1);
-                    impacts.write_zlong(norm_delta);
+                // level0 impacts: the competitive (freq, norm) pairs of the block
+                let mut level0_acc = CompetitiveImpactAccumulator::new();
+                for p in block {
+                    level0_acc.add(p.freq, p.norm);
                 }
-                self.max_num_impacts_l0 = self.max_num_impacts_l0.max(1);
+                let pairs = level0_acc.competitive_freq_norm_pairs();
+                let mut impacts = Output::new();
+                write_impacts(&pairs, &mut impacts);
+                self.max_num_impacts_l0 = self.max_num_impacts_l0.max(pairs.len() as i32);
                 self.max_impact_bytes_l0 = self.max_impact_bytes_l0.max(impacts.len() as i32);
                 prefix.write_vlong(impacts.len());
                 prefix.write_bytes(&impacts.buf);
+                level1_acc.add_all(&level0_acc);
                 if has_pos {
                     // positions are flushed as docs stream in; the level0 skip
                     // records the .pos state at the block boundary
@@ -161,13 +151,32 @@ impl<'a> PostingsWriter<'a> {
                 prev = p.doc;
             }
             let block_last_doc = prev;
-            if deltas.iter().all(|d| *d == 1) {
-                data.write_u8(0); // dense: 256 consecutive docs
-            } else {
-                let max = deltas.iter().fold(0u32, |a, d| a | *d);
-                let bpv = 32 - max.leading_zeros();
+            // flushDocBlock: pick the smallest of three encodings for the
+            // block's doc deltas. docRange == 256 means 256 consecutive docs
+            // (byte 0, no payload). FOR at bitsPerValue costs bpv*256 bits; a
+            // bitset over the doc range costs docRange bits. Lucene compares
+            // against (bpv+1)*256 so FOR keeps a margin over the bitset.
+            let or = deltas.iter().fold(0u32, |a, d| a | *d);
+            let bpv = 32 - or.leading_zeros();
+            let doc_range = (block_last_doc - level0_last_doc) as usize;
+            let num_bit_set_longs = doc_range.div_ceil(64);
+            let num_bits_next_bpv = (bpv as usize + 1).min(32) * BLOCK_SIZE;
+            if doc_range == BLOCK_SIZE {
+                data.write_u8(0);
+            } else if num_bits_next_bpv <= doc_range {
                 data.write_u8(bpv as u8);
                 for_util::encode(&mut deltas, bpv, &mut data.buf);
+            } else {
+                let mut words = vec![0u64; num_bit_set_longs];
+                let mut s: i64 = -1;
+                for d in &deltas {
+                    s += *d as i64;
+                    words[(s >> 6) as usize] |= 1u64 << (s & 63);
+                }
+                data.write_u8((-(num_bit_set_longs as i32)) as i8 as u8);
+                for w in words {
+                    data.write_le_i64(w as i64);
+                }
             }
             if has_freqs {
                 let mut freqs = [0u32; BLOCK_SIZE];
@@ -190,26 +199,15 @@ impl<'a> PostingsWriter<'a> {
             i += BLOCK_SIZE;
             docs_written += BLOCK_SIZE;
             if has_level1 {
-                if has_freqs {
-                    let bf = block.iter().map(|p| p.freq).max().expect("non-empty");
-                    level1_max_freq = level1_max_freq.max(bf);
-                    let bn = block.iter().map(|p| p.norm as u64).min().expect("non-empty");
-                    level1_min_norm = level1_min_norm.min(bn);
-                }
                 blocks_in_level1 += 1;
                 if docs_written % LEVEL1_NUM_DOCS == 0 {
                     // writeLevel1SkipData
                     self.doc_out.write_vint((block_last_doc - level1_last_doc) as u32);
                     if has_freqs {
+                        let pairs = level1_acc.competitive_freq_norm_pairs();
                         let mut impacts = Output::new();
-                        let norm_delta = (level1_min_norm as i64).wrapping_sub(1);
-                        if norm_delta == 0 {
-                            impacts.write_vint(((level1_max_freq - 1) as u32) << 1);
-                        } else {
-                            impacts.write_vint((((level1_max_freq - 1) as u32) << 1) | 1);
-                            impacts.write_zlong(norm_delta);
-                        }
-                        self.max_num_impacts_l1 = self.max_num_impacts_l1.max(1);
+                        write_impacts(&pairs, &mut impacts);
+                        self.max_num_impacts_l1 = self.max_num_impacts_l1.max(pairs.len() as i32);
                         self.max_impact_bytes_l1 =
                             self.max_impact_bytes_l1.max(impacts.len() as i32);
                         let mut scratch1 = Output::new();
@@ -231,8 +229,7 @@ impl<'a> PostingsWriter<'a> {
                     self.doc_out.write_bytes(&level1_buf.buf);
                     level1_buf = Output::new();
                     level1_last_doc = block_last_doc;
-                    level1_max_freq = 0;
-                    level1_min_norm = u64::MAX;
+                    level1_acc.clear();
                     blocks_in_level1 = 0;
                 }
             }

@@ -10,6 +10,7 @@ description = "Elasticsearch-compatible REST layer: _search/_count over the Rust
 core-analysis-lucene = { path = "../core-analysis-lucene" }
 core-codec-lucene = { path = "../core-codec-lucene" }
 es-codec = { path = "../es-codec" }
+es-data = { path = "../es-data" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [[bin]]

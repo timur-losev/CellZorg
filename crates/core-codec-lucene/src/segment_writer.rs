@@ -3,19 +3,21 @@
 //   formats ported in this crate: SegmentInfos, Lucene99SegmentInfoFormat,
 //   Lucene94FieldInfosFormat, Lucene104PostingsWriter,
 //   Lucene90CompressingStoredFieldsWriter, FieldsIndexWriter,
-//   LZ4WithPresetDictCompressionMode)
+//   LZ4WithPresetDictCompressionMode; DocumentsWriterPerThread
+//   .sealFlushedSegment, IndexWriter.createCompoundFile, SegmentInfo files)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
 // Reusable segment building blocks (field infos, postings group, stored
 // fields, .si, segments_N) plus a convenience vanilla-Lucene104 index writer.
 // Deliberate limits are explicit panics, never silent: docFreq < 256,
-// DOCS-only postings, no norms, unsliced stored chunks, dense doc values.
+// DOCS-only postings, no norms, dense doc values (vanilla writer only).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::codec_util::ID_LENGTH;
+use crate::java_hash::JavaHashSet;
 use crate::output::{self, Output};
 use crate::terms_writer;
 
@@ -50,7 +52,12 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
         fnm.write_u8(f.dv_type);
         fnm.write_u8(0); // DocValuesSkipIndexType NONE
         fnm.write_le_i64(-1); // dvGen
-        let refs: Vec<(&str, &str)> = f.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        // FieldInfo.attributes is a java.util.HashMap: written in its iteration order
+        let keys: Vec<&str> = f.attrs.iter().map(|(k, _)| k.as_str()).collect();
+        let refs: Vec<(&str, &str)> = crate::java_hash::hash_map_order(&keys)
+            .into_iter()
+            .map(|i| (f.attrs[i].0.as_str(), f.attrs[i].1.as_str()))
+            .collect();
         fnm.write_map_of_strings(&refs);
         match f.points {
             None => fnm.write_vint(0),
@@ -86,13 +93,16 @@ pub struct FieldPostingsIn {
 }
 
 /// Write one Lucene104 postings group under the given per-field segment
-/// suffix. `segment_has_prox`: whether ANY field of the SEGMENT (not just
-/// this group) has positions — it gates .pos file creation and the .psm
-/// pos-length slot, exactly like Lucene's fieldInfos.hasProx().
+/// suffix. `fields` are (field number, postings) in write order, which is
+/// field-NAME order (PerFieldPostingsFormat collects a group's fields in a
+/// TreeSet; see `sort_by_field_name`). `segment_has_prox`: whether ANY field
+/// of the SEGMENT (not just this group) has positions — it gates .pos file
+/// creation and the .psm pos-length slot, exactly like Lucene's
+/// fieldInfos.hasProx().
 pub fn build_postings_group(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
-    fields: &BTreeMap<i32, FieldPostingsIn>,
+    fields: &[(i32, FieldPostingsIn)],
     segment_has_prox: bool,
 ) -> PostingsGroup {
     use crate::postings_writer::{IndexOpts, PostingsWriter};
@@ -111,7 +121,7 @@ pub fn build_postings_group(
         term: Vec<u8>,
         state: crate::postings::IntBlockTermState,
     }
-    let mut field_terms: BTreeMap<i32, Vec<TermMeta>> = BTreeMap::new();
+    let mut field_terms: Vec<(i32, Vec<TermMeta>)> = Vec::new();
     let mut max_num_impacts = 0i32;
     let mut max_impact_bytes = 0i32;
     let mut max_num_impacts_l1 = 0i32;
@@ -129,7 +139,7 @@ pub fn build_postings_group(
             max_num_impacts_l1 = max_num_impacts_l1.max(pw.max_num_impacts_l1);
             max_impact_bytes_l1 = max_impact_bytes_l1.max(pw.max_impact_bytes_l1);
         }
-        field_terms.insert(*field, metas);
+        field_terms.push((*field, metas));
     }
     doc_out.write_footer();
     let doc_len = doc_out.len();
@@ -156,8 +166,8 @@ pub fn build_postings_group(
     tip.write_index_header("BlockTreeTermsIndex", 0, seg_id, suffix);
     let mut tmd_fields = Output::new();
 
-    for (field, metas) in &field_terms {
-        let input = &fields[field];
+    for (idx, (field, metas)) in field_terms.iter().enumerate() {
+        let input = &fields[idx].1;
         let mut tw = terms_writer::TermsWriter::new(&mut tim, input.opts);
         for m in metas {
             tw.write_term(m.term.clone(), m.state.clone());
@@ -215,36 +225,160 @@ pub fn build_postings_group(
     }
 }
 
+/// Order a postings group's fields by name as Java's String.compareTo does
+/// (UTF-16 code units), the order Lucene writes them in.
+pub fn sort_by_field_name<T>(fields: &mut [(i32, T)], name_of: impl Fn(i32) -> String) {
+    fields.sort_by_cached_key(|(n, _)| name_of(*n).encode_utf16().collect::<Vec<u16>>());
+}
+
 // ---------------- stored fields ----------------
 
+#[derive(Clone, Debug)]
 pub enum StoredW {
     Str(String),
     Bin(Vec<u8>),
+    Int(i32),
+    Float(f32),
+    Long(i64),
+    Double(f64),
+}
+
+/// Lucene90CompressingStoredFieldsWriter.writeZFloat
+fn write_zfloat(out: &mut Output, f: f32) {
+    let int_val = f as i32; // Java (int) cast: saturating, NaN -> 0
+    let bits = f.to_bits() as i32;
+    if f == int_val as f32 && (-1..=0x7D).contains(&int_val) && bits != (-0.0f32).to_bits() as i32 {
+        out.write_u8((0x80 | (1 + int_val)) as u8);
+    } else if (bits as u32 >> 31) == 0 {
+        out.write_u8((bits >> 24) as u8);
+        out.write_le_i16((bits as u32 >> 8) as i16);
+        out.write_u8(bits as u8);
+    } else {
+        out.write_u8(0xFF);
+        out.write_le_i32(bits);
+    }
+}
+
+/// Lucene90CompressingStoredFieldsWriter.writeZDouble
+fn write_zdouble(out: &mut Output, d: f64) {
+    let int_val = d as i32;
+    let bits = d.to_bits() as i64;
+    if d == int_val as f64 && (-1..=0x7C).contains(&int_val) && bits != (-0.0f64).to_bits() as i64 {
+        out.write_u8((0x80 | (int_val + 1)) as u8);
+    } else if d == (d as f32) as f64 {
+        out.write_u8(0xFE);
+        out.write_le_i32((d as f32).to_bits() as i32);
+    } else if (bits as u64 >> 63) == 0 {
+        out.write_u8((bits >> 56) as u8);
+        out.write_le_i32((bits as u64 >> 24) as i32);
+        out.write_le_i16((bits as u64 >> 8) as i16);
+        out.write_u8(bits as u8);
+    } else {
+        out.write_u8(0xFF);
+        out.write_le_i64(bits);
+    }
+}
+
+/// Lucene90CompressingStoredFieldsWriter.writeTLong (timestamp-friendly).
+fn write_tlong(out: &mut Output, mut l: i64) {
+    const SECOND: i64 = 1000;
+    const HOUR: i64 = 60 * 60 * SECOND;
+    const DAY: i64 = 24 * HOUR;
+    let mut header: u64 = if l % SECOND != 0 {
+        0
+    } else if l % DAY == 0 {
+        l /= DAY;
+        0xC0
+    } else if l % HOUR == 0 {
+        l /= HOUR;
+        0x80
+    } else {
+        l /= SECOND;
+        0x40
+    };
+    let zig = ((l << 1) ^ (l >> 63)) as u64;
+    header |= zig & 0x1F;
+    let upper = zig >> 5;
+    if upper != 0 {
+        header |= 0x20;
+    }
+    out.write_u8(header as u8);
+    if upper != 0 {
+        out.write_vlong(upper);
+    }
 }
 
 /// Serialize one document's stored fields (numStoredFields counted separately).
 pub fn encode_stored_doc(fields: &[(i32, StoredW)]) -> Vec<u8> {
     let mut blob = Output::new();
     for (num, v) in fields {
+        let info = (*num as u64) << 3;
         match v {
             StoredW::Str(s) => {
-                blob.write_vlong((*num as u64) << 3); // type STRING = 0
+                blob.write_vlong(info); // STRING = 0
                 blob.write_string(s);
             }
             StoredW::Bin(b) => {
-                blob.write_vlong((*num as u64) << 3 | 1); // type BYTE_ARR = 1
+                blob.write_vlong(info | 1); // BYTE_ARR = 1
                 blob.write_vint(b.len() as u32);
                 blob.write_bytes(b);
+            }
+            StoredW::Int(i) => {
+                blob.write_vlong(info | 2); // NUMERIC_INT = 2
+                blob.write_vint(((i << 1) ^ (i >> 31)) as u32); // writeZInt
+            }
+            StoredW::Float(f) => {
+                blob.write_vlong(info | 3); // NUMERIC_FLOAT = 3
+                write_zfloat(&mut blob, *f);
+            }
+            StoredW::Long(l) => {
+                blob.write_vlong(info | 4); // NUMERIC_LONG = 4
+                write_tlong(&mut blob, *l);
+            }
+            StoredW::Double(d) => {
+                blob.write_vlong(info | 5); // NUMERIC_DOUBLE = 5
+                write_zdouble(&mut blob, *d);
             }
         }
     }
     blob.buf
 }
 
+/// LZ4WithPresetDictCompressor.compress: a dictionary of len/20 bytes (at
+/// most 64 KiB) compressed on its own, then ~10 sub-blocks each compressed
+/// with that dictionary; vint lengths first, then the concatenated streams.
+/// `ht` is the writer's single FastCompressionHashTable, carried across
+/// calls exactly as Lucene carries it.
+fn lz4_preset_dict_compress(input: &[u8], out: &mut Output, ht: &mut crate::lz4::FastHashTable) {
+    const NUM_SUB_BLOCKS: usize = 10;
+    const DICT_SIZE_FACTOR: usize = 2;
+    let len = input.len();
+    let dict_length = (crate::lz4::MAX_DISTANCE as usize).min(len / (NUM_SUB_BLOCKS * DICT_SIZE_FACTOR));
+    let block_length = (len - dict_length).div_ceil(NUM_SUB_BLOCKS);
+    out.write_vint(dict_length as u32);
+    out.write_vint(block_length as u32);
+    let mut compressed = Output::new();
+    let mut buffer = vec![0u8; dict_length + block_length];
+    buffer[..dict_length].copy_from_slice(&input[..dict_length]);
+    let before = compressed.len();
+    crate::lz4::compress_with_dictionary(&buffer, 0, 0, dict_length, &mut compressed, ht);
+    out.write_vint((compressed.len() - before) as u32);
+    let mut start = dict_length;
+    while start < len {
+        let l = block_length.min(len - start);
+        buffer[dict_length..dict_length + l].copy_from_slice(&input[start..start + l]);
+        let before = compressed.len();
+        crate::lz4::compress_with_dictionary(&buffer, 0, dict_length, l, &mut compressed, ht);
+        out.write_vint((compressed.len() - before) as u32);
+        start += block_length;
+    }
+    out.write_bytes(&compressed.buf);
+}
+
 /// Build .fdt/.fdx/.fdm. Documents are split into chunks like Lucene:
 /// flush at 1024 docs or at 80 KiB of buffered bytes; the final partial
-/// chunk is a forced (dirty) flush. Single docs above 2x chunk size
-/// (sliced chunks) are an explicit panic.
+/// chunk is a forced (dirty) flush; chunks of >= 2x the chunk size are
+/// "sliced" and compressed in chunk-size pieces.
 pub fn build_stored_files(
     seg_id: &[u8; ID_LENGTH],
     doc_blobs: &[Vec<u8>],
@@ -261,6 +395,7 @@ pub fn build_stored_files(
     let mut chunk_start_fps: Vec<i64> = Vec::new();
     let mut num_dirty_chunks = 0u64;
     let mut num_dirty_docs = 0u64;
+    let mut ht = crate::lz4::FastHashTable::new();
 
     let mut i = 0usize;
     while i < doc_blobs.len() {
@@ -279,12 +414,12 @@ pub fn build_stored_files(
         }
         let chunk_docs = j - i;
         let chunk_bytes: Vec<u8> = doc_blobs[i..j].concat();
-        assert!(chunk_bytes.len() < 2 * CHUNK_SIZE, "sliced chunks not supported yet");
+        let sliced = chunk_bytes.len() >= 2 * CHUNK_SIZE;
 
         chunk_start_fps.push(fdt.len() as i64);
         chunk_doc_counts.push(chunk_docs as i64);
         fdt.write_vint(i as u32); // docBase
-        fdt.write_vint((chunk_docs as u32) << 2 | if dirty { 2 } else { 0 });
+        fdt.write_vint((chunk_docs as u32) << 2 | if dirty { 2 } else { 0 } | sliced as u32);
         if chunk_docs == 1 {
             fdt.write_vint(num_fields[i]);
             fdt.write_vint(doc_blobs[i].len() as u32);
@@ -295,17 +430,13 @@ pub fn build_stored_files(
                 &doc_blobs[i..j].iter().map(|b| b.len() as u32).collect::<Vec<_>>(),
             );
         }
-        // LZ4WithPresetDict container: empty dict + one literal block
-        fdt.write_vint(0); // dictLength
-        fdt.write_vint(chunk_bytes.len() as u32); // blockLength
-        let mut dict_stream = Output::new();
-        output::lz4_store_literals(&mut dict_stream, &[]);
-        let mut block_stream = Output::new();
-        output::lz4_store_literals(&mut block_stream, &chunk_bytes);
-        fdt.write_vint(dict_stream.len() as u32);
-        fdt.write_vint(block_stream.len() as u32);
-        fdt.write_bytes(&dict_stream.buf);
-        fdt.write_bytes(&block_stream.buf);
+        if sliced {
+            for piece in chunk_bytes.chunks(CHUNK_SIZE) {
+                lz4_preset_dict_compress(piece, &mut fdt, &mut ht);
+            }
+        } else {
+            lz4_preset_dict_compress(&chunk_bytes, &mut fdt, &mut ht);
+        }
         i = j;
     }
     let max_pointer = fdt.len();
@@ -349,7 +480,9 @@ pub fn build_stored_files(
 pub struct SiParams<'a> {
     pub seg_id: &'a [u8; ID_LENGTH],
     pub max_doc: i32,
+    /// SegmentInfo.files() in its iteration order (see segment_file_set)
     pub files: Vec<String>,
+    pub compound: bool,
     pub attributes: Vec<(String, String)>,
     pub diagnostics: Vec<(String, String)>,
 }
@@ -366,19 +499,84 @@ pub fn build_si(p: &SiParams) -> Vec<u8> {
     si.write_le_i32(LUCENE_VERSION.1 as i32);
     si.write_le_i32(LUCENE_VERSION.2 as i32);
     si.write_le_i32(p.max_doc);
-    si.write_u8(0); // isCompoundFile
-    si.write_u8(0); // hasBlocks
+    // SegmentInfo.YES = 1, NO = -1
+    si.write_u8(if p.compound { 1 } else { 0xFF }); // isCompoundFile
+    si.write_u8(0xFF); // hasBlocks: NO
+    // diagnostics and attributes are Map.copyOf maps in Lucene, whose
+    // iteration order is randomized per JVM run: any order is faithful
     let diags: Vec<(&str, &str)> = p.diagnostics.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     si.write_map_of_strings(&diags);
-    let mut sorted_files = p.files.clone();
-    sorted_files.sort();
-    let file_refs: Vec<&str> = sorted_files.iter().map(String::as_str).collect();
+    let file_refs: Vec<&str> = p.files.iter().map(String::as_str).collect();
     si.write_set_of_strings(&file_refs);
     let attrs: Vec<(&str, &str)> = p.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     si.write_map_of_strings(&attrs);
     si.write_vint(0); // numSortFields
     si.write_footer();
     si.buf
+}
+
+/// The files of a freshly flushed segment as SegmentInfo.files() holds
+/// them: TrackingDirectoryWrapper records created files in a HashSet, DWPT
+/// copies it (`new HashSet<>(created)`) into SegmentInfo.setFiles, which
+/// re-adds them into a fresh HashSet. `creation_order` is the order the
+/// codec created the files in; it only matters for names sharing a bucket.
+/// IndexWriter.createCompoundFile and the .si write go through the same
+/// steps (then SegmentInfo.addFile for the .si itself).
+pub fn segment_file_set(creation_order: &[&str]) -> JavaHashSet {
+    let mut created = JavaHashSet::new();
+    for f in creation_order {
+        created.insert(f);
+    }
+    let copy = JavaHashSet::from_collection(created.iter());
+    let mut files = JavaHashSet::new();
+    for f in copy.iter() {
+        files.insert(f);
+    }
+    files
+}
+
+/// DocumentsWriterPerThread.sealFlushedSegment (no deletes, no index sort):
+/// `files` are the codec's files in the order the flush created them. With
+/// `compound` they are packed into .cfs/.cfe (IndexWriter.createCompoundFile),
+/// then the .si is written listing the segment's final file set. Returns
+/// the files to put on disk.
+pub fn seal_flushed_segment(
+    seg: &str,
+    seg_id: &[u8; ID_LENGTH],
+    max_doc: i32,
+    files: Vec<(String, Vec<u8>)>,
+    compound: bool,
+    attributes: Vec<(String, String)>,
+    diagnostics: Vec<(String, String)>,
+) -> Vec<(String, Vec<u8>)> {
+    let created: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    let file_set = segment_file_set(&created);
+    let mut out: Vec<(String, Vec<u8>)> = if compound {
+        let by_name: BTreeMap<&str, &Vec<u8>> = files.iter().map(|(n, b)| (n.as_str(), b)).collect();
+        let ordered: Vec<(String, Vec<u8>)> =
+            file_set.iter().map(|n| (n.to_string(), by_name[n].clone())).collect();
+        let (cfs, cfe) = crate::compound::write_compound(seg_id, &ordered)
+            .expect("segment files carry this segment's id and valid footers");
+        vec![(format!("{seg}.cfs"), cfs), (format!("{seg}.cfe"), cfe)]
+    } else {
+        files
+    };
+    // the .si lists the files then current (CFS files replace the others),
+    // plus itself (SegmentInfo.addFile in the .si writer)
+    let current: Vec<&str> = out.iter().map(|(n, _)| n.as_str()).collect();
+    let mut si_files = if compound { segment_file_set(&current) } else { file_set };
+    let si_name = format!("{seg}.si");
+    si_files.insert(&si_name);
+    let si = build_si(&SiParams {
+        seg_id,
+        max_doc,
+        files: si_files.iter().map(str::to_string).collect(),
+        compound,
+        attributes,
+        diagnostics,
+    });
+    out.push((si_name, si));
+    out
 }
 
 pub struct CommitParams<'a> {
@@ -627,7 +825,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 per_term.entry(tok.as_bytes().to_vec()).or_default().push(pos as i32);
             }
             let token_count: i32 = content.split_whitespace().count() as i32;
-            let norm = crate::norms::int_to_byte4(token_count) as i64;
+            let norm = crate::norms::length_norm(token_count);
             text_norms
                 .entry(num)
                 .or_default()
@@ -680,6 +878,8 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
             FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Positions, terms },
         );
     }
+    let mut group_input: Vec<(i32, FieldPostingsIn)> = group_input.into_iter().collect();
+    sort_by_field_name(&mut group_input, |n| fields.iter().find(|f| f.number == n).expect("field").name.clone());
     let group = build_postings_group(&seg_id, pf_suffix, &group_input, segment_has_prox);
     files.push((format!("{seg}_{pf_suffix}.doc"), group.doc));
     if let Some(pos) = group.pos {
@@ -714,11 +914,8 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     // ---- doc values ----
     let has_dv = fields.iter().any(|f| f.dv != DvKind::None);
     if has_dv {
-        let dv_suffix = "Lucene90_0";
-        let mut dvm = Output::new();
-        dvm.write_index_header("Lucene90DocValuesMetadata", 0, &seg_id, dv_suffix);
-        let mut dvd = Output::new();
-        dvd.write_index_header("Lucene90DocValuesData", 0, &seg_id, dv_suffix);
+        let mut dv = crate::dv_writer::DvOutputs::new(&seg_id, "Lucene90_0");
+        let (dvm, dvd) = (&mut dv.meta, &mut dv.data);
         for f in &fields {
             match f.dv {
                 DvKind::None => {}
@@ -732,7 +929,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                     let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
                     let values: Vec<i64> = with_docs.iter().map(|(_, v)| *v).collect();
                     let col = crate::dv_writer::DvColumn::single(&ds, &values);
-                    crate::dv_writer::add_numeric(&mut dvm, &mut dvd, f.number, docs.len() as i32, &col);
+                    crate::dv_writer::add_numeric(dvm, dvd, f.number, docs.len() as i32, &col);
                 }
                 DvKind::SortedSet => {
                     let mut with_docs: Vec<(i32, &str)> = Vec::new();
@@ -755,15 +952,14 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                         .collect();
                     let ds: Vec<i32> = with_docs.iter().map(|(d, _)| *d).collect();
                     let col = crate::dv_writer::DvColumn::single(&ds, &ords);
-                    crate::dv_writer::add_sorted_set(&mut dvm, &mut dvd, f.number, docs.len() as i32, &col, &terms);
+                    crate::dv_writer::add_sorted_set(dvm, dvd, f.number, docs.len() as i32, &col, &terms);
                 }
             }
         }
-        dvm.write_le_i32(-1); // field terminator
-        dvm.write_footer();
-        dvd.write_footer();
-        files.push((format!("{seg}_Lucene90_0.dvm"), dvm.buf));
-        files.push((format!("{seg}_Lucene90_0.dvd"), dvd.buf));
+        let (dvm, dvd, dvs) = dv.finish();
+        files.push((format!("{seg}_Lucene90_0.dvm"), dvm));
+        files.push((format!("{seg}_Lucene90_0.dvd"), dvd));
+        files.push((format!("{seg}_Lucene90_0.dvs"), dvs));
     }
 
     // ---- points (.kdm/.kdi/.kdd) for long point fields ----
@@ -863,12 +1059,16 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     files.push((format!("{seg}.fnm"), build_fnm(&specs, &seg_id)));
 
     // ---- .si ----
-    let mut all_files: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
-    all_files.push(format!("{seg}.si"));
+    let created: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    let mut file_set = segment_file_set(&created);
+    let si_name = format!("{seg}.si");
+    file_set.insert(&si_name);
+    let all_files: Vec<String> = file_set.iter().map(str::to_string).collect();
     let si = build_si(&SiParams {
         seg_id: &seg_id,
         max_doc: docs.len() as i32,
         files: all_files,
+        compound: false,
         attributes: vec![("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into())],
         diagnostics: vec![
             ("lucene.version".into(), "10.5.2".into()),

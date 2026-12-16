@@ -433,7 +433,7 @@ pub fn parse_uri_query(q: &str, types: &FieldTypes) -> Result<Query, DslError> {
 }
 
 fn parse_date(text: &str, round_up: bool) -> Result<i64, DslError> {
-    crate::date::parse_to_millis(text, round_up).map_err(|e| err("parse_exception", e.0))
+    es_data::date::parse_to_millis(text, round_up).map_err(|e| err("parse_exception", e.0))
 }
 
 /// DateFieldType.dateRangeQuery: lower bound parsed with roundUp =

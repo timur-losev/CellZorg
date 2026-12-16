@@ -4,22 +4,28 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// _id term encoding: positive-numeric ids pack as BCD nibbles behind a 0xFE
-// flag byte (0xF terminator nibble for odd lengths); everything else that the
-// demo needs uses the 0xFF UTF-8 flag. Base64 ids (0xFD escape) not yet ported.
+// _id term encoding: numeric ids (ASCII digits, leading zeros included) pack
+// as BCD nibbles behind a 0xFE flag byte (0xF terminator nibble for odd
+// lengths); ids that are URL-safe base64 without padding are stored as their
+// decoded bytes (0xFD escape byte in front when the first byte is >= 0xFD, so
+// they cannot be mistaken for the other two forms); everything else is UTF-8
+// behind a 0xFF flag byte.
 
 pub const NUMERIC: u8 = 0xFE;
 pub const UTF8: u8 = 0xFF;
 
+/// Uid.encodeId
 pub fn encode_id(id: &str) -> Vec<u8> {
-    assert!(!id.is_empty(), "ids can't be empty");
+    assert!(!id.is_empty(), "Ids can't be empty");
     if is_positive_numeric(id) {
         encode_numeric_id(id)
+    } else if is_url_base64_without_padding(id) {
+        let mut b = base64_url_decode(id.as_bytes());
+        if b[0] >= BASE64_ESCAPE {
+            b.insert(0, BASE64_ESCAPE);
+        }
+        b
     } else {
-        assert!(
-            !is_url_base64_without_padding(id),
-            "base64-shaped ids need the 0xFD escape encoding (not ported yet): {id}"
-        );
         let mut b = Vec::with_capacity(1 + id.len());
         b.push(UTF8);
         b.extend_from_slice(id.as_bytes());
@@ -27,14 +33,10 @@ pub fn encode_id(id: &str) -> Vec<u8> {
     }
 }
 
+/// Numbers.isPositiveNumeric: every char is an ASCII digit (leading zeros
+/// allowed; the BCD form keeps them).
 fn is_positive_numeric(id: &str) -> bool {
-    // Numbers.isPositiveNumeric: digits only, no leading zero (unless "0"... Java
-    // rejects leading zeros entirely for len > 1)
-    let b = id.as_bytes();
-    if b.is_empty() || (b.len() > 1 && b[0] == b'0') {
-        return false;
-    }
-    b.iter().all(|c| c.is_ascii_digit())
+    id.bytes().all(|c| c.is_ascii_digit())
 }
 
 fn encode_numeric_id(id: &str) -> Vec<u8> {
@@ -51,12 +53,46 @@ fn encode_numeric_id(id: &str) -> Vec<u8> {
     out
 }
 
+/// Uid.isURLBase64WithoutPadding: a length that unpadded base64 can have, a
+/// last symbol whose unused low bits are zero, and only URL-safe symbols.
 fn is_url_base64_without_padding(id: &str) -> bool {
-    // conservative mirror: length that could be unpadded base64 and charset check
-    id.len() % 4 != 1
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    let length = id.encode_utf16().count();
+    let last = id.chars().last().unwrap_or(' ');
+    match length & 3 {
+        1 => return false,
+        2 if !matches!(last, 'A' | 'Q' | 'g' | 'w') => return false,
+        3 if !matches!(last, 'A' | 'E' | 'I' | 'M' | 'Q' | 'U' | 'Y' | 'c' | 'g' | 'k' | 'o' | 's' | 'w' | '0' | '4' | '8') => {
+            return false
+        }
+        _ => {}
+    }
+    id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// Base64.getUrlDecoder().decode for unpadded input already validated by
+/// is_url_base64_without_padding.
+fn base64_url_decode(s: &[u8]) -> Vec<u8> {
+    fn sextet(c: u8) -> u32 {
+        match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'-' => 62,
+            _ => 63,
+        }
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for chunk in s.chunks(4) {
+        let mut n = 0u32;
+        for (k, c) in chunk.iter().enumerate() {
+            n |= sextet(*c) << (18 - 6 * k);
+        }
+        let bytes = chunk.len() * 6 / 8;
+        for k in 0..bytes {
+            out.push((n >> (16 - 8 * k)) as u8);
+        }
+    }
+    out
 }
 
 /// Uid.decodeId: 0xFE numeric BCD (0xF terminator), 0xFF UTF-8, otherwise
@@ -110,6 +146,21 @@ mod tests {
         for id in ["0", "7", "42", "123", "1000000"] {
             assert_eq!(decode_id(&encode_id(id)), id);
         }
+    }
+
+    #[test]
+    fn base64_ids_round_trip_and_escape() {
+        // "d0": a 2-symbol tail must end in A/Q/g/w, so this is UTF-8
+        assert_eq!(encode_id("d0"), vec![UTF8, b'd', b'0']);
+        // "dA" is base64 for the single byte 0x74
+        assert_eq!(encode_id("dA"), vec![0x74]);
+        for id in ["d0", "dA", "AAAA", "_w", "__8", "-_-_", "Zm9vYmFy", "QQ"] {
+            assert_eq!(decode_id(&encode_id(id)), id, "{id}");
+        }
+        // first decoded byte 0xFF -> escaped
+        assert_eq!(encode_id("_w"), vec![BASE64_ESCAPE, 0xFF]);
+        assert_eq!(encode_id("007"), vec![NUMERIC, 0x00, 0x7F]);
+        assert_eq!(decode_id(&encode_id("007")), "007");
     }
 
     #[test]

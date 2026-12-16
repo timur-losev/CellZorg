@@ -88,6 +88,20 @@ pub fn check_index_header(
     Ok(version)
 }
 
+/// The object id of an index header (CodecUtil.verifyAndCopyIndexHeader
+/// reads it without knowing the codec): magic, codec name, version, id.
+pub fn read_index_header_id(file: &[u8]) -> Result<[u8; ID_LENGTH]> {
+    let mut input = ByteSliceInput::new(file);
+    let magic = input.read_be_i32()? as u32;
+    if magic != CODEC_MAGIC {
+        return Err(CorruptIndex::msg(0, format!("codec header mismatch: magic {magic:#x}")));
+    }
+    let name_len = input.read_u8()? as usize;
+    input.read_bytes(name_len)?;
+    input.read_be_i32()?; // version
+    Ok(input.read_bytes(ID_LENGTH)?.try_into().expect("len checked"))
+}
+
 /// CodecUtil footer: BE FOOTER_MAGIC, BE 0 (algorithm id), BE i64 CRC32 of
 /// file[0 .. len-8]. Validates against the whole file buffer.
 pub fn check_footer(file: &[u8]) -> Result<u32> {

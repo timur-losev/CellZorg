@@ -361,3 +361,43 @@ fn read_tlong(input: &mut ByteSliceInput) -> Result<i64> {
         _ => l,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::segment_writer::{encode_stored_doc, StoredW};
+
+    #[test]
+    fn numeric_encodings_round_trip() {
+        let longs = [0i64, 1, -1, 1000, 3_600_000, 86_400_000, -86_400_000 * 3, 1_700_000_000_123, i64::MIN, i64::MAX];
+        let ints = [0i32, -1, 125, i32::MIN, i32::MAX];
+        let floats = [0.0f32, -0.0, -1.0, 125.0, 126.0, 1.5, -2.25, f32::MAX, f32::NAN];
+        let doubles = [0.0f64, -0.0, -1.0, 124.0, 125.0, 1.5, 0.1, -0.1, f64::MIN_POSITIVE, f64::INFINITY];
+        let mut fields = Vec::new();
+        for l in longs {
+            fields.push((1, StoredW::Long(l)));
+        }
+        for i in ints {
+            fields.push((2, StoredW::Int(i)));
+        }
+        for f in floats {
+            fields.push((3, StoredW::Float(f)));
+        }
+        for d in doubles {
+            fields.push((4, StoredW::Double(d)));
+        }
+        let blob = encode_stored_doc(&fields);
+        let mut input = ByteSliceInput::new(&blob);
+        for (num, w) in &fields {
+            let f = read_field(&mut input).unwrap();
+            assert_eq!(f.field_number, *num);
+            match (w, f.value) {
+                (StoredW::Long(a), StoredValue::Long(b)) => assert_eq!(*a, b),
+                (StoredW::Int(a), StoredValue::Int(b)) => assert_eq!(*a, b),
+                (StoredW::Float(a), StoredValue::Float(b)) => assert_eq!(a.to_bits(), b.to_bits()),
+                (StoredW::Double(a), StoredValue::Double(b)) => assert_eq!(a.to_bits(), b.to_bits()),
+                (w, v) => panic!("{w:?} decoded as {v:?}"),
+            }
+        }
+    }
+}

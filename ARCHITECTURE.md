@@ -45,7 +45,7 @@ this is the blueprint the port follows.
 | `core-codec-lucene` | lucene (Apache) + bearing as prior art | Lucene 10.x segment read/write, backward codecs (xpack old-lucene-versions is Apache — direct port) |
 | `core-analysis-lucene` | lucene (Apache) | Lucene tokenizers and token filters (StandardTokenizer UAX#29 DFA, LowerCase, Stop, …), token-for-token identical; ES analyzer configuration lives in `es-data` |
 | `core-engine` | tantivy (MIT) fork/extension | postings, DocValues, stored fields, merges, vector index (HNSW + quantization) |
-| `es-data` | server/ (AGPL) | mappings, field types, analysis chain, synthetic source |
+| `es-data` | server/ (AGPL) | mappings, field types, document parsing (JSON → Lucene fields), date parsing, analysis chain, synthetic source; `es-index-build` CLI |
 | `es-query` | server/ (AGPL) | Query DSL parse → AST → engine queries; rewrite/caching semantics |
 | `es-aggs` | server/ (AGPL) + clean-room analytics | agg framework, buckets/metrics/pipeline |
 | `es-ingest` | modules/ (AGPL) | pipelines, processors, geoip |
@@ -245,6 +245,38 @@ lowercase identical for all code points. es-rest's match/match_phrase now
 use it (the ASCII-only stub and its explicit error are gone); 11/11 Unicode
 and punctuation queries byte-identical over HTTP.
 
+**MILESTONE W1 (2026-12-16): the Rust write path produces a segment
+byte-identical to the one Elasticsearch writes.** Same mapping, same bulk
+body (2,000 documents from test-oracles/gen_write_corpus.py: strict mapping
+with text/keyword/number/date/boolean fields, multi-fields, nulls,
+null_value, ignore_above, coercion, ignore_malformed, arrays, dotted keys,
+Unicode), same segment id: the `_0.cfs` and `_0.cfe` written by the Rust
+side equal the ones ES 9.6.0 flushed, byte for byte (1,189,876 bytes,
+26 packed files). The pipeline: new crate `es-data` parses mappings and
+documents the way ES's DocumentParser does (metadata fields, field order,
+multi-fields, `_field_names`, `_ignored`, coercion and error messages), then
+core-codec-lucene's `indexing_chain` (IndexingChain port: field numbering,
+the per-field hash that fixes doc-values and points flush order, norms) and
+es-codec's `es_writer` (Elasticsearch96 routing) write the segment.
+Writer-side choices that Lucene makes and readers do not see had to be
+ported as contracts, not approximated: Lucene104 doc blocks
+(dense / FOR / bitset by cost), competitive impact sets per block
+(CompetitiveImpactAccumulator), the singleton doc delta in term metadata,
+LZ4 exactly as Lucene implements it (its hash tables keep state across calls
+on purpose, and the output depends on it) for stored fields, doc-values
+term dictionaries and block-tree suffixes (plus lowercase-ASCII suffix
+compression), BKD leaf encodings (DocIdsWriter's six doc-id layouts, cost-
+based value encodings), a trie node header quirk (`(0 - 1) << 5` sets the
+top bits), and the compound file's size-ordered packing, whose ties follow
+a binary heap fed in java.util.HashSet order (modelled in java_hash.rs,
+including JDK 19+ `HashSet(Collection)` sizing, checked on the bundled
+JDK 27). Validation: TermsDump and field-info dumps identical; CheckIndex
+-level 3 clean at 2,000 and 90,000 documents. Not byte-equal by design:
+the `.si` diagnostics (JVM/host values and a timestamp, written by Lucene in
+a per-run random order — DIVERGENCES D-0002) and the commit point
+(segments_N user data belongs to the engine slice). Next: REST write APIs
+(create index / index / bulk / refresh / get) persisting ES's on-disk layout.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked
@@ -405,9 +437,9 @@ all-equal / low-cardinality / high-cardinality leaf values. 40k points over
 multi-level trees pass CheckIndex, line-identical diffs and Java merge.
 The ES segment now writes _seq_no WITH its points index, re-verified
 end-to-end against live ES (search/GET over the re-spliced shard).
-Remaining explicit limits: no payloads/offsets, BPV_21/24 point doc-id
-READ decodings, sliced stored chunks, dv skippers, Zstd814/deflate stored
-fields, KNN vectors, term vectors. The standalone-crate approach
+Remaining explicit limits: no payloads/offsets, dv skippers, Zstd814/deflate
+stored fields, KNN vectors, term vectors (BPV_21/24 doc ids and sliced stored
+chunks landed with W1). The standalone-crate approach
 holds; the Tantivy fork question moves to the search/merge increment.
 
 ## 5. Differential-testing architecture (the development loop)

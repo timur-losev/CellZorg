@@ -50,12 +50,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "es-data"
+version = "0.0.1"
+dependencies = [
+ "core-analysis-lucene",
+ "core-codec-lucene",
+ "es-codec",
+ "serde_json",
+]
+
+[[package]]
 name = "es-rest"
 version = "0.0.1"
 dependencies = [
  "core-analysis-lucene",
  "core-codec-lucene",
  "es-codec",
+ "es-data",
  "serde_json",
 ]
 

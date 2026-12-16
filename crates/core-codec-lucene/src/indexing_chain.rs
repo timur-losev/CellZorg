@@ -1,0 +1,650 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: apache/lucene releases/lucene/10.5.2
+//   lucene/core/src/java/org/apache/lucene/index/IndexingChain.java
+//   lucene/core/src/java/org/apache/lucene/index/FieldInvertState.java
+//   lucene/core/src/java/org/apache/lucene/index/FreqProxTermsWriterPerField.java
+//   lucene/core/src/java/org/apache/lucene/index/SortedNumericDocValuesWriter.java
+//   lucene/core/src/java/org/apache/lucene/index/SortedSetDocValuesWriter.java
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+//
+// The in-memory indexing chain of one segment: documents arrive as lists of
+// fields (Lucene IndexableFields: an inverted part, a doc value, a point and
+// a stored value, each optional) and are accumulated per field — postings
+// with positions and per-doc norms, doc-values columns, points, stored docs —
+// exactly as IndexingChain builds them: field numbers in order of first
+// appearance, positions from -1 plus increments, end() increments and the
+// analyzer's position-increment gap between values, length/overlap/unique
+// term counts for norms, per-doc sorting of SORTED_NUMERIC values and
+// sort+dedup of SORTED_SET values. The chained field hash table
+// (String.hashCode() & mask, head insertion, doubling at 50% load) is kept
+// because its iteration order is the order doc values and points are
+// flushed in, which is visible in the files.
+//
+// JVM artifacts not carried over: the byte-block pools, int-block slices and
+// parallel postings arrays of TermsHashPerField (they exist to avoid object
+// churn under GC); plain maps hold the same content.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::dv_writer::DvColumn;
+use crate::postings_writer::Posting;
+use crate::segment_writer::StoredW;
+
+/// IndexWriter.MAX_TERM_LENGTH (BYTE_BLOCK_SIZE - 2)
+pub const MAX_TERM_LENGTH: usize = 32766;
+/// IndexWriter.MAX_POSITION
+pub const MAX_POSITION: i64 = i32::MAX as i64 - 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IndexOptions {
+    None,
+    Docs,
+    DocsAndFreqs,
+    DocsAndFreqsAndPositions,
+}
+
+impl IndexOptions {
+    /// Lucene94FieldInfosFormat byte
+    pub fn to_byte(self) -> u8 {
+        match self {
+            IndexOptions::None => 0,
+            IndexOptions::Docs => 1,
+            IndexOptions::DocsAndFreqs => 2,
+            IndexOptions::DocsAndFreqsAndPositions => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocValuesKind {
+    None,
+    Numeric,
+    Sorted,
+    SortedSet,
+    SortedNumeric,
+}
+
+impl DocValuesKind {
+    /// Lucene94FieldInfosFormat byte
+    pub fn to_byte(self) -> u8 {
+        match self {
+            DocValuesKind::None => 0,
+            DocValuesKind::Numeric => 1,
+            DocValuesKind::Sorted => 3,
+            DocValuesKind::SortedSet => 4,
+            DocValuesKind::SortedNumeric => 5,
+        }
+    }
+}
+
+/// One analyzed token: term bytes, position increment, offsets.
+#[derive(Clone, Debug)]
+pub struct InvertToken {
+    pub term: Vec<u8>,
+    pub position_increment: u32,
+    pub start_offset: usize,
+    pub end_offset: usize,
+}
+
+/// The indexed part of a field.
+#[derive(Clone, Debug)]
+pub enum InvertValue {
+    /// Untokenized value (invertableType BINARY): one term.
+    Term(Vec<u8>),
+    /// Analyzed value: the analyzer's tokens, its end() state and gaps.
+    Tokens {
+        tokens: Vec<InvertToken>,
+        final_offset: usize,
+        final_position_increment: u32,
+        position_increment_gap: u32,
+        offset_gap: u32,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum DocValue {
+    Numeric(i64),
+    SortedNumeric(i64),
+    Sorted(Vec<u8>),
+    SortedSet(Vec<u8>),
+}
+
+/// One IndexableField of a document.
+#[derive(Clone, Debug)]
+pub struct DocField {
+    pub name: String,
+    /// (index options, omit norms, value) when the field is indexed
+    pub invert: Option<(IndexOptions, bool, InvertValue)>,
+    pub doc_value: Option<DocValue>,
+    /// packed 1D point value (bytes per dim = length)
+    pub point: Option<Vec<u8>>,
+    pub stored: Option<StoredW>,
+}
+
+impl DocField {
+    pub fn new(name: impl Into<String>) -> Self {
+        DocField { name: name.into(), invert: None, doc_value: None, point: None, stored: None }
+    }
+}
+
+/// FieldInvertState as a similarity sees it when computing the norm.
+#[derive(Clone, Debug, Default)]
+pub struct InvertState {
+    pub position: i64,
+    pub length: i64,
+    pub num_overlap: i64,
+    pub offset: i64,
+    pub unique_term_count: i64,
+    pub last_start_offset: i64,
+    pub last_position: i64,
+}
+
+impl InvertState {
+    fn reset(&mut self) {
+        *self = InvertState { position: -1, ..Default::default() };
+    }
+}
+
+/// Similarity.computeNorm (the default every Lucene similarity, BM25
+/// included, inherits) with discountOverlaps = true.
+pub fn compute_norm(index_options: IndexOptions, state: &InvertState) -> i64 {
+    let num_terms = if index_options == IndexOptions::Docs {
+        state.unique_term_count
+    } else {
+        state.length - state.num_overlap
+    };
+    crate::norms::length_norm(num_terms as i32)
+}
+
+/// Everything one segment holds for a field after the last document.
+#[derive(Debug)]
+pub struct FieldData {
+    pub name: String,
+    pub number: i32,
+    pub index_options: IndexOptions,
+    pub omit_norms: bool,
+    pub dv_kind: DocValuesKind,
+    /// bytes per dimension of the 1D points (0 = no points)
+    pub point_bytes: usize,
+    /// term -> postings in docID order (norm = the doc's norm, 1 without norms)
+    pub postings: BTreeMap<Vec<u8>, Vec<Posting>>,
+    /// (doc, norm) for docs where the field was indexed
+    pub norms: Vec<(i32, i64)>,
+    /// NUMERIC / SORTED_NUMERIC values
+    pub dv_numbers: DvColumn,
+    /// SORTED / SORTED_SET values per doc (sorted, unique for SORTED_SET)
+    pub dv_terms: Vec<(i32, Vec<Vec<u8>>)>,
+    pub points: Vec<(Vec<u8>, i32)>,
+}
+
+impl FieldData {
+    fn new(name: &str, number: i32) -> Self {
+        FieldData {
+            name: name.to_string(),
+            number,
+            index_options: IndexOptions::None,
+            omit_norms: false,
+            dv_kind: DocValuesKind::None,
+            point_bytes: 0,
+            postings: BTreeMap::new(),
+            norms: Vec::new(),
+            dv_numbers: DvColumn::new(),
+            dv_terms: Vec::new(),
+            points: Vec::new(),
+        }
+    }
+
+    pub fn has_norms(&self) -> bool {
+        self.index_options != IndexOptions::None && !self.omit_norms
+    }
+
+    /// Lucene94FieldInfosFormat field bits (OMIT_NORMS = 0x2 for indexed
+    /// fields without norms).
+    pub fn bits(&self) -> u8 {
+        if self.index_options != IndexOptions::None && self.omit_norms {
+            0x02
+        } else {
+            0
+        }
+    }
+
+    /// SORTED / SORTED_SET column as (ordinals per doc, sorted unique terms).
+    pub fn ordinals(&self) -> (DvColumn, Vec<Vec<u8>>) {
+        let mut terms: Vec<Vec<u8>> = self.dv_terms.iter().flat_map(|(_, ts)| ts.iter().cloned()).collect();
+        terms.sort();
+        terms.dedup();
+        let mut col = DvColumn::new();
+        for (doc, ts) in &self.dv_terms {
+            let ords: Vec<i64> = ts
+                .iter()
+                .map(|t| terms.binary_search(t).expect("term in dictionary") as i64)
+                .collect();
+            col.push(*doc, &ords);
+        }
+        (col, terms)
+    }
+}
+
+/// Per-document state of one field.
+#[derive(Default)]
+struct DocFieldState {
+    invert: InvertState,
+    /// term -> positions in this doc (or occurrence count via len)
+    terms: HashMap<Vec<u8>, Vec<i32>>,
+    term_order: Vec<Vec<u8>>,
+    indexed: bool,
+    dv_numbers: Vec<i64>,
+    dv_terms: Vec<Vec<u8>>,
+    dv_seen: bool,
+}
+
+/// The finished in-memory segment.
+pub struct InvertedSegment {
+    pub max_doc: i32,
+    pub fields: Vec<FieldData>,
+    /// field numbers in IndexingChain.fieldHash iteration order (the order
+    /// writeDocValues and writePoints visit fields)
+    pub flush_order: Vec<i32>,
+    /// per doc: encoded stored-fields blob and number of stored fields
+    pub stored: Vec<(Vec<u8>, u32)>,
+}
+
+pub struct IndexingChain {
+    fields: Vec<FieldData>,
+    by_name: HashMap<String, usize>,
+    /// fieldHash: buckets of field indices, chain head first
+    field_hash: Vec<Vec<usize>>,
+    max_doc: i32,
+    stored: Vec<(Vec<u8>, u32)>,
+}
+
+impl Default for IndexingChain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn immense_term(field: &str, term: &[u8], analyzed: bool) -> String {
+    let prefix: Vec<String> = term.iter().take(30).map(|b| (*b as i8).to_string()).collect();
+    if analyzed {
+        format!(
+            "Document contains at least one immense term in field=\"{field}\" (whose UTF8 encoding is longer than the max length {MAX_TERM_LENGTH}), all of which were skipped.  Please correct the analyzer to not produce such terms.  The prefix of the first immense term is: '[{}]...', original message: bytes can be at most {MAX_TERM_LENGTH} in length; got {}",
+            prefix.join(", "),
+            term.len()
+        )
+    } else {
+        format!(
+            "Document contains at least one immense term in field=\"{field}\" (whose length is longer than the max length {MAX_TERM_LENGTH}), all of which were skipped. The prefix of the first immense term is: '[{}]...'",
+            prefix.join(", ")
+        )
+    }
+}
+
+impl IndexingChain {
+    pub fn new() -> Self {
+        IndexingChain {
+            fields: Vec::new(),
+            by_name: HashMap::new(),
+            field_hash: vec![Vec::new(); 2],
+            max_doc: 0,
+            stored: Vec::new(),
+        }
+    }
+
+    pub fn max_doc(&self) -> i32 {
+        self.max_doc
+    }
+
+    fn field_index(&mut self, name: &str) -> usize {
+        if let Some(i) = self.by_name.get(name) {
+            return *i;
+        }
+        let i = self.fields.len();
+        self.fields.push(FieldData::new(name, i as i32));
+        self.by_name.insert(name.to_string(), i);
+        // getOrAddPerField: head insertion, rehash at 50% load
+        let mask = self.field_hash.len() - 1;
+        let pos = crate::java_hash::string_hash_code(name) as u32 as usize & mask;
+        self.field_hash[pos].insert(0, i);
+        if self.fields.len() >= self.field_hash.len() / 2 {
+            self.rehash();
+        }
+        i
+    }
+
+    fn rehash(&mut self) {
+        let new_len = self.field_hash.len() * 2;
+        let mut table: Vec<Vec<usize>> = vec![Vec::new(); new_len];
+        for chain in &self.field_hash {
+            for &fi in chain {
+                let pos = crate::java_hash::string_hash_code(&self.fields[fi].name) as u32 as usize & (new_len - 1);
+                table[pos].insert(0, fi);
+            }
+        }
+        self.field_hash = table;
+    }
+
+    /// processDocument. `norm` computes a field's norm from its invert state
+    /// (the similarity's computeNorm). On error nothing of the document is
+    /// kept and no docID is consumed.
+    pub fn add_document(
+        &mut self,
+        doc: &[DocField],
+        norm: &dyn Fn(&str, IndexOptions, &InvertState) -> i64,
+    ) -> Result<(), String> {
+        let doc_id = self.max_doc;
+        let fields_before = self.fields.len();
+        // schema checks and per-doc accumulation (nothing is committed yet)
+        let mut states: HashMap<usize, DocFieldState> = HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        let mut schema: HashMap<usize, (IndexOptions, bool, DocValuesKind, usize)> = HashMap::new();
+        let mut stored: Vec<(i32, StoredW)> = Vec::new();
+
+        let result = (|| -> Result<(), String> {
+            for f in doc {
+                let fi = self.field_index(&f.name);
+                let fd = &self.fields[fi];
+                let sch = schema
+                    .entry(fi)
+                    .or_insert((fd.index_options, fd.omit_norms, fd.dv_kind, fd.point_bytes));
+                let st = states.entry(fi).or_insert_with(|| {
+                    order.push(fi);
+                    DocFieldState::default()
+                });
+                if let Some((opts, omit_norms, value)) = &f.invert {
+                    if sch.0 == IndexOptions::None {
+                        sch.0 = *opts;
+                        sch.1 = *omit_norms;
+                    } else if sch.0 != *opts {
+                        return Err(format!(
+                            "cannot change field \"{}\" from index options={:?} to inconsistent index options={:?}",
+                            f.name, sch.0, opts
+                        ));
+                    }
+                    if !st.indexed {
+                        st.invert.reset();
+                        st.indexed = true;
+                    }
+                    invert(&f.name, *opts, value, st)?;
+                }
+                if let Some(dv) = &f.doc_value {
+                    let kind = match dv {
+                        DocValue::Numeric(_) => DocValuesKind::Numeric,
+                        DocValue::SortedNumeric(_) => DocValuesKind::SortedNumeric,
+                        DocValue::Sorted(_) => DocValuesKind::Sorted,
+                        DocValue::SortedSet(_) => DocValuesKind::SortedSet,
+                    };
+                    if sch.2 == DocValuesKind::None {
+                        sch.2 = kind;
+                    } else if sch.2 != kind {
+                        return Err(format!(
+                            "cannot change field \"{}\" from doc values type={:?} to inconsistent doc values type={:?}",
+                            f.name, sch.2, kind
+                        ));
+                    }
+                    let single = matches!(kind, DocValuesKind::Numeric | DocValuesKind::Sorted);
+                    if single && st.dv_seen {
+                        return Err(format!(
+                            "DocValuesField \"{}\" appears more than once in this document (only one value is allowed per field)",
+                            f.name
+                        ));
+                    }
+                    st.dv_seen = true;
+                    match dv {
+                        DocValue::Numeric(v) | DocValue::SortedNumeric(v) => st.dv_numbers.push(*v),
+                        DocValue::Sorted(b) | DocValue::SortedSet(b) => {
+                            if b.len() > MAX_TERM_LENGTH {
+                                return Err(format!(
+                                    "DocValuesField \"{}\" is too large, must be <= {MAX_TERM_LENGTH}",
+                                    f.name
+                                ));
+                            }
+                            st.dv_terms.push(b.clone())
+                        }
+                    }
+                }
+                if let Some(p) = &f.point {
+                    if sch.3 == 0 {
+                        sch.3 = p.len();
+                    } else if sch.3 != p.len() {
+                        return Err(format!(
+                            "cannot change field \"{}\" from points numBytes={} to inconsistent numBytes={}",
+                            f.name,
+                            sch.3,
+                            p.len()
+                        ));
+                    }
+                }
+                if let Some(s) = &f.stored {
+                    stored.push((fi as i32, s.clone()));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            // roll back fields first seen in this document
+            // (Lucene keeps such fields in its hash; a failed document
+            // consumes no docID here, so they are dropped entirely)
+            for f in self.fields.drain(fields_before..) {
+                self.by_name.remove(&f.name);
+            }
+            for chain in &mut self.field_hash {
+                chain.retain(|&fi| fi < fields_before);
+            }
+            return Err(e);
+        }
+
+        // commit: schema, postings, norms, doc values, points, stored fields
+        for (fi, (opts, omit_norms, dv, pb)) in schema {
+            let fd = &mut self.fields[fi];
+            fd.index_options = opts;
+            fd.omit_norms = omit_norms;
+            fd.dv_kind = dv;
+            fd.point_bytes = pb;
+        }
+        for fi in order {
+            let st = states.remove(&fi).expect("state");
+            let fd = &mut self.fields[fi];
+            if st.indexed {
+                let norm_value = if fd.omit_norms {
+                    1
+                } else if st.invert.length == 0 {
+                    0 // the field exists in this document but had no indexed tokens
+                } else {
+                    norm(&fd.name, fd.index_options, &st.invert)
+                };
+                if !fd.omit_norms {
+                    fd.norms.push((doc_id, norm_value));
+                }
+                let posting_norm = if fd.omit_norms { 1 } else { norm_value };
+                for term in st.term_order {
+                    let positions = &st.terms[&term];
+                    let with_pos = fd.index_options >= IndexOptions::DocsAndFreqsAndPositions;
+                    fd.postings.entry(term.clone()).or_default().push(Posting {
+                        doc: doc_id,
+                        freq: positions.len() as i32,
+                        positions: if with_pos { positions.clone() } else { Vec::new() },
+                        norm: posting_norm,
+                    });
+                }
+            }
+            if !st.dv_numbers.is_empty() {
+                let mut vs = st.dv_numbers;
+                vs.sort_unstable(); // SortedNumericDocValuesWriter sorts each doc's values
+                fd.dv_numbers.push(doc_id, &vs);
+            }
+            if !st.dv_terms.is_empty() {
+                let mut ts = st.dv_terms;
+                ts.sort();
+                ts.dedup(); // SortedSetDocValuesWriter keeps each term once per doc
+                fd.dv_terms.push((doc_id, ts));
+            }
+        }
+        for f in doc {
+            if let Some(p) = &f.point {
+                let fi = self.by_name[&f.name];
+                self.fields[fi].points.push((p.clone(), doc_id));
+            }
+        }
+        let blob = crate::segment_writer::encode_stored_doc(&stored);
+        self.stored.push((blob, stored.len() as u32));
+        self.max_doc += 1;
+        Ok(())
+    }
+
+    pub fn finish(self) -> InvertedSegment {
+        let flush_order = self.field_hash.iter().flatten().map(|&fi| fi as i32).collect();
+        InvertedSegment { max_doc: self.max_doc, fields: self.fields, flush_order, stored: self.stored }
+    }
+}
+
+/// PerField.invert for one value.
+fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFieldState) -> Result<(), String> {
+    let add_term = |st: &mut DocFieldState, term: &[u8], position: i64| {
+        match st.terms.get_mut(term) {
+            Some(p) => p.push(position as i32),
+            None => {
+                st.invert.unique_term_count += 1;
+                st.terms.insert(term.to_vec(), vec![position as i32]);
+                st.term_order.push(term.to_vec());
+            }
+        }
+    };
+    match value {
+        InvertValue::Term(term) => {
+            if opts >= IndexOptions::DocsAndFreqsAndPositions {
+                return Err(format!(
+                    "Fields that are tokenized or index proximity data must produce a non-null TokenStream, but {field} did not"
+                ));
+            }
+            if term.len() > MAX_TERM_LENGTH {
+                return Err(immense_term(field, term, false));
+            }
+            st.invert.position += 1;
+            st.invert.length += 1;
+            st.invert.length += 1; // invertTerm counts the term twice (Lucene 10.5.2 as written)
+            let pos = st.invert.position;
+            add_term(st, term, pos);
+        }
+        InvertValue::Tokens { tokens, final_offset, final_position_increment, position_increment_gap, offset_gap } => {
+            for t in tokens {
+                let pos_incr = t.position_increment as i64;
+                st.invert.position += pos_incr;
+                if st.invert.position < st.invert.last_position {
+                    return Err(if pos_incr == 0 {
+                        format!("first position increment must be > 0 (got 0) for field '{field}'")
+                    } else {
+                        format!(
+                            "position overflowed Integer.MAX_VALUE (got posIncr={pos_incr} lastPosition={} position={}) for field '{field}'",
+                            st.invert.last_position, st.invert.position
+                        )
+                    });
+                } else if st.invert.position > MAX_POSITION {
+                    return Err(format!(
+                        "position {} is too large for field '{field}': max allowed position is {MAX_POSITION}",
+                        st.invert.position
+                    ));
+                }
+                st.invert.last_position = st.invert.position;
+                if pos_incr == 0 {
+                    st.invert.num_overlap += 1;
+                }
+                let start = st.invert.offset + t.start_offset as i64;
+                let end = st.invert.offset + t.end_offset as i64;
+                if start < st.invert.last_start_offset || end < start {
+                    return Err(format!(
+                        "startOffset must be non-negative, and endOffset must be >= startOffset, and offsets must not go backwards startOffset={start},endOffset={end},lastStartOffset={} for field '{field}'",
+                        st.invert.last_start_offset
+                    ));
+                }
+                st.invert.last_start_offset = start;
+                st.invert.length += 1;
+                if t.term.len() > MAX_TERM_LENGTH {
+                    return Err(immense_term(field, &t.term, true));
+                }
+                let pos = st.invert.position;
+                add_term(st, &t.term, pos);
+            }
+            st.invert.position += *final_position_increment as i64;
+            st.invert.offset += *final_offset as i64;
+            st.invert.position += *position_increment_gap as i64;
+            st.invert.offset += *offset_gap as i64;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(name: &str, terms: &[&str]) -> DocField {
+        let mut f = DocField::new(name);
+        let tokens = terms
+            .iter()
+            .map(|t| InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: 0, end_offset: 0 })
+            .collect();
+        f.invert = Some((
+            IndexOptions::DocsAndFreqsAndPositions,
+            false,
+            InvertValue::Tokens { tokens, final_offset: 0, final_position_increment: 0, position_increment_gap: 100, offset_gap: 1 },
+        ));
+        f
+    }
+
+    fn length_norm(_: &str, _: IndexOptions, s: &InvertState) -> i64 {
+        s.length - s.num_overlap
+    }
+
+    #[test]
+    fn positions_gap_and_norms() {
+        let mut chain = IndexingChain::new();
+        chain.add_document(&[text("t", &["a", "b"]), text("t", &["a"])], &length_norm).unwrap();
+        chain.add_document(&[text("t", &["b"])], &length_norm).unwrap();
+        let seg = chain.finish();
+        let t = &seg.fields[0];
+        let a = &t.postings[&b"a".to_vec()];
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].freq, a[0].positions.clone()), (2, vec![0, 102]));
+        assert_eq!(t.norms, vec![(0, 3), (1, 1)]);
+        assert_eq!(t.postings[&b"b".to_vec()].iter().map(|p| p.doc).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn single_valued_doc_values_reject_repeats_and_roll_back() {
+        let mut chain = IndexingChain::new();
+        let mut a = DocField::new("n");
+        a.doc_value = Some(DocValue::Numeric(1));
+        let mut new_field = DocField::new("fresh");
+        new_field.doc_value = Some(DocValue::SortedNumeric(5));
+        let err = chain.add_document(&[new_field, a.clone(), a.clone()], &length_norm).unwrap_err();
+        assert!(err.contains("appears more than once"), "{err}");
+        assert_eq!(chain.max_doc(), 0);
+        chain.add_document(&[a], &length_norm).unwrap();
+        let seg = chain.finish();
+        assert_eq!(seg.fields.len(), 1);
+        assert_eq!(seg.fields[0].name, "n");
+    }
+
+    #[test]
+    fn sorted_set_dedups_and_sorted_numeric_sorts() {
+        let mut chain = IndexingChain::new();
+        let mut fs = Vec::new();
+        for v in ["b", "a", "b"] {
+            let mut f = DocField::new("k");
+            f.doc_value = Some(DocValue::SortedSet(v.as_bytes().to_vec()));
+            fs.push(f);
+        }
+        for v in [3, 1, 3] {
+            let mut f = DocField::new("n");
+            f.doc_value = Some(DocValue::SortedNumeric(v));
+            fs.push(f);
+        }
+        chain.add_document(&fs, &length_norm).unwrap();
+        let seg = chain.finish();
+        assert_eq!(seg.fields[0].dv_terms, vec![(0, vec![b"a".to_vec(), b"b".to_vec()])]);
+        let n: Vec<(i32, Vec<i64>)> = seg.fields[1].dv_numbers.iter().map(|(d, v)| (d, v.to_vec())).collect();
+        assert_eq!(n, vec![(0, vec![1, 3, 3])]);
+    }
+}

@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Method: original (a JSON reader written for this project; the behaviours it
+// reproduces — raw number text, duplicate-key rejection, depth and number
+// length limits — are those of the Jackson configuration ES 9.6.0 parses
+// documents with, observed through the public API)
+//
+// Reads a JSON document into an order-preserving tree. Unlike serde_json it
+// keeps the exact text of every number (ES indexes `1.50` into a keyword as
+// "1.50", and a date given as an integer that fits an int goes through the
+// text parser while a larger one is taken as epoch millis directly) and it
+// rejects duplicate keys instead of keeping the last one.
+
+use std::collections::HashSet;
+
+/// Jackson StreamReadConstraints defaults.
+pub const MAX_DEPTH: usize = 1000;
+pub const MAX_NUMBER_LENGTH: usize = 1000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum JVal {
+    Null,
+    Bool(bool),
+    /// a number with its exact source text; `is_int` = no fraction, no exponent
+    Num { raw: String, is_int: bool },
+    Str(String),
+    Arr(Vec<Node>),
+    Obj(Vec<(String, Node)>),
+}
+
+/// A value with the location of its first token (1-based line and byte
+/// column, as Jackson reports token locations for byte input).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub val: JVal,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Node {
+    /// "line:column" as XContentLocation prints it
+    pub fn location(&self) -> String {
+        format!("{}:{}", self.line, self.column)
+    }
+}
+
+impl JVal {
+    /// XContentParser.text() for value tokens (numbers keep their source text).
+    pub fn text(&self) -> Option<String> {
+        match self {
+            JVal::Str(s) => Some(s.clone()),
+            JVal::Num { raw, .. } => Some(raw.clone()),
+            JVal::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Token name as XContentParser reports it.
+    pub fn token_name(&self) -> &'static str {
+        match self {
+            JVal::Null => "VALUE_NULL",
+            JVal::Bool(_) => "VALUE_BOOLEAN",
+            JVal::Num { .. } => "VALUE_NUMBER",
+            JVal::Str(_) => "VALUE_STRING",
+            JVal::Arr(_) => "START_ARRAY",
+            JVal::Obj(_) => "START_OBJECT",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JsonError {
+    pub message: String,
+    /// 1-based line and column of the offending byte
+    pub line: usize,
+    pub column: usize,
+}
+
+struct Reader<'a> {
+    b: &'a [u8],
+    i: usize,
+    depth: usize,
+}
+
+/// Parse one JSON value that must be the whole input (whitespace around it
+/// is allowed).
+pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
+    let mut r = Reader { b: bytes, i: 0, depth: 0 };
+    r.ws();
+    let v = r.node()?;
+    r.ws();
+    if r.i != r.b.len() {
+        return Err(r.err("found extra data after the root value"));
+    }
+    Ok(v)
+}
+
+impl<'a> Reader<'a> {
+    fn line_col(&self) -> (usize, usize) {
+        let upto = &self.b[..self.i.min(self.b.len())];
+        let line = upto.iter().filter(|c| **c == b'\n').count() + 1;
+        let col_start = upto.iter().rposition(|c| *c == b'\n').map(|p| p + 1).unwrap_or(0);
+        (line, self.i - col_start + 1)
+    }
+
+    fn err(&self, msg: &str) -> JsonError {
+        let (line, column) = self.line_col();
+        JsonError { message: msg.to_string(), line, column }
+    }
+
+    fn node(&mut self) -> Result<Node, JsonError> {
+        let (line, column) = self.line_col();
+        Ok(Node { val: self.value()?, line, column })
+    }
+
+    fn ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+
+    fn value(&mut self) -> Result<JVal, JsonError> {
+        match self.peek() {
+            None => Err(self.err("unexpected end of input")),
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => Ok(JVal::Str(self.string()?)),
+            Some(b't') => self.literal(b"true", JVal::Bool(true)),
+            Some(b'f') => self.literal(b"false", JVal::Bool(false)),
+            Some(b'n') => self.literal(b"null", JVal::Null),
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
+            Some(_) => Err(self.err("unexpected character")),
+        }
+    }
+
+    fn literal(&mut self, word: &[u8], v: JVal) -> Result<JVal, JsonError> {
+        if self.b[self.i..].starts_with(word) {
+            self.i += word.len();
+            Ok(v)
+        } else {
+            Err(self.err("unrecognized token"))
+        }
+    }
+
+    fn enter(&mut self) -> Result<(), JsonError> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(self.err(&format!("document nesting depth exceeds the maximum allowed ({MAX_DEPTH})")));
+        }
+        Ok(())
+    }
+
+    fn object(&mut self) -> Result<JVal, JsonError> {
+        self.enter()?;
+        self.i += 1;
+        let mut entries: Vec<(String, Node)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        self.ws();
+        if self.peek() == Some(b'}') {
+            self.i += 1;
+            self.depth -= 1;
+            return Ok(JVal::Obj(entries));
+        }
+        loop {
+            self.ws();
+            if self.peek() != Some(b'"') {
+                return Err(self.err("was expecting double-quote to start field name"));
+            }
+            let key_at = self.i;
+            let key = self.string()?;
+            if !seen.insert(key.clone()) {
+                self.i = key_at;
+                return Err(self.err(&format!("Duplicate field '{key}'")));
+            }
+            self.ws();
+            if self.peek() != Some(b':') {
+                return Err(self.err("was expecting a colon to separate field name and value"));
+            }
+            self.i += 1;
+            self.ws();
+            let v = self.node()?;
+            entries.push((key, v));
+            self.ws();
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
+                    self.i += 1;
+                    break;
+                }
+                _ => return Err(self.err("was expecting comma to separate Object entries")),
+            }
+        }
+        self.depth -= 1;
+        Ok(JVal::Obj(entries))
+    }
+
+    fn array(&mut self) -> Result<JVal, JsonError> {
+        self.enter()?;
+        self.i += 1;
+        let mut items = Vec::new();
+        self.ws();
+        if self.peek() == Some(b']') {
+            self.i += 1;
+            self.depth -= 1;
+            return Ok(JVal::Arr(items));
+        }
+        loop {
+            self.ws();
+            items.push(self.node()?);
+            self.ws();
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b']') => {
+                    self.i += 1;
+                    break;
+                }
+                _ => return Err(self.err("was expecting comma to separate Array entries")),
+            }
+        }
+        self.depth -= 1;
+        Ok(JVal::Arr(items))
+    }
+
+    fn hex4(&mut self) -> Result<u32, JsonError> {
+        if self.i + 4 > self.b.len() {
+            return Err(self.err("unexpected end of input in character escape"));
+        }
+        let s = std::str::from_utf8(&self.b[self.i..self.i + 4]).map_err(|_| self.err("illegal character escape"))?;
+        let v = u32::from_str_radix(s, 16).map_err(|_| self.err("illegal character escape"))?;
+        self.i += 4;
+        Ok(v)
+    }
+
+    fn string(&mut self) -> Result<String, JsonError> {
+        self.i += 1; // opening quote
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let Some(c) = self.peek() else {
+                return Err(self.err("unexpected end of input in a String value"));
+            };
+            match c {
+                b'"' => {
+                    self.i += 1;
+                    break;
+                }
+                b'\\' => {
+                    self.i += 1;
+                    let Some(e) = self.peek() else {
+                        return Err(self.err("unexpected end of input in character escape"));
+                    };
+                    self.i += 1;
+                    match e {
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        b'/' => out.push(b'/'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            let hi = self.hex4()?;
+                            let cp = if (0xD800..0xDC00).contains(&hi) {
+                                if self.b[self.i..].starts_with(b"\\u") {
+                                    self.i += 2;
+                                    let lo = self.hex4()?;
+                                    if !(0xDC00..0xE000).contains(&lo) {
+                                        return Err(self.err("unpaired surrogate in character escape"));
+                                    }
+                                    0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                                } else {
+                                    return Err(self.err("unpaired surrogate in character escape"));
+                                }
+                            } else if (0xDC00..0xE000).contains(&hi) {
+                                return Err(self.err("unpaired surrogate in character escape"));
+                            } else {
+                                hi
+                            };
+                            let ch = char::from_u32(cp).ok_or_else(|| self.err("illegal character escape"))?;
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        _ => return Err(self.err("unrecognized character escape")),
+                    }
+                }
+                c if c < 0x20 => {
+                    return Err(self.err("illegal unquoted character: has to be escaped using backslash"));
+                }
+                _ => {
+                    out.push(c);
+                    self.i += 1;
+                }
+            }
+        }
+        String::from_utf8(out).map_err(|_| self.err("invalid UTF-8 middle byte"))
+    }
+
+    fn number(&mut self) -> Result<JVal, JsonError> {
+        let start = self.i;
+        if self.peek() == Some(b'-') {
+            self.i += 1;
+        }
+        let int_start = self.i;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.i += 1;
+        }
+        let int_len = self.i - int_start;
+        if int_len == 0 {
+            return Err(self.err("expected digit in numeric value"));
+        }
+        if int_len > 1 && self.b[int_start] == b'0' {
+            return Err(self.err("Invalid numeric value: Leading zeroes not allowed"));
+        }
+        let mut is_int = true;
+        if self.peek() == Some(b'.') {
+            is_int = false;
+            self.i += 1;
+            let f = self.i;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == f {
+                return Err(self.err("Decimal point not followed by a digit"));
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_int = false;
+            self.i += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            let e = self.i;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == e {
+                return Err(self.err("Exponent indicator not followed by a digit"));
+            }
+        }
+        if self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return Err(self.err("unrecognized token"));
+        }
+        let raw = std::str::from_utf8(&self.b[start..self.i]).expect("ascii").to_string();
+        if raw.len() > MAX_NUMBER_LENGTH {
+            return Err(self.err(&format!(
+                "Number value length ({}) exceeds the maximum allowed ({MAX_NUMBER_LENGTH})",
+                raw.len()
+            )));
+        }
+        Ok(JVal::Num { raw, is_int })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_order_and_raw_numbers() {
+        let v = parse(br#" {"b": 1.50, "a": [1, -0, 2e3, "x\u00e9\ud83d\ude00"], "c": {"d": null, "e": true}} "#).unwrap();
+        assert_eq!(v.location(), "1:2");
+        let JVal::Obj(e) = v.val else { panic!() };
+        assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["b", "a", "c"]);
+        assert_eq!(e[0].1.val, JVal::Num { raw: "1.50".into(), is_int: false });
+        assert_eq!(e[0].1.location(), "1:8");
+        let JVal::Arr(a) = &e[1].1.val else { panic!() };
+        assert_eq!(a[1].val, JVal::Num { raw: "-0".into(), is_int: true });
+        assert_eq!(a[2].val, JVal::Num { raw: "2e3".into(), is_int: false });
+        assert_eq!(a[3].val, JVal::Str("xé😀".into()));
+    }
+
+    #[test]
+    fn rejects_duplicates_leading_zeroes_and_trailing_data() {
+        assert!(parse(br#"{"a":1,"a":2}"#).unwrap_err().message.contains("Duplicate field 'a'"));
+        assert!(parse(br#"{"a":01}"#).unwrap_err().message.contains("Leading zeroes"));
+        assert!(parse(br#"{"a":1} x"#).is_err());
+        assert!(parse(br#"{"a":"\ud800"}"#).is_err());
+        let e = parse(b"{\n \"a\": tru }").unwrap_err();
+        assert_eq!((e.line, e.column), (2, 7));
+    }
+}

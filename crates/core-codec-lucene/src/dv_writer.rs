@@ -6,19 +6,51 @@
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// Doc values writing (Lucene90): NUMERIC, SORTED, SORTED_SET and
+// Doc values writing (Lucene90, format version 2 = VERSION_SKIPPER_MAX_VALUE_COUNT,
+// which always creates the .dvs skip-index file): NUMERIC, SORTED, SORTED_SET and
 // SORTED_NUMERIC entries, dense or sparse (IndexedDISI), single- or
 // multi-valued (DirectMonotonic addresses). writeValues is ported in full —
 // GCD compression, the <=256-entry value table, and 16384-value blocks when
-// they save >=10% — so columns encode as Lucene encodes them. Remaining
-// writer freedom (reader-legal): LZ4 terms-dictionary blocks are stored as
-// literals.
+// they save >=10% — so columns encode as Lucene encodes them. Terms
+// dictionary blocks are LZ4-compressed exactly as Lucene does (lz4.rs).
 
 use std::collections::{HashMap, HashSet};
 
 use crate::output::{self, Output};
 
 pub const DIRECT_MONOTONIC_BLOCK_SHIFT: u32 = 16;
+/// Lucene90DocValuesFormat.VERSION_CURRENT (VERSION_SKIPPER_MAX_VALUE_COUNT)
+pub const VERSION_CURRENT: i32 = 2;
+
+/// The three outputs of a Lucene90DocValuesConsumer (.dvm, .dvd and the
+/// .dvs skip index), index headers written as its constructor writes them.
+pub struct DvOutputs {
+    pub meta: Output,
+    pub data: Output,
+    pub skip: Output,
+}
+
+impl DvOutputs {
+    pub fn new(seg_id: &[u8; crate::codec_util::ID_LENGTH], suffix: &str) -> Self {
+        let mut meta = Output::new();
+        meta.write_index_header("Lucene90DocValuesMetadata", VERSION_CURRENT, seg_id, suffix);
+        let mut data = Output::new();
+        data.write_index_header("Lucene90DocValuesData", VERSION_CURRENT, seg_id, suffix);
+        let mut skip = Output::new();
+        skip.write_index_header("Lucene90DocValuesSkipIndex", VERSION_CURRENT, seg_id, suffix);
+        DvOutputs { meta, data, skip }
+    }
+
+    /// close(): EOF marker in the metadata, then the footers.
+    /// Returns (dvm, dvd, dvs).
+    pub fn finish(mut self) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        self.meta.write_le_i32(-1);
+        self.meta.write_footer();
+        self.data.write_footer();
+        self.skip.write_footer();
+        (self.meta.buf, self.data.buf, self.skip.buf)
+    }
+}
 const NUMERIC_BLOCK_SHIFT: i32 = 14;
 const NUMERIC_BLOCK_SIZE: i64 = 1 << NUMERIC_BLOCK_SHIFT;
 const TERMS_DICT_BLOCK_SHIFT: u64 = 6; // 64-term blocks
@@ -377,7 +409,9 @@ pub fn add_sorted_set(meta: &mut Output, data: &mut Output, field: i32, max_doc:
 
 /// addTermsDict: 64-term blocks — first term raw (vint len + bytes), the rest
 /// prefix-coded (token = min(prefix,15) | min(suffix-1,15)<<4, escape vints)
-/// and stored as vint(uncompressedLen) + LZ4 stream (literal-only here).
+/// and stored as vint(uncompressedLen) + LZ4 stream compressed with the
+/// block's first term as preset dictionary (one FastCompressionHashTable per
+/// field, as in Lucene; its carried-over state shapes the output).
 pub fn write_terms_dict_pub(meta: &mut Output, data: &mut Output, terms: &[Vec<u8>]) {
     meta.write_vlong(terms.len() as u64);
     meta.write_le_i32(DIRECT_MONOTONIC_BLOCK_SHIFT as i32);
@@ -388,24 +422,30 @@ pub fn write_terms_dict_pub(meta: &mut Output, data: &mut Output, terms: &[Vec<u
     let start = data.len();
     let mut max_length = 0usize;
     let mut max_block_length = 0usize;
+    // first term of the block (the LZ4 dictionary) followed by the block
     let mut block: Vec<u8> = Vec::new();
+    let mut dict_len = 0usize;
     let block_mask = (1u64 << TERMS_DICT_BLOCK_SHIFT) - 1;
+    let mut ht = crate::lz4::FastHashTable::new();
 
-    let flush_block = |data: &mut Output, block: &mut Vec<u8>, max_block_length: &mut usize| {
-        if !block.is_empty() {
-            *max_block_length = (*max_block_length).max(block.len());
-            data.write_vint(block.len() as u32);
-            output::lz4_store_literals(data, block);
-            block.clear();
+    let mut flush_block = |data: &mut Output, block: &mut Vec<u8>, dict_len: usize, max_block_length: &mut usize| {
+        if block.len() > dict_len {
+            let uncompressed = block.len() - dict_len;
+            *max_block_length = (*max_block_length).max(uncompressed);
+            data.write_vint(uncompressed as u32);
+            crate::lz4::compress_with_dictionary(block, 0, dict_len, uncompressed, data, &mut ht);
         }
+        block.clear();
     };
 
     for (ord, term) in terms.iter().enumerate() {
         if ord as u64 & block_mask == 0 {
-            flush_block(data, &mut block, &mut max_block_length);
+            flush_block(data, &mut block, dict_len, &mut max_block_length);
             address_values.push((data.len() - start) as i64);
             data.write_vint(term.len() as u32);
             data.write_bytes(term);
+            block.extend_from_slice(term);
+            dict_len = term.len();
         } else {
             let prev = &terms[ord - 1];
             let prefix = prev.iter().zip(term.iter()).take_while(|(a, b)| a == b).count();
@@ -426,7 +466,7 @@ pub fn write_terms_dict_pub(meta: &mut Output, data: &mut Output, terms: &[Vec<u
         }
         max_length = max_length.max(term.len());
     }
-    flush_block(data, &mut block, &mut max_block_length);
+    flush_block(data, &mut block, dict_len, &mut max_block_length);
 
     // block addresses: DirectMonotonic meta into .dvm, data appended to .dvd
     let mut addr_data = Output::new();

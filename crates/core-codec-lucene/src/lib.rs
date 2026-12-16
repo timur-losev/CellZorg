@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2 (per-module provenance in each file)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
-// Method: direct-port
+// Method: direct-port (java_hash.rs is original)
 //
 // M0 spike: read index METADATA written by Lucene 10.5.2 / Elasticsearch 9.6.0:
 // segments_N commit, per-segment .si, .fnm field infos, .cfe compound entries.
@@ -13,7 +13,10 @@ pub mod doc_values;
 pub mod dv_writer;
 pub mod field_infos;
 pub mod for_util;
+pub mod impacts;
+pub mod indexing_chain;
 pub mod input;
+pub mod java_hash;
 pub mod lz4;
 pub mod norms;
 pub mod points;

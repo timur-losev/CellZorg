@@ -19,8 +19,8 @@ use core_codec_lucene::output::Output;
 use core_codec_lucene::postings_writer::{IndexOpts, Posting};
 use core_codec_lucene::segment_writer::{
     build_fnm, build_postings_group, build_segments_n, build_si, build_stored_files,
-    encode_stored_doc, long_to_sortable_bytes, to_base36, CommitParams, FieldPostingsIn,
-    FieldSpec, SiParams, StoredW,
+    encode_stored_doc, long_to_sortable_bytes, sort_by_field_name, to_base36, CommitParams,
+    FieldPostingsIn, FieldSpec, SiParams, StoredW,
 };
 use core_codec_lucene::{dv_writer, output};
 
@@ -92,8 +92,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             })
             .collect()
     };
-    let mut id_postings: BTreeMap<i32, FieldPostingsIn> = BTreeMap::new();
-    id_postings.insert(0, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(&id_terms) });
+    let id_postings = vec![(0, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(&id_terms) })];
     let delegate = build_postings_group(&seg_id, "0", &id_postings, false);
     files.push((format!("{seg}_0.doc"), delegate.doc));
     files.push((format!("{seg}_0.psm"), delegate.psm));
@@ -126,10 +125,13 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 .push(doc as i32);
         }
     }
-    let kw_input: BTreeMap<i32, FieldPostingsIn> = kw_postings
+    // keyword fields are numbered in first-appearance order; the group is
+    // written in field-name order (PerFieldPostingsFormat's TreeSet)
+    let mut kw_input: Vec<(i32, FieldPostingsIn)> = kw_postings
         .iter()
         .map(|(f, terms)| (*f, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(terms) }))
         .collect();
+    sort_by_field_name(&mut kw_input, |num| keyword_names[(num - kw_base) as usize].clone());
     let group = build_postings_group(&seg_id, "Lucene104_0", &kw_input, false);
     files.push((format!("{seg}_Lucene104_0.doc"), group.doc));
     files.push((format!("{seg}_Lucene104_0.psm"), group.psm));
@@ -155,10 +157,8 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
 
     // ---- doc values: _version, keywords (SORTED_SET), _seq_no, _primary_term ----
     let dv_suffix = "Lucene90_0";
-    let mut dvm = Output::new();
-    dvm.write_index_header("Lucene90DocValuesMetadata", 0, &seg_id, dv_suffix);
-    let mut dvd = Output::new();
-    dvd.write_index_header("Lucene90DocValuesData", 0, &seg_id, dv_suffix);
+    let mut dv = dv_writer::DvOutputs::new(&seg_id, dv_suffix);
+    let (mut dvm, mut dvd) = (std::mem::take(&mut dv.meta), std::mem::take(&mut dv.data));
 
     let write_numeric = |dvm: &mut Output, dvd: &mut Output, field: i32, values: Vec<i64>| {
         dv_writer::add_numeric(dvm, dvd, field, max_doc, &dv_writer::DvColumn::dense(&values));
@@ -191,11 +191,12 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
     }
     write_numeric(&mut dvm, &mut dvd, seq_no_num, docs.iter().map(|d| d.seq_no).collect());
     write_numeric(&mut dvm, &mut dvd, primary_term_num, docs.iter().map(|d| d.primary_term).collect());
-    dvm.write_le_i32(-1);
-    dvm.write_footer();
-    dvd.write_footer();
-    files.push((format!("{seg}_{dv_suffix}.dvm"), dvm.buf));
-    files.push((format!("{seg}_{dv_suffix}.dvd"), dvd.buf));
+    dv.meta = dvm;
+    dv.data = dvd;
+    let (dvm, dvd, dvs) = dv.finish();
+    files.push((format!("{seg}_{dv_suffix}.dvm"), dvm));
+    files.push((format!("{seg}_{dv_suffix}.dvd"), dvd));
+    files.push((format!("{seg}_{dv_suffix}.dvs"), dvs));
 
     // ---- _seq_no BKD points ----
     {
@@ -291,12 +292,16 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
     files.push((format!("{seg}.fnm"), build_fnm(&specs, &seg_id)));
 
     // ---- .si ----
-    let mut all_files: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
-    all_files.push(format!("{seg}.si"));
+    let created: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    let mut file_set = core_codec_lucene::segment_writer::segment_file_set(&created);
+    let si_name = format!("{seg}.si");
+    file_set.insert(&si_name);
+    let all_files: Vec<String> = file_set.iter().map(str::to_string).collect();
     let si = build_si(&SiParams {
         seg_id: &seg_id,
         max_doc,
         files: all_files,
+        compound: false,
         attributes: vec![
             ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
             ("es.stored_fields.mode".into(), "LUCENE".into()),

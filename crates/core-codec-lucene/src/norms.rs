@@ -50,6 +50,13 @@ pub fn int_to_byte4(i: i32) -> u8 {
     }
 }
 
+/// Similarity.computeNorm's return value for `num_terms`: the byte from
+/// intToByte4 widened to long the Java way (sign-extended), so lengths whose
+/// byte is >= 128 are negative norms on disk.
+pub fn length_norm(num_terms: i32) -> i64 {
+    int_to_byte4(num_terms) as i8 as i64
+}
+
 // ---------------- read ----------------
 
 #[derive(Debug)]
