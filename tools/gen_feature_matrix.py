@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Generate FEATURE_MATRIX.yaml from the local source mirror in sources/.
 
 Walks elasticsearch-<ver>/ (server, libs, modules, plugins, x-pack/plugin),

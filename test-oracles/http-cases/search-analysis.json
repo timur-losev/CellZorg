@@ -1,0 +1,13 @@
+[
+  {"method": "POST", "path": "/spike6/_search", "body": {"size": 3, "query": {"match": {"title": "Alpha, OMEGA!"}}}},
+  {"method": "POST", "path": "/spike6/_count", "body": {"query": {"match": {"title": "alpha-omega"}}}},
+  {"method": "POST", "path": "/spike6/_count", "body": {"query": {"match": {"title": "ALPHA's"}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"size": 2, "query": {"match_phrase": {"title": "Delta... ALPHA"}}}},
+  {"method": "POST", "path": "/spike6/_count", "body": {"query": {"match": {"title": "Ωmega Ä"}}}},
+  {"method": "POST", "path": "/spike6/_count", "body": {"query": {"match": {"title": "--- ... !!!"}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"size": 2, "query": {"match": {"title": {"query": "kappa\tzeta\nomega", "operator": "and"}}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"match": {"msg": "host0;host1/host2"}}}},
+  {"method": "POST", "path": "/logs1/_count", "body": {"query": {"match": {"msg": "Event 日本 😀"}}}},
+  {"method": "POST", "path": "/logs1/_search", "body": {"size": 1, "query": {"match_phrase": {"msg": "EVENT, number: 7"}}}},
+  {"method": "GET", "path": "/spike6/_search?q=title:Alpha&size=1", "body": null}
+]

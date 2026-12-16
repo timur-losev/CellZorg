@@ -43,6 +43,7 @@ this is the blueprint the port follows.
 | Crate | Mirrors (provenance) | Contents |
 |---|---|---|
 | `core-codec-lucene` | lucene (Apache) + bearing as prior art | Lucene 10.x segment read/write, backward codecs (xpack old-lucene-versions is Apache — direct port) |
+| `core-analysis-lucene` | lucene (Apache) | Lucene tokenizers and token filters (StandardTokenizer UAX#29 DFA, LowerCase, Stop, …), token-for-token identical; ES analyzer configuration lives in `es-data` |
 | `core-engine` | tantivy (MIT) fork/extension | postings, DocValues, stored fields, merges, vector index (HNSW + quantization) |
 | `es-data` | server/ (AGPL) | mappings, field types, analysis chain, synthetic source |
 | `es-query` | server/ (AGPL) | Query DSL parse → AST → engine queries; rewrite/caching semantics |
@@ -228,6 +229,21 @@ XContentParser.intValue (numeric strings and floats truncate). 26/26
 aggregation responses byte-identical; HTTP total 92/92. Open gap: parse
 errors lack ES's `[line:col]` token positions (DIVERGENCES D-0001) — needs a
 position-tracking JSON reader.
+
+**Standard analysis (2026-12-16):** new crate `core-analysis-lucene` ports
+Lucene's StandardTokenizer (the JFlex 1.8.2 UAX#29 DFA, tables decoded from
+the generated Java by tools/gen_standard_tokenizer_tables.py) with
+LowerCaseFilter (Character.toLowerCase = simple mapping; differs from Rust's
+full mapping only at U+0130) and StopFilter position accounting. Contract
+finding: the scanner's never-growing char buffer is what cuts words longer
+than max_token_length (UTF-16 units, surrogate pairs kept whole), so the
+buffer and ReusableStringReader read sizes are emulated exactly rather than
+"simplified". Oracle (test-oracles/AnalyzeDump.java +
+gen_analysis_corpus.py): 2.6M token lines identical over 5,123 values
+including every Unicode scalar in context, at max_token_length 1/7/64/255;
+lowercase identical for all code points. es-rest's match/match_phrase now
+use it (the ASCII-only stub and its explicit error are gone); 11/11 Unicode
+and punctuation queries byte-identical over HTTP.
 
 ## 4. Build-vs-extend decision for Tantivy
 

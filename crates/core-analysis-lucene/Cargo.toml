@@ -1,0 +1,13 @@
+[package]
+name = "core-analysis-lucene"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lucene 10.5.2 text analysis (StandardTokenizer, core filters), token-for-token compatible"
+
+[dependencies]
+
+[[bin]]
+name = "analyze-dump"
+path = "src/bin/analyze_dump.rs"

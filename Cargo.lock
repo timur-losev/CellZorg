@@ -15,6 +15,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "core-analysis-lucene"
+version = "0.0.1"
+
+[[package]]
 name = "core-codec-lucene"
 version = "0.0.1"
 dependencies = [
@@ -49,6 +53,7 @@ dependencies = [
 name = "es-rest"
 version = "0.0.1"
 dependencies = [
+ "core-analysis-lucene",
  "core-codec-lucene",
  "es-codec",
  "serde_json",

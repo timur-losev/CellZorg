@@ -146,16 +146,16 @@ fn unsupported(reason: impl Into<String>) -> DslError {
     err("unsupported_query_exception", reason)
 }
 
-/// StandardAnalyzer (StandardTokenizer + LowerCaseFilter) for ASCII
-/// alphanumeric input; anything else is an explicit error until the full
-/// UAX#29 tokenizer is ported.
+/// Elasticsearch's default `standard` analyzer: Lucene StandardAnalyzer with
+/// max_token_length 255 and no stop words.
 pub fn analyze_standard(text: &str) -> Result<Vec<String>, DslError> {
-    if !text.chars().all(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace()) {
-        return Err(unsupported(format!(
-            "analysis of [{text}]: only ASCII alphanumeric text is supported so far"
-        )));
-    }
-    Ok(text.split_ascii_whitespace().map(|t| t.to_ascii_lowercase()).collect())
+    let analyzed = core_analysis_lucene::standard_analyze(
+        text,
+        core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH,
+        &|_| false,
+    )
+    .map_err(|e| err("illegal_argument_exception", e))?;
+    Ok(analyzed.tokens.into_iter().map(|t| t.term).collect())
 }
 
 fn value_to_string(v: &Value) -> Result<String, DslError> {
