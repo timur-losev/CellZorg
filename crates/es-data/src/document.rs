@@ -12,14 +12,16 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
-//   VersionFieldMapper.java, SeqNoFieldMapper.java, IgnoredFieldMapper.java, FieldNamesFieldMapper.java
+//   VersionFieldMapper.java, SeqNoFieldMapper.java, IgnoredFieldMapper.java, FieldNamesFieldMapper.java,
+//   RoutingFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/similarity/NonZeroNormSimilarity.java
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (coercion)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
-//   preParse of the metadata mappers (sorted by name): _id, _source, _version
+//   preParse of the metadata mappers (sorted by name): _id, _routing (when
+//     the request is routed), _source, _version
 //   the document's fields in JSON order (multi-fields after their parent,
 //     sorted by full path; _field_names entries right after their field)
 //   postParse: _ignored, then _seq_no and _primary_term
@@ -116,6 +118,18 @@ impl Ctx<'_> {
 
 /// Parse `source` (the bytes stored as _source) for document `id`.
 pub fn parse_document(mapping: &Mapping, id: &str, source: &[u8], seq: &SeqNos) -> Result<Vec<DocField>, DocError> {
+    parse_routed_document(mapping, id, None, source, seq)
+}
+
+/// parse_document for a request that carries a custom routing value
+/// (RoutingFieldMapper.preParse adds `_routing` after `_id`).
+pub fn parse_routed_document(
+    mapping: &Mapping,
+    id: &str,
+    routing: Option<&str>,
+    source: &[u8],
+    seq: &SeqNos,
+) -> Result<Vec<DocField>, DocError> {
     if source.is_empty() {
         return Err(DocError::new("document_parsing_exception", "failed to parse, document is empty"));
     }
@@ -133,6 +147,14 @@ pub fn parse_document(mapping: &Mapping, id: &str, source: &[u8], seq: &SeqNos) 
     id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
     id_field.stored = Some(StoredW::Bin(uid));
     ctx.fields.push(id_field);
+    if let Some(r) = routing {
+        // StringField(_routing, routing, Store.YES), then its _field_names entry
+        let mut routing_field = DocField::new("_routing");
+        routing_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(r.as_bytes().to_vec())));
+        routing_field.stored = Some(StoredW::Str(r.to_string()));
+        ctx.fields.push(routing_field);
+        ctx.add_to_field_names("_routing");
+    }
     let mut source_field = DocField::new("_source");
     source_field.stored = Some(StoredW::Bin(source.to_vec()));
     ctx.fields.push(source_field);

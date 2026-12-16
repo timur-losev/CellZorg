@@ -29,7 +29,7 @@ use crate::{
     segment_infos, terms,
 };
 
-pub type BoxErr = Box<dyn std::error::Error>;
+pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
 pub struct FieldSearchData {
     /// sorted term -> state
@@ -64,34 +64,43 @@ impl SegmentHandle {
             segment_infos::latest_segments_file(&names).ok_or("no segments_N")?;
         let commit =
             segment_infos::read_commit(&std::fs::read(dir.join(&segments_file))?, generation)?;
-        let mut out = Vec::with_capacity(commit.segments.len());
-        for sci in &commit.segments {
-            let si_bytes = std::fs::read(dir.join(format!("{}.si", sci.name)))?;
-            let si = segment_info::read(&si_bytes, &sci.id)?;
-            let (fnm, fnm_suffix) = if sci.field_infos_gen != -1 {
-                let g = to_base36(sci.field_infos_gen as u64);
-                (std::fs::read(dir.join(format!("{}_{g}.fnm", sci.name)))?, g)
-            } else {
-                (
-                    load_virtual(dir, &sci.name, ".fnm", si.is_compound_file, &sci.id)?,
-                    String::new(),
-                )
-            };
-            let fields = field_infos::read(&fnm, &sci.id, &fnm_suffix)?;
-            out.push(SegmentHandle {
-                dir: dir.to_path_buf(),
-                seg_name: sci.name.clone(),
-                seg_id: sci.id,
-                max_doc: si.max_doc,
-                is_compound: si.is_compound_file,
-                del_gen: sci.del_gen,
-                fields,
-                field_cache: BTreeMap::new(),
-                doc_file_cache: BTreeMap::new(),
-                pos_file_cache: BTreeMap::new(),
-            });
-        }
-        Ok(out)
+        commit
+            .segments
+            .iter()
+            .map(|sci| Self::open(dir, &sci.name, &sci.id, sci.del_gen, sci.field_infos_gen))
+            .collect()
+    }
+
+    /// Open one segment by name and id (as listed by a commit point or by
+    /// a writer's in-memory segment list).
+    pub fn open(
+        dir: &Path,
+        name: &str,
+        id: &[u8; ID_LENGTH],
+        del_gen: i64,
+        field_infos_gen: i64,
+    ) -> Result<SegmentHandle, BoxErr> {
+        let si_bytes = std::fs::read(dir.join(format!("{name}.si")))?;
+        let si = segment_info::read(&si_bytes, id)?;
+        let (fnm, fnm_suffix) = if field_infos_gen != -1 {
+            let g = to_base36(field_infos_gen as u64);
+            (std::fs::read(dir.join(format!("{name}_{g}.fnm")))?, g)
+        } else {
+            (load_virtual(dir, name, ".fnm", si.is_compound_file, id)?, String::new())
+        };
+        let fields = field_infos::read(&fnm, id, &fnm_suffix)?;
+        Ok(SegmentHandle {
+            dir: dir.to_path_buf(),
+            seg_name: name.to_string(),
+            seg_id: *id,
+            max_doc: si.max_doc,
+            is_compound: si.is_compound_file,
+            del_gen,
+            fields,
+            field_cache: BTreeMap::new(),
+            doc_file_cache: BTreeMap::new(),
+            pos_file_cache: BTreeMap::new(),
+        })
     }
 
     pub fn field(&self, name: &str) -> Option<&FieldInfo> {
@@ -449,9 +458,26 @@ impl IndexReader {
     /// Open the latest commit like Elasticsearch does: hard deletes plus
     /// soft deletes via `soft_deletes_field`, dropping fully-deleted segments.
     pub fn open(dir: &Path, soft_deletes_field: Option<&str>) -> Result<IndexReader, BoxErr> {
+        Self::from_segments(SegmentHandle::open_all(dir)?, soft_deletes_field)
+    }
+
+    /// A reader over an explicit segment list (an NRT view of a writer).
+    pub fn open_segments(
+        dir: &Path,
+        segments: &[(String, [u8; ID_LENGTH])],
+        soft_deletes_field: Option<&str>,
+    ) -> Result<IndexReader, BoxErr> {
+        let handles = segments
+            .iter()
+            .map(|(name, id)| SegmentHandle::open(dir, name, id, -1, -1))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::from_segments(handles, soft_deletes_field)
+    }
+
+    fn from_segments(segments: Vec<SegmentHandle>, soft_deletes_field: Option<&str>) -> Result<IndexReader, BoxErr> {
         let mut leaves = Vec::new();
         let mut doc_base = 0i32;
-        for seg in SegmentHandle::open_all(dir)? {
+        for seg in segments {
             let mut live = seg.hard_live_docs()?;
             if let Some(field) = soft_deletes_field {
                 if let Some(deleted) = seg.numeric_dv_docs(field)? {

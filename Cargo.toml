@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core-analysis-lucene", "crates/core-codec-lucene", "crates/es-codec", "crates/es-data", "crates/es-rest"]
+members = ["crates/core-analysis-lucene", "crates/core-codec-lucene", "crates/es-codec", "crates/es-data", "crates/es-index", "crates/es-rest"]
 
 [workspace.package]
 edition = "2021"

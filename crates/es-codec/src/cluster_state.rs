@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::smile;
 
-pub type BoxErr = Box<dyn std::error::Error>;
+pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
 pub const DEFLATE_HEADER: &[u8] = b"DFL\0";
 

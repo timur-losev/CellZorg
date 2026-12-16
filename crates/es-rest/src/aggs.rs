@@ -190,7 +190,7 @@ pub fn compute(
     specs: &[AggSpec],
     types: &FieldTypes,
 ) -> Result<String, DslError> {
-    let internal = |e: Box<dyn std::error::Error>| DslError { kind: "exception", reason: e.to_string() };
+    let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string() };
     let mut parts = Vec::with_capacity(specs.len());
     for spec in specs {
         let kind = types.kind(&spec.field);

@@ -19,7 +19,7 @@ use core_codec_lucene::output::Output;
 use core_codec_lucene::postings_writer::{IndexOpts, Posting};
 use core_codec_lucene::segment_writer::{
     build_fnm, build_postings_group, build_segments_n, build_si, build_stored_files,
-    encode_stored_doc, long_to_sortable_bytes, sort_by_field_name, to_base36, CommitParams,
+    encode_stored_doc, long_to_sortable_bytes, sort_by_field_name, to_base36, CommitParams, CommitSegment,
     FieldPostingsIn, FieldSpec, SiParams, StoredW,
 };
 use core_codec_lucene::{dv_writer, output};
@@ -314,14 +314,18 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
     files.push((format!("{seg}.si"), si));
 
     // ---- segments_N ----
+    let segments = [CommitSegment {
+        name: seg.clone(),
+        id: seg_id,
+        sci_id: core_codec_lucene::segment_writer::new_segment_id(0x33),
+        codec: "Elasticsearch96".into(),
+    }];
     let (sis_name, sis) = build_segments_n(&CommitParams {
         commit_id: &commit_id,
         generation: commit.generation,
         sis_version: commit.sis_version,
         counter: commit.counter + 1,
-        seg_name: &seg,
-        seg_id: &seg_id,
-        codec: "Elasticsearch96",
+        segments: &segments,
         user_data: commit.user_data.clone(),
     });
     files.push((sis_name, sis));

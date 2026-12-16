@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use core_codec_lucene::indexing_chain::IndexingChain;
-use core_codec_lucene::segment_writer::{build_segments_n, new_segment_id, CommitParams};
+use core_codec_lucene::segment_writer::{build_segments_n, new_segment_id, CommitParams, CommitSegment};
 use es_data::document::{es_norm, parse_document, SeqNos};
 use es_data::mapping::Mapping;
 
@@ -67,9 +67,12 @@ fn run(mapping_path: &str, bulk_path: &str, out_dir: &str, seg_id: Option<&str>,
         generation: 1,
         sis_version: 1,
         counter: 1,
-        seg_name: "_0",
-        seg_id: &seg_id,
-        codec: "Elasticsearch96",
+        segments: &[CommitSegment {
+            name: "_0".into(),
+            id: seg_id,
+            sci_id: new_segment_id(3),
+            codec: "Elasticsearch96".into(),
+        }],
         user_data: Vec::new(),
     });
     files.push((sis_name, sis));

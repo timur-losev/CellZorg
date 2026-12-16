@@ -579,18 +579,27 @@ pub fn seal_flushed_segment(
     out
 }
 
+/// One SegmentCommitInfo of a commit point (no deletes, no updates).
+#[derive(Debug, Clone)]
+pub struct CommitSegment {
+    pub name: String,
+    pub id: [u8; ID_LENGTH],
+    /// SegmentCommitInfo id (Lucene 10 writes one per segment)
+    pub sci_id: [u8; ID_LENGTH],
+    pub codec: String,
+}
+
 pub struct CommitParams<'a> {
     pub commit_id: &'a [u8; ID_LENGTH],
     pub generation: u64,
     pub sis_version: i64,
     pub counter: u64,
-    pub seg_name: &'a str,
-    pub seg_id: &'a [u8; ID_LENGTH],
-    pub codec: &'a str,
+    pub segments: &'a [CommitSegment],
+    /// written in this order (callers pass Java HashMap iteration order)
     pub user_data: Vec<(String, String)>,
 }
 
-/// SegmentInfos.write mirror (one segment, no deletions/updates).
+/// SegmentInfos.write mirror (segments without deletions or updates).
 /// Returns (file_name, bytes).
 pub fn build_segments_n(p: &CommitParams) -> (String, Vec<u8>) {
     let mut sis = Output::new();
@@ -601,21 +610,26 @@ pub fn build_segments_n(p: &CommitParams) -> (String, Vec<u8>) {
     sis.write_vint(LUCENE_VERSION.0); // indexCreatedVersionMajor
     sis.write_be_i64(p.sis_version);
     sis.write_vlong(p.counter);
-    sis.write_be_i32(1); // numSegments
-    sis.write_vint(LUCENE_VERSION.0); // minSegmentLuceneVersion
-    sis.write_vint(LUCENE_VERSION.1);
-    sis.write_vint(LUCENE_VERSION.2);
-    sis.write_string(p.seg_name);
-    sis.write_bytes(p.seg_id);
-    sis.write_string(p.codec);
-    sis.write_be_i64(-1); // delGen
-    sis.write_be_i32(0); // delCount
-    sis.write_be_i64(-1); // fieldInfosGen
-    sis.write_be_i64(-1); // dvGen
-    sis.write_be_i32(0); // softDelCount
-    sis.write_u8(0); // sciId marker: none
-    sis.write_set_of_strings(&[]); // fieldInfosFiles
-    sis.write_be_i32(0); // numDVFields
+    sis.write_be_i32(p.segments.len() as i32);
+    if !p.segments.is_empty() {
+        sis.write_vint(LUCENE_VERSION.0); // minSegmentLuceneVersion
+        sis.write_vint(LUCENE_VERSION.1);
+        sis.write_vint(LUCENE_VERSION.2);
+    }
+    for seg in p.segments {
+        sis.write_string(&seg.name);
+        sis.write_bytes(&seg.id);
+        sis.write_string(&seg.codec);
+        sis.write_be_i64(-1); // delGen
+        sis.write_be_i32(0); // delCount
+        sis.write_be_i64(-1); // fieldInfosGen
+        sis.write_be_i64(-1); // dvGen
+        sis.write_be_i32(0); // softDelCount
+        sis.write_u8(1); // SegmentCommitInfo id present
+        sis.write_bytes(&seg.sci_id);
+        sis.write_set_of_strings(&[]); // fieldInfosFiles
+        sis.write_be_i32(0); // numDVFields
+    }
     let ud: Vec<(&str, &str)> = p.user_data.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     sis.write_map_of_strings(&ud);
     sis.write_footer();
@@ -1078,14 +1092,18 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     files.push((format!("{seg}.si"), si));
 
     // ---- segments_1 ----
+    let segments = [CommitSegment {
+        name: seg.to_string(),
+        id: seg_id,
+        sci_id: new_segment_id(3),
+        codec: "Lucene104".into(),
+    }];
     let (sis_name, sis) = build_segments_n(&CommitParams {
         commit_id: &commit_id,
         generation: 1,
         sis_version: 1,
         counter: 1,
-        seg_name: seg,
-        seg_id: &seg_id,
-        codec: "Lucene104",
+        segments: &segments,
         user_data: vec![],
     });
     files.push((sis_name, sis));

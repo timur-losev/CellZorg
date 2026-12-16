@@ -38,7 +38,7 @@ pub struct Node {
 impl Node {
     /// Discover indices from a node data path: names, UUIDs, shard counts
     /// and mappings from the persisted cluster state in <data>/_state.
-    pub fn from_data_path(data: &std::path::Path) -> Result<Node, Box<dyn std::error::Error>> {
+    pub fn from_data_path(data: &std::path::Path) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
         let state = es_codec::cluster_state::read(&data.join("_state"))?;
         let mut indices = BTreeMap::new();
         for idx in state.indices {
