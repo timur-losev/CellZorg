@@ -9,8 +9,8 @@ use std::path::Path;
 
 use core_codec_lucene::field_infos::IndexOptions;
 use core_codec_lucene::{
-    compound, doc_values, field_infos, norms, positions, postings, segment_info, segment_infos,
-    stored_fields, terms,
+    compound, doc_values, field_infos, norms, points, positions, postings, segment_info,
+    segment_infos, stored_fields, terms,
 };
 use es_codec::bloom_filter;
 
@@ -153,6 +153,24 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .collect();
                 println!("doc {doc_id}: {}", rendered.join(" "));
+            }
+        }
+
+        // Points (BKD)
+        if fields.iter().any(|f| f.point_data_dims > 0) {
+            let kdm = load_virtual_file(dir, &sci.name, ".kdm", si.is_compound_file, &sci.id)?;
+            let kdi = load_virtual_file(dir, &sci.name, ".kdi", si.is_compound_file, &sci.id)?;
+            let kdd = load_virtual_file(dir, &sci.name, ".kdd", si.is_compound_file, &sci.id)?;
+            points::check_data_file(&kdd, &sci.id, "")?;
+            for meta in points::read_meta(&kdm, &kdi, &sci.id, "")? {
+                let name = fields
+                    .iter()
+                    .find(|f| f.number == meta.field_number)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                for e in points::read_all_points(&kdd, &meta)? {
+                    println!("point {name} doc {}: 0x{}", e.doc, hex(&e.value));
+                }
             }
         }
 

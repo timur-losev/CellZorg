@@ -16,6 +16,8 @@ pub mod for_util;
 pub mod input;
 pub mod lz4;
 pub mod norms;
+pub mod points;
+pub mod points_writer;
 pub mod output;
 pub mod positions;
 pub mod postings;

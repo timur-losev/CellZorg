@@ -69,6 +69,10 @@ fn main() {
                     }
                     v
                 },
+                points_long: vec![
+                    ("seqno_pt".to_string(), i as i64),
+                    ("scaled_pt".to_string(), (i as i64 % 711) - 300),
+                ],
                 dv_keyword: {
                     let mut v = vec![
                         ("tag".to_string(), format!("t{:02}", i % 61)), // indexed + dv

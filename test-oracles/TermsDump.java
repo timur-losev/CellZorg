@@ -63,6 +63,26 @@ public class TermsDump {
         SegmentReader sr = (SegmentReader) leaf;
         System.out.println("segment " + sr.getSegmentName());
 
+        // Points, mirroring "point <name> doc <id>: 0xhex" lines.
+        for (FieldInfo fi : leaf.getFieldInfos()) {
+          if (fi.getPointDimensionCount() > 0) {
+            PointValues pv = leaf.getPointValues(fi.name);
+            if (pv == null) continue;
+            final String fname = fi.name;
+            pv.intersect(new PointValues.IntersectVisitor() {
+              @Override public void visit(int docID) {}
+              @Override public void visit(int docID, byte[] packedValue) {
+                StringBuilder sb = new StringBuilder();
+                for (byte b : packedValue) sb.append(String.format("%02x", b & 0xFF));
+                System.out.println("point " + fname + " doc " + docID + ": 0x" + sb);
+              }
+              @Override public PointValues.Relation compare(byte[] min, byte[] max) {
+                return PointValues.Relation.CELL_CROSSES_QUERY;
+              }
+            });
+          }
+        }
+
         // Norms, mirroring "norm <name> doc <id>: v" lines.
         for (FieldInfo fi : leaf.getFieldInfos()) {
           if (fi.hasNorms()) {

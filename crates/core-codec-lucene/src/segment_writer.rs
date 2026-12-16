@@ -32,6 +32,8 @@ pub struct FieldSpec {
     pub bits: u8,
     /// DocValuesType byte: 0 NONE, 1 NUMERIC, 4 SORTED_SET
     pub dv_type: u8,
+    /// (data_dims, index_dims, bytes_per_dim) when the field has points
+    pub points: Option<(u32, u32, u32)>,
     pub attrs: Vec<(String, String)>,
 }
 
@@ -50,7 +52,14 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
         fnm.write_le_i64(-1); // dvGen
         let refs: Vec<(&str, &str)> = f.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         fnm.write_map_of_strings(&refs);
-        fnm.write_vint(0); // pointDataDimensionCount
+        match f.points {
+            None => fnm.write_vint(0),
+            Some((dims, index_dims, num_bytes)) => {
+                fnm.write_vint(dims);
+                fnm.write_vint(index_dims);
+                fnm.write_vint(num_bytes);
+            }
+        }
         fnm.write_vint(0); // vectorDimension
         fnm.write_u8(1); // VectorEncoding FLOAT32 (default when no vectors)
         fnm.write_u8(0); // VectorSimilarityFunction EUCLIDEAN
@@ -427,6 +436,11 @@ pub fn new_segment_id(salt: u8) -> [u8; ID_LENGTH] {
     id
 }
 
+/// NumericUtils.longToSortableBytes: flip the sign bit, big-endian.
+pub fn long_to_sortable_bytes(v: i64) -> Vec<u8> {
+    ((v ^ i64::MIN) as u64).to_be_bytes().to_vec()
+}
+
 pub fn to_base36(mut n: u64) -> String {
     if n == 0 {
         return "0".into();
@@ -512,6 +526,8 @@ pub struct WriteDoc {
     pub dv_numeric: Vec<(String, i64)>,
     /// (field_name, value) single-valued SORTED_SET doc values (required per doc)
     pub dv_keyword: Vec<(String, String)>,
+    /// (field_name, value) 1D long points (sortable-bytes encoded)
+    pub points_long: Vec<(String, i64)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -527,6 +543,7 @@ struct FieldDef {
     indexed: bool,
     positional: bool,
     dv: DvKind,
+    has_points: bool,
 }
 
 /// Write a complete one-segment vanilla-Lucene104 index into `dir`.
@@ -553,7 +570,14 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 return f.number;
             }
             let number = fields.len() as i32;
-            fields.push(FieldDef { name: name.to_string(), number, indexed, positional, dv });
+            fields.push(FieldDef {
+                name: name.to_string(),
+                number,
+                indexed,
+                positional,
+                dv,
+                has_points: false,
+            });
             number
         };
     for d in docs {
@@ -571,6 +595,10 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         }
         for (f, _) in &d.dv_keyword {
             field_no(f, false, false, DvKind::SortedSet, &mut fields);
+        }
+        for (f, _) in &d.points_long {
+            let n = field_no(f, false, false, DvKind::None, &mut fields);
+            fields[n as usize].has_points = true;
         }
     }
 
@@ -752,6 +780,37 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         files.push((format!("{seg}_Lucene90_0.dvd"), dvd.buf));
     }
 
+    // ---- points (.kdm/.kdi/.kdd) for long point fields ----
+    {
+        let mut point_fields: Vec<crate::points_writer::PointsFieldIn> = Vec::new();
+        for f in &fields {
+            if !f.has_points {
+                continue;
+            }
+            let mut pts: Vec<(Vec<u8>, i32)> = Vec::new();
+            for (doc, d) in docs.iter().enumerate() {
+                for (name, v) in &d.points_long {
+                    if name == &f.name {
+                        pts.push((long_to_sortable_bytes(*v), doc as i32));
+                    }
+                }
+            }
+            pts.sort();
+            point_fields.push(crate::points_writer::PointsFieldIn {
+                field_number: f.number,
+                bytes_per_dim: 8,
+                points: pts,
+            });
+        }
+        if !point_fields.is_empty() {
+            let (kdm, kdi, kdd) =
+                crate::points_writer::build_points_files(&seg_id, "", &point_fields);
+            files.push((format!("{seg}.kdm"), kdm));
+            files.push((format!("{seg}.kdi"), kdi));
+            files.push((format!("{seg}.kdd"), kdd));
+        }
+    }
+
     // ---- norms (.nvm/.nvd) for text fields ----
     if !text_norms.is_empty() {
         let max_doc = docs.len() as i32;
@@ -810,6 +869,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                     DvKind::Numeric => 1,
                     DvKind::SortedSet => 4,
                 },
+                points: if f.has_points { Some((1, 1, 8)) } else { None },
                 attrs,
             }
         })
