@@ -8,6 +8,8 @@
 // segment assembly (service fields, commit user data).
 
 pub mod bloom_filter;
+pub mod cluster_state;
 pub mod es_segment;
+pub mod smile;
 pub mod translog;
 pub mod uid;

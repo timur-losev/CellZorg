@@ -23,9 +23,43 @@ use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
 use crate::json::{java_float, string};
 
+pub struct IndexEntry {
+    /// shard 0 Lucene directory
+    pub dir: PathBuf,
+    /// flattened mapping kinds; None = infer from field infos
+    pub kinds: Option<BTreeMap<String, dsl::FieldKind>>,
+    pub number_of_shards: u32,
+}
+
 pub struct Node {
-    /// index name -> shard Lucene directory (single shard for now)
-    pub indices: BTreeMap<String, PathBuf>,
+    pub indices: BTreeMap<String, IndexEntry>,
+}
+
+impl Node {
+    /// Discover indices from a node data path: names, UUIDs, shard counts
+    /// and mappings from the persisted cluster state in <data>/_state.
+    pub fn from_data_path(data: &std::path::Path) -> Result<Node, Box<dyn std::error::Error>> {
+        let state = es_codec::cluster_state::read(&data.join("_state"))?;
+        let mut indices = BTreeMap::new();
+        for idx in state.indices {
+            let shards = idx
+                .metadata
+                .pointer("/settings/index.number_of_shards")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            let kinds = idx.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+            indices.insert(
+                idx.name.clone(),
+                IndexEntry {
+                    dir: data.join("indices").join(&idx.uuid).join("0").join("index"),
+                    kinds: Some(kinds),
+                    number_of_shards: shards,
+                },
+            );
+        }
+        Ok(Node { indices })
+    }
 }
 
 const TRACK_TOTAL_HITS: usize = 10_000;
@@ -53,9 +87,13 @@ impl Node {
         }
     }
 
-    fn with_index(&self, index: &str, f: impl FnOnce(&PathBuf) -> Response) -> Response {
+    fn with_index(&self, index: &str, f: impl FnOnce(&IndexEntry) -> Response) -> Response {
         match self.indices.get(index) {
-            Some(dir) => f(dir),
+            Some(e) if e.number_of_shards != 1 => internal_error(&format!(
+                "index [{index}] has {} shards; only single-shard indices are supported yet",
+                e.number_of_shards
+            )),
+            Some(e) => f(e),
             None => {
                 let i = string(index);
                 let reason = string(&format!("no such index [{index}]"));
@@ -72,13 +110,18 @@ impl Node {
         }
     }
 
-    fn search(&self, dir: &PathBuf, index: &str, req: &Request) -> Response {
+    fn search(&self, entry: &IndexEntry, index: &str, req: &Request) -> Response {
         let started = Instant::now();
-        let mut reader = match IndexReader::open(dir, Some("__soft_deletes")) {
+        let mut reader = match IndexReader::open(&entry.dir, Some("__soft_deletes")) {
             Ok(r) => r,
             Err(e) => return internal_error(&e.to_string()),
         };
-        let (query, mut size, mut from) = match parse_request(req, &reader, &["query", "size", "from"]) {
+        let types = match &entry.kinds {
+            Some(k) => dsl::FieldTypes::Mapping(k),
+            None => dsl::FieldTypes::Inferred(&reader),
+        };
+        let parsed = parse_request(req, &types, &["query", "size", "from"]);
+        let (query, mut size, mut from) = match parsed {
             Ok(x) => x,
             Err(e) => return dsl_error(e),
         };
@@ -161,12 +204,17 @@ impl Node {
         }
     }
 
-    fn count(&self, dir: &PathBuf, req: &Request) -> Response {
-        let mut reader = match IndexReader::open(dir, Some("__soft_deletes")) {
+    fn count(&self, entry: &IndexEntry, req: &Request) -> Response {
+        let mut reader = match IndexReader::open(&entry.dir, Some("__soft_deletes")) {
             Ok(r) => r,
             Err(e) => return internal_error(&e.to_string()),
         };
-        let (query, _, _) = match parse_request(req, &reader, &["query"]) {
+        let types = match &entry.kinds {
+            Some(k) => dsl::FieldTypes::Mapping(k),
+            None => dsl::FieldTypes::Inferred(&reader),
+        };
+        let parsed = parse_request(req, &types, &["query"]);
+        let (query, _, _) = match parsed {
             Ok(x) => x,
             Err(e) => return dsl_error(e),
         };
@@ -180,7 +228,7 @@ impl Node {
 /// Parse body (allowed keys only) and URL params (q/size/from only).
 fn parse_request(
     req: &Request,
-    reader: &IndexReader,
+    types: &dsl::FieldTypes,
     allowed_body: &[&str],
 ) -> Result<(Query, usize, usize), DslError> {
     let mut size = 10usize;
@@ -188,7 +236,7 @@ fn parse_request(
     let mut query: Option<Query> = None;
     for (k, v) in &req.params {
         match k.as_str() {
-            "q" => query = Some(dsl::parse_uri_query(v, reader)?),
+            "q" => query = Some(dsl::parse_uri_query(v, types)?),
             "size" | "from" if allowed_body.contains(&"size") => {
                 v.parse::<usize>().map_err(|_| DslError {
                     kind: "illegal_argument_exception",
@@ -220,7 +268,7 @@ fn parse_request(
                 });
             }
             match k.as_str() {
-                "query" => query = Some(dsl::parse_query(v, reader)?),
+                "query" => query = Some(dsl::parse_query(v, types)?),
                 "size" => size = v.as_u64().unwrap_or(10) as usize,
                 "from" => from = v.as_u64().unwrap_or(0) as usize,
                 _ => {}

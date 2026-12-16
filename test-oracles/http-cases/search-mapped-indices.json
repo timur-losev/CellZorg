@@ -1,0 +1,15 @@
+[
+  {"method": "GET",  "path": "/spike2/_count", "body": null},
+  {"method": "POST", "path": "/spike2/_search", "body": {"query": {"match": {"wtext": "alpha"}}, "size": 3}},
+  {"method": "POST", "path": "/spike2/_search", "body": {"query": {"bool": {"must": {"match": {"words": "rep"}}, "filter": {"term": {"even_tag": "even"}}}}, "size": 4}},
+  {"method": "GET",  "path": "/spike3/_search?q=sparse_tag:s&size=5", "body": null},
+  {"method": "POST", "path": "/spike4/_search", "body": {"query": {"match_phrase": {"ptext": "common g common"}}, "size": 5}},
+  {"method": "POST", "path": "/spike4/_search", "body": {"query": {"match": {"ptext": "f tail"}}, "size": 5, "from": 10}},
+  {"method": "POST", "path": "/spike5/_search", "body": {"query": {"term": {"multi": "m042"}}, "size": 4}},
+  {"method": "POST", "path": "/spike5/_search", "body": {"query": {"range": {"sparse_num": {"gte": 3000000021, "lte": 30000000210}}}, "size": 4}},
+  {"method": "POST", "path": "/spike5/_search", "body": {"query": {"bool": {"must": {"terms": {"kw": ["key-00007-suffix", "key-00042-suffix"]}}, "should": {"range": {"num": {"lt": 0}}}}}}},
+  {"method": "POST", "path": "/spike5/_count", "body": {"query": {"range": {"num": {"gte": 0}}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"query": {"match": {"title": "alpha"}}, "size": 3}},
+  {"method": "POST", "path": "/spike/_search", "body": {"query": {"term": {"ts": "2026-12-12T00:00:00Z"}}}},
+  {"method": "POST", "path": "/spike/_search", "body": {"query": {"match": {"title": "quick fox"}}, "size": 2}}
+]

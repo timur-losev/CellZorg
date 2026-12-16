@@ -185,6 +185,22 @@ licenses, bans, sources all ok). Spike limits: field types inferred from
 Lucene field infos (mapping metadata pending), ASCII-only standard analysis,
 single shard, read-only.
 
+**Cluster-state reading (2026-12-16):** `cz-node --data <path.data>` now
+discovers indices like a real node: es-codec reads ES's persisted cluster
+state (data/_state — itself a Lucene index read by our own reader, hard
+deletes included), concatenates paged `data` blobs per key, inflates
+DeflateCompressor streams ("DFL\0" + raw deflate, via miniz_oxide) and
+decodes SMILE (smile.rs, implemented from the public format spec: shared
+key/value tables, zigzag VInts, 7-bit floats, raw binary) to recover index
+names, UUIDs, settings and mappings (deduplicated by `mappings_hash`, whose
+docs nest a second compressed blob). The Query DSL is driven by the real
+mapping (object properties and multi-fields flattened); unsupported mapped
+types (date, dense_vector, geo_point, ...) are explicit 400s. Result: 49/50
+HTTP responses byte-identical to live ES across 7 real indices; the one
+difference is the deliberate refusal of a `date` term query (ES date terms
+use round-up parsing — e.g. a day matches the whole day — to be ported as
+its own increment).
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

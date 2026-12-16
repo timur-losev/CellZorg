@@ -8,6 +8,8 @@ description = "Elasticsearch-specific codec family (ES87BloomFilter, Elasticsear
 
 [dependencies]
 core-codec-lucene = { path = "../core-codec-lucene" }
+serde_json = "1"
+miniz_oxide = "0.8"
 
 [[bin]]
 name = "lucene-dump"
@@ -24,3 +26,7 @@ path = "src/bin/es_splice.rs"
 [[bin]]
 name = "lucene-search"
 path = "src/bin/lucene_search.rs"
+
+[[bin]]
+name = "es-state-dump"
+path = "src/bin/es_state_dump.rs"
