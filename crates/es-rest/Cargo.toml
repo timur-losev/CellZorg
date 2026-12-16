@@ -9,7 +9,7 @@ description = "Elasticsearch-compatible REST layer: _search/_count over the Rust
 [dependencies]
 core-codec-lucene = { path = "../core-codec-lucene" }
 es-codec = { path = "../es-codec" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [[bin]]
 name = "cz-node"

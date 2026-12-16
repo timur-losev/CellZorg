@@ -213,6 +213,22 @@ and date math are explicit errors. 16/16 date queries byte-identical on a
 2000-event corpus mixing ISO, offset and epoch-millis timestamps; all four
 HTTP suites now 66/66 byte-identical.
 
+**Aggregations (2026-12-16):** es-rest/aggs.rs answers top-level `terms`
+(keyword ordinals and long/integer/date values; _count desc then _key asc;
+a doc counts once per distinct value; numeric keys, date `key_as_string`)
+and the metrics min/max/sum/avg/value_count/stats over the query's live
+matches, from doc values. Contract details reproduced: CompensatedSum
+(Kahan) in collection order; null for min/max/avg of nothing but 0.0 for
+sum; `*_as_string` only for date formats and only when a value exists
+(sum always); years past 9999 printed with a leading '+' (SignStyle
+EXCEEDS_PAD); unmapped fields give the empty result with the raw format;
+response keys in request order (serde_json `preserve_order`, adding
+indexmap through the license gate); `size`/`from` coerced like
+XContentParser.intValue (numeric strings and floats truncate). 26/26
+aggregation responses byte-identical; HTTP total 92/92. Open gap: parse
+errors lack ES's `[line:col]` token positions (DIVERGENCES D-0001) — needs a
+position-tracking JSON reader.
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

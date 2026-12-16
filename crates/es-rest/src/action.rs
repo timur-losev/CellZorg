@@ -116,11 +116,15 @@ impl Node {
             Ok(r) => r,
             Err(e) => return internal_error(&e.to_string()),
         };
+        let inferred;
         let types = match &entry.kinds {
             Some(k) => dsl::FieldTypes::Mapping(k),
-            None => dsl::FieldTypes::Inferred(&reader),
+            None => {
+                inferred = dsl::infer_kinds(&reader);
+                dsl::FieldTypes::Mapping(&inferred)
+            }
         };
-        let parsed = parse_request(req, &types, &["query", "size", "from"]);
+        let parsed = parse_request(req, &types, &["query", "size", "from", "aggs", "aggregations"]);
         let (query, mut size, mut from) = match parsed {
             Ok(x) => x,
             Err(e) => return dsl_error(e),
@@ -135,6 +139,23 @@ impl Node {
         let total = match count(&mut reader, &query) {
             Ok(n) => n,
             Err(e) => return internal_error(&e.to_string()),
+        };
+        // aggregations over the live matching docs
+        let agg_specs = match body_aggs(req) {
+            Ok(a) => a,
+            Err(e) => return dsl_error(e),
+        };
+        let aggs_json = if agg_specs.is_empty() {
+            None
+        } else {
+            let matching = match core_codec_lucene::search::matching_docs(&mut reader, &query) {
+                Ok(m) => m,
+                Err(e) => return internal_error(&e.to_string()),
+            };
+            match crate::aggs::compute(&reader, &matching, &agg_specs, &types) {
+                Ok(j) => Some(j),
+                Err(e) => return dsl_error(e),
+            }
         };
         let hits = match search_with(&mut reader, &query, from + size, ES_DEFAULT_SIMILARITY) {
             Ok(h) => h,
@@ -197,9 +218,10 @@ impl Node {
         Response {
             status: 200,
             body: format!(
-                r#"{{"took":{took},"timed_out":false,{SHARDS_OK},"hits":{{"total":{{"value":{value},"relation":"{relation}"}},"max_score":{},"hits":[{}]}}}}"#,
+                r#"{{"took":{took},"timed_out":false,{SHARDS_OK},"hits":{{"total":{{"value":{value},"relation":"{relation}"}},"max_score":{},"hits":[{}]}}{}}}"#,
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
-                hit_json.join(",")
+                hit_json.join(","),
+                aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
             ),
         }
     }
@@ -209,9 +231,13 @@ impl Node {
             Ok(r) => r,
             Err(e) => return internal_error(&e.to_string()),
         };
+        let inferred;
         let types = match &entry.kinds {
             Some(k) => dsl::FieldTypes::Mapping(k),
-            None => dsl::FieldTypes::Inferred(&reader),
+            None => {
+                inferred = dsl::infer_kinds(&reader);
+                dsl::FieldTypes::Mapping(&inferred)
+            }
         };
         let parsed = parse_request(req, &types, &["query"]);
         let (query, _, _) = match parsed {
@@ -269,13 +295,43 @@ fn parse_request(
             }
             match k.as_str() {
                 "query" => query = Some(dsl::parse_query(v, types)?),
-                "size" => size = v.as_u64().unwrap_or(10) as usize,
-                "from" => from = v.as_u64().unwrap_or(0) as usize,
-                _ => {}
+                "size" | "from" => {
+                    let n = crate::aggs::coerce_int(v).ok_or_else(|| DslError {
+                        kind: "x_content_parse_exception",
+                        reason: format!("[{k}] failed to parse: {v}"),
+                    })?;
+                    if n < 0 {
+                        return Err(DslError {
+                            kind: "illegal_argument_exception",
+                            reason: format!("[{k}] parameter cannot be negative, found [{n}]"),
+                        });
+                    }
+                    if k == "size" {
+                        size = n as usize
+                    } else {
+                        from = n as usize
+                    }
+                }
+                _ => {} // aggs parsed separately by body_aggs
             }
         }
     }
     Ok((query.unwrap_or(Query::MatchAll), size, from))
+}
+
+/// The "aggs"/"aggregations" section of a search body, if any.
+fn body_aggs(req: &Request) -> Result<Vec<crate::aggs::AggSpec>, DslError> {
+    if req.body.is_empty() {
+        return Ok(vec![]);
+    }
+    let body: Value = serde_json::from_slice(&req.body).map_err(|e| DslError {
+        kind: "x_content_parse_exception",
+        reason: e.to_string(),
+    })?;
+    match body.get("aggs").or_else(|| body.get("aggregations")) {
+        Some(a) => crate::aggs::parse_aggs(a),
+        None => Ok(vec![]),
+    }
 }
 
 fn dsl_error(e: DslError) -> Response {

@@ -1,0 +1,4 @@
+[
+  {"method": "POST", "path": "/spike6/_search", "body": {"size": 0, "aggs": {"t": {"terms": {"field": "tag", "size": 0}}}}},
+  {"method": "POST", "path": "/spike6/_search", "body": {"size": 0, "aggs": {"t": {"bogus_agg": {"field": "tag"}}}}}
+]

@@ -101,6 +101,17 @@ fn flatten_props(
     }
 }
 
+/// Snapshot inferred kinds of every field (name=dir serving mode).
+pub fn infer_kinds(reader: &IndexReader) -> std::collections::BTreeMap<String, FieldKind> {
+    let mut out = std::collections::BTreeMap::new();
+    for leaf in &reader.leaves {
+        for f in &leaf.seg.fields {
+            out.entry(f.name.clone()).or_insert_with(|| field_kind(reader, &f.name));
+        }
+    }
+    out
+}
+
 pub fn field_kind(reader: &IndexReader, field: &str) -> FieldKind {
     for leaf in &reader.leaves {
         if let Some(f) = leaf.seg.field(field) {

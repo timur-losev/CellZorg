@@ -282,6 +282,143 @@ impl SegmentHandle {
         Ok(None)
     }
 
+    /// Load the doc-values entry of a field (generation-aware). Returns the
+    /// entry and the .dvd bytes it points into; None if the field has no dv.
+    fn dv_entry(&self, name: &str) -> Result<Option<(doc_values::DvEntry, Vec<u8>)>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.doc_values == DocValuesType::None {
+            return Ok(None);
+        }
+        let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
+        let sfx = info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no dv suffix")?;
+        if fmt != "Lucene90" {
+            return Err(format!("dv format {fmt} unsupported").into());
+        }
+        let suffix = format!("{fmt}_{sfx}");
+        let (dvm, dvd, header_suffix) = if info.dv_gen == -1 {
+            (
+                self.load(&format!("_{suffix}.dvm"))?,
+                self.load(&format!("_{suffix}.dvd"))?,
+                suffix.clone(),
+            )
+        } else {
+            let g = to_base36(info.dv_gen as u64);
+            (
+                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvm", self.seg_name)))?,
+                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvd", self.seg_name)))?,
+                format!("{g}_{suffix}"),
+            )
+        };
+        let mut entries = doc_values::read_meta(&dvm, &self.seg_id, &header_suffix, &self.fields)?;
+        doc_values::check_data_file(&dvd, &self.seg_id, &header_suffix)?;
+        Ok(entries.remove(&info.number).map(|e| (e, dvd)))
+    }
+
+    /// Numeric doc values per doc (NUMERIC or SORTED_NUMERIC), dense by docID.
+    pub fn numeric_dv_by_doc(&self, name: &str) -> Result<Option<Vec<Vec<i64>>>, BoxErr> {
+        let Some((entry, dvd)) = self.dv_entry(name)? else {
+            return Ok(None);
+        };
+        let max_doc = self.max_doc as usize;
+        let mut out = vec![Vec::new(); max_doc];
+        match &entry {
+            doc_values::DvEntry::Numeric(e) => {
+                let docs = doc_values::docs_with_field(
+                    &dvd, e.docs_with_field_offset, e.docs_with_field_length, e.dense_rank_power, e.num_values,
+                )?
+                .unwrap_or_else(|| (0..self.max_doc).collect());
+                let mut values = doc_values::NumericValues::new(&dvd, e);
+                for (j, d) in docs.iter().enumerate() {
+                    out[*d as usize].push(values.get(j as u64)?);
+                }
+            }
+            doc_values::DvEntry::SortedNumeric(sn) => {
+                let docs = doc_values::docs_with_field(
+                    &dvd,
+                    sn.numeric.docs_with_field_offset,
+                    sn.numeric.docs_with_field_length,
+                    sn.numeric.dense_rank_power,
+                    sn.num_docs_with_field as u64,
+                )?
+                .unwrap_or_else(|| (0..self.max_doc).collect());
+                let mut values = doc_values::NumericValues::new(&dvd, &sn.numeric);
+                for (j, d) in docs.iter().enumerate() {
+                    let (start, end) = match &sn.addresses {
+                        Some((off, meta)) => (
+                            doc_values::monotonic_get(meta, &dvd[*off as usize..], j as u64)? as u64,
+                            doc_values::monotonic_get(meta, &dvd[*off as usize..], j as u64 + 1)? as u64,
+                        ),
+                        None => (j as u64, j as u64 + 1),
+                    };
+                    for k in start..end {
+                        out[*d as usize].push(values.get(k)?);
+                    }
+                }
+            }
+            _ => return Err(format!("field {name} is not numeric doc values").into()),
+        }
+        Ok(Some(out))
+    }
+
+    /// Keyword-like doc values per doc (SORTED or SORTED_SET): sorted, unique
+    /// ordinals per doc plus the ord -> term dictionary.
+    pub fn ordinal_dv_by_doc(&self, name: &str) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, BoxErr> {
+        let Some((entry, dvd)) = self.dv_entry(name)? else {
+            return Ok(None);
+        };
+        let max_doc = self.max_doc as usize;
+        let mut out = vec![Vec::new(); max_doc];
+        let sorted_single = |se: &doc_values::SortedEntry, out: &mut Vec<Vec<u64>>| -> Result<Vec<Vec<u8>>, BoxErr> {
+            let terms = doc_values::all_terms(&dvd, &se.terms)?;
+            let docs = doc_values::docs_with_field(
+                &dvd, se.ords.docs_with_field_offset, se.ords.docs_with_field_length,
+                se.ords.dense_rank_power, se.ords.num_values,
+            )?
+            .unwrap_or_else(|| (0..self.max_doc).collect());
+            let mut ords = doc_values::NumericValues::new(&dvd, &se.ords);
+            for (j, d) in docs.iter().enumerate() {
+                out[*d as usize].push(ords.get(j as u64)? as u64);
+            }
+            Ok(terms)
+        };
+        let terms = match &entry {
+            doc_values::DvEntry::Sorted(se) => sorted_single(se, &mut out)?,
+            doc_values::DvEntry::SortedSet(ss) => match (&ss.single, &ss.multi) {
+                (Some(se), _) => sorted_single(se, &mut out)?,
+                (None, Some((sn, td))) => {
+                    let terms = doc_values::all_terms(&dvd, td)?;
+                    let docs = doc_values::docs_with_field(
+                        &dvd,
+                        sn.numeric.docs_with_field_offset,
+                        sn.numeric.docs_with_field_length,
+                        sn.numeric.dense_rank_power,
+                        sn.num_docs_with_field as u64,
+                    )?
+                    .unwrap_or_else(|| (0..self.max_doc).collect());
+                    let mut values = doc_values::NumericValues::new(&dvd, &sn.numeric);
+                    for (j, d) in docs.iter().enumerate() {
+                        let (start, end) = match &sn.addresses {
+                            Some((off, meta)) => (
+                                doc_values::monotonic_get(meta, &dvd[*off as usize..], j as u64)? as u64,
+                                doc_values::monotonic_get(meta, &dvd[*off as usize..], j as u64 + 1)? as u64,
+                            ),
+                            None => (j as u64, j as u64 + 1),
+                        };
+                        for k in start..end {
+                            out[*d as usize].push(values.get(k)? as u64);
+                        }
+                    }
+                    terms
+                }
+                _ => return Err("malformed sorted set entry".into()),
+            },
+            _ => return Err(format!("field {name} is not keyword doc values").into()),
+        };
+        Ok(Some((out, terms)))
+    }
+
     /// Decode every stored document of the segment (spike: no per-doc seek).
     pub fn stored_documents(&self) -> Result<Vec<Vec<crate::stored_fields::StoredField>>, BoxErr> {
         let fdm = self.load(".fdm")?;

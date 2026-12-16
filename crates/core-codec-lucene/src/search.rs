@@ -421,6 +421,21 @@ pub fn search_with(
     Ok(hits)
 }
 
+/// Live matching local docIDs per leaf (aggregations run over these).
+pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, Similarity::LUCENE_BM25, &mut scorers)?;
+    let mut out = Vec::with_capacity(reader.leaves.len());
+    for leaf in reader.leaves.iter_mut() {
+        let docs: Vec<i32> = eval_leaf(&mut leaf.seg, q, &scorers)?
+            .into_keys()
+            .filter(|d| leaf.live.as_ref().is_none_or(|bits| bits[*d as usize]))
+            .collect();
+        out.push(docs);
+    }
+    Ok(out)
+}
+
 /// Number of live docs matching the query (like IndexSearcher.count).
 pub fn count(reader: &mut IndexReader, q: &Query) -> Result<usize, BoxErr> {
     let mut scorers = ScorerMap::new();
