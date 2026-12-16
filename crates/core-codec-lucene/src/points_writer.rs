@@ -38,11 +38,11 @@ pub fn build_points_files(
     fields: &[PointsFieldIn],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut kdm = Output::new();
-    kdm.write_index_header("Lucene90PointsFormatMeta", 0, seg_id, suffix);
+    kdm.write_index_header("Lucene90PointsFormatMeta", 1, seg_id, suffix);
     let mut kdi = Output::new();
-    kdi.write_index_header("Lucene90PointsFormatIndex", 0, seg_id, suffix);
+    kdi.write_index_header("Lucene90PointsFormatIndex", 1, seg_id, suffix);
     let mut kdd = Output::new();
-    kdd.write_index_header("Lucene90PointsFormatData", 0, seg_id, suffix);
+    kdd.write_index_header("Lucene90PointsFormatData", 1, seg_id, suffix);
 
     for f in fields {
         assert!(!f.points.is_empty(), "empty points field");

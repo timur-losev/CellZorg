@@ -19,7 +19,8 @@ use crate::{CorruptIndex, Result};
 pub const DATA_CODEC_NAME: &str = "Lucene90PointsFormatData";
 pub const INDEX_CODEC_NAME: &str = "Lucene90PointsFormatIndex";
 pub const META_CODEC_NAME: &str = "Lucene90PointsFormatMeta";
-pub const VERSION: i32 = 0; // Lucene90PointsFormat file version
+pub const VERSION_START: i32 = 0; // Lucene90PointsFormat file versions
+pub const VERSION_CURRENT: i32 = 1; // VERSION_BKD_VECTORIZED_BPV24
 pub const BKD_CODEC_NAME: &str = "BKD";
 pub const BKD_VERSION_START: i32 = 4;
 pub const BKD_VERSION_CURRENT: i32 = 10;
@@ -53,10 +54,10 @@ pub fn read_meta(
     codec_util::check_footer(kdi)?;
     {
         let mut idx = ByteSliceInput::new(kdi);
-        codec_util::check_index_header(&mut idx, INDEX_CODEC_NAME, VERSION, VERSION, Some(seg_id), suffix)?;
+        codec_util::check_index_header(&mut idx, INDEX_CODEC_NAME, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
     }
     let mut meta = ByteSliceInput::new(kdm);
-    codec_util::check_index_header(&mut meta, META_CODEC_NAME, VERSION, VERSION, Some(seg_id), suffix)?;
+    codec_util::check_index_header(&mut meta, META_CODEC_NAME, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
     let mut out = Vec::new();
     loop {
         let field_number = meta.read_le_i32()?;
@@ -105,7 +106,7 @@ pub fn read_meta(
 pub fn check_data_file(kdd: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &str) -> Result<()> {
     codec_util::check_footer(kdd)?;
     let mut input = ByteSliceInput::new(kdd);
-    codec_util::check_index_header(&mut input, DATA_CODEC_NAME, VERSION, VERSION, Some(seg_id), suffix)?;
+    codec_util::check_index_header(&mut input, DATA_CODEC_NAME, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
     Ok(())
 }
 
