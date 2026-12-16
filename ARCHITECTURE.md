@@ -152,8 +152,16 @@ mixed Rust+Java index (Java hard-deleted, soft-updated into our segment and
 flushed a compound segment), 6/6 on a real ES shard with a fully
 soft-deleted segment, 11/11 on a 4-segment real ES index with ~730
 updates/deletes — where counts also equal Elasticsearch's own _count.
-Remaining simplification: eager per-field term maps (trie seek comes with
-the query planner).
+**Exact phrase queries (2026-12-16):** PhraseQuery over our positions with
+ExactPhraseMatcher semantics (freq = number of start positions where term j
+sits at p+j, overlapping matches counted) and BM25 statistics as
+PhraseWeight builds them (per-term float IDFs of every term instance with
+docFreq > 0 — duplicates included — summed in f64, cast once; one-term
+phrases rewrite to TermQuery). 18/18 phrase queries bit-exact (scores and
+counts) across the mixed Rust+Java index, the 4-segment real ES index and
+the real ES shard with a dropped segment — including repeated-term phrases
+and 5-term phrases. Remaining simplification: eager per-field term maps
+(trie seek comes with the query planner).
 
 ## 4. Build-vs-extend decision for Tantivy
 

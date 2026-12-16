@@ -5,6 +5,7 @@
 //        lucene-search <index-dir> count <clause>...
 //   clause := [must:|should:|not:|filter:]<spec>   (default: should)
 //   spec   := <field>:<term> | <field>@<lo>..<hi> (long range) | <field>#<lo>..<hi> (int range)
+//          | <field>~<w1>+<w2>+... (exact phrase)
 // Opens the index like Elasticsearch (soft deletes on "__soft_deletes",
 // fully-deleted segments dropped). Prints "rank docID scoreBitsHex score".
 
@@ -12,6 +13,14 @@ use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{count, search, Query};
 
 fn parse_spec(spec: &str) -> Query {
+    if let Some((field, words)) = spec.split_once('~') {
+        let terms: Vec<Vec<u8>> = words.split('+').map(|w| w.as_bytes().to_vec()).collect();
+        if terms.len() == 1 {
+            // PhraseQuery.rewrite: single term -> TermQuery
+            return Query::Term { field: field.to_string(), term: terms[0].clone() };
+        }
+        return Query::Phrase { field: field.to_string(), terms };
+    }
     if let Some((field, range)) = spec.split_once('#') {
         let (lo, hi) = range.split_once("..").expect("range must be lo..hi");
         return Query::IntRange {

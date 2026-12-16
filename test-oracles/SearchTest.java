@@ -16,6 +16,14 @@ import org.apache.lucene.store.FSDirectory;
 
 public class SearchTest {
   static Query parseSpec(String spec) {
+    int tilde = spec.indexOf('~');
+    if (tilde >= 0) {
+      String field = spec.substring(0, tilde);
+      String[] words = spec.substring(tilde + 1).split("[+]");
+      PhraseQuery.Builder pb = new PhraseQuery.Builder();
+      for (String w : words) pb.add(new Term(field, w));
+      return pb.build();
+    }
     int hash = spec.indexOf('#');
     if (hash >= 0) {
       String range = spec.substring(hash + 1);
