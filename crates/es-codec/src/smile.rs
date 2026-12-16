@@ -207,7 +207,15 @@ impl<'a> Decoder<'a> {
                     let i = (((t & 0x03) as usize) << 8) | self.byte()? as usize;
                     self.names.get(i).cloned().ok_or_else(|| SmileError(format!("bad shared name ref {i}")))?
                 }
-                0x34 => Self::utf8(self.until_end_marker()?)?,
+                0x34 => {
+                    // long names take a shared-table slot too (Jackson's generator
+                    // back-references them)
+                    let s = Self::utf8(self.until_end_marker()?)?;
+                    if self.shared_names_enabled {
+                        Self::add_shared(&mut self.names, &s);
+                    }
+                    s
+                }
                 0x40..=0x7F => {
                     let i = (t & 0x3F) as usize;
                     self.names.get(i).cloned().ok_or_else(|| SmileError(format!("bad shared name ref {i}")))?

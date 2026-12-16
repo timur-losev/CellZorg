@@ -12,5 +12,8 @@ pub mod cluster_state;
 pub mod es_segment;
 pub mod es_writer;
 pub mod smile;
+pub mod smile_gen;
+pub mod state_format;
 pub mod translog;
+pub mod translog_ops;
 pub mod uid;

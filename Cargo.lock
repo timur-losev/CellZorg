@@ -45,6 +45,7 @@ name = "es-codec"
 version = "0.0.1"
 dependencies = [
  "core-codec-lucene",
+ "crc32fast",
  "miniz_oxide",
  "serde_json",
 ]
