@@ -33,6 +33,7 @@ use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
 use crate::json::{java_float, string};
 use crate::rest::{error_response, no_handler, RestRequest};
+use crate::router::{Routed, SpecRoute};
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -167,54 +168,23 @@ impl Node {
 
 /// rest-api-spec 9.6.0: the APIs served at a single literal path segment
 /// (GET or HEAD), other than those routed above.
-const TOP_LEVEL_APIS: &[(&str, &str)] = &[
-    ("_alias", "indices.get_alias"),
-    ("_analyze", "indices.analyze"),
-    ("_capabilities", "capabilities"),
-    ("_cat", "cat.help"),
-    ("_component_template", "cluster.get_component_template"),
-    ("_connector", "connector.list"),
-    ("_count", "count"),
-    ("_dangling", "dangling_indices.list_dangling_indices"),
-    ("_data_stream", "indices.get_data_stream"),
-    ("_features", "features.get_features"),
-    ("_field_caps", "field_caps"),
-    ("_health_report", "health_report"),
-    ("_index_template", "indices.get_index_template"),
-    ("_inference", "inference.get"),
-    ("_license", "license.get"),
-    ("_mget", "mget"),
-    ("_msearch", "msearch"),
-    ("_mtermvectors", "mtermvectors"),
-    ("_nodes", "nodes.info"),
-    ("_project_routing", "project.get_many_routing"),
-    ("_query_rules", "query_rules.list_rulesets"),
-    ("_rank_eval", "rank_eval"),
-    ("_recovery", "indices.recovery"),
-    ("_reindex", "reindex_list"),
-    ("_script_context", "get_script_context"),
-    ("_script_language", "get_script_languages"),
-    ("_search", "search"),
-    ("_search_shards", "search_shards"),
-    ("_segments", "indices.segments"),
-    ("_shard_stores", "indices.shard_stores"),
-    ("_snapshot", "snapshot.get_repository"),
-    ("_sql", "sql.query"),
-    ("_stats", "indices.stats"),
-    ("_synonyms", "synonyms.get_synonyms_sets"),
-    ("_tasks", "tasks.list"),
-    ("_template", "indices.get_template"),
-    ("_transform", "transform.get_transform"),
-    ("_xpack", "xpack.info"),
+
+/// APIs cz serves at one route at least
+const SERVED_APIS: &[&str] = &[
+    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.create", "indices.delete",
+    "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
+    "indices.get", "indices.exists",
 ];
 
-fn top_level_api(segment: &str) -> Option<&'static str> {
-    TOP_LEVEL_APIS.iter().find(|(s, _)| *s == segment).map(|(_, api)| *api)
-}
-
-/// COMPATIBILITY §5: an Elasticsearch API this node does not serve yet.
-fn api_not_supported(api: &str) -> EsException {
-    EsException::not_supported(format!("the [{api}] API is not supported yet"))
+/// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
+/// does not serve yet.
+fn route_not_supported(route: &SpecRoute) -> EsException {
+    let api = route.api;
+    if SERVED_APIS.contains(&api) {
+        EsException::not_supported(format!("the [{api}] API is not supported yet at [{}]", route.path))
+    } else {
+        EsException::not_supported(format!("the [{api}] API is not supported yet"))
+    }
 }
 
 
@@ -248,11 +218,15 @@ impl Node {
         // Locks it held stay poisoned: requests needing them fail the same
         // way until restart, which keeps a half-done change from being
         // built on.
-        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch(&mut r)));
+        let raw_path = raw_uri.split_once('?').map_or(raw_uri.as_str(), |(p, _)| p);
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match crate::router::route(&method, raw_path) {
+            Routed::Api(route) => self.dispatch(&mut r, route).unwrap_or_else(|e| error_response(&e)),
+            Routed::NotAllowed(valid) => crate::router::method_not_allowed(&raw_uri, &method, &valid),
+            Routed::Options(valid) => crate::router::options(&valid),
+            Routed::NoHandler => no_handler(&raw_uri, &method),
+        }));
         let mut resp = match dispatched {
-            Ok(Some(Ok(resp))) => resp,
-            Ok(Some(Err(e))) => error_response(&e),
-            Ok(None) => no_handler(&raw_uri, &method),
+            Ok(resp) => resp,
             Err(panic) => {
                 let what = panic
                     .downcast_ref::<String>()
@@ -263,16 +237,18 @@ impl Node {
             }
         };
         // AbstractRestChannel: ?pretty lays out every response it builds,
-        // errors included
-        if r.pretty_requested() && !resp.close_without_reply {
+        // errors included; a response with no XContent body (OPTIONS) has
+        // nothing to lay out
+        if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() {
             resp.body = crate::json::pretty(&resp.body);
         }
         resp
     }
 
-    /// RestController: match the route, bind its path parameters, run the
-    /// handler. None when no route matches.
-    fn dispatch(&self, r: &mut RestRequest) -> Option<Result<Response, EsException>> {
+    /// RestController: the router names the route Elasticsearch runs; the
+    /// handler cz has for it binds the path parameters and runs. A route
+    /// cz has no handler for answers feature_not_supported naming its API.
+    fn dispatch(&self, r: &mut RestRequest, route: &'static SpecRoute) -> Result<Response, EsException> {
         let segs = r.segments.clone();
         let s: Vec<&str> = segs.iter().map(String::as_str).collect();
         let method = r.method.clone();
@@ -281,128 +257,118 @@ impl Node {
                 r.set_path_param(k, v);
             }
         };
+        let head = method == "HEAD";
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
-        let handler: H = match (method.as_str(), s.as_slice()) {
-            ("GET" | "HEAD", []) => Box::new(|r| crate::root::main_action(self, r)),
-            ("GET", ["_cluster", "health"]) => Box::new(|r| crate::health::cluster_health(self, r)),
+        let (api, handler): (&str, H) = match (method.as_str(), s.as_slice()) {
+            ("GET" | "HEAD", []) => (if head { "ping" } else { "info" }, Box::new(|r| crate::root::main_action(self, r))),
+            ("GET", ["_cluster", "health"]) => ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r))),
             ("GET", ["_cluster", "health", index]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::health::cluster_health(self, r))
+                ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r)))
             }
-            ("PUT" | "POST", ["_bulk"]) => Box::new(|r| crate::documents::bulk(self, r)),
+            ("PUT" | "POST", ["_bulk"]) => ("bulk", Box::new(|r| crate::documents::bulk(self, r))),
             ("PUT" | "POST", [index, "_bulk"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::documents::bulk(self, r))
+                ("bulk", Box::new(|r| crate::documents::bulk(self, r)))
             }
-            ("GET" | "POST", ["_refresh"]) => Box::new(|r| crate::admin::refresh_or_flush(self, r, false)),
+            ("GET" | "POST", ["_refresh"]) => ("indices.refresh", Box::new(|r| crate::admin::refresh_or_flush(self, r, false))),
             ("GET" | "POST", [index, "_refresh"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::admin::refresh_or_flush(self, r, false))
+                ("indices.refresh", Box::new(|r| crate::admin::refresh_or_flush(self, r, false)))
             }
-            ("GET" | "POST", ["_flush"]) => Box::new(|r| crate::admin::refresh_or_flush(self, r, true)),
+            ("GET" | "POST", ["_flush"]) => ("indices.flush", Box::new(|r| crate::admin::refresh_or_flush(self, r, true))),
             ("GET" | "POST", [index, "_flush"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::admin::refresh_or_flush(self, r, true))
+                ("indices.flush", Box::new(|r| crate::admin::refresh_or_flush(self, r, true)))
             }
             ("PUT", [index]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::admin::create_index(self, r))
+                ("indices.create", Box::new(|r| crate::admin::create_index(self, r)))
             }
-            ("DELETE", []) => Box::new(|r| crate::admin::delete_index(self, r)),
+            ("DELETE", []) => ("indices.delete", Box::new(|r| crate::admin::delete_index(self, r))),
             ("DELETE", [index]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::admin::delete_index(self, r))
+                ("indices.delete", Box::new(|r| crate::admin::delete_index(self, r)))
             }
             ("PUT" | "POST", [index, "_doc", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
-                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Index))
+                ("index", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Index)))
             }
             ("PUT" | "POST", [index, "_create", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
-                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create))
+                ("create", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create)))
             }
             ("POST", [index, "_doc"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::AutoId))
+                ("index", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::AutoId)))
             }
             ("PUT" | "POST", [index, slice, "_doc", id]) => {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
-                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Index))
+                ("index", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Index)))
             }
             ("PUT" | "POST", [index, slice, "_create", id]) => {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
-                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create))
+                ("create", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create)))
             }
             ("POST", [index, slice, "_doc"]) => {
                 bind(r, &[("index", index), ("_slice", slice)]);
-                Box::new(|r| crate::documents::index_document(self, r, IndexHandler::AutoId))
+                ("index", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::AutoId)))
             }
             ("GET" | "HEAD", [index, "_doc", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
-                let head = method == "HEAD";
-                Box::new(move |r| crate::documents::get_document(self, r, head))
+                (if head { "exists" } else { "get" }, Box::new(move |r| crate::documents::get_document(self, r, head)))
             }
             ("GET" | "HEAD", [index, slice, "_doc", id]) => {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
-                let head = method == "HEAD";
-                Box::new(move |r| crate::documents::get_document(self, r, head))
+                (if head { "exists" } else { "get" }, Box::new(move |r| crate::documents::get_document(self, r, head)))
             }
             ("DELETE", [index, "_doc", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
-                Box::new(|r| crate::documents::delete_document(self, r))
+                ("delete", Box::new(|r| crate::documents::delete_document(self, r)))
             }
             ("DELETE", [index, slice, "_doc", id]) => {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
-                Box::new(|r| crate::documents::delete_document(self, r))
-            }
-            ("POST", [_, "_update", _]) | ("POST", [_, _, "_update", _]) => {
-                Box::new(|_| Err(EsException::not_supported("the update API is not supported yet")))
+                ("delete", Box::new(|r| crate::documents::delete_document(self, r)))
             }
             ("GET" | "POST", [index, "_search"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| self.search_or_count(r, true))
+                ("search", Box::new(|r| self.search_or_count(r, true)))
             }
             ("GET" | "POST", [index, "_count"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| self.search_or_count(r, false))
+                ("count", Box::new(|r| self.search_or_count(r, false)))
             }
-            ("GET", ["_mapping" | "_mappings"]) => Box::new(|r| crate::get_index::get_mapping(self, r)),
-            ("GET", ["_mapping" | "_mappings", "field", _]) | ("GET", [_, "_mapping" | "_mappings", "field", _]) => {
-                Box::new(|_| Err(api_not_supported("indices.get_field_mapping")))
-            }
+            ("GET", ["_mapping" | "_mappings"]) => ("indices.get_mapping", Box::new(|r| crate::get_index::get_mapping(self, r))),
             ("GET", [index, "_mapping" | "_mappings"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::get_index::get_mapping(self, r))
+                ("indices.get_mapping", Box::new(|r| crate::get_index::get_mapping(self, r)))
             }
-            ("GET", ["_settings"]) => Box::new(|r| crate::get_index::get_settings(self, r)),
+            ("GET", ["_settings"]) => ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r))),
             // PathTrie tries a wildcard first segment before a wildcard
             // last one: /_settings/_settings is index "_settings"
             ("GET", [index, "_settings"]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::get_index::get_settings(self, r))
+                ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r)))
             }
             ("GET", ["_settings", name]) => {
                 bind(r, &[("name", name)]);
-                Box::new(|r| crate::get_index::get_settings(self, r))
+                ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r)))
             }
             ("GET", [index, "_settings" | "_setting", name]) => {
                 bind(r, &[("index", index), ("name", name)]);
-                Box::new(|r| crate::get_index::get_settings(self, r))
-            }
-            // Elasticsearch APIs at a literal top-level path: they take the
-            // path before the get index route does
-            ("GET" | "HEAD", [segment]) if top_level_api(segment).is_some() => {
-                let api = top_level_api(segment).expect("checked");
-                Box::new(move |_| Err(api_not_supported(api)))
+                ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r)))
             }
             ("GET" | "HEAD", [index]) => {
                 bind(r, &[("index", index)]);
-                Box::new(|r| crate::get_index::get_index(self, r))
+                (if head { "indices.exists" } else { "indices.get" }, Box::new(|r| crate::get_index::get_index(self, r)))
             }
-            _ => return None,
+            _ => ("", Box::new(|_| Err(route_not_supported(route)))),
         };
+        // the router decides which API the request reaches; a handler of
+        // cz's for another API at a look-alike path does not run
+        let handler: H = if api == route.api { handler } else { Box::new(|_| Err(route_not_supported(route))) };
         let r: &RestRequest = r;
-        Some(r.read_channel_params().and_then(|_| handler(r)))
+        r.read_channel_params().and_then(|_| handler(r))
     }
 
     fn search_or_count(&self, req: &RestRequest, is_search: bool) -> Result<Response, EsException> {

@@ -1,0 +1,183 @@
+[
+ {
+  "method": "PATCH",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/health",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/_cluster/health/w1",
+  "body": null
+ },
+ {
+  "method": "PATCH",
+  "path": "/w1/_doc/1",
+  "body": null
+ },
+ {
+  "method": "PATCH",
+  "path": "/_search?pretty",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_cat/indices",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/_mapping",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/_mappings",
+  "body": null
+ },
+ {
+  "method": "PATCH",
+  "path": "/w1",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/w1/_search",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/w1/_count",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/_bulk",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/_refresh",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/w1/_flush",
+  "body": null
+ },
+ {
+  "method": "PATCH",
+  "path": "/w1/_settings/index.number_of_shards",
+  "body": null
+ },
+ {
+  "method": "TRACE",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "PATCH",
+  "path": "/_cluster/health?human",
+  "body": null
+ },
+ {
+  "method": "CONNECT",
+  "path": "/w1/_doc",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/_cluster/health",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/w1",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/w1/_doc/1",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/_cat",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/_nodes/stats",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/a/b/c/d/e/f",
+  "body": null
+ },
+ {
+  "method": "OPTIONS",
+  "path": "/_search?pretty",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/a/b/c/d/e/f",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/w1/_doc/1/extra",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/_cat",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/w1/_doc/1/2/3",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/w1?filter_path=bogus",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "HEAD",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/w1/_mappings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/w1/_setting/index.number_of_shards",
+  "body": null
+ }
+]

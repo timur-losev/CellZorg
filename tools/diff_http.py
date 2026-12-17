@@ -2,7 +2,7 @@
 # Method: original.
 """HTTP differential (TESTING.md L2): send each request to real ES (:9200) and
 cz-node (:9201), normalize the values that legitimately differ between two
-nodes, compare status, the Location header and body bytes exactly.
+nodes, compare status, the Location and Allow headers and body bytes exactly.
 
 Usage: python -I diff_http.py <cases.json> [<cases.json> ...]
 
@@ -67,11 +67,11 @@ def call(port, case):
                                  method=case["method"], headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status, r.headers.get("Location"), r.read().decode()
+            return r.status, r.headers.get("Location"), r.read().decode(), r.headers.get("Allow")
     except urllib.error.HTTPError as e:
-        return e.code, e.headers.get("Location"), e.read().decode()
+        return e.code, e.headers.get("Location"), e.read().decode(), e.headers.get("Allow")
     except (http.client.RemoteDisconnected, ConnectionResetError):
-        return 0, None, "<connection closed without a response>"
+        return 0, None, "<connection closed without a response>", None
 
 
 SEP = r"(\s*:\s*)"
@@ -136,14 +136,14 @@ def run(path):
         if c.get("unordered_keys"):
             es_body, cz_body = sort_top_level(es_body), sort_top_level(cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
-                and es_body == cz_body)
+                and es_body == cz_body and es[3] == cz[3])
         if same:
             ok += 1
             print(f"MATCH {es[0]} {label(c)}")
         else:
             print(f"DIFF  {label(c)}")
             for name, r in (("es", es), ("cz", cz)):
-                loc = f" Location: {r[1]}" if r[1] else ""
+                loc = (f" Location: {r[1]}" if r[1] else "") + (f" Allow: {r[3]}" if r[3] else "")
                 print(f"   {name}[{r[0]}]{loc}: {norm(r[2])[:600]}")
     print(f"{path}: {ok}/{compared} byte-identical")
     return ok == 0 if expect_diff else ok == compared

@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Generates crates/es-rest/src/rest_api_routes.rs from the REST API
+# specification in the pinned Elasticsearch mirror:
+#   sources/elasticsearch-9.6.0/rest-api-spec/src/main/resources/rest-api-spec/api/*.json
+# Every API's url.paths become (path, methods, api) rows, in API name order
+# and, within an API, in the specification's path order. APIs whose
+# visibility is "feature_flag" are left out: a release build of 9.6.0 does
+# not register them (their requests get "no handler found").
+#
+# es-rest inserts the rows into its PathTrie port with wildcards matched by
+# position (the specification names path parts per API); this script refuses
+# a (path, method) pair that two of the remaining APIs list.
+#
+# Usage: python -I tools/gen_rest_routes.py [repo-root]
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else '.')
+SPEC = ROOT / 'sources/elasticsearch-9.6.0/rest-api-spec/src/main/resources/rest-api-spec/api'
+OUT = ROOT / 'crates/es-rest/src/rest_api_routes.rs'
+
+
+def load():
+    rows = []
+    skipped = []
+    for f in sorted(SPEC.glob('*.json')):
+        if f.name.startswith('_'):  # _common.json: shared parameters
+            continue
+        doc = json.loads(f.read_text(encoding='utf-8'))
+        for api, body in doc.items():
+            if api.startswith('_'):
+                continue
+            if body.get('visibility') == 'feature_flag':
+                skipped.append(api)
+                continue
+            for p in body['url']['paths']:
+                rows.append((p['path'], tuple(p['methods']), api))
+    rows.sort(key=lambda r: r[2])  # stable: spec path order within an API
+    splits = typed_splits(rows)
+    rows = [r for r in rows if r[2] not in splits]
+    return rows, skipped, splits
+
+
+# The specification types the inference APIs per task type and per service
+# for typed clients (inference.completion: POST /_inference/completion/{id};
+# inference.put_openai: PUT /_inference/{task_type}/{openai_inference_id}),
+# where Elasticsearch registers one generic route each. Registered as
+# literals, the per-task paths would shadow the generic route: black-box on
+# 9.6.0, PUT, POST, GET and DELETE /_inference/completion/x all reach a
+# handler and OPTIONS answers Allow: GET,POST,PUT,DELETE. An API every
+# route of which a route of the same method of inference.inference or
+# inference.put generalizes is such a split, and is left out.
+GENERIC = ('inference.inference', 'inference.put')
+
+
+def generalizes(g, r):
+    # a split fixes a parameter's value (a task type, a service): never an
+    # endpoint literal such as _region_policy
+    gs, rs = g.split('/'), r.split('/')
+    return len(gs) == len(rs) and all(x == y or (x.startswith('{') and not y.startswith('_')) for x, y in zip(gs, rs))
+
+
+def typed_splits(rows):
+    by_api = {}
+    for path, methods, api in rows:
+        by_api.setdefault(api, []).extend((path, m) for m in methods)
+    generic = [(p, m) for a in GENERIC for p, m in by_api.get(a, [])]
+    return sorted(
+        a for a, rs in by_api.items()
+        if a not in GENERIC and all(any(m == gm and generalizes(gp, p) for gp, gm in generic) for p, m in rs)
+    )
+
+
+def check(rows):
+    # The specification names path parts per API (`/{alias}/_rollover`
+    # beside `/{index}/...`), so one trie position can carry several names;
+    # the router matches wildcards by position. Counted for the record. Two
+    # APIs at one (path, method) would leave the route's API undecided:
+    # refused.
+    wildcard_names = {}
+    renamed = 0
+    owner = {}
+    for path, methods, api in rows:
+        segs = path.split('/')[1:] if path != '/' else []
+        prefix = []
+        for s in segs:
+            if s.startswith('{') and s.endswith('}'):
+                if wildcard_names.setdefault(tuple(prefix), s) != s:
+                    renamed += 1
+                prefix.append('*')
+            else:
+                prefix.append(s)
+        for m in methods:
+            k = (tuple(prefix), m)
+            if owner.setdefault(k, api) != api:
+                raise SystemExit(f'{m} {path} belongs to both {owner[k]} and {api}')
+    return renamed
+
+
+def wrap(text, width=76):
+    lines, line = [], ''
+    for word in text.split(' '):
+        if line and len(line) + 1 + len(word) > width:
+            lines.append('// ' + line)
+            line = word
+        else:
+            line = f'{line} {word}' if line else word
+    return lines + (['// ' + line] if line else [])
+
+
+def main():
+    rows, skipped, splits = load()
+    renamed = check(rows)
+    out = [
+        '// SPDX-License-Identifier: AGPL-3.0-only',
+        '// Derived from: elastic/elasticsearch v9.6.0',
+        '//   rest-api-spec/src/main/resources/rest-api-spec/api/*.json (url.paths)',
+        '// Origin license: AGPL-3.0-only (elected from triple license)',
+        '// Method: direct-port (generated by tools/gen_rest_routes.py — do not edit)',
+        '//',
+        '// Every REST route of the 9.6.0 specification: path, methods, API name.',
+        '// APIs behind a feature flag a release build leaves off are not listed:',
+        '// ' + ', '.join(skipped) + '.',
+        '// Inference APIs the specification splits per task type or service for',
+        '// typed clients, which share the generic routes of inference.inference and',
+        '// inference.put (see tools/gen_rest_routes.py), are not listed either:',
+        *wrap(', '.join(splits) + '.'),
+        '',
+        'use crate::router::SpecRoute;',
+        '',
+        'pub const SPEC_ROUTES: &[SpecRoute] = &[',
+    ]
+    for path, methods, api in rows:
+        ms = ', '.join(f'"{m}"' for m in methods)
+        out.append(f'    SpecRoute {{ path: "{path}", methods: &[{ms}], api: "{api}" }},')
+    out.append('];')
+    OUT.write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
+    print(f'{len(rows)} routes, {len({r[2] for r in rows})} APIs ({len(splits)} typed splits left out), '
+          f'{renamed} wildcard names differing by position -> {OUT}')
+
+
+main()

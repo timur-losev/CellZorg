@@ -117,10 +117,10 @@ fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()>
     for (k, v) in &resp.headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
-    out.push_str(&format!(
-        "content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        resp.body.len()
-    ));
+    if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        out.push_str("content-type: application/json\r\n");
+    }
+    out.push_str(&format!("content-length: {}\r\nconnection: close\r\n\r\n", resp.body.len()));
     if !head {
         out.push_str(&resp.body);
     }
