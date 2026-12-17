@@ -233,6 +233,37 @@ MAPPINGS["geo"] = {"properties": {
     "n": {"type": "long"},
 }}
 
+# text fields under the pre-built analyzers: one token per value (keyword,
+# the empty value included), Java whitespace and letter runs cut at 255
+# chars, lowercasing, stop words whose positions still count (trailing ones
+# through end()) across multi-valued fields with the 100 position gap
+def _text_bulk():
+    vals = [
+        "The Quick brown fox", "the fox and the hound the", "", "Fox\u00a0Den  \u0130stanbul \u00c9COLE 42",
+        "a" * 300 + " b", "x2y foo_bar it's", ["quick fox", "brown dog the"], ["", "a an the"],
+    ]
+    lines = []
+    for i, v in enumerate(vals):
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps({"k": v, "w": v, "s": v, "st": v, "std": v, "wd": v}))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["analyzers"] = [
+    ("index 0..7", "POST", "/_bulk", None, _text_bulk()),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("one more", "PUT", "/_doc/8", {"k": "K", "w": "w W", "s": "S s", "st": "the end", "std": "Std", "wd": "w d"}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["analyzers"] = {"properties": {
+    "k": {"type": "text", "analyzer": "keyword"},
+    "w": {"type": "text", "analyzer": "whitespace", "store": True},
+    "s": {"type": "text", "analyzer": "simple", "index_options": "freqs"},
+    "st": {"type": "text", "analyzer": "stop", "position_increment_gap": 7},
+    "std": {"type": "text", "analyzer": "standard", "search_analyzer": "stop"},
+    "wd": {"type": "text", "analyzer": "whitespace", "norms": False, "index_options": "docs"},
+}}
+
 
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)

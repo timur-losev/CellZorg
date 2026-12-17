@@ -840,10 +840,18 @@ impl Engine {
                 self.add_noop_tombstone(seq_no, self.primary_term, &reason)?;
                 self.translog.add(&Operation::NoOp { seq_no, primary_term: self.primary_term, reason })?;
                 self.advance(seq_no);
+                let caused_by = core_codec_lucene::indexing_chain::immense_term_cause(&e).map(|cause| {
+                    Box::new(DocError {
+                        error_type: "max_bytes_length_exceeded_exception".into(),
+                        reason: cause.to_string(),
+                        caused_by: None,
+                        java: true,
+                    })
+                });
                 return Err(EngineError::Document(DocError {
                     error_type: "illegal_argument_exception".into(),
                     reason: e,
-                    caused_by: None,
+                    caused_by,
                     java: true,
                 }));
             }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/analysis/ (package layout)
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/core/ (core.rs)
 //   lucene/suggest/src/java/org/apache/lucene/search/spell/ (string_distance.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -8,8 +9,40 @@
 // Lucene text analysis. Tokens carry Lucene's observable attributes: term
 // text, UTF-16 start/end offsets, position increment and type.
 
+pub mod core;
+mod java_char_tables;
 pub mod standard;
 mod standard_tables;
 pub mod string_distance;
 
 pub use standard::{standard_analyze, Analyzed, StandardTokenizer, Token, TokenType};
+
+/// The Lucene analyzers Elasticsearch pre-builds (PreBuiltAnalyzers) that
+/// are ported, each with its pre-built configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Analyzer {
+    /// StandardAnalyzer(CharArraySet.EMPTY_SET): no stop words, max token
+    /// length 255
+    Standard,
+    /// KeywordAnalyzer
+    Keyword,
+    /// WhitespaceAnalyzer
+    Whitespace,
+    /// SimpleAnalyzer
+    Simple,
+    /// StopAnalyzer(EnglishAnalyzer.ENGLISH_STOP_WORDS_SET)
+    Stop,
+}
+
+impl Analyzer {
+    pub fn analyze(self, text: &str) -> Analyzed {
+        match self {
+            Analyzer::Standard => standard_analyze(text, standard::DEFAULT_MAX_TOKEN_LENGTH, &|_| false)
+                .expect("the default max token length is valid"),
+            Analyzer::Keyword => core::keyword_analyze(text),
+            Analyzer::Whitespace => core::whitespace_analyze(text),
+            Analyzer::Simple => core::simple_analyze(text),
+            Analyzer::Stop => core::stop_analyze(text, core::ENGLISH_STOP_WORDS),
+        }
+    }
+}

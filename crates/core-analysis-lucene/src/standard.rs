@@ -39,6 +39,9 @@ pub enum TokenType {
     Katakana,
     Hangul,
     Emoji,
+    /// TypeAttribute.DEFAULT_TYPE, the type of every token of tokenizers
+    /// that do not set one (KeywordTokenizer, CharTokenizer)
+    Word,
 }
 
 impl TokenType {
@@ -53,6 +56,7 @@ impl TokenType {
             TokenType::Katakana => "<KATAKANA>",
             TokenType::Hangul => "<HANGUL>",
             TokenType::Emoji => "<EMOJI>",
+            TokenType::Word => "word",
         }
     }
 }

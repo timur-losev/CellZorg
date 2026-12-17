@@ -48,6 +48,7 @@
 
 use std::collections::BTreeMap;
 
+use core_analysis_lucene::Analyzer;
 use serde_json::Value;
 
 use crate::date::DateFormat;
@@ -201,6 +202,24 @@ pub struct FieldMapping {
     /// java.util.HashMap filled in this order iterates
     /// (ObjectMapper.Builder.mergeChildMappers, MultiFields.Builder.mergeFrom).
     pub seq: u32,
+}
+
+impl Echo {
+    /// TextParams.Analyzers: the index analyzer, `default` unless given.
+    pub fn index_analyzer_name(&self) -> &str {
+        self.analyzer.as_deref().unwrap_or("default")
+    }
+
+    /// The search analyzer: the index analyzer unless given (an index
+    /// without analysis settings has no `default_search` analyzer).
+    pub fn search_analyzer_name(&self) -> &str {
+        self.search_analyzer.as_deref().unwrap_or(self.index_analyzer_name())
+    }
+
+    /// The search quote analyzer: the search analyzer unless given.
+    pub fn search_quote_analyzer_name(&self) -> &str {
+        self.search_quote_analyzer.as_deref().unwrap_or(self.search_analyzer_name())
+    }
 }
 
 /// Explicitly given parameter values kept for the mapping source
@@ -973,6 +992,20 @@ const BUILT_IN_ANALYZERS: &[&str] = &[
     "russian", "serbian", "sorani", "spanish", "swedish", "turkish", "thai",
 ];
 
+/// The Lucene analyzer of a built-in analyzer name, for those ported:
+/// `default` (the index default analyzer, standard when the index
+/// configures none) and the pre-built analyzers of PreBuiltAnalyzers.
+pub fn lucene_analyzer(name: &str) -> Option<Analyzer> {
+    Some(match name {
+        "default" | "standard" => Analyzer::Standard,
+        "keyword" => Analyzer::Keyword,
+        "whitespace" => Analyzer::Whitespace,
+        "simple" => Analyzer::Simple,
+        "stop" => Analyzer::Stop,
+        _ => return None,
+    })
+}
+
 const IP_PARAMS: &[&str] = &[
     "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "null_value", "script",
     "on_script_error", "meta", "time_series_dimension",
@@ -1234,13 +1267,13 @@ fn parse_leaf(
                 if !BUILT_IN_ANALYZERS.contains(&analyzer.as_str()) {
                     return Err(iae(format!("analyzer [{analyzer}] has not been configured in mappings")));
                 }
-                if analyzer == "standard" {
+                if lucene_analyzer(&analyzer).is_some() {
                     let slot = match k {
                         "analyzer" => &mut f.echo.analyzer,
                         "search_analyzer" => &mut f.echo.search_analyzer,
                         _ => &mut f.echo.search_quote_analyzer,
                     };
-                    *slot = Some("standard".to_string());
+                    *slot = Some(analyzer);
                 } else {
                     pending.unsupported(unsupported(&format!("{k}={v}")));
                 }

@@ -3,15 +3,17 @@
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// Prints StandardAnalyzer token streams in the format of the Java oracle
+// Prints analyzer token streams in the format of the Java oracle
 // test-oracles/AnalyzeDump.java, for differential testing.
 //
 // Usage: analyze-dump <file of NUL-separated values> [maxTokenLength]
+//        analyze-dump --analyzer <keyword|whitespace|simple|stop> <file>
 //        analyze-dump --lower
 
 use std::io::{BufWriter, Write};
 
 use core_analysis_lucene::standard::{java_to_lower, standard_analyze, DEFAULT_MAX_TOKEN_LENGTH};
+use core_analysis_lucene::Analyzer;
 
 fn esc(s: &str) -> String {
     let mut b = String::with_capacity(s.len());
@@ -45,11 +47,29 @@ fn main() {
         }
         return;
     }
-    let max_len = args.get(2).map(|s| s.parse().expect("maxTokenLength")).unwrap_or(DEFAULT_MAX_TOKEN_LENGTH);
-    let all = std::fs::read_to_string(arg).expect("read input (UTF-8)");
+    let (file, analyzer) = if arg == "--analyzer" {
+        let analyzer = match args.get(2).map(String::as_str) {
+            Some("keyword") => Analyzer::Keyword,
+            Some("whitespace") => Analyzer::Whitespace,
+            Some("simple") => Analyzer::Simple,
+            Some("stop") => Analyzer::Stop,
+            other => panic!("unknown analyzer {other:?}"),
+        };
+        (args.get(3).expect("file"), Some(analyzer))
+    } else {
+        (arg, None)
+    };
+    let max_len = match analyzer {
+        None => args.get(2).map(|s| s.parse().expect("maxTokenLength")).unwrap_or(DEFAULT_MAX_TOKEN_LENGTH),
+        Some(_) => DEFAULT_MAX_TOKEN_LENGTH,
+    };
+    let all = std::fs::read_to_string(file).expect("read input (UTF-8)");
     for (i, doc) in all.split('\u{0}').enumerate() {
         writeln!(out, "#{i}").unwrap();
-        let a = standard_analyze(doc, max_len, &|_| false).expect("analyze");
+        let a = match analyzer {
+            Some(an) => an.analyze(doc),
+            None => standard_analyze(doc, max_len, &|_| false).expect("analyze"),
+        };
         for t in &a.tokens {
             writeln!(
                 out,

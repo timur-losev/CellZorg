@@ -246,6 +246,29 @@ lowercase identical for all code points. es-rest's match/match_phrase now
 use it (the ASCII-only stub and its explicit error are gone); 11/11 Unicode
 and punctuation queries byte-identical over HTTP.
 
+**Pre-built analyzers (2026-12-17):** `core-analysis-lucene/src/core.rs`
+ports KeywordTokenizer, CharTokenizer (WhitespaceTokenizer, LetterTokenizer),
+LowerCaseFilter and StopAnalyzer, giving the keyword, whitespace, simple and
+stop analyzers of PreBuiltAnalyzers.
+- Contract finding: CharTokenizer's token chars come from the JVM's
+  `Character.isLetter` (general category L*) and `Character.isWhitespace`
+  (Java's own set: no U+00A0/U+2007/U+202F, but U+001C..U+001F). Rust's
+  `is_alphabetic`/`is_whitespace` differ from both. The tables are therefore
+  generated from the JDK bundled with ES (tools/gen_java_char_tables.py over
+  `AnalyzeDump --chartables`), so they follow the Unicode version ES runs on.
+- JVM artifact: the 4096-char IO buffer. CharacterUtils.fill never splits a
+  surrogate pair, so blocks are unobservable; the port walks code points.
+  Kept: a token ends once it holds 255 or more UTF-16 units (a surrogate
+  pair can take it to 256), and KeywordTokenizer emits one token for an
+  empty value.
+- Oracle: `AnalyzeDump --analyzer <name>` against `analyze-dump --analyzer
+  <name>` gives identical token streams for all four analyzers over the
+  analysis corpus.
+- Text fields index with their analyzer. match uses the search analyzer,
+  match_phrase the search quote analyzer, with phrase terms at their
+  analyzed positions (stop words leave gaps). `search-analyzers.json`
+  220/220; `tools/diff_disk.py analyzers` matches file by file.
+
 **MILESTONE W1 (2026-12-16): the Rust write path produces a segment
 byte-identical to the one Elasticsearch writes.** Same mapping, same bulk
 body (2,000 documents from test-oracles/gen_write_corpus.py: strict mapping

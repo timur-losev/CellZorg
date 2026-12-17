@@ -31,6 +31,7 @@
 // Lucene field infos. Text analysis is the standard analyzer restricted to
 // ASCII alphanumeric input (explicit error otherwise).
 
+use core_analysis_lucene::Analyzer;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
@@ -154,11 +155,20 @@ pub enum ExistsVia {
 }
 
 /// A mapped field (an entry of MappingLookup's field types): its query
-/// kind and how `exists` finds it.
+/// kind, how `exists` finds it and, for text fields, the analyzers of its
+/// TextSearchInfo.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MappedField {
     pub kind: FieldKind,
     pub exists: ExistsVia,
+    pub search_analyzer: Analyzer,
+    pub search_quote_analyzer: Analyzer,
+}
+
+impl MappedField {
+    pub fn new(kind: FieldKind, exists: ExistsVia) -> Self {
+        MappedField { kind, exists, search_analyzer: Analyzer::Standard, search_quote_analyzer: Analyzer::Standard }
+    }
 }
 
 /// Full field path -> mapped field.
@@ -181,6 +191,11 @@ impl FieldTypes<'_> {
         match self {
             FieldTypes::Mapping(m) => m.get(field).map(|f| f.kind).unwrap_or(FieldKind::Unmapped),
         }
+    }
+
+    fn mapped(&self, field: &str) -> Option<&MappedField> {
+        let FieldTypes::Mapping(m) = self;
+        m.get(field)
     }
 
     /// FieldTypeLookup.getMatchingFieldNames: the field itself when the
@@ -351,8 +366,29 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     }
 }
 
+/// A mapped field from its mapping source. A text field's analyzers follow
+/// the defaults of TextParams.Analyzers (the source names every analyzer
+/// that differs from them); one cz does not port makes it unqueryable.
+fn mapped_field(ty: &str, def: &Value) -> MappedField {
+    let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
+    if ty == "text" {
+        let name = |k: &str, default: &'static str| def.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
+        let index = name("analyzer", "default");
+        let search = def.get("search_analyzer").and_then(Value::as_str).unwrap_or(&index).to_string();
+        let quote = def.get("search_quote_analyzer").and_then(Value::as_str).unwrap_or(&search).to_string();
+        match (es_data::mapping::lucene_analyzer(&search), es_data::mapping::lucene_analyzer(&quote)) {
+            (Some(s), Some(q)) => {
+                f.search_analyzer = s;
+                f.search_quote_analyzer = q;
+            }
+            _ => f.kind = FieldKind::Unsupported,
+        }
+    }
+    f
+}
+
 fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, out: &mut FieldMap) {
-    let field = |ty: &str, def: &Value| MappedField { kind: mapped_kind(ty, def), exists: mapped_exists(ty, def) };
+    let field = mapped_field;
     for (name, def) in props {
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
         match def.get("type").and_then(Value::as_str) {
@@ -385,13 +421,15 @@ pub fn infer_kinds(reader: &IndexReader) -> FieldMap {
                 continue;
             }
             let has_norms = f.index_options != IndexOptions::None && !f.omit_norms;
-            out.entry(f.name.clone()).or_insert_with(|| MappedField {
-                kind: field_kind(reader, &f.name),
-                exists: if f.doc_values != DocValuesType::None || has_norms {
-                    ExistsVia::FieldExists
-                } else {
-                    ExistsVia::FieldNames
-                },
+            out.entry(f.name.clone()).or_insert_with(|| {
+                MappedField::new(
+                    field_kind(reader, &f.name),
+                    if f.doc_values != DocValuesType::None || has_norms {
+                        ExistsVia::FieldExists
+                    } else {
+                        ExistsVia::FieldNames
+                    },
+                )
             });
         }
     }
@@ -431,18 +469,6 @@ fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
 
 fn unsupported(reason: impl Into<String>) -> DslError {
     err("unsupported_query_exception", reason)
-}
-
-/// Elasticsearch's default `standard` analyzer: Lucene StandardAnalyzer with
-/// max_token_length 255 and no stop words.
-pub fn analyze_standard(text: &str) -> Result<Vec<String>, DslError> {
-    let analyzed = core_analysis_lucene::standard_analyze(
-        text,
-        core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH,
-        &|_| false,
-    )
-    .map_err(|e| err("illegal_argument_exception", e))?;
-    Ok(analyzed.tokens.into_iter().map(|t| t.term).collect())
 }
 
 fn value_to_string(v: &Value) -> Result<String, DslError> {
@@ -568,10 +594,15 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
             };
             match types.kind(field) {
                 FieldKind::Text => {
-                    let tokens = analyze_standard(&value_to_string(text)?)?;
+                    // MatchQueryParser.getAnalyzer: the search quote analyzer
+                    // for phrases, else the search analyzer
+                    let mapped = types.mapped(field).expect("a text field is mapped");
+                    let analyzer =
+                        if name == "match_phrase" { mapped.search_quote_analyzer } else { mapped.search_analyzer };
+                    let tokens = analyzer.analyze(&value_to_string(text)?).tokens;
                     let mut terms: Vec<Query> = tokens
                         .iter()
-                        .map(|t| Query::Term { field: field.into(), term: t.as_bytes().to_vec() })
+                        .map(|t| Query::Term { field: field.into(), term: t.term.as_bytes().to_vec() })
                         .collect();
                     if terms.is_empty() {
                         return Ok(Query::MatchNone); // zero_terms_query: none
@@ -580,9 +611,20 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
                         return Ok(terms.pop().expect("one"));
                     }
                     if name == "match_phrase" {
+                        // TextFieldMapper.createPhraseQuery: each term at the
+                        // position its increments add up to
+                        let mut position = -1i32;
+                        let positions = tokens
+                            .iter()
+                            .map(|t| {
+                                position += t.position_increment as i32;
+                                position
+                            })
+                            .collect();
                         return Ok(Query::Phrase {
                             field: field.into(),
-                            terms: tokens.into_iter().map(String::into_bytes).collect(),
+                            terms: tokens.into_iter().map(|t| t.term.into_bytes()).collect(),
+                            positions,
                         });
                     }
                     match operator.as_str() {
@@ -805,7 +847,7 @@ mod tests {
     fn parse(q: Value) -> Result<Query, DslError> {
         let m = BTreeMap::from([(
             "k".to_string(),
-            MappedField { kind: FieldKind::Keyword, exists: ExistsVia::FieldExists },
+            MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists),
         )]);
         parse_query(&q, &FieldTypes::Mapping(&m))
     }
@@ -922,5 +964,28 @@ mod tests {
         assert_eq!(e.reason, "[exists] must be provided with a [field]");
         assert!(parse(json!({"exists": {"field": "k", "boost": 1}})).is_ok());
         assert_eq!(failure(json!({"exists": {"field": "k", "boost": 2}})).kind, "unsupported_query_exception");
+    }
+
+    #[test]
+    fn text_fields_analyze_with_their_search_analyzers() {
+        let mut m = FieldMap::new();
+        let props = json!({
+            "t": {"type": "text", "analyzer": "whitespace", "search_analyzer": "stop", "search_quote_analyzer": "stop"},
+            "w": {"type": "text", "analyzer": "whitespace"},
+            "x": {"type": "text", "analyzer": "english"},
+        });
+        flatten_props("", props.as_object().unwrap(), &mut m);
+        assert_eq!(m["t"].search_analyzer, Analyzer::Stop);
+        assert_eq!(m["w"].search_quote_analyzer, Analyzer::Whitespace);
+        assert_eq!(m["x"].kind, FieldKind::Unsupported);
+        let types = FieldTypes::Mapping(&m);
+        let term = |f: &str, t: &str| Query::Term { field: f.into(), term: t.as_bytes().to_vec() };
+        // the stop words leave a gap of one position
+        assert_eq!(
+            parse_query(&json!({"match_phrase": {"t": "Quick and Fox"}}), &types).unwrap(),
+            Query::Phrase { field: "t".into(), terms: vec![b"quick".to_vec(), b"fox".to_vec()], positions: vec![0, 2] }
+        );
+        assert_eq!(parse_query(&json!({"match": {"w": "Fox"}}), &types).unwrap(), term("w", "Fox"));
+        assert_eq!(parse_query(&json!({"match": {"t": "the"}}), &types).unwrap(), Query::MatchNone);
     }
 }

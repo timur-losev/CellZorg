@@ -159,6 +159,8 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             meta(e, &mut put);
         }
+        // TextFieldMapper.doXContentBody writes its own order: multi-fields
+        // and meta come before the text parameters
         LeafKind::Text { norms, index_options, .. } => {
             if !f.index {
                 put("index", false.into());
@@ -166,6 +168,10 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
+            if let Some(fields) = multi_fields(f) {
+                put("fields", fields);
+            }
+            meta(e, &mut put);
             if *index_options != IndexOptionsParam::Positions {
                 put("index_options", index_options_name(*index_options).into());
             }
@@ -190,16 +196,15 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
             }
+            if e.eager_global_ordinals {
+                put("eager_global_ordinals", true.into());
+            }
             if let Some(g) = e.position_increment_gap {
                 put("position_increment_gap", (g as i64).into());
             }
             if e.fielddata {
                 put("fielddata", true.into());
             }
-            if e.eager_global_ordinals {
-                put("eager_global_ordinals", true.into());
-            }
-            meta(e, &mut put);
         }
         LeafKind::Number { coerce, ignore_malformed, null_value, .. } => {
             if !f.index {
@@ -326,16 +331,27 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
         }
     }
-    if !f.multi_fields.is_empty() {
-        let mut fields = Map::new();
-        for sub in &f.multi_fields {
-            let leaf = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
-            let mut body = Map::new();
-            field_body(sub, &mut body);
-            fields.insert(leaf.to_string(), Value::Object(body));
+    if !matches!(f.kind, LeafKind::Text { .. }) {
+        if let Some(fields) = multi_fields(f) {
+            out.insert("fields".into(), fields);
         }
-        out.insert("fields".into(), Value::Object(fields));
     }
+}
+
+/// MultiFields.toXContent: the sub-fields by leaf name, in the order they
+/// are kept (sorted).
+fn multi_fields(f: &FieldMapping) -> Option<Value> {
+    if f.multi_fields.is_empty() {
+        return None;
+    }
+    let mut fields = Map::new();
+    for sub in &f.multi_fields {
+        let leaf = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
+        let mut body = Map::new();
+        field_body(sub, &mut body);
+        fields.insert(leaf.to_string(), Value::Object(body));
+    }
+    Some(Value::Object(fields))
 }
 
 fn meta(e: &crate::mapping::Echo, put: &mut impl FnMut(&str, Value)) {

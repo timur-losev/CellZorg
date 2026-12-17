@@ -108,8 +108,9 @@ pub enum Query {
     LongRange { field: String, lo: i64, hi: i64 },
     /// PointRangeQuery over 1D ints (IntPoint), inclusive; constant score 1.0
     IntRange { field: String, lo: i32, hi: i32 },
-    /// Exact PhraseQuery (terms at consecutive positions 0..n)
-    Phrase { field: String, terms: Vec<Vec<u8>> },
+    /// Exact PhraseQuery: term i at query position positions[i] (ascending;
+    /// gaps where the analyzer removed tokens)
+    Phrase { field: String, terms: Vec<Vec<u8>>, positions: Vec<i32> },
     /// MatchAllDocsQuery: every live doc, constant score 1.0
     MatchAll,
     /// MatchNoDocsQuery
@@ -187,7 +188,7 @@ fn build_scorers(
                 (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
-        Query::Phrase { field, terms } => {
+        Query::Phrase { field, terms, .. } => {
             let key = phrase_key(field, terms);
             if out.contains_key(&key) {
                 return Ok(());
@@ -283,7 +284,7 @@ fn eval_leaf(
             }
             Ok(out)
         }
-        Query::Phrase { field, terms } => {
+        Query::Phrase { field, terms, positions } => {
             let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&phrase_key(field, terms)) else {
                 return Ok(out);
@@ -317,14 +318,14 @@ fn eval_leaf(
                         None => continue 'docs,
                     }
                 }
-                // ExactPhraseMatcher: one match (sloppyWeight 1) per start
-                // position p where term j sits at p + j
+                // ExactPhraseMatcher: one match (sloppyWeight 1) per lead
+                // position p where term j sits at p + positions[j] - positions[0]
                 let mut freq = 0u32;
                 for &p in lead_positions {
                     if others
                         .iter()
                         .enumerate()
-                        .all(|(j, ps)| ps.binary_search(&(p + j as i32 + 1)).is_ok())
+                        .all(|(j, ps)| ps.binary_search(&(p + positions[j + 1] - positions[0])).is_ok())
                     {
                         freq += 1;
                     }

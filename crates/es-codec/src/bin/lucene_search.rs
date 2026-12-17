@@ -19,7 +19,8 @@ fn parse_spec(spec: &str) -> Query {
             // PhraseQuery.rewrite: single term -> TermQuery
             return Query::Term { field: field.to_string(), term: terms[0].clone() };
         }
-        return Query::Phrase { field: field.to_string(), terms };
+        let positions = (0..terms.len() as i32).collect();
+        return Query::Phrase { field: field.to_string(), terms, positions };
     }
     if let Some((field, range)) = spec.split_once('#') {
         let (lo, hi) = range.split_once("..").expect("range must be lo..hi");

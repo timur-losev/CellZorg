@@ -290,6 +290,17 @@ impl Default for IndexingChain {
     }
 }
 
+/// The cause IndexingChain wraps into the immense-term failure of an
+/// analyzed field (BytesRefHash.MaxBytesLengthExceededException, whose
+/// message the failure repeats after "original message: "): its message.
+pub fn immense_term_cause(failure: &str) -> Option<&str> {
+    if !failure.starts_with("Document contains at least one immense term in field=") {
+        return None;
+    }
+    let (_, cause) = failure.rsplit_once(", original message: ")?;
+    cause.starts_with("bytes can be at most ").then_some(cause)
+}
+
 fn immense_term(field: &str, term: &[u8], analyzed: bool) -> String {
     let prefix: Vec<String> = term.iter().take(30).map(|b| (*b as i8).to_string()).collect();
     if analyzed {

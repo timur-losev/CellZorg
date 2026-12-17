@@ -40,7 +40,7 @@
 // Each value becomes the same Lucene fields its ES mapper creates
 // (KeywordField = postings + SORTED_SET; LongField / IntField / FloatField /
 // DoubleField = point + SORTED_NUMERIC; boolean = "T"/"F" term +
-// SORTED_NUMERIC 0/1; text = StandardAnalyzer tokens with norms). The
+// SORTED_NUMERIC 0/1; text = the tokens of its index analyzer, with norms). The
 // version, sequence number and primary term are the values InternalEngine
 // assigns before indexing.
 //
@@ -57,7 +57,6 @@
 // per-document context objects; the document is walked as a tree that keeps
 // each token's location for error messages.
 
-use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
 use core_codec_lucene::indexing_chain::{
     compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue,
 };
@@ -1363,8 +1362,9 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.index || f.store {
                 let mut field = DocField::new(name);
                 if f.index {
-                    let analyzed = core_analysis_lucene::standard_analyze(&value, DEFAULT_MAX_TOKEN_LENGTH, &|_| false)
-                        .map_err(DocError::iae)?;
+                    let analyzer = crate::mapping::lucene_analyzer(f.echo.index_analyzer_name())
+                        .expect("mapping parsing admits ported analyzers only");
+                    let analyzed = analyzer.analyze(&value);
                     let tokens = analyzed
                         .tokens
                         .into_iter()

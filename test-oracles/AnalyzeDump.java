@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Test oracle: prints Lucene 10.5.2 StandardAnalyzer token streams (term,
-// UTF-16 offsets, position increment, type, end() state) for NUL-separated
-// values, or (--lower) every code point whose Character.toLowerCase differs.
+// Test oracle: prints Lucene 10.5.2 analyzer token streams (term, UTF-16
+// offsets, position increment, type, end() state) for NUL-separated values:
+// StandardAnalyzer without stop words, or one of the other analyzers
+// Elasticsearch pre-builds (PreBuiltAnalyzers). --lower prints every code
+// point whose Character.toLowerCase differs; --chartables the code point
+// ranges of Character.isLetter and Character.isWhitespace (the JDK's Unicode
+// data, which CharTokenizer subclasses consult).
 // Output format is shared with `analyze-dump` (crates/core-analysis-lucene).
 //
 // Usage: java -cp "<es>/lib/*;test-oracles" AnalyzeDump <file> [maxTokenLength]
+//        java -cp "<es>/lib/*;test-oracles" AnalyzeDump --analyzer <keyword|whitespace|simple|stop> <file>
 //        java -cp "<es>/lib/*;test-oracles" AnalyzeDump --lower
+//        java -cp "<es>/lib/*;test-oracles" AnalyzeDump --chartables
 
 import java.io.BufferedWriter;
 import java.io.OutputStreamWriter;
@@ -13,7 +19,14 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.function.IntPredicate;
+import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.CharArraySet;
+import org.apache.lucene.analysis.core.KeywordAnalyzer;
+import org.apache.lucene.analysis.core.SimpleAnalyzer;
+import org.apache.lucene.analysis.core.StopAnalyzer;
+import org.apache.lucene.analysis.core.WhitespaceAnalyzer;
+import org.apache.lucene.analysis.en.EnglishAnalyzer;
 import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
@@ -41,6 +54,19 @@ public class AnalyzeDump {
         out.print('\n'); // LF on every platform, like the Rust side
     }
 
+    /** Inclusive hex ranges of the code points (surrogates included) the predicate accepts. */
+    static void ranges(PrintWriter out, String name, IntPredicate p) {
+        int start = -1;
+        for (int cp = 0; cp <= 0x110000; cp++) {
+            boolean in = cp <= 0x10FFFF && p.test(cp);
+            if (in && start < 0) start = cp;
+            if (!in && start >= 0) {
+                ln(out, name + " " + Integer.toHexString(start) + " " + Integer.toHexString(cp - 1));
+                start = -1;
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         PrintWriter out = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), 1 << 16));
         if (args[0].equals("--lower")) {
@@ -52,10 +78,31 @@ public class AnalyzeDump {
             out.flush();
             return;
         }
-        String all = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);
+        if (args[0].equals("--chartables")) {
+            ranges(out, "letter", Character::isLetter);
+            ranges(out, "whitespace", Character::isWhitespace);
+            out.flush();
+            return;
+        }
+        Analyzer an;
+        String file;
+        if (args[0].equals("--analyzer")) {
+            file = args[2];
+            an = switch (args[1]) {
+                case "keyword" -> new KeywordAnalyzer();
+                case "whitespace" -> new WhitespaceAnalyzer();
+                case "simple" -> new SimpleAnalyzer();
+                case "stop" -> new StopAnalyzer(EnglishAnalyzer.ENGLISH_STOP_WORDS_SET);
+                default -> throw new IllegalArgumentException("unknown analyzer " + args[1]);
+            };
+        } else {
+            file = args[0];
+            StandardAnalyzer std = new StandardAnalyzer(CharArraySet.EMPTY_SET);
+            if (args.length > 1) std.setMaxTokenLength(Integer.parseInt(args[1]));
+            an = std;
+        }
+        String all = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.UTF_8);
         String[] docs = all.split("\u0000", -1);
-        StandardAnalyzer an = new StandardAnalyzer(CharArraySet.EMPTY_SET);
-        if (args.length > 1) an.setMaxTokenLength(Integer.parseInt(args[1]));
         for (int i = 0; i < docs.length; i++) {
             ln(out, "#" + i);
             try (TokenStream ts = an.tokenStream("f", docs[i])) {
