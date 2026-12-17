@@ -703,6 +703,24 @@ pub fn long_to_sortable_bytes(v: i64) -> Vec<u8> {
     ((v ^ i64::MIN) as u64).to_be_bytes().to_vec()
 }
 
+/// NumericUtils.intToSortableBytes: flip the sign bit, big-endian.
+pub fn int_to_sortable_bytes(v: i32) -> Vec<u8> {
+    ((v ^ i32::MIN) as u32).to_be_bytes().to_vec()
+}
+
+/// NumericUtils.floatToSortableInt: the raw bits with the magnitude bits
+/// flipped for negative values, so the ints sort like the floats.
+pub fn float_to_sortable_int(f: f32) -> i32 {
+    let bits = f.to_bits() as i32;
+    bits ^ ((bits >> 31) & 0x7fff_ffff)
+}
+
+/// NumericUtils.doubleToSortableLong
+pub fn double_to_sortable_long(d: f64) -> i64 {
+    let bits = d.to_bits() as i64;
+    bits ^ ((bits >> 63) & 0x7fff_ffff_ffff_ffff)
+}
+
 pub fn to_base36(mut n: u64) -> String {
     if n == 0 {
         return "0".into();

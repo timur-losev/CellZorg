@@ -64,7 +64,7 @@ use core_codec_lucene::segment_writer::long_to_sortable_bytes;
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::{delete_tombstone, es_norm, noop_tombstone, parse_routed_document, DocError, SeqNos};
-use es_data::mapping::Mapping;
+use es_data::mapping::{DynamicUpdate, Mapping};
 
 use crate::translog::{Location, Translog};
 
@@ -96,6 +96,10 @@ pub enum EngineError {
     VersionConflict { reason: String },
     /// a document / mapping error rendered as Elasticsearch renders it
     Document(DocError),
+    /// Engine.Result.Type.MAPPING_UPDATE_REQUIRED: the document introduces
+    /// fields; nothing was assigned or written, and the operation is retried
+    /// once the update is part of the mapping
+    MappingUpdateRequired(DynamicUpdate),
     /// a valid request this port does not handle yet (400 feature_not_supported)
     NotSupported(String),
     /// unexpected failure (500)
@@ -107,6 +111,7 @@ impl std::fmt::Display for EngineError {
         match self {
             EngineError::VersionConflict { reason } => write!(f, "version_conflict_engine_exception: {reason}"),
             EngineError::Document(e) => write!(f, "{}: {}", e.error_type, e.reason),
+            EngineError::MappingUpdateRequired(u) => write!(f, "a mapping update is required for {} new mappers", u.mappers.len()),
             EngineError::NotSupported(r) => write!(f, "feature_not_supported: {r}"),
             EngineError::Internal(r) => write!(f, "{r}"),
         }
@@ -602,8 +607,14 @@ impl Engine {
                 Operation::Index { uid, seq_no, primary_term, version, source, routing, auto_generated_id_timestamp } => {
                     let id = es_codec::uid::decode_id(&uid);
                     let seq = SeqNos { version, seq_no, primary_term };
-                    let fields = parse_routed_document(&self.mapping, &id, routing.as_deref(), &source, &seq)
+                    let parsed = parse_routed_document(&self.mapping, &id, routing.as_deref(), &source, &seq)
                         .map_err(|e| format!("translog replay of [{id}]: {}: {}", e.error_type, e.reason))?;
+                    // the mapping update of an operation is persisted before
+                    // the operation is written, so a replay never needs one
+                    if parsed.dynamic_update.is_some() {
+                        return Err(format!("translog replay of [{id}]: the operation needs a mapping update").into());
+                    }
+                    let fields = parsed.fields;
                     // planIndexingAsNonPrimary: the replayed operations are at or
                     // below maxSeqNoOfUpdatesOrDeletes (the translog's max), so
                     // each one is compared against the document in safe access
@@ -767,13 +778,25 @@ impl Engine {
         }
     }
 
+    /// The mapping later operations parse with (MapperService.merge applied
+    /// a mapping update).
+    pub fn set_mapping(&mut self, mapping: Arc<Mapping>) {
+        self.mapping = mapping;
+    }
+
     /// InternalEngine.index for an operation on the primary.
     pub fn index(&mut self, op: &IndexOp) -> Result<IndexResult, EngineError> {
         // IndexShard.prepareIndex: parse before any sequence number is used;
         // the metadata values are filled in once assigned (updateSeqID)
         let placeholder = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: self.primary_term };
-        let mut fields = parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder)
+        let parsed = parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder)
             .map_err(EngineError::Document)?;
+        // IndexShard.applyIndexOperation returns before the engine sees an
+        // operation whose parse produced a dynamic mappings update
+        if let Some(update) = parsed.dynamic_update {
+            return Err(EngineError::MappingUpdateRequired(update));
+        }
+        let mut fields = parsed.fields;
 
         // planIndexingAsPrimary: an append with a fresh auto-generated id
         // skips the version lookup (optimizedAppendOnly)

@@ -36,6 +36,13 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if let Some(meta) = &m.meta {
         body.insert("_meta".into(), Value::Object(meta.clone()));
     }
+    // RootObjectMapper.doXContent: explicit detection settings
+    if let Some(d) = m.date_detection {
+        body.insert("date_detection".into(), d.into());
+    }
+    if let Some(n) = m.numeric_detection {
+        body.insert("numeric_detection".into(), n.into());
+    }
     serialize_mappers(&m.root, &mut body);
     let mut root = Map::new();
     root.insert("_doc".into(), Value::Object(body));
@@ -213,7 +220,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             meta(e, &mut put);
         }
-        LeafKind::Date { ignore_malformed, .. } => {
+        LeafKind::FloatingPoint { coerce, ignore_malformed, .. } => {
             if !f.index {
                 put("index", false.into());
             }
@@ -223,10 +230,30 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
-            if let Some(fmt) = &e.format {
-                if fmt != crate::mapping::DEFAULT_DATE_FORMAT {
-                    put("format", fmt.clone().into());
-                }
+            if e.explicit_ignore_malformed {
+                put("ignore_malformed", (*ignore_malformed).into());
+            }
+            if e.explicit_coerce {
+                put("coerce", (*coerce).into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::Date { ignore_malformed, format, root_locale, .. } => {
+            if !f.index {
+                put("index", false.into());
+            }
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if *format != crate::date::DateFormat::Default {
+                put("format", format.pattern().into());
+            }
+            // Locale.ROOT.toString()
+            if *root_locale {
+                put("locale", "".into());
             }
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());

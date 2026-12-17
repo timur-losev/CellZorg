@@ -46,11 +46,11 @@ use es_codec::index_metadata::{
     NODE_STATE_PREFIX, NODE_VERSION_CURRENT, TRANSPORT_VERSION,
 };
 use es_codec::state_format;
-use es_data::mapping::{Mapping, MappingError};
+use es_data::mapping::{DynamicUpdate, Mapping, MappingError};
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
 
-use crate::engine::{BoxErr, EngineSettings, WriteOp, WriteResult};
+use crate::engine::{BoxErr, EngineError, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
 use crate::gateway::{GatewayState, LoadedIndex};
 use crate::settings::{
@@ -74,6 +74,14 @@ const SHARD_INACTIVE_INTERVAL: Duration = Duration::from_secs(5);
 const TRANSLOG_RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 /// MetadataCreateIndexService.calculateNumRoutingShards for one shard
 const ROUTING_NUM_SHARDS_FOR_ONE: i32 = 1024;
+/// IndexSettings.RETAINS_UNMAPPED_FIELDS_SETTING
+const RETAINS_UNMAPPED_FIELDS: &str = "index.mapping.retains_unmapped_fields";
+/// IndexVersions.TRACKS_UNMAPPED_FIELD_RETENTION
+const TRACKS_UNMAPPED_FIELD_RETENTION: i32 = 9_122_000;
+/// mapping updates one operation may need before it fails (each update
+/// adds what the operation needs; another is only needed when a concurrent
+/// update changed the mapping in between)
+const MAX_MAPPING_UPDATE_RETRIES: usize = 8;
 const SCHEDULER_TICK: Duration = Duration::from_millis(25);
 
 // ---------------------------------------------------------------- node env
@@ -178,6 +186,16 @@ pub fn mapping_exception(e: MappingError) -> EsException {
     let inner = e.reason.strip_prefix("Failed to parse mapping: ").unwrap_or(&e.reason).to_string();
     let mut cause = EsException::new(e.cause_type, inner, 400);
     cause.is_elasticsearch = !crate::errors::is_java_exception(e.cause_type);
+    if let Some(chain) = e.nested.into_iter().rev().fold(None, |inner: Option<EsException>, (ty, reason)| {
+        let mut ex = EsException::new(ty, reason, 400);
+        ex.is_elasticsearch = !crate::errors::is_java_exception(ty);
+        Some(match inner {
+            Some(i) => ex.with_cause(i),
+            None => ex,
+        })
+    }) {
+        cause = cause.with_cause(chain);
+    }
     EsException::new(e.error_type, e.reason, 400).with_cause(cause)
 }
 
@@ -212,8 +230,9 @@ pub struct IndexService {
     replicas: u32,
     refresh_interval: Option<Duration>,
     explicit_refresh: bool,
-    mapping: Arc<Mapping>,
-    mapping_source: Option<Value>,
+    /// the mapping and its source (`{"_doc":{...}}`, None when the index
+    /// has none); replaced by dynamic mapping updates
+    mapping: RwLock<(Arc<Mapping>, Option<Value>)>,
     metadata: Mutex<IndexMetadata>,
     shard: Mutex<Option<IndexShard>>,
     refreshed: Condvar,
@@ -279,8 +298,7 @@ impl IndexService {
             replicas: metadata.number_of_replicas(),
             refresh_interval,
             explicit_refresh: refresh.is_some(),
-            mapping,
-            mapping_source,
+            mapping: RwLock::new((mapping, mapping_source)),
             metadata: Mutex::new(metadata),
             shard: Mutex::new(Some(shard)),
             refreshed: Condvar::new(),
@@ -306,13 +324,13 @@ impl IndexService {
         self.replicas
     }
 
-    pub fn mapping(&self) -> &Arc<Mapping> {
-        &self.mapping
+    pub fn mapping(&self) -> Arc<Mapping> {
+        self.mapping.read().unwrap().0.clone()
     }
 
     /// The stored mapping source (`{"_doc":{...}}`), if the index has one.
-    pub fn mapping_source(&self) -> Option<&Value> {
-        self.mapping_source.as_ref()
+    pub fn mapping_source(&self) -> Option<Value> {
+        self.mapping.read().unwrap().1.clone()
     }
 
     pub fn metadata(&self) -> IndexMetadata {
@@ -334,14 +352,54 @@ impl IndexService {
 
     /// TransportShardBulkAction on the primary: every operation of the
     /// request in order, then one translog fsync (durability=request) and
-    /// the after-write flush/roll check.
-    pub fn write(&self, ops: &[WriteOp]) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+    /// the after-write flush/roll check. An operation that introduces
+    /// fields has `update_mapping` merge and publish its mapping update
+    /// (MappingUpdatedAction, waiting for the master) and runs again; the
+    /// shard is released meanwhile, as the update takes the cluster state
+    /// lock, which is never taken while holding a shard.
+    fn write(
+        &self,
+        ops: &[WriteOp],
+        update_mapping: &dyn Fn(&IndexService, &DynamicUpdate) -> Result<(), EsException>,
+    ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
         let mut shard = self.shard()?;
-        let results: Vec<Result<WriteResult, EsException>> =
-            ops.iter().map(|op| shard.write(op).map_err(|e| self.engine_error(e))).collect();
+        let mut results = Vec::with_capacity(ops.len());
+        for op in ops {
+            let mut updates = 0;
+            let result = loop {
+                match shard.write(op) {
+                    Err(EngineError::MappingUpdateRequired(update)) if updates < MAX_MAPPING_UPDATE_RETRIES => {
+                        updates += 1;
+                        drop(shard);
+                        let applied = update_mapping(self, &update);
+                        shard = self.shard()?;
+                        if let Err(e) = applied {
+                            break Err(e);
+                        }
+                    }
+                    other => break other.map_err(|e| self.engine_error(e)),
+                }
+            };
+            results.push(result);
+        }
         shard.engine.sync_translog().map_err(|e| self.engine_error(e))?;
         shard.after_write_operation().map_err(|e| self.engine_error(e))?;
         Ok(results)
+    }
+
+    /// Take a merged mapping and the index metadata that records it.
+    fn apply_mapping(&self, mapping: Mapping, metadata: IndexMetadata) -> Result<(), BoxErr> {
+        let source = match &metadata.mapping {
+            Some(bytes) => Some(serde_json::from_slice(bytes)?),
+            None => None,
+        };
+        let mapping = Arc::new(mapping);
+        *self.mapping.write().unwrap() = (mapping.clone(), source);
+        *self.metadata.lock().unwrap() = metadata;
+        if let Ok(mut shard) = self.shard() {
+            shard.engine.set_mapping(mapping);
+        }
+        Ok(())
     }
 
     /// refresh=true / the refresh API.
@@ -478,6 +536,12 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
     }
     if meta.number_of_shards() != 1 {
         return Err(format!("indices with [{}] shards are not supported yet", meta.number_of_shards()));
+    }
+    // the index.mapping.* settings change how documents are parsed and
+    // mapped (limits, coerce, ignore_malformed, dynamic strings); only the
+    // defaults are implemented
+    if let Some(key) = meta.settings.keys().find(|k| k.starts_with("index.mapping.") && k.as_str() != RETAINS_UNMAPPED_FIELDS) {
+        return Err(format!("index setting [{key}] is not supported yet"));
     }
     let allocation_id = meta
         .in_sync_allocations
@@ -684,6 +748,10 @@ impl IndicesService {
         if let Some(r) = &settings.refresh_interval {
             put(INDEX_REFRESH_INTERVAL, r.clone());
         }
+        // MetadataCreateIndexService.buildIndexMetadata
+        if mapping.can_retain_unmapped_fields() {
+            put(RETAINS_UNMAPPED_FIELDS, "true".into());
+        }
         put("index.routing.allocation.include._tier_preference", "data_content".into());
         put("index.uuid", uuid.clone());
         put("index.version.created", INDEX_VERSION_CURRENT.to_string());
@@ -775,6 +843,55 @@ impl IndicesService {
         )))
     }
 
+    /// The write operations of a request for one index, each in order
+    /// (TransportShardBulkAction), with dynamic mapping updates published
+    /// as the operations need them.
+    pub fn write(&self, svc: &IndexService, ops: &[WriteOp]) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+        svc.write(ops, &|svc, update| self.update_mapping(svc, update))
+    }
+
+    /// MetadataMappingService for a dynamic mapping update (the master's
+    /// put-mapping task) and the data node applying the resulting state.
+    /// An update that leaves the mapping source unchanged (another
+    /// operation added the same fields first) publishes nothing.
+    fn update_mapping(&self, svc: &IndexService, update: &DynamicUpdate) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        // the index may have been deleted, or deleted and created again
+        match self.get(svc.name()) {
+            Some(current) if std::ptr::eq(current.as_ref(), svc) => {}
+            _ => return Err(EsException::index_not_found(svc.name())),
+        }
+        let merged = svc.mapping().merge_dynamic(update).map_err(|m| EsException::new("illegal_argument_exception", m, 400))?;
+        let source = mapping_source_bytes(&merged);
+        let mut meta = svc.metadata();
+        if meta.mapping.as_deref() == Some(source.as_slice()) {
+            return Ok(());
+        }
+        // IndexMetadata.Builder: a new mapping version, recorded with the
+        // version that wrote it
+        meta.mapping = Some(source);
+        meta.mapping_version += 1;
+        meta.mappings_updated_version = INDEX_VERSION_CURRENT;
+        if tracks_unmapped_field_retention(&meta)
+            && meta.setting(RETAINS_UNMAPPED_FIELDS) != Some("true")
+            && merged.can_retain_unmapped_fields()
+        {
+            meta.settings.insert(RETAINS_UNMAPPED_FIELDS.to_string(), SettingValue::Str("true".into()));
+            meta.settings_version += 1;
+        }
+        meta.version += 1;
+        gateway
+            .publish(&self.owned_metadata(Some(&meta), Some(svc.name())), &[])
+            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        // the data node records the new metadata with the index (dangling
+        // indices info) and its mapper service merges the mapping
+        let applied = (|| -> Result<(), BoxErr> {
+            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
+            svc.apply_mapping(merged, meta)
+        })();
+        applied.map_err(|e| EsException::internal(format!("failed to apply the mapping update of [{}]: {e}", svc.name())))
+    }
+
     /// Run the periodic index tasks until `stop` is called or the service
     /// is dropped.
     pub fn start_scheduler(self: &Arc<Self>) -> std::thread::JoinHandle<()> {
@@ -800,6 +917,13 @@ impl IndicesService {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
     }
+}
+
+/// Whether the index records if its mapping can keep unmapped fields
+/// (IndexSettings.retainsUnmappedFields): created on or after
+/// TRACKS_UNMAPPED_FIELD_RETENTION.
+fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
+    meta.setting("index.version.created").and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v >= TRACKS_UNMAPPED_FIELD_RETENTION)
 }
 
 /// The mapping an index was created with (empty when it has none).
@@ -900,12 +1024,46 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
         };
-        let r = idx.write(&[WriteOp::Index(op)]).unwrap();
+        let r = svc.write(&idx, &[WriteOp::Index(op)]).unwrap();
         assert_eq!(r[0].as_ref().unwrap().seq_no, 0);
         // refresh_interval -1: nothing refreshes until asked
         assert_eq!(idx.shard().unwrap().engine.external_refreshed_checkpoint(), -1);
         idx.refresh().unwrap();
         assert!(!idx.wait_for_refresh(0).unwrap());
+        // a new field: the mapping update is published before the document
+        // is indexed, once per update
+        let dynamic = |id: &'static str, source: &'static [u8]| {
+            WriteOp::Index(IndexOp {
+                id,
+                source,
+                routing: None,
+                op_type: OpType::Index,
+                if_seq_no: None,
+                auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            })
+        };
+        let r = svc.write(&idx, &[dynamic("2", br#"{"k":"v","n":5}"#), dynamic("3", br#"{"n":6}"#)]).unwrap();
+        assert_eq!(r.iter().map(|r| r.as_ref().unwrap().seq_no).collect::<Vec<_>>(), [1, 2]);
+        let meta = idx.metadata();
+        assert_eq!((meta.version, meta.mapping_version), (5, 2));
+        assert_eq!(
+            meta.mapping.as_deref(),
+            Some(&br#"{"_doc":{"properties":{"k":{"type":"keyword"},"n":{"type":"long"}}}}"#[..])
+        );
+        assert!(path.join("_state").join("state-2.st").exists() && !path.join("_state").join("state-1.st").exists());
+        let (commit, _, indices, _) = persisted(&data);
+        assert_eq!(commit.last_accepted_version, 4);
+        assert_eq!(indices.get(idx.uuid()), Some(&meta.to_gateway_smile()));
+        // a mapping that can keep unmapped fields records it at creation
+        let req = CreateIndexRequest {
+            name: "t2".into(),
+            settings: BTreeMap::new(),
+            mapping: Some(serde_json::json!({"properties": {"o": {"type": "object", "enabled": false}}})),
+        };
+        let t2 = svc.create_index(&req).unwrap();
+        assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
+        drop(t2);
+        svc.delete_index("t2").unwrap();
         let uuid = idx.uuid().to_string();
         drop(idx);
         drop(svc);
@@ -915,12 +1073,12 @@ mod tests {
         let idx = svc.get("t1").unwrap();
         assert_eq!(idx.uuid(), uuid);
         let meta = idx.metadata();
-        assert_eq!((meta.version, meta.primary_terms.clone()), (5, vec![2]));
-        assert!(path.join("_state").join("state-2.st").exists() && !path.join("_state").join("state-1.st").exists());
-        assert_eq!(idx.shard().unwrap().engine.max_seq_no(), 0);
+        assert_eq!((meta.version, meta.primary_terms.clone()), (6, vec![2]));
+        assert!(path.join("_state").join("state-3.st").exists() && !path.join("_state").join("state-2.st").exists());
+        assert_eq!(idx.shard().unwrap().engine.max_seq_no(), 2);
         // the next term, published with the reopened primary
         let (commit, global, indices, _) = persisted(&data);
-        assert_eq!((commit.current_term, commit.last_accepted_version), (2, 4));
+        assert_eq!((commit.current_term, commit.last_accepted_version), (2, 8));
         assert_eq!(global["meta-data"]["cluster_coordination"]["term"], 2);
         assert_eq!(indices.get(&uuid), Some(&meta.to_gateway_smile()));
         drop(idx);
@@ -930,7 +1088,8 @@ mod tests {
         let (_, global, indices, mappings) = persisted(&data);
         assert!(indices.is_empty() && mappings == 0);
         let tombstones = &global["meta-data"]["projects"][0]["index-graveyard"]["tombstones"];
-        assert_eq!(tombstones[0]["index"], serde_json::json!({"index_name": "t1", "index_uuid": uuid}));
+        // t2's tombstone, then t1's
+        assert_eq!(tombstones[1]["index"], serde_json::json!({"index_name": "t1", "index_uuid": uuid}));
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

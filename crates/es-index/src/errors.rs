@@ -203,6 +203,10 @@ impl EsException {
                 EsException::new("version_conflict_engine_exception", reason, 409).with_shard(index, uuid, 0)
             }
             EngineError::Document(d) => d.into(),
+            EngineError::MappingUpdateRequired(u) => {
+                let paths: Vec<&str> = u.mappers.iter().map(|(p, _)| p.as_str()).collect();
+                EsException::internal(format!("mapping updates are still required after applying them: {paths:?}"))
+            }
             EngineError::NotSupported(r) => EsException::not_supported(r),
             EngineError::Internal(r) => EsException::internal(r),
         }

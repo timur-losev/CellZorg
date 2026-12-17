@@ -14,19 +14,22 @@
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java (lenient values)
 //
 // The mapping model for the field types the write path supports: object,
-// text, keyword, long, integer, short, byte, date, boolean. Every parameter
-// ES accepts for these types is either honoured or rejected with an explicit
-// "not supported yet" error; unknown parameters and types fail the way ES
-// fails them. Multi-fields are kept sorted by full path (MultiFields sorts
-// its mappers so), object properties by name.
+// text, keyword, long, integer, short, byte, float, double, date, boolean.
+// Every parameter ES accepts for these types is either honoured or rejected
+// with an explicit "not supported yet" error; unknown parameters and types
+// fail the way ES fails them. Multi-fields are kept sorted by full path
+// (MultiFields sorts its mappers so), object properties by name.
 //
-// JVM artifact not carried over: the Parameter<T> builder/merge machinery,
-// which exists to support mapping updates and serialization; this model is
-// parsed once from the final mapping.
+// JVM artifact not carried over: the Parameter<T> builder/merge machinery.
+// The only mapping update this port performs is a dynamic one, which adds
+// mappers at paths the mapping does not have (merge_dynamic); this model is
+// otherwise parsed once from the final mapping.
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+
+use crate::date::DateFormat;
 
 /// Lucene IndexWriter.MAX_TERM_LENGTH, the keyword preflight limit.
 pub const MAX_TERM_LENGTH: usize = 32766;
@@ -45,6 +48,8 @@ pub struct MappingError {
     /// mapping: ..." (mapper_parsing_exception, or illegal_argument_exception
     /// for field-name validation).
     pub cause_type: &'static str,
+    /// The causes of that exception, outermost first (type, reason).
+    pub nested: Vec<(&'static str, String)>,
 }
 
 impl MappingError {
@@ -53,6 +58,7 @@ impl MappingError {
             error_type: "mapper_parsing_exception",
             reason: reason.into(),
             cause_type: "mapper_parsing_exception",
+            nested: Vec::new(),
         }
     }
     /// An IllegalArgumentException wrapped by MapperService.
@@ -60,7 +66,12 @@ impl MappingError {
         MappingError { cause_type: "illegal_argument_exception", ..Self::parse(reason) }
     }
     pub fn not_supported(reason: impl Into<String>) -> Self {
-        MappingError { error_type: "feature_not_supported", reason: reason.into(), cause_type: "feature_not_supported" }
+        MappingError {
+            error_type: "feature_not_supported",
+            reason: reason.into(),
+            cause_type: "feature_not_supported",
+            nested: Vec::new(),
+        }
     }
 }
 
@@ -91,6 +102,22 @@ impl NumberType {
     }
 }
 
+/// NumberFieldMapper.NumberType FLOAT and DOUBLE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatType {
+    Float,
+    Double,
+}
+
+impl FloatType {
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatType::Float => "float",
+            FloatType::Double => "double",
+        }
+    }
+}
+
 /// Postings detail requested through `index_options`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexOptionsParam {
@@ -104,7 +131,11 @@ pub enum LeafKind {
     Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam },
     Keyword { ignore_above: Option<usize>, null_value: Option<String>, norms: bool, index_options: IndexOptionsParam },
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
-    Date { ignore_malformed: bool, null_value: Option<i64> },
+    FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
+    /// `root_locale`: the formatter carries Locale.ROOT instead of
+    /// DateFieldMapper.DEFAULT_LOCALE (ENGLISH), as the dynamic date formats
+    /// do; neither changes how the numeric patterns parse
+    Date { ignore_malformed: bool, null_value: Option<i64>, format: DateFormat, root_locale: bool },
     Boolean { null_value: Option<bool> },
 }
 
@@ -114,6 +145,7 @@ impl LeafKind {
             LeafKind::Text { .. } => "text",
             LeafKind::Keyword { .. } => "keyword",
             LeafKind::Number { ty, .. } => ty.name(),
+            LeafKind::FloatingPoint { ty, .. } => ty.name(),
             LeafKind::Date { .. } => "date",
             LeafKind::Boolean { .. } => "boolean",
         }
@@ -149,8 +181,6 @@ pub struct Echo {
     pub position_increment_gap: Option<u32>,
     pub fielddata: bool,
     pub fielddata_frequency_filter: Option<Value>,
-    /// date: format as given
-    pub format: Option<String>,
     /// date: null_value as given (a string)
     pub null_value_text: Option<String>,
     /// numbers: coerce / ignore_malformed were given (Explicit<Boolean>
@@ -174,11 +204,23 @@ pub enum Mapper {
     Object(ObjectMapping),
 }
 
+/// The mappers parsing a document created (DocumentParserContext
+/// .getDynamicMappers): full path and mapper, objects without children,
+/// parents before their children, in creation order.
+#[derive(Clone, Debug, Default)]
+pub struct DynamicUpdate {
+    pub mappers: Vec<(String, Mapper)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Mapping {
     pub root: ObjectMapping,
     /// the root `_meta` object, if given
     pub meta: Option<serde_json::Map<String, Value>>,
+    /// RootObjectMapper date_detection / numeric_detection when explicit
+    /// (defaults: true / false)
+    pub date_detection: Option<bool>,
+    pub numeric_detection: Option<bool>,
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, MappingError> {
@@ -189,22 +231,35 @@ fn nyi<T>(msg: impl Into<String>) -> Result<T, MappingError> {
     Err(MappingError::not_supported(msg))
 }
 
-/// XContentMapValues.nodeBooleanValue(node, name)
-fn bool_param(v: &Value, name: &str) -> Result<bool, MappingError> {
+/// Booleans.parseBoolean(node.toString()), as XContentMapValues
+/// .nodeBooleanValue(node) applies it: only "true" and "false".
+fn parse_boolean_node(v: &Value) -> Result<bool, String> {
     match v {
         Value::Bool(b) => Ok(*b),
         Value::String(s) if s == "true" => Ok(true),
         Value::String(s) if s == "false" => Ok(false),
-        other => {
-            let shown = match other {
-                Value::String(s) => s.clone(),
-                o => o.to_string(),
-            };
-            err(format!(
-                "Could not convert [{name}] to boolean: Failed to parse value [{shown}] as only [true] or [false] are allowed."
-            ))
-        }
+        other => Err(format!(
+            "Failed to parse value [{}] as only [true] or [false] are allowed.",
+            java_class_and_text(other).1
+        )),
     }
+}
+
+/// A field mapper's boolean parameter (FieldMapper.Parameter.boolParam):
+/// the IllegalArgumentException of Booleans.parseBoolean, wrapped by
+/// MapperService.
+fn bool_param(v: &Value, _name: &str) -> Result<bool, MappingError> {
+    parse_boolean_node(v).map_err(|m| MappingError::parse_iae(format!("Failed to parse mapping: {m}")))
+}
+
+/// XContentMapValues.nodeBooleanValue(node, name), the object and root
+/// parameters: "Could not convert [name] to boolean", caused by the parse
+/// failure.
+fn node_bool(v: &Value, name: &str) -> Result<bool, MappingError> {
+    parse_boolean_node(v).map_err(|m| MappingError {
+        nested: vec![("illegal_argument_exception", m)],
+        ..MappingError::parse_iae(format!("Failed to parse mapping: Could not convert [{name}] to boolean"))
+    })
 }
 
 fn int_param(v: &Value, name: &str) -> Result<i64, MappingError> {
@@ -218,20 +273,17 @@ fn int_param(v: &Value, name: &str) -> Result<i64, MappingError> {
     }
 }
 
+/// ObjectMapper.TypeParser.parseObjectOrDocumentTypeProperties: "strict" and
+/// "runtime" in any case, otherwise a boolean named [dynamic.dynamic].
 fn parse_dynamic(v: &Value) -> Result<Dynamic, MappingError> {
-    let s = match v {
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
-        Value::String(s) => s.to_lowercase(),
-        other => other.to_string(),
-    };
-    match s.as_str() {
-        "true" => Ok(Dynamic::True),
-        "false" => Ok(Dynamic::False),
-        "strict" => Ok(Dynamic::Strict),
-        "runtime" => Ok(Dynamic::Runtime),
-        _ => err(format!("No enum constant org.elasticsearch.index.mapper.ObjectMapper.Dynamic.{}", s.to_uppercase())),
+    let text = java_class_and_text(v).1;
+    if text.eq_ignore_ascii_case("strict") {
+        return Ok(Dynamic::Strict);
     }
+    if text.eq_ignore_ascii_case("runtime") {
+        return Ok(Dynamic::Runtime);
+    }
+    Ok(if node_bool(v, "dynamic.dynamic")? { Dynamic::True } else { Dynamic::False })
 }
 
 fn index_options(v: &Value, field: &str, allowed: &[&str]) -> Result<IndexOptionsParam, MappingError> {
@@ -264,20 +316,22 @@ impl Mapping {
         }
         let mut root =
             ObjectMapping { full_path: String::new(), enabled: true, dynamic: None, properties: BTreeMap::new() };
-        let mut meta = None;
+        let mut m = Mapping { root: root.clone(), meta: None, date_detection: None, numeric_detection: None };
         let mut unsupported: Vec<String> = Vec::new();
         for (k, val) in obj {
             match k.as_str() {
                 "properties" => parse_properties(val, "", &mut root.properties)?,
                 "dynamic" => root.dynamic = Some(parse_dynamic(val)?),
-                "enabled" => root.enabled = bool_param(val, "enabled")?,
+                "enabled" => root.enabled = node_bool(val, "enabled.enabled")?,
                 "_meta" => match val {
-                    Value::Object(m) => meta = Some(m.clone()),
-                    Value::Null => meta = None,
+                    Value::Object(meta) => m.meta = Some(meta.clone()),
+                    Value::Null => m.meta = None,
                     _ => return nyi("a non-object root [_meta] is not supported yet"),
                 },
-                "date_detection" | "numeric_detection" | "dynamic_templates" | "dynamic_date_formats"
-                | "_source" | "_routing" | "runtime" | "subobjects" | "_field_names" | "_data_stream_timestamp" => {
+                "date_detection" => m.date_detection = Some(node_bool(val, "date_detection")?),
+                "numeric_detection" => m.numeric_detection = Some(node_bool(val, "numeric_detection")?),
+                "dynamic_templates" | "dynamic_date_formats" | "date_formats" | "_source" | "_routing" | "runtime"
+                | "subobjects" | "_field_names" | "_data_stream_timestamp" => {
                     return nyi(format!("root mapping parameter [{k}] is not supported yet"));
                 }
                 _ => unsupported.push(format!("{k} : {val}")),
@@ -289,7 +343,75 @@ impl Mapping {
                 unsupported.join("] [")
             ));
         }
-        Ok(Mapping { root, meta })
+        m.root = root;
+        Ok(m)
+    }
+
+    /// RootObjectMapper.dateDetection()
+    pub fn date_detection(&self) -> bool {
+        self.date_detection.unwrap_or(true)
+    }
+
+    /// RootObjectMapper.numericDetection()
+    pub fn numeric_detection(&self) -> bool {
+        self.numeric_detection.unwrap_or(false)
+    }
+
+    /// RootObjectMapper.canRetainUnmappedFields: a document may keep a field
+    /// no mapper holds, because the root or an object below it is disabled
+    /// or has dynamic false or runtime (runtime fields are not supported).
+    pub fn can_retain_unmapped_fields(&self) -> bool {
+        fn retains(o: &ObjectMapping) -> bool {
+            !o.enabled
+                || matches!(o.dynamic, Some(Dynamic::False | Dynamic::Runtime))
+                || o.properties.values().any(|m| matches!(m, Mapper::Object(child) if retains(child)))
+        }
+        retains(&self.root)
+    }
+
+    /// Mapping.getRoot().getTotalFieldsCount(): every object and field
+    /// mapper below the root, multi-fields included (no runtime fields).
+    pub fn total_fields_count(&self) -> usize {
+        fn count(o: &ObjectMapping) -> usize {
+            o.properties
+                .values()
+                .map(|m| match m {
+                    Mapper::Leaf(f) => 1 + f.multi_fields.len(),
+                    Mapper::Object(child) => 1 + count(child),
+                })
+                .sum()
+        }
+        count(&self.root)
+    }
+
+    /// The mapping a dynamic update gives (MetadataMappingService merging a
+    /// MAPPING_AUTO_UPDATE): every new mapper inserted at its path, parents
+    /// first. A path the mapping already holds (a concurrent update added
+    /// it) keeps its mapper: an auto update never changes a field's type
+    /// (FieldMapper.Builder.mergeWith); an object meeting a field is
+    /// MapperErrors.throwObjectMappingConflictError.
+    pub fn merge_dynamic(&self, update: &DynamicUpdate) -> Result<Mapping, String> {
+        let conflict = |path: &str| format!("can't merge a non object mapping [{path}] with an object mapping");
+        let mut merged = self.clone();
+        for (path, mapper) in &update.mappers {
+            let parts: Vec<&str> = path.split('.').collect();
+            let (leaf, parents) = parts.split_last().expect("a path has a name");
+            let mut obj = &mut merged.root;
+            for (i, p) in parents.iter().enumerate() {
+                obj = match obj.properties.get_mut(*p) {
+                    Some(Mapper::Object(o)) => o,
+                    _ => return Err(conflict(&parts[..=i].join("."))),
+                };
+            }
+            match (obj.properties.get(*leaf), mapper) {
+                (None, m) => {
+                    obj.properties.insert(leaf.to_string(), m.clone());
+                }
+                (Some(Mapper::Object(_)), Mapper::Object(_)) | (Some(Mapper::Leaf(_)), Mapper::Leaf(_)) => {}
+                (Some(_), _) => return Err(conflict(path)),
+            }
+        }
+        Ok(merged)
     }
 
     /// The mapper at a full dotted path, if mapped (multi-fields included).
@@ -440,6 +562,17 @@ fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str],
     }
 }
 
+/// The mapper a field definition (`{"type": ..., ...}`) gives at `full`;
+/// dynamic mapping builds its mappers from such definitions.
+pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, MappingError> {
+    let Value::Object(obj) = def else {
+        return err(format!("Failed to parse mapping: Expected map for property [fields] on field [{full}]"));
+    };
+    let leaf = full.rsplit('.').next().unwrap_or(full);
+    let ty = property_type(leaf, obj)?;
+    parse_mapper(full, &ty, obj)
+}
+
 fn parse_mapper(full: &str, ty: &str, obj: &serde_json::Map<String, Value>) -> Result<Mapper, MappingError> {
     if ty == "object" {
         let mut o = ObjectMapping { full_path: full.to_string(), enabled: true, dynamic: None, properties: BTreeMap::new() };
@@ -447,7 +580,7 @@ fn parse_mapper(full: &str, ty: &str, obj: &serde_json::Map<String, Value>) -> R
             match k.as_str() {
                 "type" => {}
                 "properties" => parse_properties(v, full, &mut o.properties)?,
-                "enabled" => o.enabled = bool_param(v, "enabled")?,
+                "enabled" => o.enabled = node_bool(v, "enabled.enabled")?,
                 "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
                 "subobjects" => return nyi(format!("[subobjects] on object [{full}] is not supported yet")),
                 _ => {
@@ -488,7 +621,12 @@ fn parse_leaf(
                 ignore_malformed: false,
                 null_value: None,
             },
-            "date" => LeafKind::Date { ignore_malformed: false, null_value: None },
+            "float" | "double" => LeafKind::FloatingPoint {
+                ty: if ty == "float" { FloatType::Float } else { FloatType::Double },
+                coerce: true,
+                ignore_malformed: false,
+            },
+            "date" => LeafKind::Date { ignore_malformed: false, null_value: None, format: DateFormat::Default, root_locale: false },
             "boolean" => LeafKind::Boolean { null_value: None },
             _ if KNOWN_TYPES.contains(&ty) => {
                 return nyi(format!("field type [{ty}] on field [{full}] is not supported yet"));
@@ -515,7 +653,7 @@ fn parse_leaf(
             }
             ("doc_values", _) => f.doc_values = bool_param(v, "doc_values")?,
             ("meta", _) => f.echo.meta = parse_meta(full, v)?,
-            ("fields", LeafKind::Text { .. } | LeafKind::Keyword { .. } | LeafKind::Number { .. } | LeafKind::Date { .. } | LeafKind::Boolean { .. }) => {
+            ("fields", _) => {
                 if in_multi_field {
                     // ES ignores multi-fields of multi-fields with a deprecation warning
                     // since 8.0 it is an error for new indices
@@ -626,28 +764,34 @@ fn parse_leaf(
                     other => Some(number_null_value(other, *ty, full)?),
                 }
             }
-            // ---- date
-            ("format", LeafKind::Date { .. }) => {
-                if v.as_str() != Some(DEFAULT_DATE_FORMAT) {
-                    return Err(unsupported(&format!("{k}={v}")));
-                }
-                f.echo.format = Some(DEFAULT_DATE_FORMAT.to_string());
+            ("coerce", LeafKind::FloatingPoint { coerce, .. }) => {
+                *coerce = bool_param(v, "coerce")?;
+                f.echo.explicit_coerce = true;
             }
-            ("null_value", LeafKind::Date { null_value, .. }) => {
-                let text = match v {
+            ("ignore_malformed", LeafKind::FloatingPoint { ignore_malformed, .. }) => {
+                *ignore_malformed = bool_param(v, "ignore_malformed")?;
+                f.echo.explicit_ignore_malformed = true;
+            }
+            // the mapping source would need Java's float rendering of the value
+            ("null_value", LeafKind::FloatingPoint { .. }) => return Err(unsupported(k)),
+            // ---- date
+            ("format", LeafKind::Date { format, .. }) => {
+                *format = v.as_str().and_then(DateFormat::from_pattern).ok_or_else(|| unsupported(&format!("{k}={v}")))?;
+            }
+            ("null_value", LeafKind::Date { .. }) => {
+                // parsed with the final formatter, once every parameter is read
+                f.echo.null_value_text = match v {
                     Value::Null => None,
                     Value::String(s) => Some(s.clone()),
                     other => Some(other.to_string()),
                 };
-                *null_value = match &text {
-                    None => None,
-                    Some(t) => Some(crate::date::parse_to_millis(t, false).map_err(|e| {
-                        MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{full}]: {}", e.0))
-                    })?),
-                };
-                f.echo.null_value_text = text;
             }
-            ("locale", LeafKind::Date { .. }) => return Err(unsupported(k)),
+            // LocaleUtils.parse: "" is Locale.ROOT, "en" the default ENGLISH
+            ("locale", LeafKind::Date { root_locale, .. }) => match v.as_str() {
+                Some("") => *root_locale = true,
+                Some("en") => *root_locale = false,
+                _ => return Err(unsupported(&format!("{k}={v}"))),
+            },
             // ---- boolean
             ("null_value", LeafKind::Boolean { null_value }) => {
                 *null_value = match v {
@@ -658,6 +802,22 @@ fn parse_leaf(
             ("ignore_malformed", LeafKind::Boolean { .. }) => return Err(unsupported(k)),
             _ => return Err(unknown(k)),
         }
+    }
+    let null_text = f.echo.null_value_text.clone();
+    if let (LeafKind::Date { null_value, format, .. }, Some(t)) = (&mut f.kind, null_text) {
+        *null_value = Some(crate::date::parse_millis(&t, *format).map_err(|e| match e {
+            crate::date::ParseFailure::Unsupported(m) => MappingError::not_supported(m),
+            crate::date::ParseFailure::Invalid => {
+                let failed = format!("failed to parse date field [{t}] with format [{}]", format.pattern());
+                MappingError {
+                    nested: vec![
+                        ("illegal_argument_exception", failed.clone()),
+                        ("date_time_parse_exception", "Failed to parse with all enclosed parsers".into()),
+                    ],
+                    ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{full}]: {failed}"))
+                }
+            }
+        })?);
     }
     if matches!(f.kind, LeafKind::Text { .. }) && !f.index && f.echo.fielddata {
         // TextFieldMapper's constructor check
@@ -788,8 +948,54 @@ mod tests {
         // a trailing dot is dropped by Java's split; an empty array is an empty map
         let m = Mapping::parse(&json!({"properties": {"a.": {"type": "keyword"}, "e": []}})).unwrap();
         assert!(m.lookup("a").is_some() && m.lookup("e").is_none());
-        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double"}}})).is_err());
+        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "half_float"}}})).unwrap_err().error_type, "feature_not_supported");
+        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
+        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "normalizer": "lowercase"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "english"}}})).is_err());
+    }
+
+    #[test]
+    fn boolean_parameter_errors() {
+        // a field parameter: Booleans.parseBoolean's message
+        let e = Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "index": "x"}}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Failed to parse value [x] as only [true] or [false] are allowed.");
+        assert_eq!((e.cause_type, e.nested), ("illegal_argument_exception", vec![]));
+        // an object parameter names itself, with the parse failure as cause
+        let e = Mapping::parse(&json!({"dynamic": "TRUE"})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Could not convert [dynamic.dynamic] to boolean");
+        assert_eq!(
+            e.nested,
+            vec![("illegal_argument_exception", "Failed to parse value [TRUE] as only [true] or [false] are allowed.".into())]
+        );
+        let e = Mapping::parse(&json!({"date_detection": "no"})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Could not convert [date_detection] to boolean");
+        assert_eq!(Mapping::parse(&json!({"dynamic": "STRICT"})).unwrap().root.dynamic, Some(Dynamic::Strict));
+    }
+
+    #[test]
+    fn dynamic_update_merges() {
+        let m = Mapping::parse(&json!({"_meta": {"v": 1}, "numeric_detection": true, "properties": {"o": {"properties": {}}}})).unwrap();
+        let leaf = |p: &str, def: Value| (p.to_string(), mapper_from_definition(p, &def).unwrap());
+        let update = DynamicUpdate {
+            mappers: vec![
+                leaf("o.n", json!({"type": "long"})),
+                leaf("x", json!({"type": "object"})),
+                leaf("x.d", json!({"type": "date", "format": "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis", "locale": ""})),
+            ],
+        };
+        let merged = m.merge_dynamic(&update).unwrap();
+        assert_eq!(merged.total_fields_count(), 4);
+        assert_eq!(
+            crate::mapping_source::mapping_source(&merged),
+            json!({"_doc": {"_meta": {"v": 1}, "numeric_detection": true, "properties": {
+                "o": {"properties": {"n": {"type": "long"}}},
+                "x": {"properties": {"d": {"type": "date", "format": "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis", "locale": ""}}}
+            }}})
+        );
+        // a concurrent update that already added the path keeps the existing mapper
+        assert!(merged.merge_dynamic(&update).is_ok());
+        let clash = DynamicUpdate { mappers: vec![leaf("o.n.z", json!({"type": "long"}))] };
+        assert_eq!(merged.merge_dynamic(&clash).unwrap_err(), "can't merge a non object mapping [o.n] with an object mapping");
     }
 }

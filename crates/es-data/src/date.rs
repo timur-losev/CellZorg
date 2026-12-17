@@ -1,22 +1,72 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/common/time/FastDateTimeParser.java
-//   server/src/main/java/org/elasticsearch/common/time/JavaDateFormatter.java (defaultRoundUp)
+//   server/src/main/java/org/elasticsearch/common/time/JavaDateFormatter.java (defaultRoundUp, combined parsers)
+//   server/src/main/java/org/elasticsearch/common/time/DateFormatters.java (genericPatternFormatter, from)
 //   server/src/main/java/org/elasticsearch/common/time/EpochTime.java (epoch_millis)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (bounds)
+//   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (dynamic date formats)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// The default date format "strict_date_optional_time||epoch_millis" with
-// ES's round-up semantics. Normal parsing fills missing parts with
-// January 1st / 00:00:00.000; round-up parsing fills MONTH=1, DAY=1 but
-// HOUR=23, MINUTE=59, SECOND=59, NANO=999_999_999 (so "2026-12-12" covers
-// the whole day while "2026-12" covers only December 1st). A 4-digit input
-// is a year before epoch_millis is tried. Named time zones and date math
-// ("now", "||") are explicit errors until ported.
+// Two date formats: DateFieldMapper's default "strict_date_optional_time||
+// epoch_millis", and "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis", the
+// second format dynamic mapping detects. A combined format tries its parsers
+// in order; the first that consumes the whole input wins.
+//
+// The default format has ES's round-up semantics for queries: normal parsing
+// fills missing parts with January 1st / 00:00:00.000; round-up parsing fills
+// MONTH=1, DAY=1 but HOUR=23, MINUTE=59, SECOND=59, NANO=999_999_999 (so
+// "2026-12-12" covers the whole day while "2026-12" covers only December
+// 1st). A 4-digit input is a year before epoch_millis is tried. Named time
+// zones and query date math ("now", "||") are explicit errors until ported.
+//
+// "yyyy/MM/dd ..." is a java.time pattern compiled with ResolverStyle.STRICT
+// (DateFormatters.genericPatternFormatter): `yyyy` is year-of-era with
+// SignStyle.EXCEEDS_PAD (exactly four digits, or a '+' and more than four),
+// the other fields exactly two digits; values out of range and days the
+// month does not have fail the parse.
 
 #[derive(Debug)]
 pub struct DateError(pub String);
+
+/// FastDateTimeParser reached a region-based zone id, which needs the tz
+/// database (not ported).
+const NAMED_ZONES_NOT_SUPPORTED: &str = "named time zones are not supported yet";
+
+/// The date formats this port parses and indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateFormat {
+    /// strict_date_optional_time||epoch_millis
+    Default,
+    /// yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis
+    Slash,
+}
+
+impl DateFormat {
+    pub fn pattern(self) -> &'static str {
+        match self {
+            DateFormat::Default => "strict_date_optional_time||epoch_millis",
+            DateFormat::Slash => "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis",
+        }
+    }
+
+    pub fn from_pattern(p: &str) -> Option<DateFormat> {
+        [DateFormat::Default, DateFormat::Slash].into_iter().find(|f| f.pattern() == p)
+    }
+
+    /// RootObjectMapper.Defaults.DYNAMIC_DATE_TIME_FORMATTERS, in order.
+    pub const DYNAMIC: [DateFormat; 2] = [DateFormat::Default, DateFormat::Slash];
+}
+
+/// Why DateFormatter.parseMillis rejected an input.
+#[derive(Debug, PartialEq)]
+pub enum ParseFailure {
+    /// no parser of the format accepts it (DateTimeParseException)
+    Invalid,
+    /// valid for ES, but needs something this port lacks
+    Unsupported(String),
+}
 
 struct Parts {
     year: i64,
@@ -56,7 +106,7 @@ fn parse_offset(s: &[u8], mut pos: usize) -> Result<i64, DateError> {
     let positive = match s[pos] {
         b'+' => true,
         b'-' => false,
-        _ => return Err(DateError("named time zones are not supported yet".into())),
+        _ => return Err(DateError(NAMED_ZONES_NOT_SUPPORTED.into())),
     };
     pos += 1;
     let bad = || DateError("invalid offset".into());
@@ -234,6 +284,102 @@ fn parse_epoch_millis(s: &str) -> Option<i64> {
     int_part.parse::<i64>().ok()
 }
 
+/// strict_date_optional_time through FastDateTimeParser (leading '-' negates
+/// the year); None when the grammar or the calendar rejects the input.
+fn parse_default_date(text: &str, round_up: bool) -> Result<Option<i64>, ParseFailure> {
+    let b = text.as_bytes();
+    if b.is_empty() {
+        return Ok(None);
+    }
+    let (neg, body) = if b[0] == b'-' { (true, &b[1..]) } else { (false, b) };
+    match parse_strict(body) {
+        Ok(mut p) => {
+            if neg {
+                p.year = -p.year;
+            }
+            Ok(to_millis(&p, round_up).ok())
+        }
+        Err(e) if e.0 == NAMED_ZONES_NOT_SUPPORTED => Err(ParseFailure::Unsupported(format!(
+            "date [{text}] names a time zone; named time zones are not supported yet"
+        ))),
+        Err(_) => Ok(None),
+    }
+}
+
+/// java.time NumberPrinterParser for `yyyy` (YEAR_OF_ERA, min 4, max 19,
+/// EXCEEDS_PAD, strict): returns the year and the position after it.
+fn parse_year_of_era(s: &[u8]) -> Option<(i64, usize)> {
+    let (sign, start) = match s.first() {
+        Some(b'+') => (1, 1),
+        Some(b'-') => (-1, 1),
+        _ => (0, 0),
+    };
+    let mut pos = start;
+    while pos < s.len() && pos - start < 19 && s[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    let len = pos - start;
+    if len < 4 {
+        return None;
+    }
+    // EXCEEDS_PAD in strict parsing: '+' only beyond the pad width, and a
+    // value beyond it must carry the '+'
+    match sign {
+        1 if len <= 4 => return None,
+        0 if len > 4 => return None,
+        _ => {}
+    }
+    let v: i64 = std::str::from_utf8(&s[start..pos]).ok()?.parse().ok()?;
+    // a negative year of era, or zero, is out of the field's range (1..999_999_999)
+    if sign == -1 || !(1..=999_999_999).contains(&v) {
+        return None;
+    }
+    Some((v, pos))
+}
+
+/// "yyyy/MM/dd HH:mm:ss", then "yyyy/MM/dd" (ResolverStyle.STRICT; the
+/// time is UTC). None when neither consumes the whole input.
+fn parse_slash_date(text: &str) -> Option<i64> {
+    let s = text.as_bytes();
+    let (year, mut pos) = parse_year_of_era(s)?;
+    let two = |pos: &mut usize, sep: u8| -> Option<u32> {
+        if s.get(*pos) != Some(&sep) {
+            return None;
+        }
+        let v = int_at(s, *pos + 1, *pos + 3)?;
+        *pos += 3;
+        Some(v)
+    };
+    let month = two(&mut pos, b'/')?;
+    let day = two(&mut pos, b'/')?;
+    let (hour, minute, second) = if pos == s.len() {
+        (0, 0, 0)
+    } else {
+        let h = two(&mut pos, b' ')?;
+        let m = two(&mut pos, b':')?;
+        let sec = two(&mut pos, b':')?;
+        if pos != s.len() {
+            return None;
+        }
+        (h, m, sec)
+    };
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    Some((days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64) * 1000)
+}
+
+/// DateFormatter.parseMillis for `format` (no date math: "now" is just text
+/// no parser accepts).
+pub fn parse_millis(text: &str, format: DateFormat) -> Result<i64, ParseFailure> {
+    let parsed = match format {
+        DateFormat::Default => parse_default_date(text, false)?,
+        DateFormat::Slash => parse_slash_date(text),
+    };
+    parsed.or_else(|| parse_epoch_millis(text)).ok_or(ParseFailure::Invalid)
+}
+
 /// DateFieldType.parseToLong with the default formatter, millisecond resolution.
 pub fn parse_to_millis(text: &str, round_up: bool) -> Result<i64, DateError> {
     if text.starts_with("now") || text.contains("||") {
@@ -281,5 +427,27 @@ mod tests {
         assert_eq!(parse_to_millis("1970", false).unwrap(), 0);
         assert_eq!(parse_to_millis("1797033600000", false).unwrap(), day);
         assert!(parse_to_millis("2026-02-30", false).is_err());
+    }
+
+    #[test]
+    fn parse_millis_per_format() {
+        let day = 1_420_070_400_000; // 2015-01-01T00:00:00Z
+        assert_eq!(parse_millis("2015-01-01", DateFormat::Default), Ok(day));
+        assert_eq!(parse_millis("now", DateFormat::Default), Err(ParseFailure::Invalid));
+        assert!(matches!(
+            parse_millis("2015-01-01T10:00:00Europe/Berlin", DateFormat::Default),
+            Err(ParseFailure::Unsupported(_))
+        ));
+        assert_eq!(parse_millis("2015/01/01", DateFormat::Default), Err(ParseFailure::Invalid));
+        // the slash format: both patterns, then epoch_millis
+        assert_eq!(parse_millis("2015/01/01", DateFormat::Slash), Ok(day));
+        assert_eq!(parse_millis("2015/01/01 12:10:30", DateFormat::Slash), Ok(day + 43_830_000));
+        assert_eq!(parse_millis("1420070400000", DateFormat::Slash), Ok(day));
+        assert_eq!(parse_millis("2015-01-01", DateFormat::Slash), Err(ParseFailure::Invalid));
+        // what a live 9.6.0 node detects as dates and what it maps as text
+        assert!(parse_millis("+12015/01/01", DateFormat::Slash).is_ok());
+        for text in ["0000/01/01", "2015/1/01", "2015/01/01 24:00:00", "2015/02/30", "12015/01/01", "+2015/01/01", "-2015/01/01"] {
+            assert_eq!(parse_millis(text, DateFormat::Slash), Err(ParseFailure::Invalid), "{text}");
+        }
     }
 }

@@ -63,14 +63,17 @@ pub fn kinds_from_mapping(mapping: &Value) -> std::collections::BTreeMap<String,
     out
 }
 
-fn mapped_kind(ty: &str) -> FieldKind {
+/// The query kind of a mapped field. Queries read dates with the default
+/// format only, so a date field with another format is not queryable yet;
+/// float and double fields are not either.
+fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     match ty {
         "text" => FieldKind::Text,
         "keyword" => FieldKind::Keyword,
         "long" => FieldKind::Long,
         "integer" | "short" | "byte" => FieldKind::Int,
         "boolean" => FieldKind::Boolean,
-        "date" => FieldKind::Date,
+        "date" if def.get("format").is_none() => FieldKind::Date,
         _ => FieldKind::Unsupported,
     }
 }
@@ -84,7 +87,7 @@ fn flatten_props(
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
         match def.get("type").and_then(Value::as_str) {
             Some(ty) if ty != "object" => {
-                out.insert(path.clone(), mapped_kind(ty));
+                out.insert(path.clone(), mapped_kind(ty, def));
             }
             _ => {}
         }
@@ -94,7 +97,7 @@ fn flatten_props(
         if let Some(multi) = def.get("fields").and_then(Value::as_object) {
             for (sub, sdef) in multi {
                 if let Some(ty) = sdef.get("type").and_then(Value::as_str) {
-                    out.insert(format!("{path}.{sub}"), mapped_kind(ty));
+                    out.insert(format!("{path}.{sub}"), mapped_kind(ty, sdef));
                 }
             }
         }

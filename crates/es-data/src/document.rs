@@ -4,11 +4,17 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java
-//   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (ignored fields, _field_names)
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (ignored fields, _field_names,
+//   dynamic mappers: addDynamicMapper, getDynamicMapper)
+//   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
+//   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (remainingFieldsUntilLimit)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse, multi-fields, error wrapping)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parseCreateField)
-//   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (value, addIntFields, addLongFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (value, addIntFields, addLongFields,
+//   FLOAT and DOUBLE parse and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
@@ -27,14 +33,20 @@
 //     sorted by full path; _field_names entries right after their field)
 //   postParse: _ignored, then _seq_no and _primary_term
 // Each value becomes the same Lucene fields its ES mapper creates
-// (KeywordField = postings + SORTED_SET; LongField / IntField = point +
-// SORTED_NUMERIC; boolean = "T"/"F" term + SORTED_NUMERIC 0/1; text =
-// StandardAnalyzer tokens with norms). The version, sequence number and
-// primary term are the values InternalEngine assigns before indexing.
+// (KeywordField = postings + SORTED_SET; LongField / IntField / FloatField /
+// DoubleField = point + SORTED_NUMERIC; boolean = "T"/"F" term +
+// SORTED_NUMERIC 0/1; text = StandardAnalyzer tokens with norms). The
+// version, sequence number and primary term are the values InternalEngine
+// assigns before indexing.
 //
-// Dynamic mapping is not ported yet: a value for an unmapped field under
-// dynamic true/runtime fails with feature_not_supported (nulls and empty
-// arrays, which create no mapping in ES, pass).
+// Dynamic mapping (dynamic: true): a value at a path the mapping does not
+// hold gets a mapper from its JSON token (DynamicFieldsBuilder.Concrete),
+// objects get object mappers. The first mapper created for a path parses
+// every later value at that path in the same document. The new mappers
+// come back as the document's dynamic update, which the caller merges into
+// the mapping before indexing the document again. Not ported: runtime
+// fields (dynamic: runtime), dynamic templates and the dense_vector mapping
+// of long float arrays; each fails with feature_not_supported.
 //
 // JVM artifact not carried over: the streaming XContentParser cursor and the
 // per-document context objects; the document is walked as a tree that keeps
@@ -44,15 +56,29 @@ use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
 use core_codec_lucene::indexing_chain::{
     compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue,
 };
-use core_codec_lucene::segment_writer::{long_to_sortable_bytes, StoredW};
+use core_codec_lucene::segment_writer::{
+    double_to_sortable_long, float_to_sortable_int, int_to_sortable_bytes, long_to_sortable_bytes, StoredW,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
+use crate::date::{DateFormat, ParseFailure};
 use crate::json::{self, JVal, Node};
-use crate::mapping::{Dynamic, FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType, ObjectMapping, MAX_TERM_LENGTH};
+use crate::mapping::{
+    Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
+    ObjectMapping, MAX_TERM_LENGTH,
+};
 
 /// Lucene Analyzer.getOffsetGap default
 const OFFSET_GAP: u32 = 1;
 /// AbstractXContentParser.MAX_NUMERIC_STRING_LENGTH
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
+/// MapperService.INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING default
+const TOTAL_FIELDS_LIMIT: i64 = 1000;
+/// MapperService.INDEX_MAPPING_DEPTH_LIMIT_SETTING default
+const DEPTH_LIMIT: usize = 20;
+/// DenseVectorFieldMapper.MIN_DIMS_FOR_DYNAMIC_FLOAT_MAPPING, MAX_DIMS_COUNT
+const DENSE_VECTOR_DIMS: std::ops::RangeInclusive<usize> = 128..=4096;
 
 /// Values InternalEngine writes into the metadata fields.
 #[derive(Clone, Copy, Debug)]
@@ -91,11 +117,129 @@ pub fn es_norm(_field: &str, index_options: IndexOptions, state: &InvertState) -
     }
 }
 
+/// A parsed document: its Lucene fields, and the mapping update parsing it
+/// requires (DocumentParser.createDynamicUpdate) when it introduced fields.
+/// A document with an update is indexed only after the update is merged
+/// into the mapping and the document is parsed again.
+#[derive(Debug)]
+pub struct ParsedDocument {
+    pub fields: Vec<DocField>,
+    pub dynamic_update: Option<DynamicUpdate>,
+}
+
 struct Ctx<'a> {
     id: &'a str,
     fields: Vec<DocField>,
     /// DocumentParserContext.ignoredFields, in first-seen order
     ignored: Vec<String>,
+    dynamic: DynamicMappers,
+}
+
+/// The mappers dynamic mapping creates while parsing one document
+/// (DocumentParserContext.dynamicMappers and builtDynamicMappers).
+struct DynamicMappers {
+    date_detection: bool,
+    numeric_detection: bool,
+    /// in creation order, so parents precede their children
+    created: Vec<(String, Rc<Mapper>)>,
+    by_path: HashMap<String, usize>,
+    /// NewFieldsBudget.Throwing: fields the mapping can still take
+    budget: i64,
+}
+
+impl DynamicMappers {
+    fn get(&self, path: &str) -> Option<Rc<Mapper>> {
+        self.by_path.get(path).map(|&i| self.created[i].1.clone())
+    }
+
+    /// DocumentParserContext.addDynamicMapper: the depth limit for an
+    /// object, then the total fields budget (a leaf costs itself and its
+    /// multi-fields).
+    fn add(&mut self, path: &str, mapper: Mapper, location: &str) -> Result<Rc<Mapper>, DocError> {
+        let cost = match &mapper {
+            Mapper::Object(_) => {
+                // MappingParserContext.checkObjectDepthLimit
+                if path.matches('.').count() + 2 > DEPTH_LIMIT {
+                    return Err(failed_to_parse(
+                        location,
+                        DocError::new(
+                            "mapper_parsing_exception",
+                            format!("Limit of mapping depth [{DEPTH_LIMIT}] has been exceeded due to object field [{path}]"),
+                        ),
+                    ));
+                }
+                1
+            }
+            Mapper::Leaf(f) => 1 + f.multi_fields.len() as i64,
+        };
+        if self.budget < cost {
+            return Err(failed_to_parse(
+                location,
+                DocError::iae(format!("Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded")),
+            ));
+        }
+        self.budget -= cost;
+        let mapper = Rc::new(mapper);
+        self.by_path.insert(path.to_string(), self.created.len());
+        self.created.push((path.to_string(), mapper.clone()));
+        Ok(mapper)
+    }
+
+    /// DynamicFieldsBuilder.createDynamicFieldFromValue with the Concrete
+    /// strategy: the definition of the mapper a value token gets.
+    fn leaf_definition(&self, node: &Node) -> Result<serde_json::Value, DocError> {
+        use serde_json::json;
+        let text_def = || json!({"type": "text", "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}});
+        Ok(match &node.val {
+            JVal::Str(s) => {
+                let as_long = java_parses_long(s);
+                let as_double = java_float_literal(s).is_ok();
+                if as_long && self.numeric_detection {
+                    json!({"type": "long"})
+                } else if as_double && self.numeric_detection {
+                    // DynamicFieldsBuilder: float, not double, without a template
+                    json!({"type": "float"})
+                } else if !as_long && !as_double && self.date_detection {
+                    // pure numbers never become dates (epoch_millis would take them)
+                    match detect_date(s)? {
+                        // DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER: the default
+                        // pattern and locale, neither of which is serialized
+                        Some(DateFormat::Default) => json!({"type": "date"}),
+                        // the other dynamic formatter carries Locale.ROOT
+                        Some(f) => json!({"type": "date", "format": f.pattern(), "locale": ""}),
+                        None => text_def(),
+                    }
+                } else {
+                    text_def()
+                }
+            }
+            JVal::Num { is_int: true, .. } => json!({"type": "long"}),
+            JVal::Num { .. } => json!({"type": "float"}),
+            JVal::Bool(_) => json!({"type": "boolean"}),
+            JVal::Null | JVal::Arr(_) | JVal::Obj(_) => unreachable!("only value tokens get leaf mappers"),
+        })
+    }
+}
+
+/// RootObjectMapper.dynamicDateTimeFormatters in order: the first that
+/// parses the text names the new field's format.
+fn detect_date(text: &str) -> Result<Option<DateFormat>, DocError> {
+    for format in DateFormat::DYNAMIC {
+        match crate::date::parse_millis(text, format) {
+            Ok(_) => return Ok(Some(format)),
+            Err(ParseFailure::Invalid) => continue,
+            Err(ParseFailure::Unsupported(m)) => return Err(DocError::new("feature_not_supported", m)),
+        }
+    }
+    Ok(None)
+}
+
+/// DocumentParser.wrapInDocumentParsingException for a failure outside a
+/// field mapper: "failed to parse: " and the message, at the current token.
+fn failed_to_parse(location: &str, cause: DocError) -> DocError {
+    let mut e = DocError::parsing(location, format!("failed to parse: {}", cause.reason));
+    e.caused_by = Some(Box::new(cause));
+    e
 }
 
 impl Ctx<'_> {
@@ -118,7 +262,7 @@ impl Ctx<'_> {
 }
 
 /// Parse `source` (the bytes stored as _source) for document `id`.
-pub fn parse_document(mapping: &Mapping, id: &str, source: &[u8], seq: &SeqNos) -> Result<Vec<DocField>, DocError> {
+pub fn parse_document(mapping: &Mapping, id: &str, source: &[u8], seq: &SeqNos) -> Result<ParsedDocument, DocError> {
     parse_routed_document(mapping, id, None, source, seq)
 }
 
@@ -130,7 +274,7 @@ pub fn parse_routed_document(
     routing: Option<&str>,
     source: &[u8],
     seq: &SeqNos,
-) -> Result<Vec<DocField>, DocError> {
+) -> Result<ParsedDocument, DocError> {
     if source.is_empty() {
         return Err(DocError::new("document_parsing_exception", "failed to parse, document is empty"));
     }
@@ -140,7 +284,15 @@ pub fn parse_routed_document(
     let JVal::Obj(entries) = &root.val else {
         return Err(DocError::parsing(&root.location(), "Malformed content, must start with an object"));
     };
-    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new() };
+    let dynamic = DynamicMappers {
+        date_detection: mapping.date_detection(),
+        numeric_detection: mapping.numeric_detection(),
+        created: Vec::new(),
+        by_path: HashMap::new(),
+        // MappingLookup.remainingFieldsUntilLimit
+        budget: TOTAL_FIELDS_LIMIT - mapping.total_fields_count() as i64,
+    };
+    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new(), dynamic };
 
     // preParse, metadata mappers sorted by name
     let uid = es_codec::uid::encode_id(id);
@@ -183,7 +335,13 @@ pub fn parse_routed_document(
     let mut primary_term = DocField::new("_primary_term");
     primary_term.doc_value = Some(DocValue::Numeric(seq.primary_term));
     ctx.fields.push(primary_term);
-    Ok(ctx.fields)
+    let dynamic_update = (!ctx.dynamic.created.is_empty()).then(|| DynamicUpdate {
+        mappers: std::mem::take(&mut ctx.dynamic.created)
+            .into_iter()
+            .map(|(path, m)| (path, Rc::try_unwrap(m).unwrap_or_else(|shared| (*shared).clone())))
+            .collect(),
+    });
+    Ok(ParsedDocument { fields: ctx.fields, dynamic_update })
 }
 
 /// SequenceIDFields.tombstone(POINTS_AND_DOC_VALUES).addFields after
@@ -257,29 +415,53 @@ fn parse_object(ctx: &mut Ctx, obj: &ObjectMapping, entries: &[(String, Node)], 
 }
 
 fn parse_path(ctx: &mut Ctx, obj: &ObjectMapping, parts: &[&str], node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
-    let name = parts[0];
-    let rest = &parts[1..];
-    match obj.properties.get(name) {
-        None => parse_unmapped(obj, name, rest, node, dynamic),
-        Some(Mapper::Object(child)) if !rest.is_empty() => {
+    match obj.properties.get(parts[0]) {
+        Some(m) => parse_mapped(ctx, m, &parts[1..], node, dynamic, false),
+        None => parse_unmapped(ctx, obj, parts[0], &parts[1..], node, dynamic, false),
+    }
+}
+
+/// A value for a mapper. `rest` is what remains of a dotted key
+/// (DotExpandingXContentParser: "a.b": v is {"a": {"b": v}}, its made-up
+/// tokens located at the key, the closing ones at the value's last token).
+/// `in_array`: the value is an array element.
+fn parse_mapped(
+    ctx: &mut Ctx,
+    m: &Mapper,
+    rest: &[&str],
+    node: &Node,
+    dynamic: Dynamic,
+    in_array: bool,
+) -> Result<(), DocError> {
+    match m {
+        // a disabled object skips everything below it
+        Mapper::Object(child) if !rest.is_empty() && !child.enabled => Ok(()),
+        Mapper::Object(child) if !rest.is_empty() => {
             let d = child.dynamic.unwrap_or(dynamic);
             parse_path(ctx, child, rest, node, d)
         }
-        Some(Mapper::Leaf(f)) if !rest.is_empty() => {
+        Mapper::Leaf(f) if !rest.is_empty() => {
             // a dotted key below a leaf: ES hands the leaf an object
+            let (line, column) = node.key.unwrap_or((node.line, node.column));
             let mut inner = node.clone();
             for p in rest.iter().rev() {
-                inner = Node { val: JVal::Obj(vec![(p.to_string(), inner)]), line: node.line, column: node.column };
+                inner = Node { val: JVal::Obj(vec![(p.to_string(), inner)]), line, column, end: node.end, key: None };
             }
             parse_leaf(ctx, f, &inner)
         }
-        Some(Mapper::Object(child)) => parse_object_value(ctx, child, node, dynamic),
-        Some(Mapper::Leaf(f)) => parse_leaf(ctx, f, node),
+        Mapper::Object(child) => parse_object_value(ctx, child, node, dynamic, in_array),
+        Mapper::Leaf(f) => parse_leaf(ctx, f, node),
     }
 }
 
 /// A value for an object mapper: an object, null, or an array of those.
-fn parse_object_value(ctx: &mut Ctx, child: &ObjectMapping, node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
+fn parse_object_value(
+    ctx: &mut Ctx,
+    child: &ObjectMapping,
+    node: &Node,
+    dynamic: Dynamic,
+    in_array: bool,
+) -> Result<(), DocError> {
     match &node.val {
         JVal::Null => Ok(()),
         JVal::Obj(entries) => {
@@ -291,59 +473,126 @@ fn parse_object_value(ctx: &mut Ctx, child: &ObjectMapping, node: &Node, dynamic
         }
         JVal::Arr(items) => {
             for item in items {
-                parse_object_value(ctx, child, item, dynamic)?;
+                parse_object_value(ctx, child, item, dynamic, true)?;
             }
             Ok(())
         }
+        // the field name is the parser's current name, which a value
+        // inside an array does not have
         _ => Err(DocError::parsing(
             &node.location(),
             format!(
                 "object mapping for [{}] tried to parse field [{}] as object, but found a concrete value",
                 child.full_path,
-                child.full_path.rsplit('.').next().unwrap_or_default()
+                if in_array { "null" } else { child.full_path.rsplit('.').next().unwrap_or_default() }
             ),
         )),
     }
 }
 
-/// True if parsing `v` under dynamic mapping would add a mapping (any
-/// non-null value or any object); nulls and empty arrays add nothing.
-fn creates_mapping(v: &JVal) -> bool {
-    match v {
-        JVal::Null => false,
-        JVal::Arr(items) => items.iter().any(|i| creates_mapping(&i.val)),
-        _ => true,
-    }
-}
-
+/// A value at a path the parent's mapping does not hold (parseObjectDynamic,
+/// parseArrayDynamic, parseNullValue, parseDynamicValue): strict rejects
+/// it, false skips it, true maps it with the mapper this document already
+/// created for the path or with a new one. Nulls and empty arrays create
+/// nothing; an array is its elements, one by one.
 fn parse_unmapped(
+    ctx: &mut Ctx,
     obj: &ObjectMapping,
     name: &str,
     rest: &[&str],
     node: &Node,
     dynamic: Dynamic,
+    in_array: bool,
 ) -> Result<(), DocError> {
+    // the current token: a made-up object of a dotted key, or the value
+    let location = if rest.is_empty() { node.location() } else { node.key_location() };
     match dynamic {
-        Dynamic::Strict => Err(DocError::new(
-            "strict_dynamic_mapping_exception",
-            format!(
-                "[{}] mapping set to strict, dynamic introduction of [{name}] within [{}] is not allowed",
-                node.location(),
-                object_name(obj)
-            ),
-        )),
-        Dynamic::False => Ok(()),
-        Dynamic::True | Dynamic::Runtime => {
-            if rest.is_empty() && !creates_mapping(&node.val) {
-                return Ok(());
-            }
-            let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
-            Err(DocError::new(
-                "feature_not_supported",
-                format!("dynamic mapping of unmapped field [{full}] is not supported yet; map the field explicitly"),
+        Dynamic::Strict => {
+            return Err(DocError::new(
+                "strict_dynamic_mapping_exception",
+                format!(
+                    "[{location}] mapping set to strict, dynamic introduction of [{name}] within [{}] is not allowed",
+                    object_name(obj)
+                ),
             ))
         }
+        Dynamic::False => return Ok(()),
+        Dynamic::True | Dynamic::Runtime => {}
     }
+    let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
+    if !rest.is_empty() {
+        let m = dynamic_object(ctx, &full, &location, dynamic)?;
+        return parse_mapped(ctx, &m, rest, node, dynamic, false);
+    }
+    match &node.val {
+        JVal::Null => Ok(()),
+        JVal::Arr(items) => {
+            let mut values = 0;
+            for item in items {
+                if !matches!(item.val, JVal::Null | JVal::Arr(_) | JVal::Obj(_)) {
+                    values += 1;
+                }
+                parse_unmapped(ctx, obj, name, rest, item, dynamic, true)?;
+            }
+            // DocumentParser.postProcessDynamicArrayMapping
+            if DENSE_VECTOR_DIMS.contains(&values) {
+                if let Some(Mapper::Leaf(FieldMapping { kind: LeafKind::FloatingPoint { ty: FloatType::Float, .. }, .. })) =
+                    ctx.dynamic.get(&full).as_deref()
+                {
+                    return Err(DocError::new(
+                        "feature_not_supported",
+                        format!(
+                            "dynamic mapping of the float array [{full}] as [dense_vector] is not supported yet; map the field explicitly"
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        JVal::Obj(_) => {
+            let m = dynamic_object(ctx, &full, &location, dynamic)?;
+            parse_mapped(ctx, &m, &[], node, dynamic, in_array)
+        }
+        _ => {
+            let m = match ctx.dynamic.get(&full) {
+                Some(m) => m,
+                None if dynamic == Dynamic::Runtime => {
+                    return Err(DocError::new(
+                        "feature_not_supported",
+                        format!(
+                            "dynamic mapping of [{full}] as a runtime field ([dynamic: runtime]) is not supported yet; map the field explicitly"
+                        ),
+                    ))
+                }
+                None => {
+                    let def = ctx.dynamic.leaf_definition(node)?;
+                    let mapper = crate::mapping::mapper_from_definition(&full, &def)
+                        .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
+                    ctx.dynamic.add(&full, mapper, &location)?
+                }
+            };
+            parse_mapped(ctx, &m, &[], node, dynamic, in_array)
+        }
+    }
+}
+
+/// The object mapper an unmapped object gets: the one this document
+/// already created for the path, or a new one (parseObjectDynamic). Under
+/// dynamic runtime objects are not mapped (NoOpObjectMapper).
+fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -> Result<Rc<Mapper>, DocError> {
+    if let Some(m) = ctx.dynamic.get(full) {
+        return Ok(m);
+    }
+    let object = Mapper::Object(ObjectMapping {
+        full_path: full.to_string(),
+        enabled: true,
+        dynamic: None,
+        properties: BTreeMap::new(),
+    });
+    if dynamic == Dynamic::Runtime {
+        return Ok(Rc::new(object));
+    }
+    ctx.dynamic.add(full, object, location)
 }
 
 /// A leaf mapper's value: arrays are flattened into their elements.
@@ -363,16 +612,25 @@ fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocErr
 
 /// FieldMapper.parse: parseCreateField, any failure rethrown as a
 /// document_parsing_exception with a preview of the value.
+/// The error is located where the parser stands after reading the value
+/// for the preview: at an object's closing bracket.
 fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
     parse_create_field(ctx, f, node).map_err(|cause| {
+        let shown = match (&f.kind, &node.val) {
+            // Jackson hands out the number as the type last read from it: a
+            // float field read a decimal token as a float
+            (LeafKind::FloatingPoint { ty: FloatType::Float, .. }, JVal::Num { raw, is_int: false }) => {
+                crate::java_fmt::java_float(raw.parse::<f32>().expect("a JSON number"))
+            }
+            (_, v) => preview(v),
+        };
         let mut e = DocError::parsing(
-            &node.location(),
+            &node.end_location(),
             format!(
-                "failed to parse field [{}] of type [{}] in {}. Preview of field's value: '{}'",
+                "failed to parse field [{}] of type [{}] in {}. Preview of field's value: '{shown}'",
                 f.full_path,
                 f.kind.type_name(),
                 ctx.document_description(),
-                preview(&node.val)
             ),
         );
         e.caused_by = Some(Box::new(cause));
@@ -441,9 +699,18 @@ fn parse_boolean_text(text: &str) -> Result<bool, DocError> {
     }
 }
 
-/// Double.parseDouble (decimal forms; hexadecimal floats are rejected as
-/// not supported yet).
-fn java_parse_double(text: &str) -> Result<f64, DocError> {
+/// A Java floating-point literal as FloatingDecimal.readJavaFormatString
+/// reads it: surrounding whitespace (chars <= ' ') trimmed, an optional
+/// sign, then NaN, Infinity, a decimal or a hexadecimal significand.
+enum JavaFloat<'a> {
+    NaN,
+    Infinity { neg: bool },
+    /// the digits, without sign and type suffix
+    Decimal { neg: bool, body: &'a str },
+    Hex,
+}
+
+fn java_float_literal(text: &str) -> Result<JavaFloat<'_>, DocError> {
     let nfe = |s: &str| DocError::new("number_format_exception", format!("For input string: \"{s}\""));
     let t = text.trim_matches(|c: char| c <= ' ');
     if t.is_empty() {
@@ -454,55 +721,138 @@ fn java_parse_double(text: &str) -> Result<f64, DocError> {
         b'+' => (false, &t[1..]),
         _ => (false, t),
     };
-    let v = if body == "NaN" {
-        f64::NAN
-    } else if body == "Infinity" {
-        f64::INFINITY
-    } else if body.starts_with("0x") || body.starts_with("0X") {
-        return Err(DocError::new(
-            "feature_not_supported",
-            format!("hexadecimal floating-point value [{t}] is not supported yet"),
-        ));
-    } else {
-        let body = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
-        let b = body.as_bytes();
-        let mut i = 0;
-        let int_start = i;
-        while i < b.len() && b[i].is_ascii_digit() {
+    if body == "NaN" {
+        return Ok(JavaFloat::NaN);
+    }
+    if body == "Infinity" {
+        return Ok(JavaFloat::Infinity { neg });
+    }
+    let digits_from = |b: &[u8], mut i: usize, hex: bool| {
+        while i < b.len() && (if hex { b[i].is_ascii_hexdigit() } else { b[i].is_ascii_digit() }) {
             i += 1;
         }
-        let int_digits = i - int_start;
-        let mut frac_digits = 0;
-        if i < b.len() && b[i] == b'.' {
-            i += 1;
-            let s = i;
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
-            }
-            frac_digits = i - s;
-        }
-        if int_digits + frac_digits == 0 {
-            return Err(nfe(t));
-        }
-        if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-            i += 1;
-            if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-                i += 1;
-            }
-            let s = i;
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i == s {
-                return Err(nfe(t));
-            }
-        }
-        if i != b.len() {
-            return Err(nfe(t));
-        }
-        body.parse::<f64>().map_err(|_| nfe(t))?
+        i
     };
-    Ok(if neg { -v } else { v })
+    let hex = body.starts_with("0x") || body.starts_with("0X");
+    let significand = if hex { &body[2..] } else { body };
+    let unsuffixed = significand.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(significand);
+    let b = unsuffixed.as_bytes();
+    let mut i = digits_from(b, 0, hex);
+    let mut digits = i;
+    if i < b.len() && b[i] == b'.' {
+        let s = i + 1;
+        i = digits_from(b, s, hex);
+        digits += i - s;
+    }
+    if digits == 0 {
+        return Err(nfe(t));
+    }
+    // a hexadecimal significand needs a binary exponent, a decimal one may
+    // have a decimal exponent
+    let exponent_mark: &[u8] = if hex { b"pP" } else { b"eE" };
+    if i < b.len() && exponent_mark.contains(&b[i]) {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let s = i;
+        i = digits_from(b, i, false);
+        if i == s {
+            return Err(nfe(t));
+        }
+    } else if hex {
+        return Err(nfe(t));
+    }
+    if i != b.len() {
+        return Err(nfe(t));
+    }
+    Ok(if hex { JavaFloat::Hex } else { JavaFloat::Decimal { neg, body: unsuffixed } })
+}
+
+/// Double.parseDouble (hexadecimal floats are rejected as not supported yet).
+fn java_parse_double(text: &str) -> Result<f64, DocError> {
+    Ok(match java_float_literal(text)? {
+        JavaFloat::NaN => f64::NAN,
+        JavaFloat::Infinity { neg } => if neg { f64::NEG_INFINITY } else { f64::INFINITY },
+        JavaFloat::Decimal { neg, body } => {
+            let v = body.parse::<f64>().expect("a validated decimal literal");
+            if neg { -v } else { v }
+        }
+        JavaFloat::Hex => return Err(hex_not_supported(text)),
+    })
+}
+
+/// Float.parseFloat: rounded once, straight from the decimal digits.
+fn java_parse_float(text: &str) -> Result<f32, DocError> {
+    Ok(match java_float_literal(text)? {
+        JavaFloat::NaN => f32::NAN,
+        JavaFloat::Infinity { neg } => if neg { f32::NEG_INFINITY } else { f32::INFINITY },
+        JavaFloat::Decimal { neg, body } => {
+            let v = body.parse::<f32>().expect("a validated decimal literal");
+            if neg { -v } else { v }
+        }
+        JavaFloat::Hex => return Err(hex_not_supported(text)),
+    })
+}
+
+fn hex_not_supported(text: &str) -> DocError {
+    DocError::new(
+        "feature_not_supported",
+        format!("hexadecimal floating-point value [{}] is not supported yet", text.trim_matches(|c: char| c <= ' ')),
+    )
+}
+
+/// Long.parseLong succeeds: an optional sign, decimal digits, in range.
+/// (Long.parseLong also takes non-ASCII Unicode digits; such strings are
+/// not numbers here, which changes the outcome only under numeric_detection.)
+fn java_parses_long(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    !digits.is_empty()
+        && digits.bytes().all(|c| c.is_ascii_digit())
+        && text.strip_prefix('+').unwrap_or(text).parse::<i64>().is_ok()
+}
+
+/// NumberType.FLOAT / DOUBLE parse of a string (AbstractXContentParser
+/// floatValue / doubleValue with a VALUE_STRING token).
+fn floating_from_string(text: &str, coerce: bool, ty: FloatType) -> Result<f64, DocError> {
+    if !coerce {
+        let class = match ty {
+            FloatType::Float => "Float",
+            FloatType::Double => "Double",
+        };
+        return Err(DocError::iae(format!("{class} value passed as String")));
+    }
+    let len = text.encode_utf16().count();
+    if len > MAX_NUMERIC_STRING_LENGTH {
+        return Err(DocError::iae(format!(
+            "Numeric value length [{len}] exceeds the maximum of [{MAX_NUMERIC_STRING_LENGTH}]"
+        )));
+    }
+    match ty {
+        FloatType::Float => java_parse_float(text).map(f64::from),
+        FloatType::Double => java_parse_double(text),
+    }
+}
+
+/// Jackson's getFloatValue / getDoubleValue for a numeric token: each is
+/// one correctly rounded conversion of the token's digits.
+fn floating_from_number(raw: &str, ty: FloatType) -> f64 {
+    match ty {
+        FloatType::Float => f64::from(raw.parse::<f32>().expect("a JSON number")),
+        FloatType::Double => raw.parse::<f64>().expect("a JSON number"),
+    }
+}
+
+/// NumberType.FLOAT validateFiniteValue / DOUBLE validateParsed
+fn validate_finite(v: f64, ty: FloatType) -> Result<f64, DocError> {
+    if v.is_finite() {
+        return Ok(v);
+    }
+    let shown = match ty {
+        FloatType::Float => crate::java_fmt::java_float(v as f32),
+        FloatType::Double => crate::java_fmt::java_double(v),
+    };
+    Err(DocError::iae(format!("[{}] supports only finite values, but got [{shown}]", ty.name())))
 }
 
 /// AbstractXContentParser.toLong(text, coerce): Long.parseLong, then
@@ -848,7 +1198,70 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.add_to_field_names(name);
             }
         }
-        LeafKind::Date { ignore_malformed, null_value } => {
+        LeafKind::FloatingPoint { ty, coerce, ignore_malformed } => {
+            let parsed: Result<Option<f64>, DocError> = match &node.val {
+                JVal::Null => Ok(None),
+                JVal::Str(s) if *coerce && s.is_empty() => Ok(None),
+                JVal::Obj(_) => Err(DocError::iae("Cannot parse object as number")),
+                JVal::Str(s) => floating_from_string(s, *coerce, *ty).map(Some),
+                JVal::Num { raw, .. } => Ok(Some(floating_from_number(raw, *ty))),
+                JVal::Bool(b) => Err(DocError::new(
+                    "x_content_parse_exception",
+                    format!(
+                        "[{}] Current token ({}) not numeric, can not use numeric value accessors",
+                        node.location(),
+                        if *b { "VALUE_TRUE" } else { "VALUE_FALSE" }
+                    ),
+                )),
+                JVal::Arr(_) => unreachable!("arrays are flattened"),
+            }
+            .and_then(|v| v.map(|v| validate_finite(v, *ty)).transpose());
+            let value = match parsed {
+                Ok(v) => v,
+                Err(e) => {
+                    let is_value = !matches!(node.val, JVal::Obj(_) | JVal::Arr(_));
+                    if *ignore_malformed && is_value && e.error_type != "feature_not_supported" {
+                        ctx.add_ignored(name);
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
+            };
+            let Some(v) = value else { return Ok(()) };
+            // FloatField / DoubleField: the sortable bits as point and doc value
+            let (point, sortable) = match ty {
+                FloatType::Float => {
+                    let s = float_to_sortable_int(v as f32);
+                    (int_to_sortable_bytes(s), i64::from(s))
+                }
+                FloatType::Double => {
+                    let s = double_to_sortable_long(v);
+                    (long_to_sortable_bytes(s), s)
+                }
+            };
+            let mut field = DocField::new(name);
+            if f.index {
+                field.point = Some(point);
+            }
+            if f.doc_values {
+                field.doc_value = Some(DocValue::SortedNumeric(sortable));
+            }
+            if field.point.is_some() || field.doc_value.is_some() {
+                ctx.fields.push(field);
+            }
+            if f.store {
+                let mut stored = DocField::new(name);
+                stored.stored = Some(match ty {
+                    FloatType::Float => StoredW::Float(v as f32),
+                    FloatType::Double => StoredW::Double(v),
+                });
+                ctx.fields.push(stored);
+            }
+            if !f.doc_values && (f.store || f.index) {
+                ctx.add_to_field_names(name);
+            }
+        }
+        LeafKind::Date { ignore_malformed, null_value, format, .. } => {
             let parsed: Result<Option<i64>, DocError> = match &node.val {
                 JVal::Null => Ok(*null_value),
                 // isEpochMillis: an integer token Jackson types as LONG (outside int range)
@@ -859,16 +1272,30 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
                 JVal::Obj(_) | JVal::Arr(_) => Err(DocError::iae("Cannot parse object or array as a date value")),
                 _ => {
+                    // DateFieldMapper.parseCreateField: the field's formatter,
+                    // without date math
                     let text = text_of(node)?;
-                    crate::date::parse_to_millis(&text, false)
-                        .map(Some)
-                        .map_err(|e| DocError::iae(e.0))
+                    crate::date::parse_millis(&text, *format).map(Some).map_err(|e| match e {
+                        ParseFailure::Unsupported(m) => DocError::new("feature_not_supported", m),
+                        ParseFailure::Invalid => {
+                            let mut e = DocError::iae(format!(
+                                "failed to parse date field [{text}] with format [{}]",
+                                format.pattern()
+                            ));
+                            // JavaDateFormatter over several parsers
+                            e.caused_by = Some(Box::new(DocError::new(
+                                "date_time_parse_exception",
+                                "Failed to parse with all enclosed parsers",
+                            )));
+                            e
+                        }
+                    })
                 }
             };
             let value = match parsed {
                 Ok(v) => v,
                 Err(e) => {
-                    if *ignore_malformed {
+                    if *ignore_malformed && e.error_type != "feature_not_supported" {
                         ctx.add_ignored(name);
                         return Ok(());
                     }
@@ -963,7 +1390,9 @@ mod tests {
             "b": {"type": "boolean"}
         }}));
         let src = br#"{"o.d": "2026-12-16", "title": "Hello World", "n": "42", "b": ""}"#;
-        let fields = parse_document(&m, "1", src, &SEQ).unwrap();
+        let parsed = parse_document(&m, "1", src, &SEQ).unwrap();
+        assert!(parsed.dynamic_update.is_none());
+        let fields = parsed.fields;
         // title.raw exceeds ignore_above: no field, an _ignored entry instead
         assert_eq!(
             names(&fields),
@@ -1001,19 +1430,127 @@ mod tests {
         let e = parse_document(&m, "x", br#"{"k": {"a": 1}}"#, &SEQ).unwrap_err();
         assert_eq!(
             e.reason,
-            "[1:7] failed to parse field [k] of type [keyword] in document with id 'x'. Preview of field's value: '{a=1}'"
+            "[1:14] failed to parse field [k] of type [keyword] in document with id 'x'. Preview of field's value: '{a=1}'"
         );
         // ignore_malformed records _ignored instead of failing
-        let fields = parse_document(&m, "x", br#"{"n": "abc"}"#, &SEQ).unwrap();
+        let fields = parse_document(&m, "x", br#"{"n": "abc"}"#, &SEQ).unwrap().fields;
         assert!(names(&fields).contains(&"_ignored".to_string()));
-        // unmapped null passes, unmapped value needs dynamic mapping
-        assert!(parse_document(&m, "x", br#"{"u": null, "v": []}"#, &SEQ).is_ok());
-        assert_eq!(parse_document(&m, "x", br#"{"u": 1}"#, &SEQ).unwrap_err().error_type, "feature_not_supported");
+        // unmapped nulls and empty arrays create no mapping
+        assert!(parse_document(&m, "x", br#"{"u": null, "v": [], "w": [null]}"#, &SEQ).unwrap().dynamic_update.is_none());
         let strict = mapping(json!({"dynamic": "strict", "properties": {}}));
         assert_eq!(
             parse_document(&strict, "x", br#"{"u": null}"#, &SEQ).unwrap_err().reason,
             "[1:7] mapping set to strict, dynamic introduction of [u] within [_doc] is not allowed"
         );
+    }
+
+    fn update_paths(m: &Mapping, src: &[u8]) -> Vec<(String, String)> {
+        let update = parse_document(m, "x", src, &SEQ).unwrap().dynamic_update.expect("an update");
+        update
+            .mappers
+            .iter()
+            .map(|(p, m)| {
+                let ty = match m {
+                    Mapper::Object(_) => "object".to_string(),
+                    Mapper::Leaf(f) => match &f.kind {
+                        LeafKind::Date { format, .. } => format!("date {}", format.pattern()),
+                        k => k.type_name().to_string(),
+                    },
+                };
+                (p.clone(), ty)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dynamic_mappers_by_token() {
+        let m = mapping(json!({"properties": {"k": {"type": "keyword"}}}));
+        let got = update_paths(
+            &m,
+            br#"{"s": "x", "d": "2015-01-01", "sd": "2015/01/01", "n": " 12 ", "l": 5, "f": 2.5, "b": true,
+                "o": {"i": {}}, "a.b": null, "arr": [1, 2.5], "k": "mapped"}"#,
+        );
+        let want: Vec<(String, String)> = [
+            ("s", "text"),
+            ("d", "date strict_date_optional_time||epoch_millis"),
+            ("sd", "date yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis"),
+            ("n", "text"),
+            ("l", "long"),
+            ("f", "float"),
+            ("b", "boolean"),
+            ("o", "object"),
+            ("o.i", "object"),
+            ("a", "object"),
+            ("arr", "long"),
+        ]
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        // the text mapper's keyword multi-field is indexed with it
+        let fields = parse_document(&m, "x", br#"{"s": "x"}"#, &SEQ).unwrap().fields;
+        assert_eq!(names(&fields)[3..5], ["s".to_string(), "s.keyword".to_string()]);
+    }
+
+    #[test]
+    fn dynamic_detection_settings() {
+        let m = mapping(json!({"numeric_detection": true, "date_detection": false}));
+        let got = update_paths(&m, br#"{"a": "5", "b": "5.5", "c": "1e3", "d": "2015-01-01"}"#);
+        let types: Vec<&str> = got.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(types, ["long", "float", "float", "text"]);
+    }
+
+    #[test]
+    fn dynamic_first_mapper_wins() {
+        let m = mapping(json!({}));
+        let e = parse_document(&m, "x", br#"{"a": [1, "x"]}"#, &SEQ).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "For input string: \"x\"");
+        let e = parse_document(&m, "x", br#"{"q1": 1, "q1.r": 2}"#, &SEQ).unwrap_err();
+        assert!(e.reason.contains("failed to parse field [q1] of type [long]"), "{}", e.reason);
+        // an object array reuses the object it created
+        let got = update_paths(&m, br#"{"o": [{"x": 1}, {"x": 2, "y": "z"}]}"#);
+        assert_eq!(got.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["o", "o.x", "o.y"]);
+    }
+
+    #[test]
+    fn dynamic_limits_and_unsupported() {
+        let m = mapping(json!({}));
+        // 20 objects: the deepest, a.a...a with 19 dots, is depth 21
+        let mut deep = String::new();
+        for _ in 0..21 {
+            deep.push_str("{\"a\":");
+        }
+        deep.push('1');
+        deep.push_str(&"}".repeat(21));
+        let e = parse_document(&m, "x", deep.as_bytes(), &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "document_parsing_exception");
+        let cause = e.caused_by.unwrap();
+        assert_eq!(cause.error_type, "mapper_parsing_exception");
+        assert!(cause.reason.starts_with("Limit of mapping depth [20] has been exceeded due to object field [a.a.a"));
+        let many: Vec<String> = (0..1001).map(|i| format!("\"f{i}\": 1")).collect();
+        let e = parse_document(&m, "x", format!("{{{}}}", many.join(",")).as_bytes(), &SEQ).unwrap_err();
+        assert!(e.reason.ends_with("failed to parse: Limit of total fields [1000] has been exceeded"), "{}", e.reason);
+        let runtime = mapping(json!({"dynamic": "runtime"}));
+        assert!(parse_document(&runtime, "x", br#"{"o": {"n": null}}"#, &SEQ).unwrap().dynamic_update.is_none());
+        assert_eq!(parse_document(&runtime, "x", br#"{"o": {"n": 1}}"#, &SEQ).unwrap_err().error_type, "feature_not_supported");
+        let floats: Vec<String> = (0..128).map(|i| format!("{i}.5")).collect();
+        let e = parse_document(&m, "x", format!("{{\"v\": [{}]}}", floats.join(",")).as_bytes(), &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
+    }
+
+    #[test]
+    fn floating_point_fields() {
+        let m = mapping(json!({"properties": {"f": {"type": "float", "store": true}, "d": {"type": "double"}}}));
+        let fields = parse_document(&m, "x", br#"{"f": "1.5", "d": -2}"#, &SEQ).unwrap().fields;
+        let f = &fields[3];
+        assert_eq!(f.point, Some(int_to_sortable_bytes(float_to_sortable_int(1.5))));
+        assert!(matches!(f.doc_value, Some(DocValue::SortedNumeric(v)) if v == i64::from(1.5f32.to_bits())));
+        assert!(matches!(fields[4].stored, Some(StoredW::Float(v)) if v == 1.5));
+        assert_eq!(fields[5].point, Some(long_to_sortable_bytes(double_to_sortable_long(-2.0))));
+        let e = parse_document(&m, "x", br#"{"f": "1e40"}"#, &SEQ).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "[float] supports only finite values, but got [Infinity]");
+        assert!(java_float_literal("0x1p3").is_ok() && java_float_literal("0x1").is_err());
+        assert!(java_parses_long("-5") && !java_parses_long("9223372036854775808") && !java_parses_long("+"));
     }
 
     #[test]

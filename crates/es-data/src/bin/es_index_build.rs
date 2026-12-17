@@ -51,9 +51,14 @@ fn run(mapping_path: &str, bulk_path: &str, out_dir: &str, seg_id: Option<&str>,
             .and_then(|v| v.as_str())
             .ok_or("only {\"index\":{\"_id\":...}} actions are supported")?;
         let seq = SeqNos { version: 1, seq_no: seq_no as i64, primary_term: 1 };
-        let fields = parse_document(&mapping, id, pair[1], &seq)
+        let parsed = parse_document(&mapping, id, pair[1], &seq)
             .map_err(|e| format!("doc [{id}]: {}: {} {:?}", e.error_type, e.reason, e.caused_by))?;
-        chain.add_document(&fields, &es_norm).map_err(|e| format!("doc [{id}]: {e}"))?;
+        // the segment is built against a fixed mapping
+        if let Some(update) = parsed.dynamic_update {
+            let paths: Vec<&str> = update.mappers.iter().map(|(p, _)| p.as_str()).collect();
+            return Err(format!("doc [{id}]: unmapped fields {paths:?}; map them in the mapping file"));
+        }
+        chain.add_document(&parsed.fields, &es_norm).map_err(|e| format!("doc [{id}]: {e}"))?;
     }
     let segment = chain.finish();
     let seg_id = match seg_id {

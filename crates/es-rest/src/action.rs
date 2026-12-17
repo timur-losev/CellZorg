@@ -397,7 +397,7 @@ impl Node {
                     shard.ensure_search_active().map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
                     shard.engine.open_reader(es_index::engine::Scope::External).map_err(internal)?
                 };
-                let kinds = svc.mapping_source().map(dsl::kinds_from_mapping).unwrap_or_default();
+                let kinds = svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
                 (reader, kinds)
             }
         };

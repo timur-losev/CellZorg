@@ -593,6 +593,63 @@ Contract findings:
 Results: `get-index.json` 156/156, and `rest-root.json` is now 24/24.
 Every other differential file is unchanged.
 
+**MILESTONE (2026-12-17): dynamic mapping, byte-identical to ES.**
+
+What was added:
+- es-data `document.rs` ports the dynamic half of DocumentParser,
+  DynamicFieldsBuilder and DocumentParserContext. Parsing a document now
+  returns its fields plus a `DynamicUpdate`: the mappers built for unmapped
+  paths, in creation order.
+  - JSON tokens map to long, float, boolean or object. A string becomes
+    a date (date_detection, the two dynamic formats in order), a long or
+    float (numeric_detection), or else text with a `keyword` multi-field.
+  - Within a document the first mapper built for a path wins. Later values
+    for the path parse with it and fail with its type.
+  - `dynamic` true, false and strict apply per object. `runtime` builds no
+    objects and refuses leaf values (runtime fields are not supported).
+  - The depth limit (20) is checked before the field budget
+    (1000 − fields already mapped), as NewFieldsBudget does.
+- es-data `mapping.rs` adds `merge_dynamic`, plus `float`, `double`, date
+  `format`/`locale`, and root `date_detection`/`numeric_detection`.
+  `date.rs` parses both dynamic formats.
+- es-index runs MetadataMappingService's flow as TransportShardBulkAction
+  drives it:
+  - the engine answers `MappingUpdateRequired` before a seq_no is taken;
+  - the write loop releases the shard and merges the update under the
+    gateway lock;
+  - an unchanged mapping source publishes nothing;
+  - otherwise it publishes mapping_version+1, adds
+    `index.mapping.retains_unmapped_fields` when the mapping can now retain
+    unmapped fields (settings_version+1), rewrites the index state file,
+    swaps the mapping into the shard and retries, up to 8 times.
+  Lock order stays gateway → shard.
+
+Contract findings (verified on a live node):
+- **The mapping is published even when the write then fails.** A `_create`
+  conflicting on its id still adds the new fields, because the update runs
+  before version resolution.
+- **A JSON float maps to `float`**, not `double`, and previews in errors as
+  Java's `Float.toString` (`'Infinity'` for 1e39).
+- **Error locations follow the token stream:**
+  - a field error on an object or array value points at its closing
+    bracket, which readValue consumed;
+  - a strict refusal of a dotted key's intermediate part points at the key,
+    since DotExpandingXContentParser makes up that token at the key;
+  - a value inside an array handed to an object mapper reports
+    `tried to parse field [null]`.
+- **The slash date format** maps with `"locale":""`. Locale.ROOT echoes
+  as the empty string.
+- **Boolean parameters** on objects and the root fail with
+  `Failed to parse mapping: Could not convert [name] to boolean`. That is
+  caused by an `illegal_argument_exception` with the same text, itself
+  caused by `Failed to parse value [x] as only [true] or [false] are
+  allowed.` On fields the outer reason is `Failed to parse mapping:
+  Failed to parse value [x] ...`, and the cause sits directly under it.
+
+Results: `dynamic-mapping.json` 90/90, and every other differential file
+is unchanged. The Jackson accessor errors (wrong token type for a field)
+match except for the inner `caused_by` (D-0001).
+
 ## 4. Build-vs-extend decision for Tantivy
 
 Evaluated at M0 with a spike: implement Lucene90 postings read atop (a) forked

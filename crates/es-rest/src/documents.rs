@@ -468,7 +468,8 @@ pub fn execute_writes(
             })
             .collect();
         let total = 1 + svc.number_of_replicas();
-        let results = match svc.write(&ops) {
+        let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
+        let results = match indices.write(&svc, &ops) {
             Ok(r) => r,
             Err(e) => ops.iter().map(|_| Err(e.clone())).collect(),
         };

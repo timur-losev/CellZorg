@@ -28,18 +28,37 @@ pub enum JVal {
 }
 
 /// A value with the location of its first token (1-based line and byte
-/// column, as Jackson reports token locations for byte input).
+/// column, as Jackson reports token locations for byte input), of its last
+/// token (the closing bracket of an object or array, else the first), and
+/// of the field name that introduced it, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub val: JVal,
     pub line: usize,
     pub column: usize,
+    pub end: (usize, usize),
+    pub key: Option<(usize, usize)>,
 }
 
 impl Node {
     /// "line:column" as XContentLocation prints it
     pub fn location(&self) -> String {
         format!("{}:{}", self.line, self.column)
+    }
+
+    /// The location of the value's last token: where a parser stands once
+    /// it has read the whole value.
+    pub fn end_location(&self) -> String {
+        format!("{}:{}", self.end.0, self.end.1)
+    }
+
+    /// The location of the field name the value belongs to (the value's
+    /// own location for the root and array elements).
+    pub fn key_location(&self) -> String {
+        match self.key {
+            Some((line, column)) => format!("{line}:{column}"),
+            None => self.location(),
+        }
     }
 }
 
@@ -79,12 +98,20 @@ struct Reader<'a> {
     b: &'a [u8],
     i: usize,
     depth: usize,
+    /// line_col's last answer: (offset, line, offset of that line's start)
+    last: std::cell::Cell<(usize, usize, usize)>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Reader { b, i: 0, depth: 0, last: std::cell::Cell::new((0, 1, 0)) }
+    }
 }
 
 /// Parse one JSON value that must be the whole input (whitespace around it
 /// is allowed).
 pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
-    let mut r = Reader { b: bytes, i: 0, depth: 0 };
+    let mut r = Reader::new(bytes);
     r.ws();
     let v = r.node()?;
     r.ws();
@@ -98,18 +125,33 @@ pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
 /// return it with the offset just past it; whatever follows is left to the
 /// caller (a streaming parser stops at the end of the root value).
 pub fn parse_prefix(bytes: &[u8]) -> Result<(Node, usize), JsonError> {
-    let mut r = Reader { b: bytes, i: 0, depth: 0 };
+    let mut r = Reader::new(bytes);
     r.ws();
     let v = r.node()?;
     Ok((v, r.i))
 }
 
 impl<'a> Reader<'a> {
+    /// The 1-based line and column of offset `i`, counted on from the last
+    /// offset asked for (offsets mostly only grow).
+    fn line_col_at(&self, i: usize) -> (usize, usize) {
+        let i = i.min(self.b.len());
+        let (mut from, mut line, mut line_start) = self.last.get();
+        if i < from {
+            (from, line, line_start) = (0, 1, 0);
+        }
+        for (k, c) in self.b[from..i].iter().enumerate() {
+            if *c == b'\n' {
+                line += 1;
+                line_start = from + k + 1;
+            }
+        }
+        self.last.set((i, line, line_start));
+        (line, i - line_start + 1)
+    }
+
     fn line_col(&self) -> (usize, usize) {
-        let upto = &self.b[..self.i.min(self.b.len())];
-        let line = upto.iter().filter(|c| **c == b'\n').count() + 1;
-        let col_start = upto.iter().rposition(|c| *c == b'\n').map(|p| p + 1).unwrap_or(0);
-        (line, self.i - col_start + 1)
+        self.line_col_at(self.i)
     }
 
     fn err(&self, msg: &str) -> JsonError {
@@ -118,8 +160,15 @@ impl<'a> Reader<'a> {
     }
 
     fn node(&mut self) -> Result<Node, JsonError> {
+        let start = self.i;
         let (line, column) = self.line_col();
-        Ok(Node { val: self.value()?, line, column })
+        let val = self.value()?;
+        // a container ends at its closing bracket, a scalar is one token
+        let end = match val {
+            JVal::Arr(_) | JVal::Obj(_) => self.line_col_at(self.i - 1),
+            _ => self.line_col_at(start),
+        };
+        Ok(Node { val, line, column, end, key: None })
     }
 
     fn ws(&mut self) {
@@ -180,6 +229,7 @@ impl<'a> Reader<'a> {
                 return Err(self.err("was expecting double-quote to start field name"));
             }
             let key_at = self.i;
+            let key_location = self.line_col();
             let key = self.string()?;
             if !seen.insert(key.clone()) {
                 self.i = key_at;
@@ -191,7 +241,8 @@ impl<'a> Reader<'a> {
             }
             self.i += 1;
             self.ws();
-            let v = self.node()?;
+            let mut v = self.node()?;
+            v.key = Some(key_location);
             entries.push((key, v));
             self.ws();
             match self.peek() {
