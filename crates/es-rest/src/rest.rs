@@ -516,15 +516,15 @@ fn exception_head(e: &EsException, skip_cause: bool) -> String {
 /// exception is rendered through the ElasticsearchException that
 /// guessRootCauses wraps it in, which suppresses nothing.
 pub fn error_response(e: &EsException) -> Response {
+    Response::json(e.status, format!(r#"{{{},"status":{}}}"#, failure_xcontent(e), e.status))
+}
+
+/// ElasticsearchException.generateFailureXContent(detailed): the `error`
+/// field, root causes first.
+pub fn failure_xcontent(e: &EsException) -> String {
     let root = e.root_cause();
     let root_json = if root.is_elasticsearch { exception_fields(root, true) } else { exception_head(root, true) };
-    let body = format!(
-        r#"{{"error":{{"root_cause":[{{{}}}],{}}},"status":{}}}"#,
-        root_json,
-        exception_fields(e, false),
-        e.status
-    );
-    Response::json(e.status, body)
+    format!(r#""error":{{"root_cause":[{{{}}}],{}}}"#, root_json, exception_fields(e, false))
 }
 
 /// RestController.handleBadRequest

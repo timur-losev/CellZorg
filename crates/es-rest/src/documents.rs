@@ -5,7 +5,7 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestIndexAction.java
 //     (CreateHandler, AutoIdHandler, parameter order)
-//   server/src/main/java/org/elasticsearch/rest/action/document/RestGetAction.java
+//   server/src/main/java/org/elasticsearch/rest/action/document/RestGetAction.java, RestGetSourceAction.java
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestDeleteAction.java
 //   server/src/main/java/org/elasticsearch/action/delete/DeleteRequest.java (validate), DeleteResponse.java (status)
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestBulkAction.java
@@ -902,83 +902,159 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     if let Some(msg) = unsupported {
         return Err(EsException::not_supported(msg));
     }
+    let (svc, routing) = resolve_get_target(node, &index, routing)?;
+    let index = svc.name().to_string();
+    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, version, version_type)?;
+    let status = if found.is_some() { 200 } else { 404 };
+    let body = get_result_xcontent(&index, &id, found.as_ref(), fetch_source);
+    Ok(Response::json(status, if head { String::new() } else { body }))
+}
+
+/// TransportSingleShardAction's concreteSingleIndex (GetRequest's indices
+/// options), then TransportGetAction.resolveRequest's resolveIndexRouting:
+/// the index service a get by id reads and the routing it reads with.
+pub(crate) fn resolve_get_target(node: &Node, index: &str, routing: Option<String>) -> Result<(Arc<IndexService>, Option<String>), EsException> {
     let read_only = |name: &str| {
         EsException::not_supported(format!("get by id on index [{name}], which this node serves read-only, is not supported yet"))
     };
-    let (svc, routing) = match node.resolve(&index) {
-        Some(Resolved::Managed(svc)) => (svc, routing),
-        Some(Resolved::Static(_)) => return Err(read_only(&index)),
+    match node.resolve(index) {
+        Some(Resolved::Managed(svc)) => Ok((svc, routing)),
+        Some(Resolved::Static(_)) => Err(read_only(index)),
         None => {
-            // TransportSingleShardAction: concreteSingleIndex, then
-            // TransportGetAction.resolveRequest's resolveIndexRouting
             let Ok(project) = Project::from_node(node) else {
-                return Err(EsException::index_not_found(&index));
+                return Err(EsException::index_not_found(index));
             };
             let concrete = concrete_index_names(
                 &project,
                 IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED,
                 false,
-                std::slice::from_ref(&index),
+                &[index.to_string()],
             )?;
             let [name] = concrete.as_slice() else {
                 return Err(EsException::illegal_argument(
                     "unable to return a single index as the index and options provided got resolved to multiple indices",
                 ));
             };
-            let routing = resolve_index_routing(&project, routing.clone(), &index)?;
+            let routing = resolve_index_routing(&project, routing, index)?;
             match node.resolve(name) {
-                Some(Resolved::Managed(svc)) => (svc, routing),
-                Some(Resolved::Static(_)) => return Err(read_only(name)),
-                None => return Err(EsException::index_not_found(name)),
+                Some(Resolved::Managed(svc)) => Ok((svc, routing)),
+                Some(Resolved::Static(_)) => Err(read_only(name)),
+                None => Err(EsException::index_not_found(name)),
             }
         }
-    };
-    let index = svc.name().to_string();
-    // TransportGetAction.shards: IndexRouting.getShard(id, routing)
-    let shard_id = svc.shard_for(&id, routing.as_deref());
+    }
+}
+
+/// The shard-level get (ShardGetService.get through the engine): the
+/// document IndexRouting.getShard routes the id to, realtime from the
+/// version map or from the last refreshed searcher (refreshed first when
+/// asked to); a found document of another version than the requested one
+/// is a conflict (InternalEngine.get / Engine.getFromSearcher).
+pub(crate) fn shard_get(
+    svc: &IndexService,
+    id: &str,
+    routing: Option<&str>,
+    realtime: bool,
+    refresh: bool,
+    version: i64,
+    version_type: VersionType,
+) -> Result<Option<es_index::engine::GetResult>, EsException> {
+    let shard_id = svc.shard_for(id, routing);
     if refresh && !realtime {
         svc.refresh_shard(shard_id)?;
     }
     let found = {
         let mut shard = svc.shard(shard_id)?;
-        let r = if realtime { shard.engine.get(&id) } else { shard.engine.get_from_searcher(&id) };
+        let r = if realtime { shard.engine.get(id) } else { shard.engine.get_from_searcher(id) };
         r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id))?
     };
-    // InternalEngine.get / Engine.getFromSearcher: a found document whose
-    // version differs from the requested one is a conflict
     if let Some(g) = &found {
         if version_type.is_version_conflict_for_reads(g.version, version) {
-            let reason = format!(
-                "[{id}]: version conflict, current version [{}] is different than the one provided [{version}]",
-                g.version
-            );
+            let reason = format!("[{id}]: version conflict, current version [{}] is different than the one provided [{version}]", g.version);
             return Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard_id));
         }
     }
-    let (status, body) = match found {
-        None => (404, format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(&index), string(&id))),
-        Some(g) => {
-            let mut b = format!(
-                r#"{{"_index":{},"_id":{},"_version":{},"_seq_no":{},"_primary_term":{}"#,
-                string(&index),
-                string(&id),
-                g.version,
-                g.seq_no,
-                g.primary_term
-            );
-            if let Some(r) = &g.routing {
-                b.push_str(&format!(r#","_routing":{}"#, string(r)));
-            }
-            b.push_str(r#","found":true"#);
-            if fetch_source {
-                b.push_str(r#","_source":"#);
-                b.push_str(&String::from_utf8_lossy(&g.source));
-            }
-            b.push('}');
-            (200, b)
-        }
+    Ok(found)
+}
+
+/// GetResult.toXContent
+pub(crate) fn get_result_xcontent(index: &str, id: &str, found: Option<&es_index::engine::GetResult>, fetch_source: bool) -> String {
+    let Some(g) = found else {
+        return format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(index), string(id));
     };
-    Ok(Response::json(status, if head { String::new() } else { body }))
+    let mut b = format!(
+        r#"{{"_index":{},"_id":{},"_version":{},"_seq_no":{},"_primary_term":{}"#,
+        string(index),
+        string(id),
+        g.version,
+        g.seq_no,
+        g.primary_term
+    );
+    if let Some(r) = &g.routing {
+        b.push_str(&format!(r#","_routing":{}"#, string(r)));
+    }
+    b.push_str(r#","found":true"#);
+    if fetch_source {
+        b.push_str(r#","_source":"#);
+        b.push_str(&String::from_utf8_lossy(&g.source));
+    }
+    b.push('}');
+    b
+}
+
+/// RestGetSourceAction: GET|HEAD /{index}/_source/{id}, the document's
+/// source as the response body.
+pub fn get_source(node: &Node, req: &RestRequest, head: bool) -> Result<Response, EsException> {
+    let index = req.param("index").unwrap_or_default();
+    let id = req.param("id").unwrap_or_default();
+    let refresh = req.param_as_bool("refresh", false)?;
+    let routing = req.param("routing");
+    let preference = req.param("preference");
+    let realtime = req.param_as_bool("realtime", true)?;
+    // FetchSourceContext.parseFromRestRequest
+    let mut fetch_source: Option<bool> = None;
+    let mut filtered = false;
+    if let Some(s) = req.param("_source") {
+        match parse_source_param(&s) {
+            Some(b) => fetch_source = Some(b),
+            None => filtered = true,
+        }
+    }
+    filtered |= req.param("_source_includes").is_some() | req.param("_source_excludes").is_some();
+    let _exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
+    req.finish_prepare()?;
+    if fetch_source == Some(false) {
+        return Err(EsException::validation(&["fetching source can not be disabled".to_string()]));
+    }
+    // GetRequest.validate: the route holds an id
+    if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
+        return Err(EsException::not_supported("[preference] values starting with '_' are not supported yet"));
+    }
+    if filtered {
+        return Err(EsException::not_supported("source filtering is not supported yet"));
+    }
+    let (svc, routing) = resolve_get_target(node, &index, routing)?;
+    let index = svc.name().to_string();
+    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal)?;
+    // RestGetSourceResponseListener.checkResource
+    let Some(g) = found else {
+        return Err(EsException::new("resource_not_found_exception", format!("Document not found [{index}]/[{id}]"), 404));
+    };
+    if g.source.is_empty() {
+        return Err(EsException::new("resource_not_found_exception", format!("Source not found [{index}]/[{id}]"), 404));
+    }
+    Ok(Response::json(200, if head { String::new() } else { String::from_utf8_lossy(&g.source).into_owned() }))
+}
+
+/// FetchSourceContext.parseFromRestRequest's reading of `_source`: a
+/// boolean (Booleans.parseBoolean, lenient to the forms isFalse/isTrue
+/// take), else None for a list of includes.
+pub(crate) fn parse_source_param(s: &str) -> Option<bool> {
+    match s {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 // -------------------------------------------------------------- bulk API

@@ -194,7 +194,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
-    "indices.exists_index_template", "indices.delete_index_template",
+    "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -471,6 +471,21 @@ impl Node {
             ("GET" | "HEAD", [index, slice, "_doc", id]) => {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
                 (if head { "exists" } else { "get" }, Box::new(move |r| crate::documents::get_document(self, r, head)))
+            }
+            // RestGetSourceAction
+            ("GET" | "HEAD", [index, "_source", id]) if matches!(route.api, "get_source" | "exists_source") => {
+                bind(r, &[("index", index), ("id", id)]);
+                (route.api, Box::new(move |r| crate::documents::get_source(self, r, head)))
+            }
+            // RestMultiGetAction
+            ("GET" | "POST", ["_mget"]) if route.api == "mget" => ("mget", Box::new(|r| crate::multi_get::multi_get(self, r))),
+            ("GET" | "POST", [index, "_mget"]) if route.api == "mget" => {
+                bind(r, &[("index", index)]);
+                ("mget", Box::new(|r| crate::multi_get::multi_get(self, r)))
+            }
+            ("GET" | "POST", [index, slice, "_mget"]) if route.api == "mget" => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                ("mget", Box::new(|r| crate::multi_get::multi_get(self, r)))
             }
             ("DELETE", [index, "_doc", id]) => {
                 bind(r, &[("index", index), ("id", id)]);

@@ -1,0 +1,54 @@
+[
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "body": {
+   "docs": [
+    {
+     "_index": "zz-mg-a",
+     "_id": "1",
+     "version": true
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "body": {
+   "docs": [
+    {
+     "_index": "zz-mg-a",
+     "_id": "1",
+     "version": false
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "body": {
+   "docs": [
+    {
+     "_index": "zz-mg-a",
+     "_id": "1",
+     "version": 99999999999999999999
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "body": {
+   "docs": [
+    {
+     "_index": "zz-mg-a",
+     "_id": "1",
+     "version": 1e+30
+    }
+   ]
+  }
+ }
+]
