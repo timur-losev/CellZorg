@@ -42,6 +42,101 @@ features, setup/teardown) unmodified. Skips are only allowed via a
 DIVERGENCES.md row id (COMPATIBILITY §4) or a matrix `not-yet-implemented`
 state — the runner refuses anonymous skips.
 
+Implementation (`crates/yaml-rest-runner`, a direct port of ES 9.6.0's
+`test/yaml-rest-runner` and the REST parts of `test/framework`; the
+`sources/` mirror carries neither `test/` nor `qa/`, so they are read from
+the pinned `sources/es-9.6.0.tar.gz`):
+
+```
+yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
+    [--relax D-0003] [--report FILE.jsonl] [--seed N] [--xpack] [--verbose]
+```
+
+- Suites: `rest-api-spec/src/yamlRestTest/resources/rest-api-spec/test`,
+  API specs from `rest-api-spec/src/main/resources/rest-api-spec/api`.
+  `--filter` keeps the tests whose `dir/file/name` path contains the text.
+- `--reference`: prerequisites (`cluster_features`, historical features from
+  the node version, `capabilities`) are evaluated against a real ES 9.6.0
+  node, so the tests counted against cz are exactly those ES itself runs;
+  every request goes to `--target`. Without it the target is asked.
+- Test selection assumes the rest-api-spec suite's own cluster: the
+  INTEG_TEST distribution with the modules its `build.gradle` names and no
+  x-pack (`xpack`/`no_xpack` prerequisites; `--xpack` flips this).
+- The reference node is started with the settings of the suite's test
+  cluster (test-clusters `DefaultSettingsProvider` plus the suite's own):
+  `discovery.type=single-node`, `node.attr.testattr=test`,
+  `node.processors=2`, disk watermarks `1b`,
+  `script.disable_max_compilations_rate=true`,
+  `indices.breaker.total.use_real_memory=false`,
+  `cluster.deprecation_indexing.enabled=false`,
+  `xpack.security.enabled=false`, `action.destructive_requires_name=false`
+  and a `path.repo`; the JVM gets the suite's system properties
+  (`-Dtests.testfeatures.enabled=true`, the feature flags the suite enables:
+  `es.index_mode_feature_flag_registered`, `es.mapping_synthetic_vectors`,
+  `es.random_sampling_feature_flag_enabled`,
+  `es.slice_indexing_feature_flag_enabled`, and
+  `es.dlm_searchable_snapshots_feature_flag_enabled=false`). The reference
+  is a default distribution, which gates synthetic source on its license
+  and falls back to stored source on a basic one, while the suite's
+  INTEG_TEST cluster has no license check at all. To close that gap it
+  runs with `xpack.license.self_generated.type=trial`. cz is started with
+  `-Eaction.destructive_requires_name=false`. Never point the runner at the
+  differential reference (:9200): its cleanup wipes every index.
+- Cleanup after every test is ESRestTestCase's (`cleanUpCluster`). Like
+  ESRestTestCase, it takes the x-pack path when a node of the target reports
+  an `x-pack*` module. The reference is a default distribution, and only
+  that path removes data streams: on a cluster without x-pack the 9.6.0
+  cleanup cannot remove them, and `simulate.ingest/10_basic` leaves one. The
+  ILM, SLM, rollup, CCR and searchable snapshot wipes are not ported; the
+  runner names them at start when the target has those features. For
+  partial nodes, a cleanup step answered with `feature_not_supported` or
+  "no handler found" is skipped and counted, since the node cannot hold such
+  objects. The index wipe has no such escape.
+- Regex assertions (`match: /.../`, `catch: /.../`) use Java's `find()`
+  semantics on Rust's engine. COMMENTS becomes verbose mode. `$` also
+  matches before a final line terminator, so cat output ending in `\n`
+  matches. `\Q...\E` becomes an escaped literal. A pattern the engine cannot
+  express (lookaround, backreferences) is reported as a runner error naming
+  the pattern.
+- Request bodies are sent as JSON only (ES randomizes among
+  JSON/YAML/CBOR/SMILE); YAML response bodies are parsed, binary ones are
+  reported as runner errors.
+- `--relax D-0003` turns the missing `X-elastic-product` header check into a
+  counted relaxation (DIVERGENCES D-0003). `error_trace=true`, sent by
+  cleanup and many tests, is accepted without `stack_trace` (D-0012).
+- Known runner limitation: the YAML parser (libyaml) rejects
+  `index/100_field_name_length_limit.yml` (line 119,
+  `{_ignored:["..."]}`: a flow-mapping key followed by `:` with no space
+  before the value), which SnakeYAML accepts; the suite is reported as a
+  parse error, not run.
+- Report: one JSON line per test (`{"test","status","messages"}`) and per
+  parse error, written and flushed as each finishes, plus a per-directory
+  summary on stdout.
+
+- `path.repo` must be an empty directory at the start of every run.
+  `tsdb/30_snapshot` deletes its repository registration in teardown but
+  leaves the snapshot files behind. ES's test clusters get a fresh
+  temporary `path.repo` each time; a second run against the same directory
+  fails with `snapshot_name_already_in_use_exception`.
+
+Reference baseline, measured on 2026-12-17: the full suite is 2,655 tests
+in 554 files, plus the one file that does not parse. Against the reference
+configured as above, 2,595 tests ran and 60 were skipped by prerequisites.
+2,585 passed and 10 failed:
+
+- 9 × `repositories/10_default_repository`. The suite fails against
+  Elasticsearch 9.6.0 itself: its teardown expects
+  `snapshot.delete_repository` to answer 404 (`catch: missing`) for
+  repositories the tests never delete, and the node answers 200.
+- `tsdb/30_snapshot`. It met a snapshot an earlier run had left in the same
+  `path.repo` (see above). Rerun on its own against a clean repository, it
+  passes.
+
+The synthetic-source suites (`range/20_synthetic_source`,
+`tsdb/25_id_generation` and others) fail on a basic license and pass with
+the trial license, which confirms the license gap described above.
+
+
 ## 4. L2 — differential harness
 
 - Topology: dockerized ES 9.6.0 (single node and 3-node) + our node(s), same

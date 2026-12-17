@@ -20,6 +20,13 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# libyaml-safer (yaml-rest-runner, test scope) names its license only as a
+# file: LICENSE-MIT holds the MIT text.
+[[licenses.clarify]]
+crate = "libyaml-safer"
+expression = "MIT"
+license-files = [{ path = "LICENSE-MIT", hash = 0x386ca1bc }]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

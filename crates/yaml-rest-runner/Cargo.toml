@@ -1,0 +1,16 @@
+[package]
+name = "yaml-rest-runner"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Runs the REST API YAML conformance suites against a node (TESTING.md L1)"
+
+[dependencies]
+es-data = { path = "../es-data" }
+libyaml-safer = "0.3.0"
+regex = "1.13.2"
+
+[lints]
+workspace = true
