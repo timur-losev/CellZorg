@@ -21,7 +21,10 @@
 //   server/src/main/java/org/elasticsearch/action/DocWriteResponse.java (innerToXContent, getLocation)
 //   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
 //   server/src/main/java/org/elasticsearch/action/support/WriteRequest.java (RefreshPolicy.parse)
-//   server/src/main/java/org/elasticsearch/index/VersionType.java (fromString, validateVersionForWrites)
+//   server/src/main/java/org/elasticsearch/index/VersionType.java (fromString, validateVersionForWrites,
+//     validateVersionForReads, isVersionConflictForReads, explainConflictForReads)
+//   server/src/main/java/org/elasticsearch/action/get/GetRequest.java (validate)
+//   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java, Engine.java (get: read version check)
 //   server/src/main/java/org/elasticsearch/index/SliceIndexing.java (parseRoutingOrSliceWithProvenance)
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java (parseFromRestRequest)
 //   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java (require_alias message)
@@ -46,7 +49,7 @@ use core_codec_lucene::java_hash::hash_map_order;
 use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::string_long_value;
 use es_data::json::{parse_prefix, JVal};
-use es_index::engine::{DeleteOp, IndexOp, OpType, WriteOp, WriteResult};
+use es_index::engine::{DeleteOp, EngineError, IndexOp, OpType, WriteOp, WriteResult};
 use es_index::errors::EsException;
 use es_index::indices::{CreateIndexRequest, IndexService};
 use es_index::settings::parse_active_shard_count;
@@ -99,6 +102,21 @@ impl VersionType {
             VersionType::Internal => v > 0 || v == MATCH_ANY || v == MATCH_DELETED,
             _ => v >= 0,
         }
+    }
+
+    /// VersionType.validateVersionForReads (NOT_FOUND is no valid input)
+    fn validate_version_for_reads(self, v: i64) -> bool {
+        match self {
+            VersionType::Internal => v > 0 || v == MATCH_ANY,
+            _ => v >= 0 || v == MATCH_ANY,
+        }
+    }
+
+    /// VersionType.isVersionConflictForReads for a document that exists:
+    /// the engine checks found documents only, so `current` is never
+    /// NOT_FOUND, and the three types then agree.
+    fn is_version_conflict_for_reads(self, current: i64, expected: i64) -> bool {
+        expected != MATCH_ANY && current != expected
     }
 }
 
@@ -832,13 +850,22 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let _exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
     let force_synthetic = req.param_as_bool("force_synthetic_source", false)?;
     req.finish_prepare()?;
+    // GetRequest.validate
+    let mut errors = Vec::new();
+    if id.is_empty() {
+        errors.push("id is missing".to_string());
+    }
+    if !version_type.validate_version_for_reads(version) {
+        errors.push(format!("illegal version value [{version}] for version type [{}]", version_type.name()));
+    }
+    if !errors.is_empty() {
+        return Err(EsException::validation(&errors));
+    }
 
     let unsupported = if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
         Some("[preference] values starting with '_' are not supported yet")
     } else if stored_fields.is_some() {
         Some("[stored_fields] is not supported yet")
-    } else if version != MATCH_ANY || version_type != VersionType::Internal {
-        Some("versioned get is not supported yet")
     } else if filtered {
         Some("source filtering is not supported yet")
     } else if force_synthetic {
@@ -889,8 +916,19 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let found = {
         let mut shard = svc.shard(shard_id)?;
         let r = if realtime { shard.engine.get(&id) } else { shard.engine.get_from_searcher(&id) };
-        r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?
+        r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id))?
     };
+    // InternalEngine.get / Engine.getFromSearcher: a found document whose
+    // version differs from the requested one is a conflict
+    if let Some(g) = &found {
+        if version_type.is_version_conflict_for_reads(g.version, version) {
+            let reason = format!(
+                "[{id}]: version conflict, current version [{}] is different than the one provided [{version}]",
+                g.version
+            );
+            return Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard_id));
+        }
+    }
     let (status, body) = match found {
         None => (404, format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(&index), string(&id))),
         Some(g) => {

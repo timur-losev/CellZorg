@@ -6,6 +6,8 @@
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestCreateIndexAction.java
 //     (prepareRequest, prepareMappings)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/CreateIndexRequest.java (source)
+//   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (map(): HashMaps)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/flush/FlushRequest.java (validate)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/CreateIndexResponse.java
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestDeleteIndexAction.java
 //   server/src/main/java/org/elasticsearch/action/support/DestructiveOperations.java
@@ -93,6 +95,34 @@ fn resolve_names<'n>(node: &'n Node, expr: Option<&str>) -> Result<Vec<Resolved<
     Ok(out)
 }
 
+/// XContentParser.map() reads every object of the body into a
+/// java.util.HashMap, and CreateIndexRequest.mapping re-serializes it: the
+/// mapping MappingParser walks has every object's keys in the order a
+/// HashMap filled in document order iterates (which error a mapping with
+/// several problems reports depends on it).
+fn java_hash_map_order(v: Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<Option<(String, Value)>> = map.into_iter().map(Some).collect();
+            let order = {
+                let keys: Vec<&str> = entries.iter().map(|e| e.as_ref().expect("all present").0.as_str()).collect();
+                hash_map_order(&keys)
+            };
+            Value::Object(
+                order
+                    .into_iter()
+                    .map(|i| {
+                        let (k, v) = entries[i].take().expect("each index once");
+                        (k, java_hash_map_order(v))
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(java_hash_map_order).collect()),
+        other => other,
+    }
+}
+
 /// RestCreateIndexAction.prepareRequest + MetadataCreateIndexService.
 pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let name = req.param("index").unwrap_or_default();
@@ -130,7 +160,7 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
             let Value::Object(map) = to_value(value) else { unreachable!() };
             match key.as_str() {
                 "settings" => create.settings = flatten_settings(&map)?,
-                "mappings" => create.mapping = (!map.is_empty()).then_some(Value::Object(map)),
+                "mappings" => create.mapping = (!map.is_empty()).then(|| java_hash_map_order(Value::Object(map))),
                 "aliases" => create.aliases = crate::aliases::create_index_aliases(&Value::Object(map))?,
                 _ => return Err(EsException::new("parse_exception", format!("unknown key [{key}] for create index"), 400)),
             }
@@ -240,8 +270,16 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
     let expr = req.param("index");
     reject_indices_options(req)?;
     let force = if flush { req.param_as_bool("force", false)? } else { false };
-    let _wait_if_ongoing = if flush { req.param_as_bool("wait_if_ongoing", true)? } else { true };
+    // wait_if_ongoing=false lets InternalEngine.flush skip when another
+    // flush holds its lock. Here a flush runs under the shard mutex, so a
+    // request that gets the mutex finds no flush ongoing: always the
+    // "not ongoing" branch of that race, never a skipped flush.
+    let wait_if_ongoing = if flush { req.param_as_bool("wait_if_ongoing", true)? } else { true };
     req.finish_prepare()?;
+    // FlushRequest.validate
+    if force && !wait_if_ongoing {
+        return Err(EsException::validation(&["wait_if_ongoing must be true for a force flush".to_string()]));
+    }
     let targets = resolve_names(node, expr.as_deref())?;
     let (mut total, mut successful) = (0u32, 0u32);
     for t in targets {

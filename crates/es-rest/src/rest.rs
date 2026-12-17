@@ -394,7 +394,8 @@ pub fn number_format(s: &str) -> EsException {
 /// ElasticsearchException.innerToXContent fields: type, reason, the
 /// metadata, then the cause unless skipped.
 pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
-    let mut s = format!(r#""type":{},"reason":{}"#, string(&e.error_type), string(&e.reason));
+    let reason = if e.null_reason { "null".to_string() } else { string(&e.reason) };
+    let mut s = format!(r#""type":{},"reason":{}"#, string(&e.error_type), reason);
     // ElasticsearchException.headerToXContent
     for (k, v) in &e.metadata {
         match v.as_slice() {

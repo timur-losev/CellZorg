@@ -200,8 +200,11 @@ pub fn mapping_exception(e: MappingError) -> EsException {
         return EsException::not_supported(e.reason);
     }
     let inner = e.reason.strip_prefix("Failed to parse mapping: ").unwrap_or(&e.reason).to_string();
+    // a NullPointerException without a message: "Failed to parse mapping: null"
+    let null_reason = e.cause_type == "null_pointer_exception" && inner == "null";
     let mut cause = EsException::new(e.cause_type, inner, 400);
     cause.is_elasticsearch = !crate::errors::is_java_exception(e.cause_type);
+    cause.null_reason = null_reason;
     if let Some(chain) = e.nested.into_iter().rev().fold(None, |inner: Option<EsException>, (ty, reason)| {
         let mut ex = EsException::new(ty, reason, 400);
         ex.is_elasticsearch = !crate::errors::is_java_exception(ty);
@@ -405,8 +408,8 @@ impl IndexService {
         Ok(ShardGuard { guard, cell })
     }
 
-    fn engine_error(&self, e: crate::engine::EngineError) -> EsException {
-        EsException::from_engine(e, &self.name, &self.uuid)
+    fn engine_error(&self, shard: u32, e: crate::engine::EngineError) -> EsException {
+        EsException::from_engine(e, &self.name, &self.uuid, shard)
     }
 
     /// TransportShardBulkAction on the primary of one shard: every
@@ -438,13 +441,13 @@ impl IndexService {
                             break Err(e);
                         }
                     }
-                    other => break other.map_err(|e| self.engine_error(e)),
+                    other => break other.map_err(|e| self.engine_error(shard_id, e)),
                 }
             };
             results.push(result);
         }
-        shard.engine.sync_translog().map_err(|e| self.engine_error(e))?;
-        shard.after_write_operation().map_err(|e| self.engine_error(e))?;
+        shard.engine.sync_translog().map_err(|e| self.engine_error(shard_id, e))?;
+        shard.after_write_operation().map_err(|e| self.engine_error(shard_id, e))?;
         Ok(results)
     }
 
@@ -477,7 +480,7 @@ impl IndexService {
     /// (PostWriteRefresh), not the index's other shards.
     pub fn refresh_shard(&self, id: u32) -> Result<(), EsException> {
         let mut shard = self.shard(id)?;
-        shard.refresh().map_err(|e| self.engine_error(e))?;
+        shard.refresh().map_err(|e| self.engine_error(id, e))?;
         Ok(())
     }
 
@@ -485,7 +488,7 @@ impl IndexService {
     pub fn flush(&self, force: bool) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
             let mut shard = self.shard(id)?;
-            shard.engine.flush(force).map_err(|e| self.engine_error(e))?;
+            shard.engine.flush(force).map_err(|e| self.engine_error(id, e))?;
         }
         Ok(())
     }
@@ -505,7 +508,7 @@ impl IndexService {
                 return Ok(false);
             }
             if cell.waiters.load(Ordering::SeqCst) >= MAX_REFRESH_LISTENERS {
-                shard.refresh().map_err(|e| self.engine_error(e))?;
+                shard.refresh().map_err(|e| self.engine_error(shard_id, e))?;
                 cell.refreshed.notify_all();
                 return Ok(true);
             }

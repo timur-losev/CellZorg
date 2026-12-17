@@ -33,6 +33,9 @@ pub struct EsException {
     pub is_elasticsearch: bool,
     /// ParsingException's line and column, rendered after the metadata
     pub parse_location: Option<(usize, usize)>,
+    /// a Java exception without a message (getMessage() null): the reason
+    /// renders as null
+    pub null_reason: bool,
 }
 
 impl std::fmt::Display for EsException {
@@ -53,6 +56,7 @@ impl EsException {
             caused_by: None,
             is_elasticsearch: true,
             parse_location: None,
+            null_reason: false,
         }
     }
 
@@ -197,6 +201,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "arithmetic_exception"
             | "unsupported_operation_exception"
             | "null_pointer_exception"
+            | "class_cast_exception"
             | "date_time_parse_exception"
             | "x_content_parse_exception"
             | "x_content_e_o_f_exception"
@@ -218,11 +223,12 @@ impl From<DocError> for EsException {
 }
 
 impl EsException {
-    /// An engine failure on a shard: shard-level exceptions carry the shard.
-    pub fn from_engine(e: EngineError, index: &str, uuid: &str) -> Self {
+    /// An engine failure on shard `shard` of an index: shard-level
+    /// exceptions carry the shard.
+    pub fn from_engine(e: EngineError, index: &str, uuid: &str, shard: u32) -> Self {
         match e {
             EngineError::VersionConflict { reason } => {
-                EsException::new("version_conflict_engine_exception", reason, 409).with_shard(index, uuid, 0)
+                EsException::new("version_conflict_engine_exception", reason, 409).with_shard(index, uuid, shard)
             }
             EngineError::Document(d) => d.into(),
             EngineError::MappingUpdateRequired(u) => {

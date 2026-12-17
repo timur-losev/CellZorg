@@ -12,6 +12,23 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java (lenient values)
+//   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (root parameters)
+//   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java ("Failed to parse mapping")
+//   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (SourceKeepMode)
+//   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (config must be an object)
+//   (FieldMapper.java also: the non-columnar doc_values parameter)
+//   server/src/main/java/org/elasticsearch/index/analysis/AnalysisRegistry.java (built-in analyzers)
+//   server/src/main/java/org/elasticsearch/indices/analysis/PreBuiltAnalyzers.java
+//   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/CommonAnalysisPlugin.java
+//   server/src/main/java/org/elasticsearch/index/similarity/SimilarityService.java (built-in similarities)
+//   server/src/main/java/org/elasticsearch/common/Numbers.java (exact int conversions)
+//
+// Failures surface in Elasticsearch's order: parameters in the order the
+// (HashMap-ordered) mapping holds them, each failing as it is parsed, then
+// each field's validate(), then build-time checks once the whole mapping is
+// parsed; a setting this port does not support yet is reported only for a
+// mapping Elasticsearch would accept (Pending).
 //
 // The mapping model for the field types the write path supports: object,
 // text, keyword, long, integer, short, byte, float, double, date, boolean.
@@ -227,8 +244,66 @@ fn err<T>(msg: impl Into<String>) -> Result<T, MappingError> {
     Err(MappingError::parse(msg))
 }
 
-fn nyi<T>(msg: impl Into<String>) -> Result<T, MappingError> {
-    Err(MappingError::not_supported(msg))
+/// MapperService.parseMapping's "Failed to parse mapping: ..." around an
+/// exception of type `cause` thrown with `message`.
+fn failed(cause: &'static str, message: impl std::fmt::Display) -> MappingError {
+    MappingError {
+        error_type: "mapper_parsing_exception",
+        reason: format!("Failed to parse mapping: {message}"),
+        cause_type: cause,
+        nested: Vec::new(),
+    }
+}
+
+/// A MapperParsingException thrown while parsing.
+fn mpe(message: impl std::fmt::Display) -> MappingError {
+    failed("mapper_parsing_exception", message)
+}
+
+/// An IllegalArgumentException thrown while parsing.
+fn iae(message: impl std::fmt::Display) -> MappingError {
+    failed("illegal_argument_exception", message)
+}
+
+/// A failure of the value parsers document parsing shares.
+fn from_doc_error(e: crate::document::DocError) -> MappingError {
+    match e.error_type.as_str() {
+        "number_format_exception" => failed("number_format_exception", e.reason),
+        "feature_not_supported" => MappingError::not_supported(e.reason),
+        _ => iae(e.reason),
+    }
+}
+
+/// What parsing defers. Elasticsearch throws parse-time failures at once
+/// (they return at once here too); its builders build once the whole
+/// mapping is parsed (MappingParser.parseToBuilder, then build), so their
+/// failures come after every parse-time one; and a setting this port does
+/// not support yet is reported only for a mapping Elasticsearch accepts.
+#[derive(Default)]
+struct Pending {
+    build: Option<MappingError>,
+    unsupported: Option<MappingError>,
+}
+
+impl Pending {
+    fn unsupported(&mut self, msg: impl Into<String>) {
+        if self.unsupported.is_none() {
+            self.unsupported = Some(MappingError::not_supported(msg));
+        }
+    }
+
+    fn build(&mut self, e: MappingError) {
+        if self.build.is_none() {
+            self.build = Some(e);
+        }
+    }
+
+    fn finish<T>(self, value: T) -> Result<T, MappingError> {
+        match (self.build, self.unsupported) {
+            (Some(e), _) | (None, Some(e)) => Err(e),
+            (None, None) => Ok(value),
+        }
+    }
 }
 
 /// Booleans.parseBoolean(node.toString()), as XContentMapValues
@@ -262,15 +337,31 @@ fn node_bool(v: &Value, name: &str) -> Result<bool, MappingError> {
     })
 }
 
-fn int_param(v: &Value, name: &str) -> Result<i64, MappingError> {
-    match v {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .ok_or_else(|| MappingError::parse(format!("unable to parse [{name}]"))),
-        Value::String(s) => s.parse::<i64>().map_err(|_| MappingError::parse(format!("For input string: \"{s}\""))),
-        _ => err(format!("unable to parse [{name}]")),
-    }
+/// XContentMapValues.nodeIntegerValue, an int parameter: a number must
+/// hold an int exactly (Numbers.toIntExact), anything else goes through
+/// Integer.parseInt(toString()).
+fn int_param(v: &Value) -> Result<i32, MappingError> {
+    let long = match v {
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => i,
+            None if n.is_u64() => return Err(failed("arithmetic_exception", "BigInteger out of long range")),
+            None => {
+                let d = n.as_f64().unwrap_or(f64::NAN);
+                // Numbers.toLongExact: d != Math.round(d)
+                if d != (d + 0.5).floor() as i64 as f64 {
+                    return Err(iae(format!("{} is not an integer value", crate::java_fmt::java_double(d))));
+                }
+                d as i64
+            }
+        },
+        other => {
+            let text = java_text(other);
+            return text
+                .parse::<i32>()
+                .map_err(|_| failed("number_format_exception", format!("For input string: \"{text}\"")));
+        }
+    };
+    i32::try_from(long).map_err(|_| failed("arithmetic_exception", "integer overflow"))
 }
 
 /// ObjectMapper.TypeParser.parseObjectOrDocumentTypeProperties: "strict" and
@@ -286,25 +377,54 @@ fn parse_dynamic(v: &Value) -> Result<Dynamic, MappingError> {
     Ok(if node_bool(v, "dynamic.dynamic")? { Dynamic::True } else { Dynamic::False })
 }
 
-fn index_options(v: &Value, field: &str, allowed: &[&str]) -> Result<IndexOptionsParam, MappingError> {
-    let s = v.as_str().unwrap_or_default();
-    if !allowed.contains(&s) {
-        return err(format!(
-            "Unknown value [{s}] for field [index_options] - accepted values are {}",
-            format!("{allowed:?}").replace('"', "")
-        ));
+/// Parameter.restrictedStringParam / restrictedEnumParam: one of the
+/// accepted values, in the order the message lists them.
+fn restricted(v: &Value, param: &str, accepted: &[&str]) -> Result<String, MappingError> {
+    let s = java_text(v);
+    if !accepted.contains(&s.as_str()) {
+        return Err(mpe(format!("Unknown value [{s}] for field [{param}] - accepted values are [{}]", accepted.join(", "))));
     }
-    match s {
-        "docs" => Ok(IndexOptionsParam::Docs),
-        "freqs" => Ok(IndexOptionsParam::Freqs),
-        "positions" => Ok(IndexOptionsParam::Positions),
-        _ => nyi(format!("[index_options] [{s}] on field [{field}] is not supported yet")),
+    Ok(s)
+}
+
+/// ObjectMapper.Subobjects.from
+fn parse_subobjects(v: &Value) -> Result<(), MappingError> {
+    match v {
+        Value::Bool(_) => Ok(()),
+        Value::String(s) if s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false") => Ok(()),
+        other => Err(failed("parse_exception", format!("unknown subobjects value: {}", java_text(other)))),
     }
 }
 
+/// Mapper.SourceKeepMode.from
+fn source_keep_mode(v: &Value) -> Result<String, MappingError> {
+    let s = java_text(v);
+    match s.as_str() {
+        "none" | "arrays" | "all" => Ok(s),
+        _ => Err(iae(format!("Unknown synthetic_source_keep value [{s}], accepted values are [none,arrays,all]"))),
+    }
+}
+
+/// MappingParser.getRemainingFields: " [key : value]" per entry, values
+/// as Java prints them.
+fn remaining_fields(entries: &[(&String, &Value)]) -> String {
+    entries.iter().map(|(k, v)| format!(" [{k} : {}]", java_text(v))).collect()
+}
+
+/// The metadata fields the default distribution registers (probed on a
+/// live 9.6.0 node, x-pack's included).
+const METADATA_FIELDS: &[&str] = &[
+    "_source", "_routing", "_id", "_index", "_ignored", "_seq_no", "_version", "_field_names", "_doc_count",
+    "_nested_path", "_ignored_source", "_tsid", "_ts_routing_hash", "_data_stream_timestamp", "_tier", "_feature",
+    "_index_mode",
+];
+
 impl Mapping {
     /// Parse a mapping as given to create-index (`{"properties": ...}`) or as
-    /// persisted in the cluster state (`{"_doc": {...}}`).
+    /// persisted in the cluster state (`{"_doc": {...}}`) the way
+    /// MappingParser does, keys in the map's own order (the REST layer
+    /// hands request mappings over in the HashMap order Elasticsearch reads
+    /// them in). See Pending for the order failures surface in.
     pub fn parse(v: &Value) -> Result<Mapping, MappingError> {
         let Some(mut obj) = v.as_object() else {
             return err("Failed to parse mapping: mapping must be an object");
@@ -314,37 +434,103 @@ impl Mapping {
                 obj = inner;
             }
         }
+        let mut pending = Pending::default();
         let mut root =
             ObjectMapping { full_path: String::new(), enabled: true, dynamic: None, properties: BTreeMap::new() };
         let mut m = Mapping { root: root.clone(), meta: None, date_detection: None, numeric_detection: None };
-        let mut unsupported: Vec<String> = Vec::new();
+        let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
+        // RootObjectMapper.parse: parseSubobjects first
+        if let Some(sub) = obj.get("subobjects") {
+            parse_subobjects(sub)?;
+            pending.unsupported(root_unsupported("subobjects"));
+        }
+        let mut remaining: Vec<(&String, &Value)> = Vec::new();
         for (k, val) in obj {
             match k.as_str() {
-                "properties" => parse_properties(val, "", &mut root.properties)?,
+                "subobjects" => {}
+                // parseObjectOrDocumentTypeProperties
                 "dynamic" => root.dynamic = Some(parse_dynamic(val)?),
                 "enabled" => root.enabled = node_bool(val, "enabled.enabled")?,
-                "_meta" => match val {
-                    Value::Object(meta) => m.meta = Some(meta.clone()),
-                    Value::Null => m.meta = None,
-                    _ => return nyi("a non-object root [_meta] is not supported yet"),
-                },
+                "properties" => parse_properties(val, "", &mut root.properties, &mut pending)?,
+                "synthetic_source_keep" => {
+                    if source_keep_mode(val)? == "all" {
+                        return Err(mpe("root object can't be configured with [synthetic_source_keep:all]"));
+                    }
+                    pending.unsupported(root_unsupported(k));
+                }
+                // include_in_all only logs a deprecation warning
+                "store_array_source" | "include_in_all" => pending.unsupported(root_unsupported(k)),
+                // RootObjectMapper.processField
                 "date_detection" => m.date_detection = Some(node_bool(val, "date_detection")?),
                 "numeric_detection" => m.numeric_detection = Some(node_bool(val, "numeric_detection")?),
-                "dynamic_templates" | "dynamic_date_formats" | "date_formats" | "_source" | "_routing" | "runtime"
-                | "subobjects" | "_field_names" | "_data_stream_timestamp" => {
-                    return nyi(format!("root mapping parameter [{k}] is not supported yet"));
+                "dynamic_templates" => {
+                    if !val.is_array() {
+                        return Err(mpe("Dynamic template syntax error. An array of named objects is expected."));
+                    }
+                    pending.unsupported(root_unsupported(k));
                 }
-                _ => unsupported.push(format!("{k} : {val}")),
+                "runtime" => match val {
+                    Value::Object(fields) => {
+                        if !fields.is_empty() {
+                            pending.unsupported(root_unsupported(k));
+                        }
+                    }
+                    _ => return Err(failed("parse_exception", "runtime must be a map type")),
+                },
+                "prefix_properties" => {
+                    if !val.is_object() {
+                        return Err(mpe("[prefix_properties] must be an object"));
+                    }
+                    pending.unsupported(root_unsupported(k));
+                }
+                "date_formats" | "dynamic_date_formats" => pending.unsupported(root_unsupported(k)),
+                _ => remaining.push((k, val)),
             }
         }
-        if !unsupported.is_empty() {
-            return err(format!(
-                "Failed to parse mapping: Root mapping definition has unsupported parameters:  [{}]",
-                unsupported.join("] [")
-            ));
+        // MappingParser.parseToBuilder: the metadata fields, then _meta,
+        // then whatever is left
+        let mut rest: Vec<(&String, &Value)> = Vec::new();
+        let mut meta = None;
+        for (k, val) in remaining {
+            if METADATA_FIELDS.contains(&k.as_str()) {
+                if !val.is_object() {
+                    return Err(iae(format!("[{k}] config must be an object")));
+                }
+                pending.unsupported(root_unsupported(k));
+            } else if k == "_meta" {
+                meta = Some(val);
+            } else {
+                rest.push((k, val));
+            }
+        }
+        match meta {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(o)) => {
+                // new HashMap<>(removed)
+                let keys: Vec<&str> = o.keys().map(String::as_str).collect();
+                let entries: Vec<(&String, &Value)> = o.iter().collect();
+                m.meta = Some(
+                    core_codec_lucene::java_hash::hash_map_copy_order(&keys)
+                        .into_iter()
+                        .map(|i| (entries[i].0.clone(), entries[i].1.clone()))
+                        .collect(),
+                );
+            }
+            Some(other) => {
+                let class = java_class_name(other);
+                return Err(failed(
+                    "class_cast_exception",
+                    format!(
+                        "class {class} cannot be cast to class java.util.Map ({class} and java.util.Map are in module java.base of loader 'bootstrap')"
+                    ),
+                ));
+            }
+        }
+        if !rest.is_empty() {
+            return Err(mpe(format!("Root mapping definition has unsupported parameters: {}", remaining_fields(&rest))));
         }
         m.root = root;
-        Ok(m)
+        pending.finish(m)
     }
 
     /// RootObjectMapper.dateDetection()
@@ -503,9 +689,18 @@ fn property_type(key: &str, obj: &serde_json::Map<String, Value>) -> Result<Stri
     Ok(ty)
 }
 
-fn parse_properties(v: &Value, parent: &str, out: &mut BTreeMap<String, Mapper>) -> Result<(), MappingError> {
-    let Some(props) = v.as_object() else {
-        return err("Failed to parse mapping: [properties] must be an object");
+/// ObjectMapper.TypeParser.parseProperties
+fn parse_properties(
+    v: &Value,
+    parent: &str,
+    out: &mut BTreeMap<String, Mapper>,
+    pending: &mut Pending,
+) -> Result<(), MappingError> {
+    let props = match v {
+        Value::Object(p) => p,
+        // "properties: []" stands for an empty map
+        Value::Array(a) if a.is_empty() => return Ok(()),
+        _ => return Err(failed("parse_exception", "properties must be a map type")),
     };
     for (key, def) in props {
         validate_field_name(key)?;
@@ -514,11 +709,7 @@ fn parse_properties(v: &Value, parent: &str, out: &mut BTreeMap<String, Mapper>)
             // an empty array stands for an empty map (clients that cannot send one)
             Value::Array(a) if a.is_empty() => continue,
             // sic: ES prints the class of the field name
-            _ => {
-                return err(format!(
-                    "Failed to parse mapping: Expected map for property [fields] on field [{key}] but got a class java.lang.String"
-                ))
-            }
+            _ => return Err(mpe(format!("Expected map for property [fields] on field [{key}] but got a class java.lang.String"))),
         };
         let ty = property_type(key, obj)?;
         // "a.b" in properties means object a with property b; Java's
@@ -528,37 +719,50 @@ fn parse_properties(v: &Value, parent: &str, out: &mut BTreeMap<String, Mapper>)
             parts.pop();
         }
         let Some((leaf, intermediates)) = parts.split_last() else {
-            return Err(MappingError::parse_iae("Failed to parse mapping: field name cannot contain only dots"));
+            return Err(iae("field name cannot contain only dots"));
         };
         validate_field_name(leaf)?;
         let full = if parent.is_empty() { parts.join(".") } else { format!("{parent}.{}", parts.join(".")) };
-        let mapper = parse_mapper(&full, &ty, obj)?;
+        let mapper = parse_mapper(&full, leaf, key, &ty, obj, pending)?;
         for p in intermediates.iter().rev() {
             validate_field_name(p)?;
         }
-        insert_path(out, parent, &parts, mapper)?;
+        if let Some(mapper) = mapper {
+            insert_path(out, parent, &parts, mapper, pending);
+        }
     }
     Ok(())
 }
 
-fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str], m: Mapper) -> Result<(), MappingError> {
+/// ObjectMapper.Builder.add, merged when built: an object meeting an
+/// object merges; anything else meeting a mapper is a build failure.
+fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str], m: Mapper, pending: &mut Pending) {
     let name = parts[0];
     let full = if parent.is_empty() { name.to_string() } else { format!("{parent}.{name}") };
+    let conflict = |full: &str| iae(format!("can't merge a non object mapping [{full}] with an object mapping"));
     if parts.len() == 1 {
         match (out.get_mut(name), m) {
-            (Some(Mapper::Object(existing)), Mapper::Object(new)) => existing.properties.extend(new.properties),
-            (_, m) => {
+            (None, m) => {
                 out.insert(name.to_string(), m);
             }
+            (Some(Mapper::Object(existing)), Mapper::Object(new)) => {
+                for (child, mapper) in new.properties {
+                    insert_path(&mut existing.properties, &full, &[child.as_str()], mapper, pending);
+                }
+            }
+            (Some(Mapper::Leaf(_)), Mapper::Leaf(new)) => {
+                out.insert(name.to_string(), Mapper::Leaf(new));
+            }
+            (Some(_), _) => pending.build(conflict(&full)),
         }
-        return Ok(());
+        return;
     }
     let entry = out.entry(name.to_string()).or_insert_with(|| {
         Mapper::Object(ObjectMapping { full_path: full.clone(), enabled: true, dynamic: None, properties: BTreeMap::new() })
     });
     match entry {
-        Mapper::Object(o) => insert_path(&mut o.properties, &full, &parts[1..], m),
-        Mapper::Leaf(_) => err(format!("Failed to parse mapping: field [{full}] is both a leaf and an object")),
+        Mapper::Object(o) => insert_path(&mut o.properties, &full, &parts[1..], m, pending),
+        Mapper::Leaf(_) => pending.build(conflict(&full)),
     }
 }
 
@@ -570,34 +774,126 @@ pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, Mapping
     };
     let leaf = full.rsplit('.').next().unwrap_or(full);
     let ty = property_type(leaf, obj)?;
-    parse_mapper(full, &ty, obj)
+    let mut pending = Pending::default();
+    let mapper = parse_mapper(full, leaf, leaf, &ty, obj, &mut pending)?;
+    let mapper = pending.finish(mapper)?;
+    Ok(mapper.expect("an unsupported type is a pending failure"))
 }
 
-fn parse_mapper(full: &str, ty: &str, obj: &serde_json::Map<String, Value>) -> Result<Mapper, MappingError> {
+/// The field types this port maps.
+const SUPPORTED_LEAF_TYPES: &[&str] =
+    &["text", "keyword", "long", "integer", "short", "byte", "double", "float", "date", "boolean"];
+
+/// Registered types whose parser is not a FieldMapper.TypeParser: they
+/// cannot be multi-fields.
+const NON_FIELD_TYPES: &[&str] = &["object", "nested", "passthrough", "alias"];
+
+/// typeParser.parse for one property (named `name`, written `key`), then
+/// checkNoRemainingFields. None: a type this port does not support yet
+/// (a pending failure).
+fn parse_mapper(
+    full: &str,
+    name: &str,
+    key: &str,
+    ty: &str,
+    obj: &serde_json::Map<String, Value>,
+    pending: &mut Pending,
+) -> Result<Option<Mapper>, MappingError> {
     if ty == "object" {
-        let mut o = ObjectMapping { full_path: full.to_string(), enabled: true, dynamic: None, properties: BTreeMap::new() };
-        for (k, v) in obj {
-            match k.as_str() {
-                "type" => {}
-                "properties" => parse_properties(v, full, &mut o.properties)?,
-                "enabled" => o.enabled = node_bool(v, "enabled.enabled")?,
-                "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
-                "subobjects" => return nyi(format!("[subobjects] on object [{full}] is not supported yet")),
-                _ => {
-                    return err(format!("Failed to parse mapping: unknown parameter [{k}] on mapper [{full}] of type [object]"))
-                }
-            }
-        }
-        return Ok(Mapper::Object(o));
+        return parse_object(full, key, obj, pending).map(|o| Some(Mapper::Object(o)));
     }
-    Ok(Mapper::Leaf(parse_leaf(full, ty, obj, false)?))
+    if SUPPORTED_LEAF_TYPES.contains(&ty) {
+        return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
+    }
+    pending.unsupported(format!("field type [{ty}] on field [{full}] is not supported yet"));
+    Ok(None)
 }
 
+/// ObjectMapper.TypeParser.parse (parseSubobjects, then
+/// parseObjectOrDocumentTypeProperties), then checkNoRemainingFields with
+/// the key as written.
+fn parse_object(
+    full: &str,
+    key: &str,
+    obj: &serde_json::Map<String, Value>,
+    pending: &mut Pending,
+) -> Result<ObjectMapping, MappingError> {
+    let mut o = ObjectMapping { full_path: full.to_string(), enabled: true, dynamic: None, properties: BTreeMap::new() };
+    let unsupported = |k: &str| format!("[{k}] on object [{full}] is not supported yet");
+    if let Some(sub) = obj.get("subobjects") {
+        parse_subobjects(sub)?;
+        pending.unsupported(unsupported("subobjects"));
+    }
+    let mut remaining: Vec<(&String, &Value)> = Vec::new();
+    for (k, v) in obj {
+        match k.as_str() {
+            "type" | "subobjects" => {}
+            "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
+            "enabled" => o.enabled = node_bool(v, "enabled.enabled")?,
+            "properties" => parse_properties(v, full, &mut o.properties, pending)?,
+            "synthetic_source_keep" => {
+                source_keep_mode(v)?;
+                pending.unsupported(unsupported(k));
+            }
+            "store_array_source" | "include_in_all" => pending.unsupported(unsupported(k)),
+            _ => remaining.push((k, v)),
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(mpe(format!("Mapping definition for [{key}] has unsupported parameters: {}", remaining_fields(&remaining))));
+    }
+    Ok(o)
+}
+
+/// The parameters each field type registers, in getParameters() order
+/// (the order validate() checks them in).
+const KEYWORD_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "null_value", "eager_global_ordinals",
+    "ignore_above", "index_options", "norms", "similarity", "normalizer", "normalizer_skip_store_original_value",
+    "split_queries_on_whitespace", "script", "on_script_error", "meta", "time_series_dimension",
+];
+const TEXT_PARAMS: &[&str] = &[
+    "index", "store", "doc_values", "multi_value", "nullability", "on_failure", "index_options", "norms", "term_vector",
+    "analyzer", "search_analyzer", "search_quote_analyzer", "similarity", "position_increment_gap", "fielddata",
+    "fielddata_frequency_filter", "eager_global_ordinals", "index_phrases", "index_prefixes", "meta",
+];
+const NUMBER_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "coerce",
+    "null_value", "script", "on_script_error", "meta", "time_series_dimension", "time_series_metric", "index_terms",
+];
+const DATE_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "format", "locale", "null_value",
+    "ignore_malformed", "script", "on_script_error", "meta",
+];
+const BOOLEAN_PARAMS: &[&str] = &[
+    "meta", "doc_values", "multi_value", "nullability", "on_failure", "index", "null_value", "store", "script",
+    "on_script_error", "ignore_malformed", "time_series_dimension",
+];
+/// The analyzers an index without analysis settings has: the registered
+/// analyzer types that need no settings and the pre-built analyzers
+/// (AnalysisRegistry.buildMapping over AnalysisModule's, PreBuiltAnalyzers
+/// and analysis-common's).
+const BUILT_IN_ANALYZERS: &[&str] = &[
+    "default", "standard", "keyword", "stop", "whitespace", "simple", "classic", "fingerprint", "pattern", "snowball",
+    "arabic", "armenian", "basque", "bengali", "brazilian", "bulgarian", "catalan", "chinese", "cjk", "czech", "danish",
+    "dutch", "english", "estonian", "finnish", "french", "galician", "german", "greek", "hindi", "hungarian",
+    "indonesian", "irish", "italian", "latvian", "lithuanian", "norwegian", "persian", "portuguese", "romanian",
+    "russian", "serbian", "sorani", "spanish", "swedish", "turkish", "thai",
+];
+
+/// Parameter.acceptsNull
+const NULLABLE_PARAMS: &[&str] = &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric"];
+
+/// FieldMapper.Builder.parse for a field named `name` (its leaf name, as
+/// messages print it) at `full`: the parameters in the map's order, each
+/// failing when parsed; then validate(); build-time checks are pending.
 fn parse_leaf(
     full: &str,
+    name: &str,
     ty: &str,
     obj: &serde_json::Map<String, Value>,
     in_multi_field: bool,
+    pending: &mut Pending,
 ) -> Result<FieldMapping, MappingError> {
     let mut f = FieldMapping {
         full_path: full.to_string(),
@@ -621,213 +917,399 @@ fn parse_leaf(
                 ignore_malformed: false,
                 null_value: None,
             },
-            "float" | "double" => LeafKind::FloatingPoint {
+            "double" | "float" => LeafKind::FloatingPoint {
                 ty: if ty == "float" { FloatType::Float } else { FloatType::Double },
                 coerce: true,
                 ignore_malformed: false,
             },
             "date" => LeafKind::Date { ignore_malformed: false, null_value: None, format: DateFormat::Default, root_locale: false },
             "boolean" => LeafKind::Boolean { null_value: None },
-            _ if KNOWN_TYPES.contains(&ty) => {
-                return nyi(format!("field type [{ty}] on field [{full}] is not supported yet"));
-            }
-            _ => return unknown_type(ty, full.rsplit('.').next().unwrap_or(full)),
+            _ => return unknown_type(ty, name),
         },
         index: true,
-        doc_values: !matches!(ty, "text"),
+        doc_values: ty != "text",
         store: false,
         multi_fields: Vec::new(),
         echo: Echo::default(),
     };
-    let unknown = |k: &str| MappingError::parse(format!("Failed to parse mapping: unknown parameter [{k}] on mapper [{full}] of type [{ty}]"));
-    let unsupported = |k: &str| MappingError::not_supported(format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet"));
+    let params: &[&str] = match ty {
+        "text" => TEXT_PARAMS,
+        "keyword" => KEYWORD_PARAMS,
+        "date" => DATE_PARAMS,
+        "boolean" => BOOLEAN_PARAMS,
+        _ => NUMBER_PARAMS,
+    };
+    let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet");
+    // Parameter.isConfigured (given, and not the default) where validate()
+    // asks for it
+    let mut configured: Vec<&'static str> = Vec::new();
+    let mut ignore_above: Option<i32> = None;
+    let mut gap: Option<i32> = None;
+    let mut index_terms = false;
+    let mut format_supported = true;
     for (k, v) in obj {
-        match (k.as_str(), &mut f.kind) {
-            ("type", _) => {}
-            ("index", _) => f.index = bool_param(v, "index")?,
-            ("store", _) => f.store = bool_param(v, "store")?,
-            ("doc_values", LeafKind::Text { .. }) => {
-                if bool_param(v, "doc_values")? {
-                    return Err(unsupported(k));
-                }
+        let k = k.as_str();
+        match k {
+            "type" => continue,
+            "fields" => {
+                parse_multi_fields(&mut f.multi_fields, full, name, v, in_multi_field, pending)?;
+                continue;
             }
-            ("doc_values", _) => f.doc_values = bool_param(v, "doc_values")?,
-            ("meta", _) => f.echo.meta = parse_meta(full, v)?,
-            ("fields", _) => {
-                if in_multi_field {
-                    // ES ignores multi-fields of multi-fields with a deprecation warning
-                    // since 8.0 it is an error for new indices
-                    return err(format!("Failed to parse mapping: Field [{full}] cannot have multi-fields: multi-fields of multi-fields are not supported"));
-                }
-                let Some(subs) = v.as_object() else {
-                    return err(format!("Failed to parse mapping: Expected map for property [fields] on field [{full}]"));
+            "copy_to" => {
+                // TypeParsers.parseCopyFields, then CopyTo.withAddedFields
+                // (List.copyOf: a null throws an NPE without a message)
+                let has_null = match v {
+                    Value::Null => true,
+                    Value::Array(a) => a.iter().any(Value::is_null),
+                    _ => false,
                 };
-                for (sub_name, sub_def) in subs {
-                    let Some(sub_obj) = sub_def.as_object() else {
-                        return err(format!("Failed to parse mapping: Expected map for property [fields] on field [{sub_name}]"));
-                    };
-                    let sub_ty = match sub_obj.get("type") {
-                        None | Some(Value::Null) => {
-                            return err(format!("Failed to parse mapping: no type specified for property [{sub_name}]"))
-                        }
-                        Some(Value::String(t)) => t.clone(),
-                        Some(other) => java_class_and_text(other).1,
-                    };
-                    if !KNOWN_TYPES.contains(&sub_ty.as_str()) {
-                        return unknown_type(&sub_ty, sub_name);
+                if has_null {
+                    return Err(failed("null_pointer_exception", "null"));
+                }
+                if !matches!(v, Value::Array(a) if a.is_empty()) {
+                    pending.unsupported(unsupported(k));
+                }
+                continue;
+            }
+            "boost" => return Err(mpe(format!("Unknown parameter [boost] on mapper [{name}]"))),
+            "synthetic_source_keep" => {
+                source_keep_mode(v)?;
+                pending.unsupported(unsupported(k));
+                continue;
+            }
+            _ => {}
+        }
+        let Some(&param) = params.iter().find(|p| **p == k) else {
+            return Err(mpe(format!("unknown parameter [{k}] on mapper [{name}] of type [{ty}]")));
+        };
+        if v.is_null() && !NULLABLE_PARAMS.contains(&param) {
+            return Err(mpe(format!("[{k}] on mapper [{name}] of type [{ty}] must not have a [null] value")));
+        }
+        match (param, &mut f.kind) {
+            ("index", _) => f.index = bool_param(v, k)?,
+            ("store", _) => f.store = bool_param(v, k)?,
+            ("doc_values", kind) => {
+                // DocValuesParameter.parse: the object form is columnar only
+                if v.is_object() {
+                    return Err(mpe(format!(
+                        "unsupported doc_values configuration for field [{name}] in non-columnar index; supported values: [true, false]"
+                    )));
+                }
+                let on = node_bool(v, "doc_values")?;
+                if matches!(kind, LeafKind::Text { .. }) {
+                    if on {
+                        pending.unsupported(unsupported(k));
                     }
-                    if sub_ty == "object" || sub_ty == "nested" {
-                        return err(format!("Failed to parse mapping: Type [{sub_ty}] cannot be used in multi field"));
-                    }
-                    f.multi_fields.push(parse_leaf(&format!("{full}.{sub_name}"), &sub_ty, sub_obj, true)?);
+                } else {
+                    f.doc_values = on;
                 }
             }
-            ("copy_to" | "script" | "on_script_error" | "time_series_dimension" | "time_series_metric" | "synthetic_source_keep", _) => {
-                return Err(unsupported(k));
+            ("multi_value" | "nullability" | "on_failure", _) => {
+                return Err(mpe(format!("parameter [{k}] can only be used in columnar index modes")));
             }
-            // ---- text
-            ("analyzer" | "search_analyzer" | "search_quote_analyzer", LeafKind::Text { .. }) => {
-                if v.as_str() != Some("standard") {
-                    return Err(unsupported(&format!("{k}={v}")));
-                }
-                let slot = match k.as_str() {
-                    "analyzer" => &mut f.echo.analyzer,
-                    "search_analyzer" => &mut f.echo.search_analyzer,
-                    _ => &mut f.echo.search_quote_analyzer,
-                };
-                *slot = Some("standard".to_string());
-            }
-            ("position_increment_gap", LeafKind::Text { position_increment_gap, .. }) => {
-                let g = int_param(v, k)?;
-                if g < 0 {
-                    return err("[position_increment_gap] must be positive, got [".to_string() + &g.to_string() + "]");
-                }
-                *position_increment_gap = g as u32;
-                f.echo.position_increment_gap = Some(g as u32);
-            }
-            ("norms", LeafKind::Text { norms, .. }) => *norms = bool_param(v, "norms")?,
+            ("meta", _) => f.echo.meta = parse_meta(name, v)?,
+            ("eager_global_ordinals", _) => f.echo.eager_global_ordinals = bool_param(v, k)?,
+            ("norms", LeafKind::Text { norms, .. } | LeafKind::Keyword { norms, .. }) => *norms = bool_param(v, k)?,
             ("index_options", LeafKind::Text { index_options: io, .. }) => {
-                *io = index_options(v, full, &["docs", "freqs", "positions", "offsets"])?
-            }
-            ("fielddata", LeafKind::Text { .. }) => f.echo.fielddata = bool_param(v, k)?,
-            ("eager_global_ordinals", LeafKind::Text { .. } | LeafKind::Keyword { .. }) => {
-                f.echo.eager_global_ordinals = bool_param(v, k)?
-            }
-            ("fielddata_frequency_filter", LeafKind::Text { .. }) => {
-                return Err(unsupported(k));
-            }
-            ("similarity", LeafKind::Text { .. } | LeafKind::Keyword { .. }) => {
-                if v.as_str() != Some("BM25") {
-                    return Err(unsupported(&format!("{k}={v}")));
-                }
-                f.echo.similarity = Some("BM25".to_string());
-            }
-            ("index_phrases" | "index_prefixes" | "term_vector", LeafKind::Text { .. }) => return Err(unsupported(k)),
-            // ---- keyword
-            ("ignore_above", LeafKind::Keyword { ignore_above, .. }) => {
-                let n = int_param(v, k)?;
-                if n < 0 {
-                    return err(format!("[ignore_above] must be positive, got [{n}]"));
-                }
-                *ignore_above = Some(n.min(i32::MAX as i64) as usize);
-            }
-            ("null_value", LeafKind::Keyword { null_value, .. }) => {
-                *null_value = match v {
-                    Value::Null => None,
-                    Value::String(s) => Some(s.clone()),
-                    other => Some(other.to_string()),
+                *io = match restricted(v, k, &["positions", "docs", "freqs", "offsets"])?.as_str() {
+                    "docs" => IndexOptionsParam::Docs,
+                    "freqs" => IndexOptionsParam::Freqs,
+                    "positions" => IndexOptionsParam::Positions,
+                    _ => {
+                        pending.unsupported(format!("[index_options] [offsets] on field [{full}] is not supported yet"));
+                        IndexOptionsParam::Positions
+                    }
                 }
             }
-            ("norms", LeafKind::Keyword { norms, .. }) => *norms = bool_param(v, "norms")?,
             ("index_options", LeafKind::Keyword { index_options: io, .. }) => {
-                *io = index_options(v, full, &["docs", "freqs"])?
+                *io = if restricted(v, k, &["docs", "freqs"])? == "docs" {
+                    IndexOptionsParam::Docs
+                } else {
+                    IndexOptionsParam::Freqs
+                };
             }
-            ("split_queries_on_whitespace", LeafKind::Keyword { .. }) => {
-                f.echo.split_queries_on_whitespace = bool_param(v, k)?
+            // TypeParsers.resolveSimilarity: SimilarityService.BUILT_IN
+            ("similarity", _) => {
+                if !v.is_null() {
+                    match java_text(v).as_str() {
+                        "BM25" => f.echo.similarity = Some("BM25".to_string()),
+                        "boolean" => pending.unsupported(unsupported("similarity=boolean")),
+                        other => return Err(mpe(format!("Unknown Similarity type [{other}] for field [{name}]"))),
+                    }
+                }
             }
-            ("normalizer", LeafKind::Keyword { .. }) => return Err(unsupported(k)),
-            // ---- numbers
-            ("coerce", LeafKind::Number { coerce, .. }) => {
-                *coerce = bool_param(v, "coerce")?;
+            ("ignore_above", _) => ignore_above = Some(int_param(v)?),
+            ("null_value", LeafKind::Keyword { null_value, .. }) => *null_value = (!v.is_null()).then(|| java_text(v)),
+            ("normalizer", _) => {
+                if !v.is_null() {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("normalizer_skip_store_original_value" | "time_series_dimension" | "index_phrases", _) => {
+                if bool_param(v, k)? {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("split_queries_on_whitespace", _) => f.echo.split_queries_on_whitespace = bool_param(v, k)?,
+            // FieldMapper.Parameter.scriptParam: Script.parse; compiled when built
+            ("script", _) => {
+                if !v.is_null() {
+                    if !(v.is_string() || v.is_object()) {
+                        return Err(iae("Script value should be a String or a Map"));
+                    }
+                    configured.push("script");
+                }
+            }
+            ("on_script_error", _) => {
+                if restricted(v, k, &["fail", "continue"])? == "continue" {
+                    configured.push("on_script_error");
+                }
+            }
+            ("time_series_metric", _) => {
+                if !v.is_null() {
+                    restricted(v, k, &["gauge", "counter"])?;
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("index_terms", _) => index_terms = bool_param(v, k)?,
+            ("term_vector", _) => {
+                let accepted = [
+                    "no",
+                    "yes",
+                    "with_positions",
+                    "with_offsets",
+                    "with_positions_offsets",
+                    "with_positions_payloads",
+                    "with_positions_offsets_payloads",
+                ];
+                if restricted(v, k, &accepted)? != "no" {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            // Parameter.analyzerParam: IndexAnalyzers.get(o.toString())
+            ("analyzer" | "search_analyzer" | "search_quote_analyzer", _) => {
+                let analyzer = java_text(v);
+                if !BUILT_IN_ANALYZERS.contains(&analyzer.as_str()) {
+                    return Err(iae(format!("analyzer [{analyzer}] has not been configured in mappings")));
+                }
+                if analyzer == "standard" {
+                    let slot = match k {
+                        "analyzer" => &mut f.echo.analyzer,
+                        "search_analyzer" => &mut f.echo.search_analyzer,
+                        _ => &mut f.echo.search_quote_analyzer,
+                    };
+                    *slot = Some("standard".to_string());
+                } else {
+                    pending.unsupported(unsupported(&format!("{k}={v}")));
+                }
+            }
+            ("position_increment_gap", _) => gap = Some(int_param(v)?),
+            ("fielddata", _) => f.echo.fielddata = bool_param(v, k)?,
+            ("fielddata_frequency_filter", _) => pending.unsupported(unsupported(k)),
+            ("index_prefixes", _) => {
+                if !v.is_null() {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            // explicit parameters: given = configured
+            ("coerce", LeafKind::Number { coerce, .. } | LeafKind::FloatingPoint { coerce, .. }) => {
+                *coerce = bool_param(v, k)?;
                 f.echo.explicit_coerce = true;
+                configured.push("coerce");
             }
-            ("ignore_malformed", LeafKind::Number { ignore_malformed, .. }) => {
-                *ignore_malformed = bool_param(v, "ignore_malformed")?;
+            ("ignore_malformed", LeafKind::Number { ignore_malformed, .. } | LeafKind::FloatingPoint { ignore_malformed, .. }) => {
+                *ignore_malformed = bool_param(v, k)?;
                 f.echo.explicit_ignore_malformed = true;
+                configured.push("ignore_malformed");
             }
             ("ignore_malformed", LeafKind::Date { ignore_malformed, .. }) => {
-                *ignore_malformed = bool_param(v, "ignore_malformed")?
+                *ignore_malformed = bool_param(v, k)?;
+                if *ignore_malformed {
+                    configured.push("ignore_malformed");
+                }
+            }
+            ("ignore_malformed", LeafKind::Boolean { .. }) => {
+                bool_param(v, k)?;
+                configured.push("ignore_malformed");
+                pending.unsupported(unsupported(k));
             }
             ("null_value", LeafKind::Number { ty, null_value, .. }) => {
-                *null_value = match v {
-                    Value::Null => None,
-                    other => Some(number_null_value(other, *ty, full)?),
+                if !v.is_null() {
+                    *null_value = Some(number_null_value(v, *ty)?);
+                    configured.push("null_value");
                 }
             }
-            ("coerce", LeafKind::FloatingPoint { coerce, .. }) => {
-                *coerce = bool_param(v, "coerce")?;
-                f.echo.explicit_coerce = true;
+            ("null_value", LeafKind::FloatingPoint { ty, .. }) => {
+                if !v.is_null() {
+                    floating_null_value(v, *ty)?;
+                    configured.push("null_value");
+                    // the mapping source would need Java's float rendering of the value
+                    pending.unsupported(unsupported(k));
+                }
             }
-            ("ignore_malformed", LeafKind::FloatingPoint { ignore_malformed, .. }) => {
-                *ignore_malformed = bool_param(v, "ignore_malformed")?;
-                f.echo.explicit_ignore_malformed = true;
-            }
-            // the mapping source would need Java's float rendering of the value
-            ("null_value", LeafKind::FloatingPoint { .. }) => return Err(unsupported(k)),
-            // ---- date
-            ("format", LeafKind::Date { format, .. }) => {
-                *format = v.as_str().and_then(DateFormat::from_pattern).ok_or_else(|| unsupported(&format!("{k}={v}")))?;
-            }
-            ("null_value", LeafKind::Date { .. }) => {
-                // parsed with the final formatter, once every parameter is read
-                f.echo.null_value_text = match v {
-                    Value::Null => None,
-                    Value::String(s) => Some(s.clone()),
-                    other => Some(other.to_string()),
-                };
-            }
-            // LocaleUtils.parse: "" is Locale.ROOT, "en" the default ENGLISH
-            ("locale", LeafKind::Date { root_locale, .. }) => match v.as_str() {
-                Some("") => *root_locale = true,
-                Some("en") => *root_locale = false,
-                _ => return Err(unsupported(&format!("{k}={v}"))),
+            ("format", LeafKind::Date { format, .. }) => match v.as_str().and_then(DateFormat::from_pattern) {
+                Some(parsed) => *format = parsed,
+                None => {
+                    format_supported = false;
+                    pending.unsupported(unsupported(&format!("{k}={v}")));
+                }
             },
-            // ---- boolean
-            ("null_value", LeafKind::Boolean { null_value }) => {
-                *null_value = match v {
-                    Value::Null => None,
-                    other => Some(bool_param(other, "null_value")?),
+            // LocaleUtils.parse: "" is Locale.ROOT, "en" the default ENGLISH
+            ("locale", LeafKind::Date { root_locale, .. }) => match java_text(v).as_str() {
+                "" => *root_locale = true,
+                "en" => *root_locale = false,
+                _ => pending.unsupported(unsupported(&format!("{k}={v}"))),
+            },
+            ("null_value", LeafKind::Date { .. }) => {
+                // parsed with the final formatter when built
+                if !v.is_null() {
+                    f.echo.null_value_text = Some(java_text(v));
+                    configured.push("null_value");
                 }
             }
-            ("ignore_malformed", LeafKind::Boolean { .. }) => return Err(unsupported(k)),
-            _ => return Err(unknown(k)),
+            ("null_value", LeafKind::Boolean { null_value }) => {
+                if !v.is_null() {
+                    *null_value = Some(bool_param(v, k)?);
+                    configured.push("null_value");
+                }
+            }
+            _ => pending.unsupported(unsupported(k)),
         }
     }
+    // validate(): each parameter's validator, then its requires/precludes
+    let script_precludes: &[&str] = match ty {
+        "keyword" => &["null_value"],
+        "date" => &["null_value", "ignore_malformed"],
+        "boolean" => &["ignore_malformed", "null_value"],
+        "text" => &[],
+        _ => &["ignore_malformed", "coerce", "null_value"],
+    };
+    for &p in params {
+        match p {
+            "ignore_above" => {
+                if let Some(n) = ignore_above {
+                    if n < 0 {
+                        return Err(iae(format!("[ignore_above] must be positive, got [{n}]")));
+                    }
+                }
+            }
+            "position_increment_gap" => {
+                if let Some(g) = gap {
+                    if g < 0 {
+                        return Err(mpe(format!("[position_increment_gap] must be positive, got [{g}]")));
+                    }
+                }
+            }
+            "index_terms" if index_terms => {
+                if !matches!(ty, "integer" | "long") {
+                    return Err(iae("[index_terms] is only supported on [integer] and [long] fields"));
+                }
+                if !f.index {
+                    return Err(iae("[index_terms] requires that [index] is true"));
+                }
+                pending.unsupported(unsupported(p));
+            }
+            "script" if configured.contains(&"script") => {
+                if let Some(q) = script_precludes.iter().find(|q| configured.contains(q)) {
+                    return Err(iae(format!("Field [{q}] cannot be set in conjunction with field [script]")));
+                }
+                pending.unsupported(unsupported(p));
+            }
+            "on_script_error" if configured.contains(&"on_script_error") && !configured.contains(&"script") => {
+                return Err(iae("Field [on_script_error] requires field [script] to be configured"));
+            }
+            _ => {}
+        }
+    }
+    if let (Some(n), LeafKind::Keyword { ignore_above: slot, .. }) = (ignore_above, &mut f.kind) {
+        *slot = Some(n as usize);
+    }
+    if let (Some(g), LeafKind::Text { position_increment_gap, .. }) = (gap, &mut f.kind) {
+        *position_increment_gap = g as u32;
+        f.echo.position_increment_gap = Some(g as u32);
+    }
+    // build-time checks
     let null_text = f.echo.null_value_text.clone();
-    if let (LeafKind::Date { null_value, format, .. }, Some(t)) = (&mut f.kind, null_text) {
-        *null_value = Some(crate::date::parse_millis(&t, *format).map_err(|e| match e {
-            crate::date::ParseFailure::Unsupported(m) => MappingError::not_supported(m),
-            crate::date::ParseFailure::Invalid => {
+    if let (LeafKind::Date { null_value, format, .. }, Some(t), true) = (&mut f.kind, null_text, format_supported) {
+        match crate::date::parse_millis(&t, *format) {
+            Ok(millis) => *null_value = Some(millis),
+            Err(crate::date::ParseFailure::Unsupported(m)) => pending.unsupported(m),
+            Err(crate::date::ParseFailure::Invalid) => {
                 let failed = format!("failed to parse date field [{t}] with format [{}]", format.pattern());
-                MappingError {
+                pending.build(MappingError {
                     nested: vec![
                         ("illegal_argument_exception", failed.clone()),
                         ("date_time_parse_exception", "Failed to parse with all enclosed parsers".into()),
                     ],
-                    ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{full}]: {failed}"))
-                }
+                    ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{name}]: {failed}"))
+                });
             }
-        })?);
+        }
     }
     if matches!(f.kind, LeafKind::Text { .. }) && !f.index && f.echo.fielddata {
         // TextFieldMapper's constructor check
-        return err(format!("Failed to parse mapping: Cannot enable fielddata on a [text] field that is not indexed: [{full}]"));
+        pending.build(iae(format!("Cannot enable fielddata on a [text] field that is not indexed: [{full}]")));
     }
     f.multi_fields.sort_by(|a, b| {
         // Java String.compareTo: UTF-16 code unit order
         a.full_path.encode_utf16().cmp(b.full_path.encode_utf16())
     });
     Ok(f)
+}
+
+/// TypeParsers.parseMultiField for the field `name` at `full`.
+fn parse_multi_fields(
+    out: &mut Vec<FieldMapping>,
+    full: &str,
+    name: &str,
+    v: &Value,
+    in_multi_field: bool,
+    pending: &mut Pending,
+) -> Result<(), MappingError> {
+    if in_multi_field {
+        return Err(iae(format!(
+            "Encountered a multi-field [{name}] which itself contains a multi-field. Defining chained multi-fields is not supported."
+        )));
+    }
+    let subs = match v {
+        Value::Array(a) if a.is_empty() => return Ok(()),
+        Value::Object(o) => o,
+        Value::Null => {
+            return Err(failed("null_pointer_exception", "Cannot invoke \"Object.getClass()\" because \"propNode\" is null"))
+        }
+        other => {
+            return Err(mpe(format!(
+                "expected map for property [fields] on field [{}] or [fields] but got a class {}",
+                java_text(other),
+                java_class_name(other)
+            )))
+        }
+    };
+    for (sub, def) in subs {
+        if sub.contains('.') {
+            return Err(mpe(format!("Field name [{sub}] which is a multi field of [{name}] cannot contain '.'")));
+        }
+        let Value::Object(def) = def else {
+            return Err(mpe(format!("illegal field [{sub}], only fields can be specified inside fields")));
+        };
+        let ty = match def.get("type") {
+            None | Some(Value::Null) => return Err(mpe(format!("no type specified for property [{sub}]"))),
+            Some(t) => java_text(t),
+        };
+        if !KNOWN_TYPES.contains(&ty.as_str()) {
+            return unknown_type(&ty, sub);
+        }
+        if NON_FIELD_TYPES.contains(&ty.as_str()) {
+            return Err(mpe(format!("Type [{ty}] cannot be used in multi field")));
+        }
+        let sub_full = format!("{full}.{sub}");
+        if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
+            out.push(parse_leaf(&sub_full, sub, &ty, def, true, pending)?);
+        } else {
+            pending.unsupported(format!("field type [{ty}] on field [{sub_full}] is not supported yet"));
+        }
+    }
+    Ok(())
 }
 
 /// Class.getSimpleName() and toString() of a parsed JSON value as Java
@@ -841,6 +1323,7 @@ fn java_class_and_text(v: &Value) -> (&'static str, String) {
             Value::Object(o) => {
                 format!("{{{}}}", o.iter().map(|(k, v)| format!("{k}={}", text(v))).collect::<Vec<_>>().join(", "))
             }
+            Value::Number(n) if n.is_f64() => crate::java_fmt::java_double(n.as_f64().unwrap_or(f64::NAN)),
             other => other.to_string(),
         }
     }
@@ -856,6 +1339,26 @@ fn java_class_and_text(v: &Value) -> (&'static str, String) {
         Value::Object(_) => "LinkedHashMap",
     };
     (class, text(v))
+}
+
+/// Object.toString of a parsed JSON value.
+fn java_text(v: &Value) -> String {
+    java_class_and_text(v).1
+}
+
+/// Class.getName of a parsed JSON value.
+fn java_class_name(v: &Value) -> &'static str {
+    match java_class_and_text(v).0 {
+        "Boolean" => "java.lang.Boolean",
+        "Double" => "java.lang.Double",
+        "Integer" => "java.lang.Integer",
+        "Long" => "java.lang.Long",
+        "BigInteger" => "java.math.BigInteger",
+        "String" => "java.lang.String",
+        "ArrayList" => "java.util.ArrayList",
+        "LinkedHashMap" => "java.util.LinkedHashMap",
+        _ => "null",
+    }
 }
 
 /// TypeParsers.parseMeta: at most 5 entries, keys up to 20 and values up to
@@ -894,14 +1397,62 @@ fn parse_meta(field: &str, v: &Value) -> Result<Option<serde_json::Map<String, V
     Ok(Some(sorted.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
 }
 
-fn number_null_value(v: &Value, ty: NumberType, full: &str) -> Result<i64, MappingError> {
-    let text = match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
+/// NumberType.parse(value, coerce=false), an integer type's null_value:
+/// objectToDouble (a number's double value, else Double.parseDouble of its
+/// text), the type's range, no decimal part; a long goes on through
+/// Numbers.toLong for its full precision.
+fn number_null_value(v: &Value, ty: NumberType) -> Result<i64, MappingError> {
+    if let (NumberType::Long, Some(i)) = (ty, v.as_i64()) {
+        return Ok(i);
+    }
+    let text = java_text(v);
+    let d = match v {
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        _ => crate::document::java_parse_double(&text).map_err(from_doc_error)?,
     };
-    let n = crate::document::parse_integer_text(&text, true, ty)
-        .map_err(|e| MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{full}]: {e}")))?;
-    Ok(n)
+    let (min, max, article) = match ty {
+        NumberType::Long => (i64::MIN as f64, i64::MAX as f64, "a long"),
+        NumberType::Integer => (i32::MIN as f64, i32::MAX as f64, "an integer"),
+        NumberType::Short => (i16::MIN as f64, i16::MAX as f64, "a short"),
+        NumberType::Byte => (i8::MIN as f64, i8::MAX as f64, "a byte"),
+    };
+    if d < min || d > max {
+        return Err(iae(format!("Value [{text}] is out of range for {article}")));
+    }
+    if d % 1.0 != 0.0 {
+        return Err(iae(format!("Value [{text}] has a decimal part")));
+    }
+    match ty {
+        NumberType::Long => crate::document::to_long(&text, false).map_err(from_doc_error),
+        _ => Ok(d as i64),
+    }
+}
+
+/// NumberType.parse(value, coerce=false) for double and float: the parsed
+/// value must be finite.
+fn floating_null_value(v: &Value, ty: FloatType) -> Result<(), MappingError> {
+    let text = java_text(v);
+    match ty {
+        FloatType::Double => {
+            let d = match v {
+                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+                _ => crate::document::java_parse_double(&text).map_err(from_doc_error)?,
+            };
+            if !d.is_finite() {
+                return Err(iae(format!("[double] supports only finite values, but got [{}]", crate::java_fmt::java_double(d))));
+            }
+        }
+        FloatType::Float => {
+            let f = match v {
+                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN) as f32,
+                _ => crate::document::java_parse_float(&text).map_err(from_doc_error)?,
+            };
+            if !f.is_finite() {
+                return Err(iae(format!("[float] supports only finite values, but got [{}]", crate::java_fmt::java_float(f))));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -953,6 +1504,86 @@ mod tests {
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "normalizer": "lowercase"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "english"}}})).is_err());
+    }
+
+    #[test]
+    fn failures_come_in_elasticsearch_order() {
+        let reason = |v: Value| Mapping::parse(&v).unwrap_err().reason;
+        // a parse failure beats an unsupported setting met before it ...
+        assert_eq!(
+            reason(json!({"properties": {"a": {"type": "half_float"}, "b": {"type": "keyword", "zz": 1}}})),
+            "Failed to parse mapping: unknown parameter [zz] on mapper [b] of type [keyword]"
+        );
+        // ... and a build failure (once everything is parsed) beats both
+        let e = Mapping::parse(&json!({"properties": {
+            "x": {"type": "keyword", "copy_to": "y"},
+            "a": {"type": "text", "index": false, "fielddata": true}
+        }}))
+        .unwrap_err();
+        assert_eq!(
+            (e.reason.as_str(), e.cause_type),
+            ("Failed to parse mapping: Cannot enable fielddata on a [text] field that is not indexed: [a]", "illegal_argument_exception")
+        );
+        // parameters fail in the map's order, validators after all of them,
+        // each in getParameters() order
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "ignore_above": -1, "index": "x"}}})),
+            "Failed to parse mapping: Failed to parse value [x] as only [true] or [false] are allowed."
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "long", "on_script_error": "continue", "script": "s", "coerce": true}}})),
+            "Failed to parse mapping: Field [coerce] cannot be set in conjunction with field [script]"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "long", "on_script_error": "continue"}}})),
+            "Failed to parse mapping: Field [on_script_error] requires field [script] to be configured"
+        );
+        // root: the metadata fields, then _meta, then the rest
+        assert_eq!(
+            reason(json!({"zz": 1, "_meta": 5, "_routing": 1})),
+            "Failed to parse mapping: [_routing] config must be an object"
+        );
+        assert!(reason(json!({"zz": 1, "_meta": 5})).contains("class java.lang.Integer cannot be cast to class java.util.Map"));
+        assert_eq!(
+            reason(json!({"zz": [1, "b", null], "ab": {"a": 1.0}})),
+            "Failed to parse mapping: Root mapping definition has unsupported parameters:  [zz : [1, b, null]] [ab : {a=1.0}]"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"o": {"properties": {}, "zz": 1}}})),
+            "Failed to parse mapping: Mapping definition for [o] has unsupported parameters:  [zz : 1]"
+        );
+    }
+
+    #[test]
+    fn parameter_value_errors() {
+        let err = |f: Value| Mapping::parse(&json!({"properties": {"f": f}})).unwrap_err();
+        let e = err(json!({"type": "keyword", "ignore_above": 1.5}));
+        assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: 1.5 is not an integer value", "illegal_argument_exception"));
+        assert_eq!(err(json!({"type": "keyword", "ignore_above": 3000000000u64})).cause_type, "arithmetic_exception");
+        let e = err(json!({"type": "keyword", "ignore_above": [1]}));
+        assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: For input string: \"[1]\"", "number_format_exception"));
+        assert_eq!(err(json!({"type": "keyword", "store": null})).reason, "Failed to parse mapping: [store] on mapper [f] of type [keyword] must not have a [null] value");
+        assert_eq!(err(json!({"type": "integer", "null_value": 3e9})).reason, "Failed to parse mapping: Value [3.0E9] is out of range for an integer");
+        assert_eq!(err(json!({"type": "long", "null_value": "1.5"})).reason, "Failed to parse mapping: Value [1.5] has a decimal part");
+        assert_eq!(err(json!({"type": "double", "null_value": "Infinity"})).reason, "Failed to parse mapping: [double] supports only finite values, but got [Infinity]");
+        assert_eq!(
+            err(json!({"type": "keyword", "index_options": "offsets"})).reason,
+            "Failed to parse mapping: Unknown value [offsets] for field [index_options] - accepted values are [docs, freqs]"
+        );
+        assert_eq!(err(json!({"type": "keyword", "similarity": "x"})).reason, "Failed to parse mapping: Unknown Similarity type [x] for field [f]");
+        assert_eq!(err(json!({"type": "text", "analyzer": "nope"})).reason, "Failed to parse mapping: analyzer [nope] has not been configured in mappings");
+        let e = err(json!({"type": "keyword", "copy_to": [null]}));
+        assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: null", "null_pointer_exception"));
+        // multi-fields
+        assert_eq!(
+            err(json!({"type": "text", "fields": {"r": {"type": "keyword", "fields": {}}}})).reason,
+            "Failed to parse mapping: Encountered a multi-field [r] which itself contains a multi-field. Defining chained multi-fields is not supported."
+        );
+        assert_eq!(err(json!({"type": "text", "fields": {"r": {"type": "object"}}})).reason, "Failed to parse mapping: Type [object] cannot be used in multi field");
+        assert_eq!(
+            err(json!({"type": "text", "fields": {"a.b": {"type": "keyword"}}})).reason,
+            "Failed to parse mapping: Field name [a.b] which is a multi field of [f] cannot contain '.'"
+        );
     }
 
     #[test]

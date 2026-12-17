@@ -130,7 +130,7 @@ impl Target<'_> {
         match &self.source {
             Resolved::Managed(svc) => {
                 let mut guard = svc.shard(shard)?;
-                guard.ensure_search_active().map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
+                guard.ensure_search_active().map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard))?;
                 guard.engine.open_reader(es_index::engine::Scope::External).map_err(internal)
             }
             Resolved::Static(e) => {

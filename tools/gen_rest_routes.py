@@ -27,12 +27,10 @@ def load():
     rows = []
     skipped = []
     for f in sorted(SPEC.glob('*.json')):
-        if f.name.startswith('_'):  # _common.json: shared parameters
+        if f.name == '_common.json':  # shared parameters, no API
             continue
         doc = json.loads(f.read_text(encoding='utf-8'))
         for api, body in doc.items():
-            if api.startswith('_'):
-                continue
             if body.get('visibility') == 'feature_flag':
                 skipped.append(api)
                 continue

@@ -27,6 +27,12 @@
 use crate::router::SpecRoute;
 
 pub const SPEC_ROUTES: &[SpecRoute] = &[
+    SpecRoute { path: "/_internal/desired_balance", methods: &["DELETE"], api: "_internal.delete_desired_balance" },
+    SpecRoute { path: "/_internal/desired_nodes", methods: &["DELETE"], api: "_internal.delete_desired_nodes" },
+    SpecRoute { path: "/_internal/desired_balance", methods: &["GET"], api: "_internal.get_desired_balance" },
+    SpecRoute { path: "/_internal/desired_nodes/_latest", methods: &["GET"], api: "_internal.get_desired_nodes" },
+    SpecRoute { path: "/_internal/prevalidate_node_removal", methods: &["POST"], api: "_internal.prevalidate_node_removal" },
+    SpecRoute { path: "/_internal/desired_nodes/{history_id}/{version}", methods: &["PUT"], api: "_internal.update_desired_nodes" },
     SpecRoute { path: "/_async_search/{id}", methods: &["DELETE"], api: "async_search.delete" },
     SpecRoute { path: "/_async_search/{id}", methods: &["GET"], api: "async_search.get" },
     SpecRoute { path: "/_async_search/status/{id}", methods: &["GET"], api: "async_search.status" },

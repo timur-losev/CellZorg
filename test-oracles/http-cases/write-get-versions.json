@@ -1,0 +1,308 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-gv",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv",
+  "body": {
+   "settings": {
+    "number_of_shards": 2
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "enabled": false
+     },
+     "k": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/1?refresh=true",
+  "body": {
+   "k": "a"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/1?refresh=true",
+  "body": {
+   "k": "b"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=3",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=-3",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=-1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=-4",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=0&version_type=external",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=2&version_type=external",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=3&version_type=external_gte",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=-1&version_type=external",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=2&version_type=force",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=2&version_type=nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=1&realtime=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=2&_source=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/9?version=5",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/9?version=0",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gv/_doc/1?version=2",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gv/_doc/1?version=1",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gv/_doc/1?version=0",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gv/_doc/9?version=7",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gv/_source/1?version=1",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gv/_source/1?version=4",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/1?version=2&routing=r",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gv/_flush?force=true&wait_if_ongoing=false",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gv/_flush?force=false&wait_if_ongoing=false",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gv/_flush?force=true",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_flush?force=true&wait_if_ongoing=false",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nope-gv/_flush?force=true&wait_if_ongoing=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_flush?force=true&wait_if_ongoing=false",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d0?refresh=true",
+  "body": {
+   "o": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d0",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d1?refresh=true",
+  "body": {
+   "o": [
+    1,
+    {
+     "x": 2
+    },
+    null,
+    [
+     3
+    ]
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d1",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d2?refresh=true",
+  "body": {
+   "o": "s"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d2",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d3?refresh=true",
+  "body": {
+   "o": {
+    "x": {
+     "y": [
+      1,
+      2
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d3",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d4?refresh=true",
+  "body": {
+   "o": 5.5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d4",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d5?refresh=true",
+  "body": {
+   "o": []
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d5",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gv/_doc/d6?refresh=true",
+  "body": {
+   "o": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_doc/d6",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gv/_search?q=k:b",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gv",
+  "body": null,
+  "compare": false
+ }
+]

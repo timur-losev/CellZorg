@@ -462,15 +462,15 @@ fn parse_object_value(
     dynamic: Dynamic,
     in_array: bool,
 ) -> Result<(), DocError> {
+    // parseObjectOrNested skips a disabled object's value before looking
+    // at it: an object, a concrete value, or (element by element, through
+    // parseArrayElements) an array of anything
+    if !child.enabled {
+        return Ok(());
+    }
     match &node.val {
         JVal::Null => Ok(()),
-        JVal::Obj(entries) => {
-            if child.enabled {
-                parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic))
-            } else {
-                Ok(())
-            }
-        }
+        JVal::Obj(entries) => parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic)),
         JVal::Arr(items) => {
             for item in items {
                 parse_object_value(ctx, child, item, dynamic, true)?;
@@ -770,7 +770,7 @@ fn java_float_literal(text: &str) -> Result<JavaFloat<'_>, DocError> {
 }
 
 /// Double.parseDouble (hexadecimal floats are rejected as not supported yet).
-fn java_parse_double(text: &str) -> Result<f64, DocError> {
+pub(crate) fn java_parse_double(text: &str) -> Result<f64, DocError> {
     Ok(match java_float_literal(text)? {
         JavaFloat::NaN => f64::NAN,
         JavaFloat::Infinity { neg } => if neg { f64::NEG_INFINITY } else { f64::INFINITY },
@@ -783,7 +783,7 @@ fn java_parse_double(text: &str) -> Result<f64, DocError> {
 }
 
 /// Float.parseFloat: rounded once, straight from the decimal digits.
-fn java_parse_float(text: &str) -> Result<f32, DocError> {
+pub(crate) fn java_parse_float(text: &str) -> Result<f32, DocError> {
     Ok(match java_float_literal(text)? {
         JavaFloat::NaN => f32::NAN,
         JavaFloat::Infinity { neg } => if neg { f32::NEG_INFINITY } else { f32::INFINITY },
@@ -857,7 +857,7 @@ fn validate_finite(v: f64, ty: FloatType) -> Result<f64, DocError> {
 
 /// AbstractXContentParser.toLong(text, coerce): Long.parseLong, then
 /// BigDecimal with ES's scale rules.
-fn to_long(text: &str, coerce: bool) -> Result<i64, DocError> {
+pub(crate) fn to_long(text: &str, coerce: bool) -> Result<i64, DocError> {
     let b = text.as_bytes();
     // Long.parseLong: optional sign, then ASCII digits
     let digits_from = usize::from(matches!(b.first(), Some(b'-' | b'+')));
@@ -1404,6 +1404,23 @@ mod tests {
         assert!(matches!(fields[7].invert, Some((IndexOptions::Docs, true, InvertValue::Term(ref t))) if t == b"F"));
         assert!(matches!(fields[9].doc_value, Some(DocValue::SortedSet(ref t)) if t == b"title.raw"));
         assert!(matches!(fields[11].point, Some(ref p) if p == &long_to_sortable_bytes(7)));
+    }
+
+    #[test]
+    fn disabled_objects_skip_any_value() {
+        let m = mapping(json!({"properties": {"f1": {"type": "object", "enabled": false}, "o": {"type": "object"}}}));
+        for src in [
+            &br#"{"f1": ["some text", {"a": "b"}, [1, 2, 3]]}"#[..],
+            br#"{"f1": "text"}"#,
+            br#"{"f1": [[{"x": 1}], null, true]}"#,
+        ] {
+            let parsed = parse_document(&m, "1", src, &SEQ).unwrap();
+            assert!(parsed.dynamic_update.is_none());
+            assert_eq!(names(&parsed.fields), vec!["_id", "_source", "_version", "_seq_no", "_primary_term"]);
+        }
+        // an enabled object still rejects a concrete value
+        let e = parse_document(&m, "1", br#"{"o": ["x"]}"#, &SEQ).unwrap_err();
+        assert!(e.reason.contains("object mapping for [o] tried to parse field [null] as object"), "{}", e.reason);
     }
 
     #[test]
