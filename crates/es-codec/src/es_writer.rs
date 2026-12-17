@@ -176,7 +176,7 @@ pub fn write_es96_segment(
         files.push((format!("{seg}.nvd"), nvd));
     }
 
-    // ---- points (1D)
+    // ---- points: 1D sorted by (value, doc), N-dim in insertion order
     let point_fields: Vec<PointsFieldIn> = seg_data
         .flush_order
         .iter()
@@ -184,8 +184,10 @@ pub fn write_es96_segment(
         .filter(|f| f.point_bytes > 0)
         .map(|f| {
             let mut points = f.points.clone();
-            points.sort();
-            PointsFieldIn { field_number: f.number, num_dims: 1, bytes_per_dim: f.point_bytes, points }
+            if f.point_dims == 1 {
+                points.sort();
+            }
+            PointsFieldIn { field_number: f.number, num_dims: f.point_dims, bytes_per_dim: f.point_bytes, points }
         })
         .collect();
     if !point_fields.is_empty() {
@@ -215,7 +217,7 @@ pub fn write_es96_segment(
                 index_options: f.index_options.to_byte(),
                 bits: f.bits(),
                 dv_type: f.dv_kind.to_byte(),
-                points: (f.point_bytes > 0).then_some((1, 1, f.point_bytes as u32)),
+                points: (f.point_bytes > 0).then_some((f.point_dims as u32, f.point_dims as u32, f.point_bytes as u32)),
                 attrs,
                 dv_gen: -1,
             }

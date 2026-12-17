@@ -13,7 +13,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (getParameters order)
-//   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java, BinaryFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java, BinaryFieldMapper.java,
+//   GeoPointFieldMapper.java (getParameters order)
 //
 // The mapping source Elasticsearch keeps in IndexMetadata (compressed) and
 // returns from the mapping APIs: `{"_doc": {...}}` with every object's
@@ -279,6 +280,24 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::GeoPoint { ignore_malformed, ignore_z_value } => {
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if !f.index {
+                put("index", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if e.explicit_ignore_malformed {
+                put("ignore_malformed", (*ignore_malformed).into());
+            }
+            if e.explicit_ignore_z_value {
+                put("ignore_z_value", (*ignore_z_value).into());
             }
             meta(e, &mut put);
         }

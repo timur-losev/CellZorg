@@ -198,6 +198,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
         "illegal_argument_exception"
             | "illegal_state_exception"
             | "number_format_exception"
+            | "array_index_out_of_bounds_exception"
             | "arithmetic_exception"
             | "unsupported_operation_exception"
             | "null_pointer_exception"
@@ -214,7 +215,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
 impl From<DocError> for EsException {
     fn from(e: DocError) -> Self {
         let mut out = EsException::new(&e.error_type, e.reason, 400);
-        out.is_elasticsearch = !is_java_exception(&e.error_type);
+        out.is_elasticsearch = !e.java && !is_java_exception(&e.error_type);
         if let Some(c) = e.caused_by {
             out = out.with_cause((*c).into());
         }

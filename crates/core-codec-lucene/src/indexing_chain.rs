@@ -6,6 +6,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/SortedNumericDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedSetDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/BinaryDocValuesWriter.java
+//   lucene/core/src/java/org/apache/lucene/index/FieldInfo.java (verifySamePointsOptions)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -124,14 +125,16 @@ pub struct DocField {
     /// (index options, omit norms, value) when the field is indexed
     pub invert: Option<(IndexOptions, bool, InvertValue)>,
     pub doc_value: Option<DocValue>,
-    /// packed 1D point value (bytes per dim = length)
+    /// packed point value: `point_dims` dimensions of equal width
     pub point: Option<Vec<u8>>,
+    /// the point's dimension count (data and index dimensions alike)
+    pub point_dims: usize,
     pub stored: Option<StoredW>,
 }
 
 impl DocField {
     pub fn new(name: impl Into<String>) -> Self {
-        DocField { name: name.into(), invert: None, doc_value: None, point: None, stored: None }
+        DocField { name: name.into(), invert: None, doc_value: None, point: None, point_dims: 1, stored: None }
     }
 }
 
@@ -174,8 +177,10 @@ pub struct FieldData {
     /// the writer's soft-deletes field (FieldInfo.isSoftDeletesField)
     pub soft_deletes: bool,
     pub dv_kind: DocValuesKind,
-    /// bytes per dimension of the 1D points (0 = no points)
+    /// bytes per dimension of the points (0 = no points)
     pub point_bytes: usize,
+    /// dimension count of the points (0 = no points)
+    pub point_dims: usize,
     /// term -> postings in docID order (norm = the doc's norm, 1 without norms)
     pub postings: BTreeMap<Vec<u8>, Vec<Posting>>,
     /// (doc, norm) for docs where the field was indexed
@@ -199,6 +204,7 @@ impl FieldData {
             soft_deletes: false,
             dv_kind: DocValuesKind::None,
             point_bytes: 0,
+            point_dims: 0,
             postings: BTreeMap::new(),
             norms: Vec::new(),
             dv_numbers: DvColumn::new(),
@@ -375,7 +381,7 @@ impl IndexingChain {
         // schema checks and per-doc accumulation (nothing is committed yet)
         let mut states: HashMap<usize, DocFieldState> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
-        let mut schema: HashMap<usize, (IndexOptions, bool, DocValuesKind, usize)> = HashMap::new();
+        let mut schema: HashMap<usize, (IndexOptions, bool, DocValuesKind, usize, usize)> = HashMap::new();
         let mut stored: Vec<(i32, StoredW)> = Vec::new();
 
         let result = (|| -> Result<(), String> {
@@ -384,7 +390,7 @@ impl IndexingChain {
                 let fd = &self.fields[fi];
                 let sch = schema
                     .entry(fi)
-                    .or_insert((fd.index_options, fd.omit_norms, fd.dv_kind, fd.point_bytes));
+                    .or_insert((fd.index_options, fd.omit_norms, fd.dv_kind, fd.point_bytes, fd.point_dims));
                 let st = states.entry(fi).or_insert_with(|| {
                     order.push(fi);
                     DocFieldState::default()
@@ -444,14 +450,16 @@ impl IndexingChain {
                     }
                 }
                 if let Some(p) = &f.point {
+                    let bytes = p.len() / f.point_dims;
                     if sch.3 == 0 {
-                        sch.3 = p.len();
-                    } else if sch.3 != p.len() {
+                        sch.3 = bytes;
+                        sch.4 = f.point_dims;
+                    } else if (sch.3, sch.4) != (bytes, f.point_dims) {
+                        // FieldInfo.verifySamePointsOptions
                         return Err(format!(
-                            "cannot change field \"{}\" from points numBytes={} to inconsistent numBytes={}",
-                            f.name,
-                            sch.3,
-                            p.len()
+                            "cannot change field \"{}\" from points dimensionCount={}, indexDimensionCount={}, numBytes={} \
+                             to inconsistent dimensionCount={}, indexDimensionCount={}, numBytes={}",
+                            f.name, sch.4, sch.4, sch.3, f.point_dims, f.point_dims, bytes
                         ));
                     }
                 }
@@ -475,12 +483,13 @@ impl IndexingChain {
         }
 
         // commit: schema, postings, norms, doc values, points, stored fields
-        for (fi, (opts, omit_norms, dv, pb)) in schema {
+        for (fi, (opts, omit_norms, dv, pb, pd)) in schema {
             let fd = &mut self.fields[fi];
             fd.index_options = opts;
             fd.omit_norms = omit_norms;
             fd.dv_kind = dv;
             fd.point_bytes = pb;
+            fd.point_dims = pd;
         }
         for fi in order {
             let st = states.remove(&fi).expect("state");

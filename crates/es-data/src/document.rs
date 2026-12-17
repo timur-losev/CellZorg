@@ -26,6 +26,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ParsedDocument.java (deleteTombstone, noopTombstone)
 //   server/src/main/java/org/elasticsearch/index/similarity/NonZeroNormSimilarity.java
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (coercion)
+//   server/src/main/java/org/elasticsearch/index/mapper/{GeoPointFieldMapper,AbstractPointGeometryFieldMapper,
+//   AbstractGeometryFieldMapper}.java (geo_point: PointParser.parse, parseAndConsumeFromObject, index)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
@@ -97,13 +99,17 @@ pub struct DocError {
     pub error_type: String,
     pub reason: String,
     pub caused_by: Option<Box<DocError>>,
+    /// a JDK exception whose type name an ES exception shares (such as
+    /// java.text.ParseException beside ElasticsearchParseException): a
+    /// root cause only when no ES exception wraps it
+    pub java: bool,
 }
 
 impl DocError {
-    fn new(error_type: &str, reason: impl Into<String>) -> Self {
-        DocError { error_type: error_type.to_string(), reason: reason.into(), caused_by: None }
+    pub(crate) fn new(error_type: &str, reason: impl Into<String>) -> Self {
+        DocError { error_type: error_type.to_string(), reason: reason.into(), caused_by: None, java: false }
     }
-    fn iae(reason: impl Into<String>) -> Self {
+    pub(crate) fn iae(reason: impl Into<String>) -> Self {
         Self::new("illegal_argument_exception", reason)
     }
     fn parsing(location: &str, reason: impl Into<String>) -> Self {
@@ -617,8 +623,12 @@ fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -
     ctx.dynamic.add(full, object, location)
 }
 
-/// A leaf mapper's value: arrays are flattened into their elements.
+/// A leaf mapper's value: arrays are flattened into their elements
+/// (geo_point reads arrays itself: parsesArrayValue).
 fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    if let LeafKind::GeoPoint { ignore_malformed, ignore_z_value } = f.kind {
+        return parse_geo_point(ctx, f, node, ignore_malformed, ignore_z_value);
+    }
     if let JVal::Arr(items) = &node.val {
         for item in items {
             parse_leaf(ctx, f, item)?;
@@ -628,6 +638,133 @@ fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocErr
     parse_field(ctx, f, node)?;
     for sub in &f.multi_fields {
         parse_field(ctx, sub, node)?;
+    }
+    Ok(())
+}
+
+/// AbstractGeometryFieldMapper.parse with GeoPointParser (PointParser
+/// .parse): an array starting with a number is one [lon, lat(, z)] point
+/// read straight from the parser, so its failures are not malformed
+/// values; any other array holds values, each read like a single value.
+/// The parser stops after a third number (the z value): the elements
+/// after it reach the mapper again as values of their own.
+fn parse_geo_point(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    node: &Node,
+    ignore_malformed: bool,
+    ignore_z_value: bool,
+) -> Result<(), DocError> {
+    match &node.val {
+        JVal::Arr(items) if matches!(items.first().map(|i| &i.val), Some(JVal::Num { .. })) => {
+            let number = |i: usize| match items.get(i).map(|n| &n.val) {
+                Some(JVal::Num { raw, .. }) => Some(raw.parse::<f64>().expect("a JSON number")),
+                _ => None,
+            };
+            let x = number(0).expect("a number first");
+            let Some(y) = number(1) else {
+                return Err(DocError::new(
+                    "feature_not_supported",
+                    format!("a [geo_point] array whose second value is not a number is not supported yet [{}]", node.location()),
+                ));
+            };
+            // the token the parser stands on when the point is complete
+            let mut at = node.end_location();
+            let mut rest: &[Node] = &[];
+            if let Some(third) = items.get(2) {
+                at = third.location();
+                if !matches!(third.val, JVal::Num { .. }) {
+                    let e = DocError::new("parse_exception", "field type does not accept > 3 dimensions");
+                    return Err(failed_to_parse(&at, e));
+                }
+                if !ignore_z_value {
+                    let z = number(2).expect("a number");
+                    return Err(failed_to_parse(&at, crate::geo::assert_z_value(false, z).unwrap_err()));
+                }
+                rest = &items[3..];
+            }
+            let leaf = f.full_path.rsplit('.').next().unwrap_or_default();
+            let point = crate::geo::validate(crate::geo::GeoPoint { lat: y, lon: x }, ignore_malformed, leaf)
+                .map_err(|e| failed_to_parse(&at, e))?;
+            index_geo_point(ctx, f, point).map_err(|e| failed_to_parse(&at, e))?;
+            for item in rest {
+                parse_geo_point(ctx, f, item, ignore_malformed, ignore_z_value)?;
+            }
+            Ok(())
+        }
+        JVal::Arr(items) => {
+            for item in items {
+                // a null takes null_value (not supported here: there is none)
+                if !matches!(item.val, JVal::Null) {
+                    consume_geo_value(ctx, f, item, ignore_malformed, ignore_z_value)?;
+                }
+            }
+            Ok(())
+        }
+        JVal::Null => Ok(()),
+        _ => consume_geo_value(ctx, f, node, ignore_malformed, ignore_z_value),
+    }
+}
+
+/// PointParser.parseAndConsumeFromObject: a failure reading, validating
+/// or indexing the value is a malformed value, located where the parser
+/// stands after it (an object's or array's closing bracket).
+fn consume_geo_value(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    node: &Node,
+    ignore_malformed: bool,
+    ignore_z_value: bool,
+) -> Result<(), DocError> {
+    let leaf = f.full_path.rsplit('.').next().unwrap_or_default();
+    let result = crate::geo::parse_point(node, ignore_z_value)
+        .and_then(|p| crate::geo::validate(p, ignore_malformed, leaf))
+        .and_then(|p| index_geo_point(ctx, f, p));
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if e.error_type == "feature_not_supported" => Err(e),
+        Err(_) if ignore_malformed => {
+            ctx.add_ignored(&f.full_path);
+            Ok(())
+        }
+        Err(cause) => {
+            let mut e = DocError::parsing(
+                &node.end_location(),
+                format!("failed to parse field [{}] of type [geo_point]", f.full_path),
+            );
+            e.caused_by = Some(Box::new(cause));
+            Err(e)
+        }
+    }
+}
+
+/// GeoPointFieldMapper.index: LatLonPointWithDocValues (point and doc
+/// value in one field), LatLonDocValuesField or LatLonPoint; the stored
+/// value is GeoPoint.toString; without doc values the field name goes to
+/// _field_names.
+fn index_geo_point(ctx: &mut Ctx, f: &FieldMapping, p: crate::geo::GeoPoint) -> Result<(), DocError> {
+    use core_codec_lucene::geo_encoding as enc;
+    let name = f.full_path.as_str();
+    if f.index || f.doc_values {
+        let lat = enc::encode_latitude(p.lat).map_err(DocError::iae)?;
+        let lon = enc::encode_longitude(p.lon).map_err(DocError::iae)?;
+        let mut field = DocField::new(name);
+        if f.index {
+            field.point = Some(enc::lat_lon_point(lat, lon));
+            field.point_dims = 2;
+        }
+        if f.doc_values {
+            field.doc_value = Some(DocValue::SortedNumeric(enc::lat_lon_doc_value(lat, lon)));
+        }
+        ctx.fields.push(field);
+    }
+    if f.store {
+        let mut stored = DocField::new(name);
+        stored.stored = Some(StoredW::Str(p.to_java_string()));
+        ctx.fields.push(stored);
+    }
+    if !f.doc_values && (f.index || f.store) {
+        ctx.add_to_field_names(name);
     }
     Ok(())
 }
@@ -1496,6 +1633,8 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.fields.push(stored);
             }
         }
+        // parsed by parse_geo_point, never through parseCreateField
+        LeafKind::GeoPoint { .. } => unreachable!("geo_point values go through parse_geo_point"),
         LeafKind::Binary => {
             // BinaryFieldMapper.parseCreateField
             if !f.store && !f.doc_values {
@@ -1669,6 +1808,55 @@ mod tests {
         assert_eq!(dv.len(), 1);
         assert!(matches!(&dv[0], DocValue::Binary(v) if v == &[2, 1, b'a', 2, b'a', b'b']));
         assert_eq!(by("b").iter().filter(|f| f.stored.is_some()).count(), 3);
+    }
+
+    #[test]
+    fn geo_points_index_like_es() {
+        use core_codec_lucene::geo_encoding as enc;
+        let m = mapping(json!({"properties": {
+            "g": {"type": "geo_point"},
+            "g_s": {"type": "geo_point", "store": true, "doc_values": false},
+            "g_im": {"type": "geo_point", "ignore_malformed": true},
+            "g_noz": {"type": "geo_point", "ignore_z_value": false}
+        }}));
+        let src = br#"{"g": [1.5, 2.5, 3, "4,5"], "g_s": {"lat": 10, "lon": 20}, "g_im": [[200, 1], "x!"]}"#;
+        let fields = parse_document(&m, "1", src, &SEQ).unwrap().fields;
+        let by = |n: &str| fields.iter().filter(|f| f.name == n).collect::<Vec<_>>();
+        // [lon, lat, z] is one point; the value after z is a point of its own
+        let point = |lat: f64, lon: f64| {
+            let (la, lo) = (enc::encode_latitude(lat).unwrap(), enc::encode_longitude(lon).unwrap());
+            (enc::lat_lon_point(la, lo), enc::lat_lon_doc_value(la, lo))
+        };
+        let g = by("g");
+        assert_eq!(g.len(), 2);
+        for (f, (lat, lon)) in g.iter().zip([(2.5, 1.5), (4.0, 5.0)]) {
+            let (p, dv) = point(lat, lon);
+            assert_eq!(f.point.as_deref(), Some(&p[..]));
+            assert_eq!(f.point_dims, 2);
+            assert!(matches!(f.doc_value, Some(DocValue::SortedNumeric(v)) if v == dv));
+        }
+        // stored as GeoPoint.toString; no doc values: _field_names
+        assert!(by("g_s").iter().any(|f| matches!(f.stored, Some(StoredW::Str(ref s)) if s == "10.0, 20.0")));
+        assert!(by("g_s").iter().all(|f| f.doc_value.is_none()));
+        assert!(by("_field_names").iter().any(|f| matches!(&f.invert, Some((_, _, InvertValue::Term(t))) if t == b"g_s")));
+        // ignore_malformed: out-of-range points are normalized, others ignored
+        let (p, _) = point(1.0, -160.0);
+        assert_eq!(by("g_im").len(), 1);
+        assert_eq!(by("g_im")[0].point.as_deref(), Some(&p[..]));
+        assert!(by("_ignored").iter().any(|f| matches!(f.doc_value, Some(DocValue::SortedSet(ref t)) if t == b"g_im")));
+
+        let err = |src: &[u8]| parse_document(&m, "1", src, &SEQ).unwrap_err();
+        // the number-array path is not a malformed value
+        let e = err(br#"{"g_noz": [1, 2, 3]}"#);
+        assert_eq!(e.reason, "[1:18] failed to parse: Exception parsing coordinates: found Z value [3.0] but [ignore_z_value] parameter is [false]");
+        let e = err(br#"{"g": [1, 2, "x"]}"#);
+        assert_eq!(e.reason, "[1:14] failed to parse: field type does not accept > 3 dimensions");
+        let e = err(br#"{"g": [1, 100]}"#);
+        assert_eq!(e.reason, "[1:14] failed to parse: illegal latitude value [100.0] for g");
+        // others are, located after the value
+        let e = err(br#"{"g": {"lat": 1}}"#);
+        assert_eq!(e.reason, "[1:16] failed to parse field [g] of type [geo_point]");
+        assert_eq!(e.caused_by.unwrap().reason, "Required [lon]");
     }
 
     #[test]

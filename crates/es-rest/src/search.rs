@@ -14,7 +14,8 @@
 //   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
 //   search/SearchService.java (canRewriteToMatchNone)
 //   search/internal/DefaultSearchContext.java (buildFilteredQuery)
-//   search/{SearchHit,SearchHits}.java (toXContent shape)
+//   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
+//   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -348,7 +349,8 @@ impl Node {
         };
 
         // the fetch phase: the window's stored _id / _routing / _source
-        let mut stored: HashMap<(usize, usize), Vec<Vec<StoredField>>> = HashMap::new();
+        // and the _ignored doc values
+        let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
         let mut hit_json = Vec::new();
         for &(score, i, doc) in merged.iter().skip(from).take(size) {
             let index = &targets[shards[i].1].name;
@@ -433,10 +435,18 @@ impl Node {
     }
 }
 
-/// One hit of the returned window, as SearchHit renders it.
+/// A segment's stored documents and _ignored values (ordinals per doc
+/// and the sorted terms), loaded once per fetch.
+struct LeafFetch {
+    docs: Vec<Vec<StoredField>>,
+    ignored: Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>,
+}
+
+/// One hit of the returned window, as SearchHit renders it: _ignored
+/// (the only multi-valued metadata field) before _routing.
 fn fetch_hit(
     reader: &IndexReader,
-    stored: &mut HashMap<(usize, usize), Vec<Vec<StoredField>>>,
+    stored: &mut HashMap<(usize, usize), LeafFetch>,
     shard: usize,
     doc: i32,
     score: f32,
@@ -445,10 +455,14 @@ fn fetch_hit(
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
     let leaf = &reader.leaves[leaf_idx];
     if !stored.contains_key(&(shard, leaf_idx)) {
-        stored.insert((shard, leaf_idx), leaf.seg.stored_documents().map_err(internal)?);
+        let docs = leaf.seg.stored_documents().map_err(internal)?;
+        let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
+        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored });
     }
     let fields = &leaf.seg.fields;
-    let doc = &stored[&(shard, leaf_idx)][(doc - leaf.doc_base) as usize];
+    let fetch = &stored[&(shard, leaf_idx)];
+    let local = (doc - leaf.doc_base) as usize;
+    let doc = &fetch.docs[local];
     let mut id = String::new();
     let mut routing: Option<String> = None;
     let mut source: Option<String> = None;
@@ -462,6 +476,13 @@ fn fetch_hit(
         }
     }
     let mut one = format!(r#"{{"_index":{},"_id":{},"_score":{}"#, string(index), string(&id), java_float(score));
+    if let Some((ords, terms)) = &fetch.ignored {
+        if !ords[local].is_empty() {
+            let names: Vec<String> =
+                ords[local].iter().map(|&o| string(&String::from_utf8_lossy(&terms[o as usize]))).collect();
+            one.push_str(&format!(r#","_ignored":[{}]"#, names.join(",")));
+        }
+    }
     if let Some(r) = routing {
         one.push_str(&format!(r#","_routing":{}"#, string(&r)));
     }

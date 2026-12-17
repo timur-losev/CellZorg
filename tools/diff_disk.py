@@ -184,6 +184,56 @@ MAPPINGS = {"types": {"properties": {
 }}}
 
 
+
+def _geo_bulk(n, start):
+    """Deterministic points (an LCG) in every geo_point form."""
+    seed = 12345 + start
+    lines = []
+
+    def rnd():
+        nonlocal seed
+        seed = (seed * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (seed >> 11) / float(1 << 53)
+
+    for i in range(start, start + n):
+        lat = round(rnd() * 180 - 90, 6)
+        lon = round(rnd() * 360 - 180, 6)
+        forms = [{"lat": lat, "lon": lon}, [lon, lat], f"{lat},{lon}", f"POINT ({lon} {lat})"]
+        doc = {"g": forms[i % 4], "n": i}
+        if i % 3 == 0:
+            doc["g_s"] = [[lon, lat], {"lat": -lat, "lon": -lon}]
+        if i % 5 == 0:
+            doc["g_nodv"] = forms[(i + 1) % 4]
+            doc["g_dv"] = forms[(i + 2) % 4]
+        if i % 7 == 0:
+            doc["g_im"] = [lon * 3, lat + 100.0]
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps(doc))
+    return "\n".join(lines) + "\n"
+
+
+# geo_point: 2-dimension LatLonPoint BKD trees (more points than one leaf
+# holds) beside a 1-dimension long point, SORTED_NUMERIC doc values of the
+# packed lat/lon, stored "lat, lon" strings, _field_names for the field
+# without doc values and normalized ignore_malformed values
+SCENARIOS["geo"] = [
+    ("index 0..1199", "POST", "/_bulk", None, _geo_bulk(1200, 0)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 1200..1299", "POST", "/_bulk", None, _geo_bulk(100, 1200)),
+    ("geohash and z", "PUT", "/_doc/z", {"g": "u4pruydqqvj", "g_s": [1.5, 2.5, 3.5], "g_nodv": "POINT Z (1 2 3)"}, None),
+    ("point empty", "PUT", "/_doc/e", {"g": "POINT EMPTY", "g_s": "point empty", "g_im": "POINT EMPTY # (0, 0)"}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["geo"] = {"properties": {
+    "g": {"type": "geo_point"},
+    "g_s": {"type": "geo_point", "store": True},
+    "g_nodv": {"type": "geo_point", "doc_values": False},
+    "g_dv": {"type": "geo_point", "index": False},
+    "g_im": {"type": "geo_point", "ignore_malformed": True, "store": True},
+    "n": {"type": "long"},
+}}
+
+
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
     ctype = "application/x-ndjson" if raw is not None else "application/json"

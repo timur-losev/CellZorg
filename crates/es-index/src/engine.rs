@@ -844,6 +844,7 @@ impl Engine {
                     error_type: "illegal_argument_exception".into(),
                     reason: e,
                     caused_by: None,
+                    java: true,
                 }));
             }
         };

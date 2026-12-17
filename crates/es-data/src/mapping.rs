@@ -13,6 +13,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parameters, defaults, null_value)
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parameters, defaults)
+//   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (parameters, validators)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java (lenient values)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (root parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
@@ -162,6 +163,8 @@ pub enum LeafKind {
     Ip { ignore_malformed: bool, null_value: Option<[u8; 16]> },
     /// base64 values; never indexed
     Binary,
+    /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
+    GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
 }
 
 impl LeafKind {
@@ -175,6 +178,7 @@ impl LeafKind {
             LeafKind::Boolean { .. } => "boolean",
             LeafKind::Ip { .. } => "ip",
             LeafKind::Binary => "binary",
+            LeafKind::GeoPoint { .. } => "geo_point",
         }
     }
 }
@@ -214,6 +218,8 @@ pub struct Echo {
     /// parameters are serialized whenever given, default value or not)
     pub explicit_coerce: bool,
     pub explicit_ignore_malformed: bool,
+    /// geo_point: ignore_z_value was given
+    pub explicit_ignore_z_value: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -793,7 +799,7 @@ pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, Mapping
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip",
-    "binary",
+    "binary", "geo_point",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -898,6 +904,10 @@ const IP_PARAMS: &[&str] = &[
     "on_script_error", "meta", "time_series_dimension",
 ];
 const BINARY_PARAMS: &[&str] = &["meta", "store", "doc_values", "multi_value", "nullability", "on_failure"];
+const GEO_POINT_PARAMS: &[&str] = &[
+    "doc_values", "index", "store", "ignore_malformed", "ignore_z_value", "null_value", "script", "on_script_error", "meta",
+    "time_series_dimension", "time_series_metric",
+];
 /// Parameter.acceptsNull
 const NULLABLE_PARAMS: &[&str] = &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric"];
 
@@ -947,6 +957,7 @@ fn parse_leaf(
             "boolean" => LeafKind::Boolean { null_value: None },
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
+            "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true },
             _ => return unknown_type(ty, name),
         },
         index: ty != "binary",
@@ -962,6 +973,7 @@ fn parse_leaf(
         "boolean" => BOOLEAN_PARAMS,
         "ip" => IP_PARAMS,
         "binary" => BINARY_PARAMS,
+        "geo_point" => GEO_POINT_PARAMS,
         _ => NUMBER_PARAMS,
     };
     let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet");
@@ -1031,6 +1043,36 @@ fn parse_leaf(
             }
             ("multi_value" | "nullability" | "on_failure", _) => {
                 return Err(mpe(format!("parameter [{k}] can only be used in columnar index modes")));
+            }
+            // GeoPointFieldMapper: explicit booleans; null_value is parsed as
+            // a geo point when given (not supported here yet)
+            ("ignore_malformed", LeafKind::GeoPoint { ignore_malformed, .. }) => {
+                *ignore_malformed = bool_param(v, k)?;
+                f.echo.explicit_ignore_malformed = true;
+                configured.push("ignore_malformed");
+            }
+            ("ignore_z_value", LeafKind::GeoPoint { ignore_z_value, .. }) => {
+                *ignore_z_value = bool_param(v, k)?;
+                f.echo.explicit_ignore_z_value = true;
+                configured.push("ignore_z_value");
+            }
+            ("null_value", LeafKind::GeoPoint { .. }) => {
+                if !v.is_null() {
+                    configured.push("null_value");
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("time_series_dimension", LeafKind::GeoPoint { .. }) => {
+                if bool_param(v, k)? {
+                    configured.push("time_series_dimension");
+                }
+            }
+            ("time_series_metric", LeafKind::GeoPoint { .. }) => {
+                if !v.is_null() {
+                    restricted(v, k, &["position"])?;
+                    configured.push("time_series_metric");
+                    pending.unsupported(unsupported(k));
+                }
             }
             ("meta", _) => f.echo.meta = parse_meta(name, v)?,
             ("eager_global_ordinals", _) => f.echo.eager_global_ordinals = bool_param(v, k)?,
@@ -1220,6 +1262,7 @@ fn parse_leaf(
         "date" => &["null_value", "ignore_malformed"],
         "boolean" => &["ignore_malformed", "null_value"],
         "ip" => &["null_value", "ignore_malformed"],
+        "geo_point" => &["null_value", "ignore_malformed", "ignore_z_value"],
         "text" | "binary" => &[],
         _ => &["ignore_malformed", "coerce", "null_value"],
     };
@@ -1249,6 +1292,13 @@ fn parse_leaf(
                 pending.unsupported(unsupported(p));
             }
             "script" if configured.contains(&"script") => {
+                // FieldMapper.Builder.addScriptValidation
+                if ty == "geo_point" && !f.index && !f.doc_values {
+                    return Err(mpe("Cannot define script on field with index:false and doc_values:false"));
+                }
+                if ty == "geo_point" && !f.multi_fields.is_empty() {
+                    return Err(mpe("Cannot define multifields on a field with a script"));
+                }
                 if let Some(q) = script_precludes.iter().find(|q| configured.contains(q)) {
                     return Err(iae(format!("Field [{q}] cannot be set in conjunction with field [script]")));
                 }
@@ -1256,6 +1306,12 @@ fn parse_leaf(
             }
             "on_script_error" if configured.contains(&"on_script_error") && !configured.contains(&"script") => {
                 return Err(iae("Field [on_script_error] requires field [script] to be configured"));
+            }
+            "time_series_dimension" if ty == "geo_point" && configured.contains(&"time_series_dimension") => {
+                return Err(iae("Parameter [time_series_dimension] cannot be set to geo_point"));
+            }
+            "time_series_metric" if ty == "geo_point" && configured.contains(&"time_series_metric") && !f.doc_values => {
+                return Err(iae("Field [time_series_metric] requires that [doc_values] is true"));
             }
             _ => {}
         }
@@ -1294,6 +1350,13 @@ fn parse_leaf(
                 ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{name}]: {m}"))
             }),
         }
+    }
+    if ty == "geo_point" && in_multi_field {
+        pending.unsupported(format!("a multi-field [{full}] of type [geo_point] is not supported yet"));
+    }
+    if ty == "geo_point" && !f.multi_fields.is_empty() {
+        // they read the point's geohash
+        pending.unsupported(format!("multi-fields on field [{full}] of type [geo_point] are not supported yet"));
     }
     if matches!(f.kind, LeafKind::Text { .. }) && !f.index && f.echo.fielddata {
         // TextFieldMapper's constructor check
@@ -1534,6 +1597,41 @@ mod tests {
         assert!(!m.lookup("a.b").unwrap().doc_values);
         assert!(m.lookup("a.c").is_some());
         assert!(matches!(m.lookup("flag").unwrap().kind, LeafKind::Boolean { null_value: Some(true) }));
+    }
+
+    #[test]
+    fn geo_point_parameters_like_es() {
+        let geo = |g: serde_json::Value| Mapping::parse(&json!({"properties": {"g": g}}));
+        let m = geo(json!({"type": "geo_point", "ignore_z_value": false, "store": true})).unwrap();
+        let g = m.lookup("g").unwrap();
+        assert!(matches!(g.kind, LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: false }));
+        assert!(g.store && g.index && g.doc_values && g.echo.explicit_ignore_z_value && !g.echo.explicit_ignore_malformed);
+        for (g, reason) in [
+            (json!({"type": "geo_point", "time_series_dimension": true}), "Parameter [time_series_dimension] cannot be set to geo_point"),
+            (
+                json!({"type": "geo_point", "time_series_metric": "gauge"}),
+                "Unknown value [gauge] for field [time_series_metric] - accepted values are [position]",
+            ),
+            (
+                json!({"type": "geo_point", "time_series_metric": "position", "doc_values": false}),
+                "Field [time_series_metric] requires that [doc_values] is true",
+            ),
+            (
+                json!({"type": "geo_point", "script": "x", "index": false, "doc_values": false}),
+                "Cannot define script on field with index:false and doc_values:false",
+            ),
+            (json!({"type": "geo_point", "script": "x", "ignore_z_value": false}), "Field [ignore_z_value] cannot be set in conjunction with field [script]"),
+            (json!({"type": "geo_point", "on_script_error": "continue"}), "Field [on_script_error] requires field [script] to be configured"),
+        ] {
+            assert_eq!(geo(g).unwrap_err().reason, format!("Failed to parse mapping: {reason}"));
+        }
+        for g in [
+            json!({"type": "geo_point", "null_value": "1,2"}),
+            json!({"type": "geo_point", "fields": {"k": {"type": "keyword"}}}),
+            json!({"type": "keyword", "fields": {"g": {"type": "geo_point"}}}),
+        ] {
+            assert_eq!(geo(g).unwrap_err().cause_type, "feature_not_supported");
+        }
     }
 
     #[test]
