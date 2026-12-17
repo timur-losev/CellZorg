@@ -193,7 +193,8 @@ const SERVED_APIS: &[&str] = &[
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
-    "cluster.delete_component_template",
+    "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
+    "indices.exists_index_template", "indices.delete_index_template",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -311,6 +312,25 @@ impl Node {
             ("DELETE", ["_component_template", name]) if route.api == "cluster.delete_component_template" => {
                 bind(r, &[("name", name)]);
                 ("cluster.delete_component_template", Box::new(|r| crate::templates::delete_component_template(self, r)))
+            }
+            // RestPutComposableIndexTemplateAction, RestGetComposableIndexTemplateAction,
+            // RestDeleteComposableIndexTemplateAction
+            ("PUT" | "POST", ["_index_template", name]) if route.api == "indices.put_index_template" => {
+                bind(r, &[("name", name)]);
+                ("indices.put_index_template", Box::new(|r| crate::templates::put_index_template(self, r)))
+            }
+            ("GET", ["_index_template"]) if route.api == "indices.get_index_template" => {
+                ("indices.get_index_template", Box::new(|r| crate::templates::get_index_template(self, r, false)))
+            }
+            ("GET" | "HEAD", ["_index_template", name])
+                if matches!(route.api, "indices.get_index_template" | "indices.exists_index_template") =>
+            {
+                bind(r, &[("name", name)]);
+                (route.api, Box::new(move |r| crate::templates::get_index_template(self, r, head)))
+            }
+            ("DELETE", ["_index_template", name]) if route.api == "indices.delete_index_template" => {
+                bind(r, &[("name", name)]);
+                ("indices.delete_index_template", Box::new(|r| crate::templates::delete_index_template(self, r)))
             }
             // RestIndicesAliasesAction, RestIndexPutAliasAction,
             // RestIndexDeleteAliasesAction, RestGetAliasesAction

@@ -211,6 +211,9 @@ pub struct GatewayState {
     /// iteration order of the default project's component templates map
     /// (templates.rs)
     pub(crate) component_order: JavaHashSet,
+    /// iteration order of its composable index templates map
+    /// (index_templates.rs)
+    pub(crate) index_template_order: JavaHashSet,
 }
 
 impl GatewayState {
@@ -235,6 +238,7 @@ impl GatewayState {
                 foreign: Vec::new(),
                 foreign_mappings: Vec::new(),
                 component_order: JavaHashSet::new(),
+                index_template_order: JavaHashSet::new(),
             };
             return Ok((gw, Vec::new()));
         };
@@ -336,8 +340,10 @@ impl GatewayState {
             foreign: Vec::new(),
             foreign_mappings: Vec::new(),
             component_order: JavaHashSet::new(),
+            index_template_order: JavaHashSet::new(),
         };
-        gw.component_order = crate::templates::load_component_order(gw.project_mut()?);
+        gw.component_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::COMPONENT_TEMPLATE_CUSTOM);
+        gw.index_template_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::INDEX_TEMPLATE_CUSTOM);
         if !commit.cluster_uuid_committed {
             gw.bootstrap_existing()?;
         }

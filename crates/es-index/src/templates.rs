@@ -43,7 +43,8 @@ use crate::engine::BoxErr;
 use crate::errors::EsException;
 use crate::gateway::GatewayState;
 use crate::shard::now_millis;
-use crate::indices::{mapping_exception, IndicesService, INVALID_FILENAME_CHARS};
+use crate::index_templates::{check_global_users_hidden, component_users};
+use crate::indices::{mapping_exception, FilterValidator, IndicesService, INVALID_FILENAME_CHARS};
 use crate::settings::{
     parse_int_setting, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS, MAX_NUMBER_OF_SHARDS,
     SUPPORTED_INDEX_SETTINGS,
@@ -97,7 +98,7 @@ impl Template {
 
     /// Template.toXContent with the gateway's parameters (binary): settings
     /// nested, mappings compressed, aliases with compressed filters.
-    fn write_gateway(&self, g: &mut SmileGenerator) {
+    pub(crate) fn write_gateway(&self, g: &mut SmileGenerator) {
         g.start_object();
         if let Some(s) = &self.settings {
             g.field_name("settings").start_object();
@@ -122,7 +123,7 @@ impl Template {
     }
 
     /// Template.PARSER over a stored template.
-    fn from_gateway(v: &SmileValue) -> Result<Template, Unmodelled> {
+    pub(crate) fn from_gateway(v: &SmileValue) -> Result<Template, Unmodelled> {
         let SmileValue::Object(fields) = v else { return Err(Unmodelled("template".into())) };
         let mut t = Template::default();
         for (k, x) in fields {
@@ -165,6 +166,10 @@ pub struct Unmodelled(pub String);
 impl Unmodelled {
     pub fn into_exception(self, name: &str) -> EsException {
         EsException::not_supported(format!("component template [{name}] holds [{}], which is not supported yet", self.0))
+    }
+
+    pub fn into_index_template_exception(self, name: &str) -> EsException {
+        EsException::not_supported(format!("index template [{name}] holds [{}], which is not supported yet", self.0))
     }
 }
 
@@ -412,12 +417,20 @@ pub fn validate(name: &str, template: &Template, index_patterns: &[String]) -> R
             errors.push(format!("index_pattern [{p}] must not contain the following characters {INVALID_FILENAME_CHARS}"));
         }
     }
+    let empty = TemplateSettings::new();
+    let settings = template.settings.as_ref().unwrap_or(&empty);
+    // indexScopedSettings.validate(settings, true): its failure and the
+    // failures it suppressed
+    errors.extend(settings_validation_errors(settings)?);
+    if index_patterns.iter().any(|p| p == "*") && settings.contains_key(INDEX_HIDDEN) {
+        errors.push(format!("global templates may not specify the setting {INDEX_HIDDEN}"));
+    }
     if !errors.is_empty() {
         let mut reason = String::from("Validation Failed: ");
         for (i, e) in errors.iter().enumerate() {
             reason.push_str(&format!("{}: {e};", i + 1));
         }
-        return Err(EsException::new("invalid_index_template_exception", format!("index_template [{name}] invalid, cause [{reason}]"), 400));
+        return Err(invalid_index_template(name, &reason));
     }
     for (alias, meta) in template.aliases.iter().flatten() {
         validate_alias_standalone(alias, meta.index_routing.as_deref())?;
@@ -431,6 +444,40 @@ pub fn validate(name: &str, template: &Template, index_patterns: &[String]) -> R
     Ok(())
 }
 
+/// IndexMetadata.SETTING_INDEX_HIDDEN
+pub const INDEX_HIDDEN: &str = "index.hidden";
+
+/// InvalidIndexTemplateException
+pub fn invalid_index_template(name: &str, cause: &str) -> EsException {
+    EsException::new("invalid_index_template_exception", format!("index_template [{name}] invalid, cause [{cause}]"), 400)
+}
+
+/// IndexScopedSettings.validate(settings, true) as MetadataIndexTemplateService
+/// .validate collects it: the message of its failure and those of the
+/// failures it suppressed. A null value reads as the setting's default. A
+/// setting outside the supported set fails as feature_not_supported
+/// (DIVERGENCES D-0004).
+fn settings_validation_errors(settings: &TemplateSettings) -> Result<Vec<String>, EsException> {
+    let mut given = BTreeMap::new();
+    for (k, v) in settings {
+        if !SUPPORTED_INDEX_SETTINGS.contains(&k.as_str()) {
+            return Err(EsException::not_supported(format!("index setting [{k}] is not supported yet")));
+        }
+        if let Some(v) = v {
+            let raw = match v {
+                SettingValue::Str(s) => SettingRaw::Str(s.clone()),
+                SettingValue::List(l) => SettingRaw::List(l.clone()),
+            };
+            given.insert(k.clone(), raw);
+        }
+    }
+    match validate_create_settings(&given) {
+        Ok(_) => Ok(Vec::new()),
+        Err(e) if e.error_type == "feature_not_supported" => Err(e),
+        Err(e) => Ok(std::iter::once(e.reason).chain(e.suppressed.into_iter().map(|s| s.reason)).collect()),
+    }
+}
+
 /// Strings.validFileNameExcludingAstrix
 fn valid_file_name_excluding_astrix(name: &str) -> bool {
     !name.chars().any(|c| matches!(c, '\\' | '/' | '?' | '"' | '<' | '>' | '|' | ' ' | ','))
@@ -442,29 +489,20 @@ impl GatewayState {
     /// The default project's component templates, in the map's iteration
     /// order, as stored.
     pub fn component_templates(&self) -> Vec<(String, SmileValue)> {
-        let Some(SmileValue::Object(entries)) = self.project().and_then(|p| p.get(COMPONENT_TEMPLATE_CUSTOM)).and_then(|c| c.get(COMPONENT_TEMPLATE_CUSTOM))
-        else {
-            return Vec::new();
-        };
-        entries.clone()
+        self.template_entries(COMPONENT_TEMPLATE_CUSTOM)
     }
 
     /// The composable index templates' names and the component templates
     /// each is composed of, in the map's order.
     pub fn index_template_compositions(&self) -> Vec<(String, Vec<String>)> {
-        let Some(SmileValue::Object(entries)) = self.project().and_then(|p| p.get(INDEX_TEMPLATE_CUSTOM)).and_then(|c| c.get(INDEX_TEMPLATE_CUSTOM)) else {
-            return Vec::new();
-        };
-        let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
-        hash_map_order(&names)
+        self.template_entries(INDEX_TEMPLATE_CUSTOM)
             .into_iter()
-            .map(|i| {
-                let (name, t) = &entries[i];
+            .map(|(name, t)| {
                 let composed = match t.get("composed_of") {
                     Some(SmileValue::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
                     _ => Vec::new(),
                 };
-                (name.clone(), composed)
+                (name, composed)
             })
             .collect()
     }
@@ -472,21 +510,50 @@ impl GatewayState {
     /// ProjectMetadata.Builder.put(name, componentTemplate): a copy of the
     /// map with the entry put.
     pub fn put_component_template(&mut self, name: &str, template: SmileValue) -> Result<(), EsException> {
-        let mut order = self.component_order.copy_of_map();
-        order.insert(name);
-        let mut entries = self.component_templates();
-        match entries.iter_mut().find(|(k, _)| k == name) {
-            Some((_, slot)) => *slot = template,
-            None => entries.push((name.to_string(), template)),
-        }
-        self.store_component_templates(order, entries)
+        self.put_template_entry(COMPONENT_TEMPLATE_CUSTOM, name, template)
     }
 
     /// ProjectMetadata.Builder.removeComponentTemplate for each name, in
     /// the given order.
     pub fn remove_component_templates(&mut self, names: &[String]) -> Result<(), EsException> {
-        let mut order = self.component_order.clone();
-        let mut entries = self.component_templates();
+        self.remove_template_entries(COMPONENT_TEMPLATE_CUSTOM, names)
+    }
+
+    /// The entries of a template map custom (component_template or
+    /// index_template), in the map's iteration order, as stored.
+    pub(crate) fn template_entries(&self, custom: &str) -> Vec<(String, SmileValue)> {
+        let Some(SmileValue::Object(entries)) = self.project().and_then(|p| p.get(custom)).and_then(|c| c.get(custom)) else {
+            return Vec::new();
+        };
+        entries.clone()
+    }
+
+    fn template_order(&self, custom: &str) -> &JavaHashSet {
+        if custom == COMPONENT_TEMPLATE_CUSTOM {
+            &self.component_order
+        } else {
+            &self.index_template_order
+        }
+    }
+
+    /// ProjectMetadata.Builder.put: `new HashMap<>(existing)`, then put.
+    pub(crate) fn put_template_entry(&mut self, custom: &str, name: &str, template: SmileValue) -> Result<(), EsException> {
+        let mut order = self.template_order(custom).copy_of_map();
+        order.insert(name);
+        let mut entries = self.template_entries(custom);
+        match entries.iter_mut().find(|(k, _)| k == name) {
+            Some((_, slot)) => *slot = template,
+            None => entries.push((name.to_string(), template)),
+        }
+        self.store_template_entries(custom, order, entries)
+    }
+
+    /// ProjectMetadata.Builder.removeComponentTemplate /
+    /// removeIndexTemplate for each name, in the given order: a copy of the
+    /// map for each name it holds.
+    pub(crate) fn remove_template_entries(&mut self, custom: &str, names: &[String]) -> Result<(), EsException> {
+        let mut order = self.template_order(custom).clone();
+        let mut entries = self.template_entries(custom);
         for name in names {
             if order.contains(name) {
                 order = order.copy_of_map();
@@ -494,28 +561,33 @@ impl GatewayState {
                 entries.retain(|(k, _)| k != name);
             }
         }
-        self.store_component_templates(order, entries)
+        self.store_template_entries(custom, order, entries)
     }
 
-    fn store_component_templates(&mut self, order: JavaHashSet, entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
+    fn store_template_entries(&mut self, custom: &str, order: JavaHashSet, entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
         let mut ordered = Vec::with_capacity(entries.len());
         for k in order.iter() {
             let v = entries.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).expect("ordered names are the entries");
             ordered.push((k.to_string(), v));
         }
-        let custom = SmileValue::Object(vec![(COMPONENT_TEMPLATE_CUSTOM.to_string(), SmileValue::Object(ordered))]);
-        self.set_project_custom(COMPONENT_TEMPLATE_CUSTOM, custom).map_err(|e| EsException::internal(e.to_string()))?;
-        self.component_order = order;
+        let value = SmileValue::Object(vec![(custom.to_string(), SmileValue::Object(ordered))]);
+        self.set_project_custom(custom, value).map_err(|e| EsException::internal(e.to_string()))?;
+        if custom == COMPONENT_TEMPLATE_CUSTOM {
+            self.component_order = order;
+        } else {
+            self.index_template_order = order;
+        }
         Ok(())
     }
 }
 
-/// ComponentTemplateMetadata.fromXContent's map at load: `new HashMap<>()`
-/// filled in document order. The stored entries are put in that order (the
-/// order Elasticsearch writes them back in).
-pub(crate) fn load_component_order(project: &mut SmileValue) -> JavaHashSet {
+/// ComponentTemplateMetadata.fromXContent's (and
+/// ComposableIndexTemplateMetadata's) map at load: `new HashMap<>()` filled
+/// in document order. The stored entries are put in that order (the order
+/// Elasticsearch writes them back in).
+pub(crate) fn load_template_order(project: &mut SmileValue, custom: &str) -> JavaHashSet {
     let mut order = JavaHashSet::new();
-    let Some(SmileValue::Object(entries)) = project.get_mut(COMPONENT_TEMPLATE_CUSTOM).and_then(|c| c.get_mut(COMPONENT_TEMPLATE_CUSTOM)) else {
+    let Some(SmileValue::Object(entries)) = project.get_mut(custom).and_then(|c| c.get_mut(custom)) else {
         return order;
     };
     for (k, _) in entries.iter() {
@@ -573,7 +645,14 @@ impl IndicesService {
     /// checks TransportPutComponentTemplateAction makes first: a template
     /// that exists fails with `create`, and one of equal content is left
     /// as is (no new cluster state, its dates unchanged).
-    pub fn put_component_template(&self, name: &str, create: bool, template: ComponentTemplate) -> Result<(), EsException> {
+    pub fn put_component_template(
+        &self,
+        name: &str,
+        create: bool,
+        template: ComponentTemplate,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<(), EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         let existing = gateway.component_templates().into_iter().find(|(k, _)| k == name).map(|(_, v)| v);
         if let Some(stored) = &existing {
@@ -584,8 +663,8 @@ impl IndicesService {
                 return Ok(());
             }
         }
-        let users: Vec<String> =
-            gateway.index_template_compositions().into_iter().filter(|(_, c)| c.iter().any(|x| x == name)).map(|(n, _)| n).collect();
+        let users = component_users(&gateway, name);
+        check_global_users_hidden(name, create, &template, &users)?;
         let now = now_millis() as i64;
         let mut t = template;
         t.created_date_millis = match &existing {
@@ -595,14 +674,7 @@ impl IndicesService {
         t.modified_date_millis = Some(now);
         validate_template(t.template.settings.as_ref(), t.template.mappings.as_deref())?;
         validate(name, &t.template, &[])?;
-        if !users.is_empty() {
-            // the global-template index.hidden check and validateIndexTemplateV2
-            // of every composable template using it need template composition
-            return Err(EsException::not_supported(format!(
-                "updating component template [{name}], which composable index templates [{}] use, is not supported yet",
-                users.join(", ")
-            )));
-        }
+        self.validate_component_users(&gateway, name, &t, &users, validate_filter, resolve_alias_name)?;
         gateway.put_component_template(name, t.to_gateway())?;
         gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
         Ok(())

@@ -12,6 +12,8 @@ pub mod aliases;
 pub mod engine;
 pub mod errors;
 pub mod gateway;
+pub mod glob;
+pub mod index_templates;
 pub mod indices;
 pub mod routing;
 pub mod settings;

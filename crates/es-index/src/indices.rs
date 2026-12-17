@@ -943,7 +943,7 @@ impl IndicesService {
     }
 
     /// An index or a data stream of that name exists (AliasValidator's lookup).
-    fn name_taken(&self, name: &str, streams: &DataStreams) -> bool {
+    pub(crate) fn name_taken(&self, name: &str, streams: &DataStreams) -> bool {
         self.get(name).is_some() || self.foreign.contains_key(name) || streams.streams.iter().any(|s| s.name == name)
     }
 
@@ -1008,6 +1008,9 @@ impl IndicesService {
         if self.has_alias(&req.name, &streams) {
             return Err(invalid_index_name(&req.name, "already exists as alias"));
         }
+        // findV2Template, else findV1Templates: applying templates is not
+        // supported yet
+        self.check_no_template_applies(&gateway, &req.name)?;
         let settings = validate_create_settings(&crate::settings::normalize_index_prefix(req.settings.clone()))?;
         let number_of_shards = settings.shards;
         // aggregateIndexSettings: the shard limit, before the mapping is parsed

@@ -16,7 +16,7 @@ pub mod close_open;
 pub mod documents;
 pub mod dsl;
 pub mod get_index;
-pub mod glob;
+pub use es_index::glob;
 pub mod health;
 pub mod http;
 pub mod index_versions;

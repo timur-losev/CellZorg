@@ -666,7 +666,7 @@ pub(crate) fn expect_start_object(c: &mut Cursor, parser: &str) -> Result<(), Es
 }
 
 /// AbstractObjectParser.parseArray with text() items (declareStringArray)
-fn string_array(c: &mut Cursor) -> Result<Vec<String>, EsException> {
+pub(crate) fn string_array(c: &mut Cursor) -> Result<Vec<String>, EsException> {
     if c.kind() != Some(Kind::StartArray) {
         return Ok(vec![c.text()?]);
     }
