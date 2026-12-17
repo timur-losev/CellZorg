@@ -12,6 +12,9 @@
 //   server/src/main/java/org/elasticsearch/action/bulk/TransportBulkAction.java
 //     (populateMissingTargets, createMissingIndicesAndIndexData, createIndices)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/AutoCreateAction.java
+//     (the data stream template check, resolveTemplate)
+//   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java
+//     (shouldAutoCreate: a template's allow_auto_create)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequest.java (validate)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkItemResponse.java, BulkResponse.java (toXContent)
@@ -36,10 +39,12 @@
 // Document write and read APIs: index / create / auto-id, delete, get,
 // bulk. A single-document index or delete request runs as a one-item bulk,
 // as in Elasticsearch; writes to missing indices create them first
-// (action.auto_create_index). What this node cannot do yet (versioning
+// (action.auto_create_index, or the allow_auto_create of the composable
+// template that matches). What this node cannot do yet (versioning
 // other than internal, ingest pipelines, update items, writes to indices
 // served read-only or through aliases and data streams, date math index
-// names, waiting for more than one active copy) is an explicit
+// names, waiting for more than one active copy, auto-creating a data
+// stream) is an explicit
 // feature_not_supported error.
 
 use std::sync::Arc;
@@ -51,6 +56,7 @@ use es_data::document::string_long_value;
 use es_data::json::{parse_prefix, JVal};
 use es_index::engine::{DeleteOp, EngineError, IndexOp, OpType, WriteOp, WriteResult};
 use es_index::errors::EsException;
+use es_index::index_templates::{index_not_found_named, patterns_string, ComposableIndexTemplate};
 use es_index::indices::{CreateIndexRequest, IndexService};
 use es_index::settings::parse_active_shard_count;
 use es_index::shard::now_millis;
@@ -462,22 +468,42 @@ fn auto_create_missing(node: &Node, items: &[Result<WriteItem, Rejected>]) -> Ve
     let mut failures = Vec::new();
     for i in hash_map_order(&names) {
         let (name, require_data_stream) = &to_create[i];
-        let created = (|| {
-            // no index template here can make the index a data stream
+        // AutoCreateAction, against the composable template that matches
+        let check = |template: Option<(&str, &ComposableIndexTemplate)>| -> Result<(), EsException> {
+            if let Some((t_name, t)) = template.filter(|(_, t)| t.data_stream.is_some()) {
+                if t.allow_auto_create == Some(false) {
+                    return Err(index_not_found_because(
+                        name,
+                        &format!("composable template {} forbids index auto creation", patterns_string(t)),
+                    ));
+                }
+                return Err(EsException::not_supported(format!(
+                    "auto-creating data stream [{name}], which index template [{t_name}] matches, is not supported yet"
+                )));
+            }
             if *require_data_stream {
                 return Err(index_not_found_because(
                     name,
                     "the index creation request requires a data stream, but no matching index template with data stream template was found for it",
                 ));
             }
-            // AutoCreateIndex.shouldAutoCreate
-            node.settings.auto_create_index.check(name)?;
-            match indices.create_index(&CreateIndexRequest { name: name.clone(), ..Default::default() }, &crate::aliases::validate_alias_filter) {
+            // AutoCreateIndex.shouldAutoCreate: the template's
+            // allow_auto_create overrides action.auto_create_index
+            match template.and_then(|(_, t)| t.allow_auto_create.map(|a| (a, t))) {
+                Some((true, _)) => Ok(()),
+                Some((false, t)) => {
+                    Err(index_not_found_named(&format!("composable template {} forbids index auto creation", patterns_string(t))))
+                }
+                None => node.settings.auto_create_index.check(name),
+            }
+        };
+        let request = CreateIndexRequest { name: name.clone(), ..Default::default() };
+        let created =
+            match indices.auto_create_index(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math, &check) {
                 // created meanwhile by another request
                 Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
                 r => r.map(|_| ()),
-            }
-        })();
+            };
         if let Err(e) = created {
             failures.push((name.clone(), e));
         }

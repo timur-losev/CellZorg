@@ -9,9 +9,10 @@
 //
 // Whether a write to a missing index may create it: `action.auto_create_index`
 // is true, false, or a comma-separated list of `+pattern` / `-pattern`
-// expressions, the first match deciding. Index templates (whose
-// allow_auto_create overrides the setting) and system indices (always
-// created) are not served by this node, so neither is consulted.
+// expressions, the first match deciding. The allow_auto_create of the
+// composable template that matches overrides the setting (documents.rs
+// asks it first); system indices (always created) are not served by this
+// node.
 
 use es_index::errors::EsException;
 

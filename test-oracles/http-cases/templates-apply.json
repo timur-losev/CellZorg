@@ -1,0 +1,1790 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-b1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-b2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-d1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-d1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1c",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1c",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1e",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1f",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g0",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-h1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-h1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-i1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-i1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k3x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j3x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l3x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-taa-h",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-ta-*",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-ap*",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-a1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-a1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_shards": 2,
+     "number_of_replicas": 0,
+     "refresh_interval": "5s"
+    },
+    "mappings": {
+     "properties": {
+      "k": {
+       "type": "keyword"
+      },
+      "o": {
+       "properties": {
+        "x": {
+         "type": "long"
+        }
+       }
+      }
+     }
+    },
+    "aliases": {
+     "zz-taa-a1": {},
+     "zz-taa-a1f": {
+      "filter": {
+       "term": {
+        "k": "v"
+       }
+      },
+      "index_routing": "r1",
+      "search_routing": "r2"
+     },
+     "zz-taa-a1h": {
+      "is_hidden": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-a1x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-a1x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-a1x/_alias"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-a1x/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-a1y",
+  "body": {
+   "settings": {
+    "number_of_replicas": 1,
+    "refresh_interval": "1s"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "y": {
+        "type": "keyword"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword",
+      "ignore_above": 10
+     },
+     "n": {
+      "type": "integer"
+     }
+    }
+   },
+   "aliases": {
+    "zz-taa-a1": {
+     "routing": "q"
+    },
+    "zz-taa-a1y": {}
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-a1y"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-a1z",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 1
+    }
+   },
+   "mappings": {
+    "_doc": {
+     "properties": {
+      "o": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-a1z"
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/zz-taa-a1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-a1*/_alias/zz-taa-a1f"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1y"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1z"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-b1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-b*"
+   ],
+   "priority": 1,
+   "template": {
+    "settings": {
+     "refresh_interval": "2s"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-b2",
+  "body": {
+   "index_patterns": [
+    "zz-tai-b1*"
+   ],
+   "priority": 5,
+   "template": {
+    "settings": {
+     "refresh_interval": "3s"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-b1x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-b1x/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-b2x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-b2x/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-b1x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-b2x"
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-ap1",
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 3
+    },
+    "mappings": {
+     "properties": {
+      "c1": {
+       "type": "keyword"
+      },
+      "o": {
+       "properties": {
+        "a": {
+         "type": "keyword"
+        }
+       }
+      }
+     }
+    },
+    "aliases": {
+     "zz-taa-c": {
+      "filter": {
+       "term": {
+        "c1": "x"
+       }
+      }
+     },
+     "zz-taa-cc": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-ap2",
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 1,
+     "number_of_replicas": 0
+    },
+    "mappings": {
+     "properties": {
+      "c1": {
+       "type": "long"
+      },
+      "c2": {
+       "type": "date"
+      }
+     }
+    },
+    "aliases": {
+     "zz-taa-c": {
+      "index_routing": "z"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-c1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-c1*"
+   ],
+   "composed_of": [
+    "zz-ct-ap1",
+    "zz-ct-ap2"
+   ],
+   "template": {
+    "mappings": {
+     "properties": {
+      "o": {
+       "properties": {
+        "b": {
+         "type": "long"
+        }
+       }
+      }
+     }
+    },
+    "aliases": {
+     "zz-taa-cc": {
+      "is_hidden": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-c1x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-c1x"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-c1y",
+  "body": {
+   "aliases": {
+    "zz-taa-cc": {}
+   },
+   "mappings": {
+    "properties": {
+     "c2": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-c1y"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-c2",
+  "body": {
+   "index_patterns": [
+    "zz-tai-c2*"
+   ],
+   "composed_of": [
+    "zz-ct-ap2",
+    "zz-ct-apmissing"
+   ],
+   "ignore_missing_component_templates": [
+    "zz-ct-apmissing"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-c2x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-c2x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c1x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c1y"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c2x"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-d1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-d1x*"
+   ],
+   "template": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-d2",
+  "body": {
+   "index_patterns": [
+    "zz-tai-d1y*"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-d1x",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-d1x"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-d1y"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-d1y"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-d1x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-d1y"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-e1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-e1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_routing_shards": 4,
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1a",
+  "body": {
+   "settings": {
+    "number_of_shards": 3
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1b",
+  "body": {
+   "settings": {
+    "number_of_shards": 8
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1c",
+  "body": {
+   "settings": {
+    "number_of_shards": 2
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-e1c/_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1c/_doc/a?refresh=true",
+  "body": {
+   "f": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-e1c/_doc/a"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1d",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_routing_shards": 6
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-e1d/_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1a",
+  "body": {
+   "settings": {
+    "number_of_shards": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-e1a",
+  "body": {
+   "settings": {
+    "number_of_replicas": -1
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1c"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1d"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-f1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-f1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    },
+    "mappings": {
+     "dynamic": "strict",
+     "_meta": {
+      "a": 1,
+      "b": {
+       "c": 1
+      }
+     },
+     "properties": {
+      "f": {
+       "type": "keyword"
+      },
+      "o": {
+       "properties": {
+        "x": {
+         "type": "long"
+        }
+       }
+      },
+      "t": {
+       "type": "text"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "keyword",
+      "bogus": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1b",
+  "body": {
+   "mappings": {
+    "dynamic": true,
+    "_meta": {
+     "b": {
+      "d": 2
+     }
+    },
+    "properties": {
+     "o": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-f1b/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1c",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "properties": {
+       "g": {
+        "type": "long"
+       }
+      }
+     },
+     "t": {
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-f1c/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1d",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "keyword"
+       },
+       "y": {
+        "type": "date"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-f1d/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1e",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "enabled": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-f1e/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1f",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "analyzer": "nope"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-f1x/_doc/1",
+  "body": {
+   "f": "a",
+   "z": 1
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1b"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1c"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1d"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1e"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-g1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-g1*"
+   ],
+   "template": {
+    "aliases": {
+     "zz-tai-g0": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-g0",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-g1x",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-g2",
+  "body": {
+   "index_patterns": [
+    "zz-tai-g2*"
+   ],
+   "template": {
+    "mappings": {
+     "properties": {
+      "n": {
+       "type": "integer"
+      }
+     }
+    },
+    "aliases": {
+     "zz-taa-g2": {
+      "filter": {
+       "term": {
+        "n": "abc"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-g2x",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-g2y",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "n": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-g2y/_alias"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-g2z",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "aliases": {
+    "zz-taa-g2": {
+     "filter": {
+      "term": {
+       "n": 5
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-g2z/_alias"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g0"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2y"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-h1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-h1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    },
+    "aliases": {
+     "zz-taa-h": {
+      "is_write_index": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-h1a"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-h1b",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-h1b"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-h1b",
+  "body": {
+   "aliases": {
+    "zz-taa-h": {
+     "is_write_index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/zz-taa-h"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-taa-h/_doc/1?refresh=true",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-h1a/_doc/1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-h1a"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-h1b"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-i0",
+  "body": {
+   "index_patterns": [
+    "zz-tai-i0*"
+   ],
+   "template": {
+    "aliases": {
+     "{index}-al": {
+      "index_routing": "t"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-i0",
+  "body": {
+   "index_patterns": [
+    "zz-tai-i0*"
+   ],
+   "template": {
+    "aliases": {
+     "<zz-taa-i0>": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-i1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-i1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    },
+    "aliases": {
+     "zz-taa-i2": {
+      "index_routing": "t"
+     },
+     "zz-taa-i": {
+      "search_routing": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-i1x",
+  "body": {
+   "aliases": {
+    "zz-taa-i2": {
+     "index_routing": "r"
+    },
+    "zz-taa-i3": {}
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-i1x/_alias"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-i1y",
+  "body": {
+   "aliases": {
+    "<zz-taa-i>": {
+     "index_routing": "r"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-i1y/_alias"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-i1x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-i1y"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-j1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-j1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    },
+    "mappings": {
+     "properties": {
+      "k": {
+       "type": "keyword"
+      }
+     }
+    },
+    "aliases": {
+     "zz-taa-j1": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-j1x/_doc/1?refresh=true",
+  "body": {
+   "k": "a",
+   "n": 5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-j1x"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\":{\"_index\":\"zz-tai-j1y\",\"_id\":\"1\"}}\n{\"k\":\"b\",\"d\":\"2020-01-01\"}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-j1y/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-taa-j1/_search?rest_total_hits_as_int=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-j2",
+  "body": {
+   "index_patterns": [
+    "zz-tai-j2*"
+   ],
+   "allow_auto_create": false,
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-j2x/_doc/1",
+  "body": {
+   "k": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"zz-tai-j2x\",\"_id\":\"1\"}}\n{\"k\":\"b\"}\n{\"create\":{\"_index\":\"zz-tai-j2y\",\"_id\":\"1\"}}\n{\"k\":\"b\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tai-j2x/_doc",
+  "body": {
+   "k": "a"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-j2z"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-j2z/_doc/1",
+  "body": {
+   "k": "a"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-j3",
+  "body": {
+   "index_patterns": [
+    "zz-tai-j3*"
+   ],
+   "allow_auto_create": true,
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\":{\"_index\":\"zz-tai-j3x\",\"_id\":\"1\",\"require_alias\":true}}\n{\"k\":\"b\"}\n"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-tai-j3x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j1x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j1y"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2z"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-k1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-k1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_shards": 2,
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-k1x",
+  "body": {
+   "settings": {
+    "number_of_routing_shards": 3
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-k1x",
+  "body": {
+   "settings": {
+    "number_of_routing_shards": 4
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-k1x/_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-k2",
+  "body": {
+   "index_patterns": [
+    "zz-tai-k2*"
+   ],
+   "template": {
+    "settings": {
+     "index.number_of_shards": null,
+     "number_of_replicas": null,
+     "refresh_interval": null
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_index_template/zz-ta-k2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-k2x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-k2x/_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-k3",
+  "body": {
+   "index_patterns": [
+    "zz-tai-k3*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_shards": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-k3x",
+  "body": {
+   "settings": {
+    "number_of_shards": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-k3x/_settings"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k3x",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-l1",
+  "body": {
+   "index_patterns": [
+    "zz-tai-l1*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l1a?wait_for_active_shards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-l1a/_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l1b?wait_for_active_shards=2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l1b?wait_for_active_shards=2",
+  "body": {
+   "settings": {
+    "number_of_replicas": 3
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "bogus"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l2x?wait_for_active_shards=3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l2x?wait_for_active_shards=3",
+  "body": {
+   "settings": {
+    "number_of_replicas": 2
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "bogus"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-ta-l3",
+  "body": {
+   "index_patterns": [
+    "zz-tai-l3*"
+   ],
+   "template": {
+    "mappings": {},
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_index_template/zz-ta-l3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l3x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-l3x"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tai-l3x/_doc/1?refresh=true",
+  "body": {
+   "a": "b"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tai-l3x/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l1a"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l3x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-a1z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-b1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-b2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-c2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-d1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-d1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1c",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-e1d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1c",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1e",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1f",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g0",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-h1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-h1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-i1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-i1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j1y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-k3x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-f1x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-g2z",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j2y",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-j3x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l1a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l1b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l2x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tai-l3x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-taa-h",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-ta-*",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-ap*",
+  "compare": false
+ }
+]

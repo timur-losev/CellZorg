@@ -7,7 +7,9 @@
 //   server/src/main/java/org/elasticsearch/gateway/GatewayMetaState.java (legacy node metadata write)
 //   server/src/main/java/org/elasticsearch/gateway/PersistedClusterStateService.java (node_id commit key)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
-//     (validateIndexName, validateIndexOrAliasName, aggregateIndexSettings, calculateNumRoutingShards)
+//     (validateIndexName, validateIndexOrAliasName, aggregateIndexSettings, calculateNumRoutingShards,
+//      applyCreateIndexRequest, buildAndValidateTemporaryIndexMetadata, validateActiveShardCount)
+//   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (validate)
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
@@ -70,6 +72,10 @@ use crate::aliases::{
 use crate::engine::{BoxErr, EngineError, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
 use crate::gateway::{DataStreams, GatewayState, LoadedIndex};
+use crate::index_templates::{
+    aggregate_settings, check_not_data_stream_template, compose_mappings, creation_mappings, creation_templates, resolve_aliases,
+    resolve_settings, resolve_template_aliases, ComposableIndexTemplate, CreationTemplates,
+};
 use crate::routing::{calculate_num_routing_shards, IndexRouting};
 use crate::settings::{
     parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
@@ -714,7 +720,13 @@ pub struct CreateIndexRequest {
     pub mapping: Option<Value>,
     /// the request's aliases (names resolved), in request order
     pub aliases: Vec<(String, AliasMetadata)>,
+    /// wait_for_active_shards: None for the default, -1 for all
+    pub wait_for_active_shards: Option<i32>,
 }
+
+/// AutoCreateAction's decision for an index to create, given the composable
+/// template (name, template) that matches it, if any.
+pub type AutoCreateCheck<'a> = dyn Fn(Option<(&str, &ComposableIndexTemplate)>) -> Result<(), EsException> + 'a;
 
 pub struct IndicesService {
     env: NodeEnvironment,
@@ -994,8 +1006,38 @@ impl IndicesService {
     }
 
     /// MetadataCreateIndexService + IndicesService.createIndex for a new
-    /// index whose primaries all start on this node.
-    pub fn create_index(&self, req: &CreateIndexRequest, validate_filter: &FilterValidator) -> Result<Arc<IndexService>, EsException> {
+    /// index whose primaries all start on this node, with the composable
+    /// template that matches its name applied. `resolve_alias_name` resolves
+    /// date math in the templates' alias names (the request's come resolved).
+    pub fn create_index(
+        &self,
+        req: &CreateIndexRequest,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<Arc<IndexService>, EsException> {
+        self.create_index_with(req, validate_filter, resolve_alias_name, None)
+    }
+
+    /// create_index for AutoCreateAction: `check` decides, against the
+    /// composable template that matches (looked up in the same cluster state
+    /// the index is created in), whether the index may be created.
+    pub fn auto_create_index(
+        &self,
+        req: &CreateIndexRequest,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+        check: &AutoCreateCheck,
+    ) -> Result<Arc<IndexService>, EsException> {
+        self.create_index_with(req, validate_filter, resolve_alias_name, Some(check))
+    }
+
+    fn create_index_with(
+        &self,
+        req: &CreateIndexRequest,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+        auto_create: Option<&AutoCreateCheck>,
+    ) -> Result<Arc<IndexService>, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         validate_index_name(&req.name)?;
         if let Some(existing) = self.get(&req.name) {
@@ -1008,16 +1050,66 @@ impl IndicesService {
         if self.has_alias(&req.name, &streams) {
             return Err(invalid_index_name(&req.name, "already exists as alias"));
         }
-        // findV2Template, else findV1Templates: applying templates is not
-        // supported yet
-        self.check_no_template_applies(&gateway, &req.name)?;
-        let settings = validate_create_settings(&crate::settings::normalize_index_prefix(req.settings.clone()))?;
+        let request_settings = crate::settings::normalize_index_prefix(req.settings.clone());
+        let mut settings = validate_create_settings(&request_settings)?;
+        // findV2Template, else findV1Templates
+        let creation = creation_templates(&gateway, &req.name)?;
+        if let Some(check) = auto_create {
+            check(creation.composable())?;
+        }
+        let applied = match creation {
+            CreationTemplates::None => None,
+            CreationTemplates::Legacy(name) => {
+                return Err(EsException::not_supported(format!(
+                    "creating index [{}], which legacy index template [{name}] matches, is not supported yet",
+                    req.name
+                )))
+            }
+            CreationTemplates::Composable { name, template, templates } => {
+                check_not_data_stream_template(&req.name, &name, &template)?;
+                template.modelled(&name)?;
+                Some((template, templates))
+            }
+        };
+        match &applied {
+            // aggregateIndexSettings: the shard limit, before the mapping is
+            // parsed
+            None => self.validate_shard_limit(settings.shards, settings.replicas)?,
+            Some((template, templates)) => {
+                let combined = aggregate_settings(&resolve_settings(template, templates)?, &request_settings);
+                // the shard limit, then getIndexNumberOfRoutingShards reads
+                // the routing shards (validating them against the shards)
+                let mut without_routing = combined.clone();
+                without_routing.remove(crate::settings::INDEX_NUMBER_OF_ROUTING_SHARDS);
+                let shards = validate_create_settings(&without_routing)?;
+                self.validate_shard_limit(shards.shards, shards.replicas)?;
+                settings = validate_create_settings(&combined)?;
+            }
+        }
         let number_of_shards = settings.shards;
-        // aggregateIndexSettings: the shard limit, before the mapping is parsed
-        self.validate_shard_limit(number_of_shards, settings.replicas)?;
-        let (mapping, mapping_bytes) = match &req.mapping {
-            Some(def) => {
-                let m = Mapping::parse(def).map_err(mapping_exception)?;
+        // buildAndValidateTemporaryIndexMetadata: validateActiveShardCount
+        // (ALL, -1, always validates)
+        if let Some(wait_for) = req.wait_for_active_shards {
+            if wait_for > settings.replicas as i32 + 1 {
+                return Err(EsException::illegal_argument(format!(
+                    "invalid wait_for_active_shards[{wait_for}]: cannot be greater than number of shard copies [{}]",
+                    settings.replicas + 1
+                )));
+            }
+        }
+        // the request's mapping alone, or merged into the templates' as
+        // MapperService.merge does for INDEX_TEMPLATE
+        let sources = match &applied {
+            None => None,
+            Some((template, templates)) => Some(creation_mappings(template, templates, req.mapping.as_ref())?),
+        };
+        let parsed = match (&sources, &req.mapping) {
+            (Some(sources), _) => compose_mappings(sources)?,
+            (None, Some(def)) => Some(Mapping::parse(def).map_err(mapping_exception)?),
+            (None, None) => None,
+        };
+        let (mapping, mapping_bytes) = match parsed {
+            Some(m) => {
                 let bytes = mapping_source_bytes(&m);
                 (m, Some(bytes))
             }
@@ -1066,7 +1158,8 @@ impl IndicesService {
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
         };
-        // resolveAndValidateAliases
+        // resolveAndValidateAliases: the request's aliases, then the
+        // templates' (validated against the index with its mapping)
         for (alias, alias_meta) in &req.aliases {
             check_not_system_name(alias)?;
             validate_alias(alias, &req.name, alias_meta.index_routing.as_deref(), |n| self.name_taken(n, &streams))?;
@@ -1075,6 +1168,21 @@ impl IndicesService {
             }
             meta.aliases.insert(alias.clone(), alias_meta.clone());
         }
+        if let Some((template, templates)) = &applied {
+            let request_names: Vec<String> = req.aliases.iter().map(|(n, _)| n.clone()).collect();
+            let checked = meta.clone();
+            let mut validate = |alias: &str, alias_meta: &AliasMetadata| -> Result<(), EsException> {
+                validate_alias(alias, &req.name, alias_meta.index_routing.as_deref(), |n| self.name_taken(n, &streams))?;
+                if let Some(filter) = alias_meta.filter.as_deref() {
+                    validate_filter(&checked, alias, filter)?;
+                }
+                Ok(())
+            };
+            let maps = resolve_aliases(template, templates)?;
+            for (alias, alias_meta) in resolve_template_aliases(&req.name, &request_names, &maps, resolve_alias_name, &mut validate)? {
+                meta.aliases.insert(alias, alias_meta);
+            }
+        }
         // IndexMetadata.Builder.build
         if meta.aliases.contains_key(&req.name) {
             return Err(EsException::illegal_argument(format!("alias name [{}] self-conflicts with index name", req.name)));
@@ -1082,6 +1190,20 @@ impl IndicesService {
         // ProjectMetadata.withAddedIndex
         check_new_index_aliases(&meta, |n| self.get(n).is_some() || self.foreign.contains_key(n), &streams)?;
         validate_project(&self.alias_holders(&self.owned_metadata(Some(&meta), &[])), &streams)?;
+        // only the primary ever becomes active here: ALL is satisfiable
+        // without replicas, any count above one never is (Elasticsearch
+        // would create the index, then answer shards_acknowledged false once
+        // the wait timed out)
+        let needs_more = match req.wait_for_active_shards {
+            None | Some(0) | Some(1) => false,
+            Some(-1) => settings.replicas > 0,
+            Some(_) => true,
+        };
+        if needs_more {
+            return Err(EsException::not_supported(
+                "waiting for more than one active shard copy is not supported yet (replicas stay unassigned)",
+            ));
+        }
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // the master publishes the new index (3) before any shard exists
@@ -1654,6 +1776,9 @@ mod tests {
     fn no_filters(_: &IndexMetadata, _: &str, _: &[u8]) -> Result<(), EsException> {
         unreachable!("no alias filters here")
     }
+    fn same_name(n: &str) -> Result<String, EsException> {
+        Ok(n.to_string())
+    }
     use es_codec::translog_ops::UNSET_AUTO_GENERATED_TIMESTAMP;
 
     use crate::engine::{IndexOp, OpType};
@@ -1720,9 +1845,10 @@ mod tests {
             settings: BTreeMap::from([("refresh_interval".into(), SettingRaw::Str("-1".into()))]),
             mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
             aliases: Vec::new(),
+            wait_for_active_shards: None,
         };
-        let idx = svc.create_index(&req, &no_filters).unwrap();
-        let e = svc.create_index(&req, &no_filters).unwrap_err();
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
+        let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
         assert_eq!(e.reason, format!("index [t1/{}] already exists", idx.uuid()));
         let meta = idx.metadata();
         assert_eq!((meta.version, meta.primary_terms.clone()), (4, vec![1]));
@@ -1779,8 +1905,9 @@ mod tests {
             settings: BTreeMap::new(),
             mapping: Some(serde_json::json!({"properties": {"o": {"type": "object", "enabled": false}}})),
             aliases: Vec::new(),
+            wait_for_active_shards: None,
         };
-        let t2 = svc.create_index(&req, &no_filters).unwrap();
+        let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
         drop(t2);
         svc.delete_index("t2").unwrap();
@@ -1827,13 +1954,107 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let idx = svc.create_index(&req, &no_filters).unwrap();
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let meta = idx.metadata();
         // MetadataCreateIndexService keeps the value as routing_num_shards,
         // not as an index setting
         assert_eq!(meta.routing_num_shards, 10);
         assert!(!meta.settings.contains_key("index.number_of_routing_shards"));
         drop(idx);
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn composable_templates_apply_at_creation() {
+        use crate::index_templates::ComposableIndexTemplate;
+        use crate::templates::Template;
+        let data = std::env::temp_dir().join(format!("cz-template-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let settings = BTreeMap::from([
+            ("index.number_of_shards".to_string(), Some(SettingValue::Str("2".into()))),
+            ("index.refresh_interval".to_string(), Some(SettingValue::Str("5s".into()))),
+            ("index.number_of_replicas".to_string(), None),
+        ]);
+        let template = ComposableIndexTemplate {
+            index_patterns: vec!["t-*".into()],
+            template: Some(Template {
+                settings: Some(settings.clone()),
+                mappings: Some(br#"{"_doc":{"properties":{"k":{"type":"keyword"},"o":{"properties":{"x":{"type":"long"}}}}}}"#.to_vec()),
+                mappings_compressed: None,
+                aliases: Some(vec![
+                    ("t-alias".into(), AliasMetadata { search_routing: Some("s".into()), ..Default::default() }),
+                    ("t-shared".into(), AliasMetadata { index_routing: Some("tpl".into()), ..Default::default() }),
+                ]),
+            }),
+            ..Default::default()
+        };
+        svc.put_index_template("t", true, template, Some(&settings), &no_filters, &same_name).unwrap();
+        // the request's settings over the template's (whose null is dropped),
+        // the mappings merged, the request's alias over the template's
+        let req = CreateIndexRequest {
+            name: "t-1".into(),
+            settings: BTreeMap::from([("number_of_replicas".into(), SettingRaw::Str("0".into()))]),
+            mapping: Some(serde_json::json!({"properties": {"o": {"properties": {"y": {"type": "keyword"}}}}})),
+            aliases: vec![("t-shared".into(), AliasMetadata { index_routing: Some("req".into()), ..Default::default() })],
+            ..Default::default()
+        };
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
+        let meta = idx.metadata();
+        assert_eq!(meta.setting("index.number_of_shards"), Some("2"));
+        assert_eq!(meta.setting("index.number_of_replicas"), Some("0"));
+        assert_eq!(meta.setting("index.refresh_interval"), Some("5s"));
+        let mapping: Value = serde_json::from_slice(meta.mapping.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            mapping["_doc"]["properties"]["o"]["properties"],
+            serde_json::json!({"x": {"type": "long"}, "y": {"type": "keyword"}})
+        );
+        assert_eq!(meta.aliases["t-shared"].index_routing.as_deref(), Some("req"));
+        assert_eq!(meta.aliases["t-alias"].search_routing.as_deref(), Some("s"));
+        drop(idx);
+        // the template's routing shards are checked against the request's shards
+        let e = svc
+            .create_index(
+                &CreateIndexRequest {
+                    name: "t-2".into(),
+                    settings: BTreeMap::from([("number_of_routing_shards".into(), SettingRaw::Str("3".into()))]),
+                    ..Default::default()
+                },
+                &no_filters,
+                &same_name,
+            )
+            .unwrap_err();
+        assert_eq!(e.reason, "the number of source shards [2] must be a factor of [3]");
+        // more copies to wait for than the template's replicas give
+        let e = svc
+            .create_index(&CreateIndexRequest { name: "t-3".into(), wait_for_active_shards: Some(3), ..Default::default() }, &no_filters, &same_name)
+            .unwrap_err();
+        assert_eq!(e.reason, "invalid wait_for_active_shards[3]: cannot be greater than number of shard copies [2]");
+        // auto-create sees the template that matches
+        let seen = std::cell::RefCell::new(None);
+        svc.auto_create_index(&CreateIndexRequest { name: "t-4".into(), ..Default::default() }, &no_filters, &same_name, &|t| {
+            *seen.borrow_mut() = t.map(|(n, _)| n.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen.borrow().as_deref(), Some("t"));
+        // a data stream template (put by Elasticsearch: this node refuses to
+        // put one) creates data streams only
+        let ds = ComposableIndexTemplate {
+            index_patterns: vec!["ds-*".into()],
+            data_stream: Some(Default::default()),
+            created_date_millis: Some(1),
+            modified_date_millis: Some(1),
+            ..Default::default()
+        };
+        svc.gateway.lock().unwrap().put_template_entry(crate::templates::INDEX_TEMPLATE_CUSTOM, "ds", ds.to_gateway()).unwrap();
+        let e = svc.create_index(&CreateIndexRequest { name: "ds-1".into(), ..Default::default() }, &no_filters, &same_name).unwrap_err();
+        assert_eq!(
+            e.reason,
+            "cannot create index with name [ds-1], because it matches with template [ds] that creates data streams only, use create data stream api instead"
+        );
+        assert!(svc.get("ds-1").is_none());
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }
@@ -1851,7 +2072,7 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let idx = svc.create_index(&req, &no_filters).unwrap();
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(idx.number_of_shards(), 3);
         let meta = idx.metadata();
         // created (3), shard 0 in sync (4), shards 1 and 2 in sync (5), as
@@ -1906,6 +2127,7 @@ mod tests {
                     ..Default::default()
                 },
                 &no_filters,
+                &same_name,
             )
             .unwrap_err();
         assert_eq!(e.error_type, "validation_exception");
@@ -1928,8 +2150,9 @@ mod tests {
             settings: BTreeMap::new(),
             mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
             aliases: Vec::new(),
+            wait_for_active_shards: None,
         };
-        let uuid = svc.create_index(&req, &no_filters).unwrap().uuid().to_string();
+        let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);
         // turn it into a two-shard index in the persisted state only
         let state = cluster_state::load(&data.join("_state")).unwrap().unwrap();
@@ -1951,7 +2174,7 @@ mod tests {
         let svc = IndicesService::open(&data).unwrap();
         assert!(svc.get("two").is_none());
         assert_eq!(svc.foreign()["two"].number_of_shards, 2);
-        let e = svc.create_index(&req, &no_filters).unwrap_err();
+        let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
         assert_eq!(e.reason, format!("index [two/{uuid}] already exists"));
         assert_eq!(svc.delete_index("two").unwrap_err().status, 400);
         let (commit2, _, indices, mappings) = persisted(&data);
@@ -1981,7 +2204,7 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let idx = svc.create_index(&req, &no_filters).unwrap();
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let op = WriteOp::Index(IndexOp {
             id: "1",
             source: br#"{"n":1}"#,

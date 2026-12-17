@@ -15,7 +15,11 @@
 //     dataStreamsExclusivelyUsingTemplates, findV1Templates, findV2Template,
 //     findV2CandidateTemplates, isGlobalAndHasIndexHiddenSetting, collectMappings,
 //     resolveSettings, resolveAliases, validateCompositeTemplate, addComponentTemplate)
-//   cluster/metadata/MetadataCreateIndexService.java (resolveAndValidateAliases)
+//   cluster/metadata/MetadataCreateIndexService.java (resolveAndValidateAliases,
+//     applyCreateIndexRequest, applyCreateIndexRequestWithV2Template, collectV2Mappings,
+//     aggregateIndexSettings)
+//   index/IndexSettingProviders.java (AdditionalSettings.applyTo without providers)
+//   indices/IndexNotFoundException.java (the one-argument form)
 //   index/mapper/MapperService.java (merge(String, List<CompressedXContent>, MergeReason),
 //     RawFieldMappingMerge)
 //   common/xcontent/XContentHelper.java (merge)
@@ -35,10 +39,18 @@
 // decided directly on pattern positions: JVM artifact (Lucene automata as
 // the means), the answer is the contract.
 //
+// A new index takes the composable template that matches its name with
+// the highest priority: the template's settings (its component templates'
+// first) under the request's, its mappings and the request's merged as
+// MapperService merges template mappings, the request's aliases then the
+// templates' (indices.rs runs the creation).
+//
 // Not modelled here, each refused explicitly: data stream templates
-// (put: feature_not_supported; stored ones are kept and shown), data stream
+// (put: feature_not_supported; stored ones are kept and shown, and an index
+// they match is refused as Elasticsearch refuses it), data stream
 // lifecycles and options in templates (templates.rs), index setting
-// providers (they add settings for data streams and index modes only).
+// providers (they add settings for data streams and index modes only),
+// applying legacy templates.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +66,7 @@ use crate::errors::EsException;
 use crate::gateway::{DataStreams, GatewayState};
 use crate::glob::glob_match;
 use crate::indices::{mapping_exception, FilterValidator, IndicesService};
+use crate::settings::SettingRaw;
 use crate::shard::now_millis;
 use crate::templates::{
     invalid_index_template, java_hash_ordered, validate, validate_template, ComponentTemplate, Template, TemplateSettings, Unmodelled,
@@ -357,7 +370,7 @@ pub fn resolve_settings(t: &ComposableIndexTemplate, templates: &Templates) -> R
 /// the component templates' mappings in order, then the template's. (A
 /// data stream template would add the timestamp mappings; those are not
 /// modelled and refused before.)
-fn collect_mappings(t: &ComposableIndexTemplate, templates: &Templates) -> Result<Vec<Vec<u8>>, EsException> {
+pub(crate) fn collect_mappings(t: &ComposableIndexTemplate, templates: &Templates) -> Result<Vec<Vec<u8>>, EsException> {
     let mut out = Vec::new();
     for name in &t.composed_of {
         if let Some(m) = component_settings(templates, name)?.and_then(|c| c.template.mappings.as_ref()) {
@@ -373,7 +386,7 @@ fn collect_mappings(t: &ComposableIndexTemplate, templates: &Templates) -> Resul
 /// MetadataIndexTemplateService.resolveAliases(template, componentTemplates):
 /// the template's aliases first, then the component templates' from the
 /// last to the first.
-fn resolve_aliases(t: &ComposableIndexTemplate, templates: &Templates) -> Result<Vec<Vec<(String, AliasMetadata)>>, EsException> {
+pub(crate) fn resolve_aliases(t: &ComposableIndexTemplate, templates: &Templates) -> Result<Vec<Vec<(String, AliasMetadata)>>, EsException> {
     let mut out = Vec::new();
     for name in &t.composed_of {
         if let Some(a) = component_settings(templates, name)?.and_then(|c| c.template.aliases.as_ref()) {
@@ -1086,26 +1099,130 @@ impl IndicesService {
         failure.map_or(Ok(()), Err)
     }
 
-    /// The index templates that would apply to a new index of this name:
-    /// applying them is not supported yet, so creating such an index is
-    /// refused (MetadataCreateIndexService looks up a composable template,
-    /// else the legacy ones).
-    pub(crate) fn check_no_template_applies(&self, gateway: &GatewayState, index: &str) -> Result<(), EsException> {
-        let templates = gateway.templates();
-        if let Some(t) = find_v2_template(&templates, &templates.index, index, false)? {
-            return Err(EsException::not_supported(format!(
-                "creating index [{index}], which index template [{t}] matches, is not supported yet"
-            )));
+}
+
+// ------------------------------------------------------ index creation
+
+/// What MetadataCreateIndexService.applyCreateIndexRequest applies to a new
+/// index: the composable template findV2Template picks, else the legacy
+/// templates findV1Templates matches, else none.
+pub(crate) enum CreationTemplates {
+    None,
+    Composable { name: String, template: ComposableIndexTemplate, templates: Templates },
+    /// the first legacy template matching (applying those is not supported
+    /// yet)
+    Legacy(String),
+}
+
+impl CreationTemplates {
+    /// the composable template, for AutoCreateAction and AutoCreateIndex
+    pub(crate) fn composable(&self) -> Option<(&str, &ComposableIndexTemplate)> {
+        match self {
+            CreationTemplates::Composable { name, template, .. } => Some((name, template)),
+            _ => None,
         }
-        for (name, patterns) in gateway.legacy_template_patterns() {
-            if patterns.iter().any(|p| glob_match(p, index)) {
-                return Err(EsException::not_supported(format!(
-                    "creating index [{index}], which legacy index template [{name}] matches, is not supported yet"
-                )));
-            }
-        }
-        Ok(())
     }
+}
+
+/// The templates a new index of this name (date math resolved, not hidden:
+/// index.hidden is not a setting this node creates indices with) takes.
+pub(crate) fn creation_templates(gateway: &GatewayState, index: &str) -> Result<CreationTemplates, EsException> {
+    let templates = gateway.templates();
+    if let Some(name) = find_v2_template(&templates, &templates.index, index, false)? {
+        let template = templates.index_template(&name).expect("the winner is a template").clone();
+        return Ok(CreationTemplates::Composable { name, template, templates });
+    }
+    for (name, patterns) in gateway.legacy_template_patterns() {
+        if patterns.iter().any(|p| glob_match(p, index)) {
+            return Ok(CreationTemplates::Legacy(name));
+        }
+    }
+    Ok(CreationTemplates::None)
+}
+
+/// MetadataCreateIndexService.applyCreateIndexRequestWithV2Template(name):
+/// a data stream template creates data streams only.
+pub(crate) fn check_not_data_stream_template(index: &str, name: &str, t: &ComposableIndexTemplate) -> Result<(), EsException> {
+    if t.data_stream.is_some() {
+        return Err(EsException::illegal_argument(format!(
+            "cannot create index with name [{index}], because it matches with template [{name}] that creates data streams only, use create data stream api instead"
+        )));
+    }
+    Ok(())
+}
+
+/// aggregateIndexSettings without index setting providers (they provide
+/// settings for data streams and index modes only): the template's
+/// settings, an explicit null among them dropped (IndexSettingProviders
+/// .AdditionalSettings.applyTo keeps the nulls of the request only), then
+/// the request's settings, nulls included, over them.
+pub(crate) fn aggregate_settings(template: &TemplateSettings, request: &BTreeMap<String, SettingRaw>) -> BTreeMap<String, SettingRaw> {
+    let mut out: BTreeMap<String, SettingRaw> = template
+        .iter()
+        .filter_map(|(k, v)| {
+            let v = match v.as_ref()? {
+                SettingValue::Str(s) => SettingRaw::Str(s.clone()),
+                SettingValue::List(l) => SettingRaw::List(l.clone()),
+            };
+            Some((k.clone(), v))
+        })
+        .collect();
+    out.extend(request.iter().map(|(k, v)| (k.clone(), v.clone())));
+    out
+}
+
+/// MetadataCreateIndexService.collectV2Mappings: the template's mappings in
+/// order, then the request's when it holds any.
+pub(crate) fn creation_mappings(t: &ComposableIndexTemplate, templates: &Templates, request: Option<&Value>) -> Result<Vec<Vec<u8>>, EsException> {
+    let mut sources = collect_mappings(t, templates)?;
+    if let Some(def) = request.filter(|d| d.as_object().is_some_and(|m| !m.is_empty())) {
+        sources.push(serde_json::to_vec(def).expect("JSON serializes"));
+    }
+    Ok(sources)
+}
+
+/// resolveAndValidateAliases for the templates' aliases, after the
+/// request's: an alias of a name the request gave (date math resolved) or
+/// of a key already taken is skipped, `{index}` becomes the index name,
+/// each is validated for the index and its filter parsed against it. The
+/// aliases to add, in order.
+pub(crate) fn resolve_template_aliases(
+    index: &str,
+    request_aliases: &[String],
+    alias_maps: &[Vec<(String, AliasMetadata)>],
+    resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    validate: &mut dyn FnMut(&str, &AliasMetadata) -> Result<(), EsException>,
+) -> Result<Vec<(String, AliasMetadata)>, EsException> {
+    // templatesAliases: keyed by the resolved names, looked up by the keys
+    let mut taken: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for map in alias_maps {
+        for (key, meta) in map {
+            let resolved = resolve_alias_name(key)?;
+            if request_aliases.contains(&resolved) || taken.contains(key) {
+                continue;
+            }
+            let alias = if resolved.contains("{index}") { resolved.replace("{index}", index) } else { resolved };
+            // system aliases are made hidden there; refused here as the
+            // request's are
+            check_not_system_name(&alias)?;
+            validate(&alias, meta)?;
+            taken.push(alias.clone());
+            out.push((alias, meta.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// IndexNotFoundException(String index), the form shouldAutoCreate throws
+/// with a message as the index.
+pub fn index_not_found_named(what: &str) -> EsException {
+    EsException::new("index_not_found_exception", format!("no such index [{what}]"), 404).with_index(what, "_na_")
+}
+
+/// AbstractCollection.toString of a template's patterns
+pub fn patterns_string(t: &ComposableIndexTemplate) -> String {
+    list_string(&t.index_patterns)
 }
 
 /// The composable index templates composed of a component template, as
@@ -1196,6 +1313,30 @@ mod tests {
         assert!(!o(&["a*b*c"], &["a*b*d"]));
         assert!(o(&["a*b*c"], &["a*c"]));
         assert_eq!(patterns_overlap(&[], &pats(&["a"])).unwrap_err().reason, "There must be at least one pattern, zero given");
+    }
+
+    #[test]
+    fn template_aliases_follow_the_request_and_the_first_template() {
+        let routed = |r: &str| AliasMetadata { index_routing: Some(r.into()), ..Default::default() };
+        // the index template's map first, then the component templates'
+        let maps = vec![
+            vec![("a".to_string(), routed("index-template")), ("b".to_string(), routed("index-template"))],
+            vec![("a".to_string(), routed("component")), ("c".to_string(), routed("component"))],
+        ];
+        let mut seen = Vec::new();
+        let out = resolve_template_aliases("i", &["b".to_string()], &maps, &|n| Ok(n.to_string()), &mut |n, _| {
+            seen.push(n.to_string());
+            Ok(())
+        })
+        .unwrap();
+        let names: Vec<(&str, &str)> = out.iter().map(|(n, m)| (n.as_str(), m.index_routing.as_deref().unwrap())).collect();
+        assert_eq!(names, [("a", "index-template"), ("c", "component")]);
+        assert_eq!(seen, ["a", "c"]);
+        // a template's null setting is dropped, the request's kept
+        let t = TemplateSettings::from([("index.a".to_string(), None), ("index.b".to_string(), Some(SettingValue::Str("1".into())))]);
+        let r = BTreeMap::from([("index.c".to_string(), SettingRaw::Null), ("index.b".to_string(), SettingRaw::Str("2".into()))]);
+        let combined = aggregate_settings(&t, &r);
+        assert_eq!(combined, BTreeMap::from([("index.b".to_string(), SettingRaw::Str("2".into())), ("index.c".to_string(), SettingRaw::Null)]));
     }
 
     #[test]

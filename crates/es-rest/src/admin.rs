@@ -28,7 +28,7 @@ use core_codec_lucene::java_hash::hash_map_order;
 use es_data::json::{parse as parse_json, JVal, Node as JNode};
 use es_index::errors::EsException;
 use es_index::indices::CreateIndexRequest;
-use es_index::settings::{flatten_settings, normalize_index_prefix, parse_active_shard_count, validate_create_settings};
+use es_index::settings::{flatten_settings, parse_active_shard_count};
 use serde_json::Value;
 
 use crate::action::{Node, Resolved};
@@ -173,18 +173,8 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         None => None,
     };
     req.finish_prepare()?;
-    // only the primary ever becomes active here: ALL is satisfiable
-    // without replicas, any count above one never is
-    let needs_more = match wait_for {
-        None | Some(0) | Some(1) => false,
-        Some(-1) => validate_create_settings(&normalize_index_prefix(create.settings.clone())).is_ok_and(|s| s.replicas > 0),
-        Some(_) => true,
-    };
-    if needs_more {
-        return Err(EsException::not_supported(
-            "waiting for more than one active shard copy is not supported yet (replicas stay unassigned)",
-        ));
-    }
+    // checked against the index's settings once templates are applied
+    create.wait_for_active_shards = wait_for;
     // TransportCreateIndexAction.masterOperation: the index is created
     // under the date math resolution of the requested name, which stays
     // the provided_name setting
@@ -197,7 +187,7 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         *alias = crate::resolver::resolve_date_math(alias)?;
     }
     let indices = node.indices_service()?;
-    indices.create_index(&create, &crate::aliases::validate_alias_filter)?;
+    indices.create_index(&create, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
     Ok(Response::json(
         200,
         format!(r#"{{"acknowledged":true,"shards_acknowledged":true,"index":{}}}"#, string(&create.name)),
