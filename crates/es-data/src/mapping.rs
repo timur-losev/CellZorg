@@ -40,10 +40,11 @@
 // fail the way ES fails them. Multi-fields are kept sorted by full path
 // (MultiFields sorts its mappers so), object properties by name.
 //
-// JVM artifact not carried over: the Parameter<T> builder/merge machinery.
-// The only mapping update this port performs is a dynamic one, which adds
-// mappers at paths the mapping does not have (merge_dynamic); this model is
-// otherwise parsed once from the final mapping.
+// JVM artifact not carried over: the Parameter<T> builder machinery. A
+// dynamic update adds mappers at paths the mapping does not have
+// (merge_dynamic); a put-mapping update merges a parsed mapping into this
+// model (mapping_merge.rs), which records each mapper's parse position for
+// the order Elasticsearch's HashMaps of builders visit them in.
 
 use std::collections::BTreeMap;
 
@@ -195,6 +196,11 @@ pub struct FieldMapping {
     /// parameters that change no indexing behaviour here but are part of
     /// the mapping source Elasticsearch stores and returns
     pub echo: Echo,
+    /// Position among the mappers parsed from one mapping (MappingParser
+    /// order). A put-mapping merge visits incoming siblings in the order a
+    /// java.util.HashMap filled in this order iterates
+    /// (ObjectMapper.Builder.mergeChildMappers, MultiFields.Builder.mergeFrom).
+    pub seq: u32,
 }
 
 /// Explicitly given parameter values kept for the mapping source
@@ -226,9 +232,28 @@ pub struct Echo {
 pub struct ObjectMapping {
     pub full_path: String,
     pub enabled: bool,
+    /// `enabled` was given (Explicit<Boolean>): only a given value is
+    /// checked against the existing one when a mapping update merges
+    pub explicit_enabled: bool,
     /// None = inherit from the parent (the root inherits `true`)
     pub dynamic: Option<Dynamic>,
     pub properties: BTreeMap<String, Mapper>,
+    /// see FieldMapping::seq
+    pub seq: u32,
+}
+
+impl ObjectMapping {
+    /// An object mapper with the defaults and no properties.
+    pub fn new(full_path: impl Into<String>) -> Self {
+        ObjectMapping {
+            full_path: full_path.into(),
+            enabled: true,
+            explicit_enabled: false,
+            dynamic: None,
+            properties: BTreeMap::new(),
+            seq: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -299,9 +324,16 @@ fn from_doc_error(e: crate::document::DocError) -> MappingError {
 struct Pending {
     build: Option<MappingError>,
     unsupported: Option<MappingError>,
+    /// the next mapper's FieldMapping::seq
+    seq: u32,
 }
 
 impl Pending {
+    fn next_seq(&mut self) -> u32 {
+        self.seq += 1;
+        self.seq
+    }
+
     fn unsupported(&mut self, msg: impl Into<String>) {
         if self.unsupported.is_none() {
             self.unsupported = Some(MappingError::not_supported(msg));
@@ -450,9 +482,45 @@ impl Mapping {
                 obj = inner;
             }
         }
+        Self::parse_root(obj)
+    }
+
+    /// Parse a put-mapping body as MapperService.merge reads it:
+    /// XContentHelper.convertToMap keeps the body's key order (a body that
+    /// is not an object reads as an empty map), and
+    /// MappingParser.parseToBuilder takes the first key's value as the
+    /// mapping when that key is the type, `_doc` (the keys after it are
+    /// dropped).
+    pub fn parse_put(v: &Value) -> Result<Mapping, MappingError> {
+        let empty = serde_json::Map::new();
+        let obj = v.as_object().unwrap_or(&empty);
+        match obj.iter().next() {
+            Some((k, inner)) if k == "_doc" => match inner {
+                Value::Object(inner) => Self::parse_root(inner),
+                // RootObjectMapper.parse removes "subobjects" from the null map
+                Value::Null => Err(failed(
+                    "null_pointer_exception",
+                    "Cannot invoke \"java.util.Map.remove(Object)\" because \"node\" is null",
+                )),
+                other => {
+                    let class = java_class_name(other);
+                    Err(failed(
+                        "class_cast_exception",
+                        format!(
+                            "class {class} cannot be cast to class java.util.Map ({class} and java.util.Map are in module java.base of loader 'bootstrap')"
+                        ),
+                    ))
+                }
+            },
+            _ => Self::parse_root(obj),
+        }
+    }
+
+    /// RootObjectMapper.parse and MappingParser.parseToBuilder on the root
+    /// object's own map.
+    fn parse_root(obj: &serde_json::Map<String, Value>) -> Result<Mapping, MappingError> {
         let mut pending = Pending::default();
-        let mut root =
-            ObjectMapping { full_path: String::new(), enabled: true, dynamic: None, properties: BTreeMap::new() };
+        let mut root = ObjectMapping::new("");
         let mut m = Mapping { root: root.clone(), meta: None, date_detection: None, numeric_detection: None };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
@@ -466,7 +534,10 @@ impl Mapping {
                 "subobjects" => {}
                 // parseObjectOrDocumentTypeProperties
                 "dynamic" => root.dynamic = Some(parse_dynamic(val)?),
-                "enabled" => root.enabled = node_bool(val, "enabled.enabled")?,
+                "enabled" => {
+                    root.enabled = node_bool(val, "enabled.enabled")?;
+                    root.explicit_enabled = true;
+                }
                 "properties" => parse_properties(val, "", &mut root.properties, &mut pending)?,
                 "synthetic_source_keep" => {
                     if source_keep_mode(val)? == "all" {
@@ -773,9 +844,9 @@ fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str],
         }
         return;
     }
-    let entry = out.entry(name.to_string()).or_insert_with(|| {
-        Mapper::Object(ObjectMapping { full_path: full.clone(), enabled: true, dynamic: None, properties: BTreeMap::new() })
-    });
+    let entry = out
+        .entry(name.to_string())
+        .or_insert_with(|| Mapper::Object(ObjectMapping { seq: pending.next_seq(), ..ObjectMapping::new(full.clone()) }));
     match entry {
         Mapper::Object(o) => insert_path(&mut o.properties, &full, &parts[1..], m, pending),
         Mapper::Leaf(_) => pending.build(conflict(&full)),
@@ -836,7 +907,7 @@ fn parse_object(
     obj: &serde_json::Map<String, Value>,
     pending: &mut Pending,
 ) -> Result<ObjectMapping, MappingError> {
-    let mut o = ObjectMapping { full_path: full.to_string(), enabled: true, dynamic: None, properties: BTreeMap::new() };
+    let mut o = ObjectMapping { seq: pending.next_seq(), ..ObjectMapping::new(full) };
     let unsupported = |k: &str| format!("[{k}] on object [{full}] is not supported yet");
     if let Some(sub) = obj.get("subobjects") {
         parse_subobjects(sub)?;
@@ -847,7 +918,10 @@ fn parse_object(
         match k.as_str() {
             "type" | "subobjects" => {}
             "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
-            "enabled" => o.enabled = node_bool(v, "enabled.enabled")?,
+            "enabled" => {
+                o.enabled = node_bool(v, "enabled.enabled")?;
+                o.explicit_enabled = true;
+            }
             "properties" => parse_properties(v, full, &mut o.properties, pending)?,
             "synthetic_source_keep" => {
                 source_keep_mode(v)?;
@@ -965,6 +1039,7 @@ fn parse_leaf(
         store: false,
         multi_fields: Vec::new(),
         echo: Echo::default(),
+        seq: pending.next_seq(),
     };
     let params: &[&str] = match ty {
         "text" => TEXT_PARAMS,
@@ -1321,7 +1396,8 @@ fn parse_leaf(
     }
     if let (Some(g), LeafKind::Text { position_increment_gap, .. }) = (gap, &mut f.kind) {
         *position_increment_gap = g as u32;
-        f.echo.position_increment_gap = Some(g as u32);
+        // Parameter.isConfigured: the default (100) is not
+        f.echo.position_increment_gap = (g as u32 != POSITION_INCREMENT_GAP).then_some(g as u32);
     }
     // build-time checks
     let null_text = f.echo.null_value_text.clone();
@@ -1357,6 +1433,13 @@ fn parse_leaf(
     if ty == "geo_point" && !f.multi_fields.is_empty() {
         // they read the point's geohash
         pending.unsupported(format!("multi-fields on field [{full}] of type [geo_point] are not supported yet"));
+    }
+    if let LeafKind::Text { index_options, .. } = f.kind {
+        // TextFieldMapper.Builder.buildFieldType (an unindexed field has no
+        // index options)
+        if f.echo.position_increment_gap.is_some() && (!f.index || index_options != IndexOptionsParam::Positions) {
+            pending.build(iae(format!("Cannot set position_increment_gap on field [{name}] without positions enabled")));
+        }
     }
     if matches!(f.kind, LeafKind::Text { .. }) && !f.index && f.echo.fielddata {
         // TextFieldMapper's constructor check

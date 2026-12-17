@@ -13,4 +13,5 @@ pub mod inet;
 pub mod java_fmt;
 pub mod json;
 pub mod mapping;
+pub mod mapping_merge;
 pub mod mapping_source;

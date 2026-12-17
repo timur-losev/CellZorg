@@ -53,6 +53,7 @@ use es_codec::index_metadata::{
 };
 use es_codec::state_format;
 use es_data::mapping::{DynamicUpdate, Mapping, MappingError};
+use es_data::mapping_merge::MergeError;
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
 
@@ -191,6 +192,36 @@ pub fn validate_index_name(name: &str) -> Result<(), EsException> {
 fn already_exists(name: &str, uuid: &str) -> EsException {
     EsException::new("resource_already_exists_exception", format!("index [{name}/{uuid}] already exists"), 400)
         .with_index(name, uuid)
+}
+
+/// MetadataMappingService.applyRequest's IndexMetadata.Builder for a
+/// changed mapping: a new mapping version recorded with the version that
+/// wrote it, index.retains_unmapped_fields once the mapping can keep
+/// unmapped fields (never cleared), and the implicit metadata version bump.
+fn mapping_updated(mut meta: IndexMetadata, source: Vec<u8>, merged: &Mapping) -> IndexMetadata {
+    meta.mapping = Some(source);
+    meta.mapping_version += 1;
+    meta.mappings_updated_version = INDEX_VERSION_CURRENT;
+    if tracks_unmapped_field_retention(&meta)
+        && meta.setting(RETAINS_UNMAPPED_FIELDS) != Some("true")
+        && merged.can_retain_unmapped_fields()
+    {
+        meta.settings.insert(RETAINS_UNMAPPED_FIELDS.to_string(), SettingValue::Str("true".into()));
+        meta.settings_version += 1;
+    }
+    meta.version += 1;
+    meta
+}
+
+/// A refused mapping update as MapperService reports it: the merge's own
+/// exceptions as they are, parse and build failures wrapped.
+pub fn merge_exception(e: MergeError) -> EsException {
+    match e {
+        MergeError::IllegalArgument(m) => EsException::illegal_argument(m),
+        // MapperException: an ElasticsearchException without a status of its own
+        MergeError::Mapper(m) => EsException::new("mapper_exception", m, 500),
+        MergeError::Parse(e) => mapping_exception(e),
+    }
 }
 
 /// A mapping parse failure as MapperService reports it: the
@@ -1212,33 +1243,73 @@ impl IndicesService {
         }
         let merged = svc.mapping().merge_dynamic(update).map_err(|m| EsException::new("illegal_argument_exception", m, 400))?;
         let source = mapping_source_bytes(&merged);
-        let mut meta = svc.metadata();
+        let meta = svc.metadata();
         if meta.mapping.as_deref() == Some(source.as_slice()) {
             return Ok(());
         }
-        // IndexMetadata.Builder: a new mapping version, recorded with the
-        // version that wrote it
-        meta.mapping = Some(source);
-        meta.mapping_version += 1;
-        meta.mappings_updated_version = INDEX_VERSION_CURRENT;
-        if tracks_unmapped_field_retention(&meta)
-            && meta.setting(RETAINS_UNMAPPED_FIELDS) != Some("true")
-            && merged.can_retain_unmapped_fields()
-        {
-            meta.settings.insert(RETAINS_UNMAPPED_FIELDS.to_string(), SettingValue::Str("true".into()));
-            meta.settings_version += 1;
+        let meta = mapping_updated(meta, source, &merged);
+        self.publish_mapping_updates(&mut gateway, vec![(svc, merged, meta)])
+    }
+
+    /// TransportPutMappingAction + MetadataMappingService.PutMappingExecutor
+    /// for an explicit update (MergeReason.MAPPING_UPDATE) of the given
+    /// indices, in order. One task: the first index that refuses the update
+    /// fails it and nothing is published; an index whose mapping source the
+    /// update leaves unchanged is not touched.
+    pub fn put_mapping(&self, names: &[String], incoming: &Mapping) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let mut services = Vec::new();
+        for name in names {
+            let svc = self.get(name).ok_or_else(|| EsException::index_not_found(name))?;
+            if svc.metadata().system {
+                // checkForSystemIndexViolations compares with the descriptors
+                return Err(EsException::not_supported(format!("updating the mapping of system index [{name}] is not supported yet")));
+            }
+            services.push(svc);
         }
-        meta.version += 1;
+        let mut changes = Vec::new();
+        for svc in &services {
+            let meta = svc.metadata();
+            let merged = match meta.mapping {
+                Some(_) => svc.mapping().merge_update(incoming),
+                None => Mapping::first_update(incoming),
+            }
+            .map_err(merge_exception)?;
+            let source = mapping_source_bytes(&merged);
+            if meta.mapping.as_deref() == Some(source.as_slice()) {
+                continue;
+            }
+            let meta = mapping_updated(meta, source, &merged);
+            changes.push((svc.as_ref(), merged, meta));
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.publish_mapping_updates(&mut gateway, changes)
+    }
+
+    /// Publish the new metadata of indices whose mapping changed, then have
+    /// each apply it: the data node records it with the index (dangling
+    /// indices info) and its mapper service takes the merged mapping.
+    fn publish_mapping_updates(
+        &self,
+        gateway: &mut GatewayState,
+        changes: Vec<(&IndexService, Mapping, IndexMetadata)>,
+    ) -> Result<(), EsException> {
+        let names: Vec<&str> = changes.iter().map(|c| c.0.name()).collect();
+        let mut owned = self.owned_metadata(None, &names);
+        owned.extend(changes.iter().map(|c| c.2.clone()));
         gateway
-            .publish(&self.owned_metadata(Some(&meta), &[svc.name()]), &[])
+            .publish(&owned, &[])
             .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
-        // the data node records the new metadata with the index (dangling
-        // indices info) and its mapper service merges the mapping
-        let applied = (|| -> Result<(), BoxErr> {
-            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
-            svc.apply_mapping(merged, meta)
-        })();
-        applied.map_err(|e| EsException::internal(format!("failed to apply the mapping update of [{}]: {e}", svc.name())))
+        for (svc, merged, meta) in changes {
+            let applied = (|| -> Result<(), BoxErr> {
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
+                svc.apply_mapping(merged, meta)
+            })();
+            applied.map_err(|e| EsException::internal(format!("failed to apply the mapping update of [{}]: {e}", svc.name())))?;
+        }
+        Ok(())
     }
 
     /// Run the periodic index tasks until `stop` is called or the service

@@ -22,6 +22,7 @@ pub mod index_versions;
 pub mod indices_options;
 pub mod json;
 pub mod path_trie;
+pub mod put_mapping;
 pub mod resolver;
 pub mod rest;
 mod rest_api_routes;

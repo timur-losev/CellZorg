@@ -35,6 +35,16 @@
   "raw": "{bad\n{}\n"
  },
  {
+  "method": "PUT",
+  "path": "/dw-j/_mapping",
+  "raw": "{"
+ },
+ {
+  "method": "PUT",
+  "path": "/dw-j/_mapping",
+  "raw": "{\"properties\":{\"a\":}}"
+ },
+ {
   "method": "DELETE",
   "path": "/dw-j",
   "body": null,

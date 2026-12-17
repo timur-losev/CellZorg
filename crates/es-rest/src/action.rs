@@ -171,7 +171,7 @@ const SERVED_APIS: &[&str] = &[
     "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.create", "indices.delete",
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
-    "indices.get_alias", "indices.exists_alias",
+    "indices.get_alias", "indices.exists_alias", "indices.put_mapping",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -370,6 +370,11 @@ impl Node {
             ("GET", [index, "_mapping" | "_mappings"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.get_mapping", Box::new(|r| crate::get_index::get_mapping(self, r)))
+            }
+            // RestPutMappingAction
+            ("PUT" | "POST", [index, "_mapping" | "_mappings"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.put_mapping", Box::new(|r| crate::put_mapping::put_mapping(self, r)))
             }
             ("GET", ["_settings"]) => ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r))),
             // PathTrie tries a wildcard first segment before a wildcard

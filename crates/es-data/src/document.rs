@@ -64,7 +64,7 @@ use core_codec_lucene::indexing_chain::{
 use core_codec_lucene::segment_writer::{
     double_to_sortable_long, float_to_sortable_int, int_to_sortable_bytes, long_to_sortable_bytes, StoredW,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::date::{DateFormat, ParseFailure};
@@ -79,7 +79,7 @@ const OFFSET_GAP: u32 = 1;
 /// AbstractXContentParser.MAX_NUMERIC_STRING_LENGTH
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
 /// MapperService.INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING default
-const TOTAL_FIELDS_LIMIT: i64 = 1000;
+pub(crate) const TOTAL_FIELDS_LIMIT: i64 = 1000;
 /// MapperService.INDEX_MAPPING_DEPTH_LIMIT_SETTING default
 const DEPTH_LIMIT: usize = 20;
 /// DenseVectorFieldMapper.MIN_DIMS_FOR_DYNAMIC_FLOAT_MAPPING, MAX_DIMS_COUNT
@@ -611,12 +611,7 @@ fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -
     if let Some(m) = ctx.dynamic.get(full) {
         return Ok(m);
     }
-    let object = Mapper::Object(ObjectMapping {
-        full_path: full.to_string(),
-        enabled: true,
-        dynamic: None,
-        properties: BTreeMap::new(),
-    });
+    let object = Mapper::Object(ObjectMapping::new(full));
     if dynamic == Dynamic::Runtime {
         return Ok(Rc::new(object));
     }

@@ -1,0 +1,5943 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index": false,
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "integer"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "half_float"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "float"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "properties": {
+      "b": {
+       "type": "long"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "properties": {
+       "b": {
+        "type": "long"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "ignore_above": 5
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "fields": {
+       "r": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "fields": {
+      "s": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "fields": {
+       "r": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "fields": {
+      "r": {
+       "type": "long"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "fields": {
+       "r": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "fields": {
+       "r": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "fields": {
+      "r": {
+       "type": "keyword"
+      },
+      "t": {
+       "type": "text"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "norms": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "norms": false
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "norms": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "norms": true
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "integer",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "integer"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "integer",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "integer",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "integer",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "short",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "short"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "short"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "short",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "short",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "short",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "byte",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "byte"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "byte"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "byte",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "byte",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "byte",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "double",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "double"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "double"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "double",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "double",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "double",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "float",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "float"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "float"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "float",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "float",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "float",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "half_float",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "half_float"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "half_float"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "half_float",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "half_float",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "half_float",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "boolean",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "boolean",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "boolean",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "boolean",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "ip",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "ip"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "ip"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "ip",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "ip",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "ip",
+     "store": true,
+     "meta": {
+      "m": "1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "binary",
+      "doc_values": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "binary"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "binary",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "binary"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "geo_point",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "geo_point"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "geo_point",
+      "ignore_z_value": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "geo_point"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "geo_point",
+      "ignore_z_value": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "geo_point"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "geo_point",
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "geo_point"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "fielddata": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "index_options": "freqs"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "index_options": "docs"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "index_options": "freqs"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "position_increment_gap": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "position_increment_gap": 100
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "analyzer": "standard"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "analyzer": "standard"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "analyzer": "standard"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "search_analyzer": "standard"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "search_quote_analyzer": "standard"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "similarity": "BM25"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "eager_global_ordinals": true,
+      "fielddata": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "fielddata": true
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "store": true,
+      "index": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index_options": "freqs"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "split_queries_on_whitespace": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "eager_global_ordinals": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "similarity": "BM25"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "meta": {
+       "x": "1"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "meta": {
+      "y": "2"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "null_value": "x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "null_value": "null"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "null_value": "x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "null_value": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "null_value": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "null_value": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long",
+     "null_value": "5"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "integer",
+      "null_value": 7
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "integer",
+     "null_value": 8
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "coerce": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "coerce": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "double",
+      "ignore_malformed": true,
+      "coerce": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "double",
+     "coerce": true
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "null_value": "2020-01-01"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "format": "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "locale": ""
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "boolean",
+      "null_value": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "boolean",
+      "index": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "ip",
+      "null_value": "::1"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "ip"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "ip",
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "ip"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index": false,
+      "store": true,
+      "null_value": "z",
+      "norms": true,
+      "doc_values": false,
+      "index_options": "freqs",
+      "similarity": "BM25"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "index": false,
+      "store": true,
+      "norms": false,
+      "index_options": "docs",
+      "analyzer": "standard",
+      "similarity": "BM25"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "norms": false,
+      "index_options": "positions",
+      "position_increment_gap": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 3,
+     "index_options": "docs"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 100,
+     "index_options": "docs"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 3,
+     "index_options": "freqs"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 100,
+     "index_options": "freqs"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 3,
+     "index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 100,
+     "index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 3,
+     "index_options": "positions"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "position_increment_gap": 100,
+     "index_options": "positions"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long",
+      "index": false,
+      "store": true,
+      "null_value": 3,
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "date",
+      "index": false,
+      "store": true,
+      "null_value": "2020",
+      "doc_values": false,
+      "ignore_malformed": true,
+      "locale": ""
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "date"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "geo_point",
+      "index": false,
+      "store": true,
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "geo_point"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "boolean",
+      "index": false,
+      "store": true,
+      "null_value": false,
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "ip",
+      "index": false,
+      "store": true,
+      "null_value": "1.1.1.1",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "ip"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "binary",
+      "store": true,
+      "doc_values": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "binary"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index": false,
+      "fields": {
+       "r": {
+        "type": "long"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "fields": {
+      "r": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index": false,
+      "fields": {
+       "r": {
+        "type": "long",
+        "store": true
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "fields": {
+      "r": {
+       "type": "long"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "fields": {
+       "aa": {
+        "type": "keyword"
+       },
+       "bb": {
+        "type": "long"
+       },
+       "cc": {
+        "type": "long"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "fields": {
+      "cc": {
+       "type": "keyword"
+      },
+      "bb": {
+       "type": "keyword"
+      },
+      "aa": {
+       "type": "long"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword",
+      "index": false
+     },
+     "b": {
+      "type": "long",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "long"
+    },
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     },
+     "b": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    },
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "aa": {
+      "type": "keyword"
+     },
+     "bb": {
+      "type": "long"
+     },
+     "cc": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "cc": {
+     "type": "keyword"
+    },
+    "bb": {
+     "type": "keyword"
+    },
+    "aa": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "x1": {
+      "type": "keyword"
+     },
+     "x2": {
+      "type": "long"
+     },
+     "x3": {
+      "type": "text"
+     },
+     "x4": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "x4": {
+     "type": "long"
+    },
+    "x3": {
+     "type": "keyword"
+    },
+    "x2": {
+     "type": "keyword"
+    },
+    "x1": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "enabled": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "type": "object"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "enabled": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "type": "object",
+     "enabled": true
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "enabled": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "type": "object",
+     "enabled": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "type": "object",
+     "dynamic": "strict"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "type": "object"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "dynamic": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "properties": {
+      "p": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "a": {
+        "type": "keyword",
+        "index": false
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o.a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "a": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o.b": {
+     "type": "long"
+    },
+    "o": {
+     "properties": {
+      "c": {
+       "type": "long"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "p": {
+        "properties": {
+         "q": {
+          "type": "keyword"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "properties": {
+      "p": {
+       "properties": {
+        "q": {
+         "type": "long"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "p": {
+        "properties": {
+         "q": {
+          "type": "keyword"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "properties": {
+      "p": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "enabled": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "enabled": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "enabled": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "dynamic": "strict",
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "dynamic": "strict"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "dynamic": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "dynamic": "strict"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "dynamic": "runtime"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "date_detection": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "numeric_detection": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "date_detection": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "date_detection": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "_meta": {
+     "x": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_meta": {
+    "y": 2
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "_meta": {
+     "x": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "_meta": {
+     "x": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_meta": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "_meta": {
+     "x": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_meta": {}
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {}
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {}
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": []
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": "x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": 5
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": {
+    "properties": {
+     "b": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   },
+   "x": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   },
+   "properties": {}
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": 5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": "x"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_doc": {
+    "_doc": {
+     "properties": {
+      "a": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "_meta": 5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "x": 1,
+   "_doc": {}
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   },
+   "_doc": {}
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "zz": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "nope"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword",
+     "zz": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mappings",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping/",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mappings/",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/zz-pm/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?timeout=x",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?master_timeout=x",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?timeout=10s&master_timeout=1m",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?foo=1",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?write_index_only=true",
+  "body": {
+   "properties": {
+    "e": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?write_index_only=x",
+  "body": {
+   "properties": {
+    "e": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?expand_wildcards=closed",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?ignore_unavailable=true",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?pretty",
+  "body": {
+   "properties": {
+    "g": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm/_mapping?error_trace=false",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "long"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pm/_mapping",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm-nope/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm-nope/_mapping",
+  "raw": "{"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm-nope/_mapping?ignore_unavailable=true",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-nope*/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-nope*/_mapping?allow_no_indices=true",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pm,zz-pm-nope/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pmx-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pmx-b",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   },
+   "aliases": {
+    "zz-pmx-al": {
+     "is_write_index": true
+    },
+    "zz-pmx-two": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-b",
+  "body": {
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long"
+     }
+    }
+   },
+   "aliases": {
+    "zz-pmx-al": {},
+    "zz-pmx-two": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-a,zz-pmx-b/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pmx-a,zz-pmx-b/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-*/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-*/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pmx-a,zz-pmx-b/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-al/_mapping?write_index_only=true",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pmx-a,zz-pmx-b/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-al/_mapping",
+  "body": {
+   "properties": {
+    "e": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-two/_mapping?write_index_only=true",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-*/_mapping?write_index_only=true",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-two/_mapping",
+  "body": {
+   "properties": {
+    "g": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pmx-a,zz-pmx-b/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-b,zz-pmx-a/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pmx-*,-zz-pmx-b/_mapping",
+  "body": {
+   "properties": {
+    "h": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pmx-a,zz-pmx-b/_mapping",
+  "body": null,
+  "unordered_keys": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pm2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pmx-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pmx-b",
+  "body": null,
+  "compare": false
+ }
+]

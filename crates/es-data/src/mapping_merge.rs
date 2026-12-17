@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, _meta)
+//   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (Builder.merge)
+//   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java
+//     (Builder.mergeWith, merge, flattenBuildersIfNeeded, mergeChildMappers)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (Builder.mergeWith,
+//     mergeFromBuilder, Parameter.mergeValue, Conflicts, MultiFields.Builder.mergeFrom,
+//     DocValuesParameter, normsParam, the parameter factories' merge rules and conflict serializers)
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperErrors.java
+//   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java (Throwing)
+//   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java, TextFieldMapper.java,
+//     TextParams.java, NumberFieldMapper.java, DateFieldMapper.java, BooleanFieldMapper.java,
+//     IpFieldMapper.java, BinaryFieldMapper.java, GeoPointFieldMapper.java,
+//     AbstractGeometryFieldMapper.java (getParameters order, updateable flags)
+//
+// A put-mapping update (MergeReason.MAPPING_UPDATE) merged into the current
+// mapping. Elasticsearch re-parses the stored mapping into builders and
+// merges the incoming builders into them parameter by parameter
+// (Parameter.mergeValue): an updateable parameter takes the incoming value,
+// any other must be equal (an omitted parameter is its default), else it is
+// a conflict "Cannot update parameter [p] from [a] to [b]" printed with the
+// parameter's conflict serializer. Every parameter that merges takes the
+// incoming value, so a merged field is the incoming field with the multi-
+// fields of both (MultiFields.Builder.mergeFrom never drops one).
+//
+// JVM artifact not carried over: the Parameter<T> builder objects. Each field
+// type lists here only the parameters this port models (the others can only
+// hold their default on both sides, see mapping.rs), with the merge rule and
+// the text their conflict serializer prints. Which of several failures is
+// reported depends on the order incoming siblings are visited: the order a
+// java.util.HashMap filled in parse order iterates (FieldMapping::seq).
+
+use core_codec_lucene::java_hash::hash_map_order;
+
+use crate::document::TOTAL_FIELDS_LIMIT;
+use crate::mapping::{FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping};
+
+/// A mapping update Elasticsearch refuses.
+#[derive(Clone, Debug)]
+pub enum MergeError {
+    /// an IllegalArgumentException thrown by the merge itself (400): type
+    /// changes, parameter conflicts, the total fields budget
+    IllegalArgument(String),
+    /// a MapperException (500): an object's `enabled` changed
+    Mapper(String),
+    /// a parse or build failure, which MapperService wraps as
+    /// "Failed to parse mapping: ..."
+    Parse(MappingError),
+}
+
+/// Parameter.mergeValidator
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// updateable: always takes the incoming value
+    Updateable,
+    /// Objects.equals(previous, incoming)
+    Equal,
+    /// FieldMapper.normsParam: equal, or true to false
+    NormsOff,
+}
+
+struct Param {
+    name: &'static str,
+    rule: Rule,
+    /// what equality compares
+    key: String,
+    /// the conflict serializer's text
+    shown: String,
+}
+
+impl Param {
+    fn new(name: &'static str, rule: Rule, shown: impl Into<String>) -> Self {
+        let shown = shown.into();
+        Param { name, rule, key: shown.clone(), shown }
+    }
+
+    fn flag(name: &'static str, rule: Rule, v: bool) -> Self {
+        Param::new(name, rule, v.to_string())
+    }
+
+    /// a nullable value: printed "null" when absent, which a given "null"
+    /// string is not equal to
+    fn nullable(name: &'static str, v: Option<String>) -> Self {
+        Param { name, rule: Rule::Equal, key: format!("{v:?}"), shown: v.unwrap_or_else(|| "null".to_string()) }
+    }
+
+    fn updateable(name: &'static str) -> Self {
+        Param::new(name, Rule::Updateable, "")
+    }
+
+    fn accepts(&self, incoming: &Param) -> bool {
+        match self.rule {
+            Rule::Updateable => true,
+            Rule::Equal => self.key == incoming.key,
+            Rule::NormsOff => self.key == incoming.key || (self.key == "true" && incoming.key == "false"),
+        }
+    }
+}
+
+/// DocValuesParameter's value as its conflict serializer (the
+/// DocValuesParameter.Values record's toString) prints it; the columnar
+/// sub-parameters can only hold their defaults outside columnar modes.
+fn doc_values_record(enabled: bool, high_cardinality: bool) -> String {
+    let cardinality = if high_cardinality { "high" } else { "low" };
+    format!("Values[enabled={enabled}, cardinality={cardinality}, multiValue=true, nullability=true, onFailure=fail]")
+}
+
+fn index_options_name(io: IndexOptionsParam) -> &'static str {
+    match io {
+        IndexOptionsParam::Docs => "docs",
+        IndexOptionsParam::Freqs => "freqs",
+        IndexOptionsParam::Positions => "positions",
+    }
+}
+
+/// The modelled parameters of a field in its builder's getParameters()
+/// order.
+fn params(f: &FieldMapping) -> Vec<Param> {
+    use Rule::*;
+    let e = &f.echo;
+    let index = Param::flag("index", Equal, f.index);
+    let store = Param::flag("store", Equal, f.store);
+    let doc_values = |high| Param::new("doc_values", Equal, doc_values_record(f.doc_values, high));
+    match &f.kind {
+        LeafKind::Keyword { null_value, norms, index_options, .. } => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::nullable("null_value", null_value.clone()),
+            Param::updateable("eager_global_ordinals"),
+            Param::updateable("ignore_above"),
+            Param::new("index_options", Equal, index_options_name(*index_options)),
+            Param::flag("norms", NormsOff, *norms),
+            Param::nullable("similarity", e.similarity.clone()),
+            Param::updateable("split_queries_on_whitespace"),
+            Param::updateable("meta"),
+        ],
+        LeafKind::Text { norms, index_options, .. } => vec![
+            index,
+            store,
+            Param::new("index_options", Equal, index_options_name(*index_options)),
+            Param::flag("norms", NormsOff, *norms),
+            // NamedAnalyzer: compared and printed by name; the index default
+            // analyzer is named "default"
+            Param::new("analyzer", Equal, e.analyzer.as_deref().unwrap_or("default")),
+            Param::updateable("search_analyzer"),
+            Param::updateable("search_quote_analyzer"),
+            Param::nullable("similarity", e.similarity.clone()),
+            Param::new("position_increment_gap", Equal, e.position_increment_gap.unwrap_or(100).to_string()),
+            Param::updateable("fielddata"),
+            Param::updateable("eager_global_ordinals"),
+            Param::updateable("meta"),
+        ],
+        LeafKind::Number { null_value, .. } => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::updateable("ignore_malformed"),
+            Param::updateable("coerce"),
+            Param::nullable("null_value", null_value.map(|n| n.to_string())),
+            Param::updateable("meta"),
+        ],
+        LeafKind::FloatingPoint { .. } => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::updateable("ignore_malformed"),
+            Param::updateable("coerce"),
+            Param::updateable("meta"),
+        ],
+        LeafKind::Date { format, root_locale, .. } => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::new("format", Equal, format.pattern()),
+            // Locale.toString(): ROOT is "", the default ENGLISH "en"
+            Param::new("locale", Equal, if *root_locale { "" } else { "en" }),
+            Param::nullable("null_value", e.null_value_text.clone()),
+            Param::updateable("ignore_malformed"),
+            Param::updateable("meta"),
+        ],
+        LeafKind::Boolean { null_value } => vec![
+            Param::updateable("meta"),
+            doc_values(false),
+            index,
+            Param::nullable("null_value", null_value.map(|b| b.to_string())),
+            store,
+        ],
+        LeafKind::Ip { .. } => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::updateable("ignore_malformed"),
+            Param::nullable("null_value", e.null_value_text.clone()),
+            Param::updateable("meta"),
+        ],
+        LeafKind::Binary => vec![Param::updateable("meta"), store, doc_values(true)],
+        // Parameter.docValuesParam: a plain boolean
+        LeafKind::GeoPoint { .. } => vec![
+            Param::flag("doc_values", Equal, f.doc_values),
+            index,
+            store,
+            Param::updateable("ignore_malformed"),
+            Param::updateable("ignore_z_value"),
+            Param::updateable("meta"),
+        ],
+    }
+}
+
+/// NewFieldsBudget.Throwing: what the merge may still add.
+struct Budget {
+    remaining: i64,
+}
+
+impl Budget {
+    fn decrement(&mut self, fields: usize) -> Result<(), MergeError> {
+        let fields = fields as i64;
+        if self.remaining >= fields {
+            self.remaining -= fields;
+            return Ok(());
+        }
+        Err(MergeError::IllegalArgument(format!("Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded")))
+    }
+}
+
+/// Mapper.Builder.getTotalFieldsCount
+fn total_fields(m: &Mapper) -> usize {
+    match m {
+        Mapper::Leaf(f) => 1 + f.multi_fields.len(),
+        Mapper::Object(o) => 1 + o.properties.values().map(total_fields).sum::<usize>(),
+    }
+}
+
+/// Siblings in the order a java.util.HashMap keyed by leaf name, filled
+/// in parse order, iterates.
+fn hash_ordered<'a, T>(mut items: Vec<(&'a str, u32, &'a T)>) -> Vec<(&'a str, &'a T)> {
+    items.sort_by_key(|(_, seq, _)| *seq);
+    let names: Vec<&str> = items.iter().map(|(n, _, _)| *n).collect();
+    hash_map_order(&names).into_iter().map(|i| (items[i].0, items[i].2)).collect()
+}
+
+fn leaf_name<'a>(sub: &'a FieldMapping, parent: &str) -> &'a str {
+    sub.full_path.strip_prefix(parent).and_then(|s| s.strip_prefix('.')).unwrap_or(&sub.full_path)
+}
+
+/// MapperErrors.throwObjectMappingConflictError
+fn object_conflict(path: &str) -> MergeError {
+    MergeError::IllegalArgument(format!("can't merge a non object mapping [{path}] with an object mapping"))
+}
+
+/// FieldMapper.Builder.mergeWith then mergeFromBuilder: the parameters in
+/// order (conflicts collected), the multi-fields (each merge throwing at
+/// once), validate(), then the collected conflicts.
+fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Budget) -> Result<FieldMapping, MergeError> {
+    let full = &existing.full_path;
+    let (from, to) = (existing.kind.type_name(), incoming.kind.type_name());
+    if from != to {
+        return Err(MergeError::IllegalArgument(format!("mapper [{full}] cannot be changed from type [{from}] to [{to}]")));
+    }
+    let conflicts: Vec<String> = params(existing)
+        .iter()
+        .zip(params(incoming).iter())
+        .filter(|(mine, theirs)| !mine.accepts(theirs))
+        .map(|(mine, theirs)| format!("Cannot update parameter [{}] from [{}] to [{}]", mine.name, mine.shown, theirs.shown))
+        .collect();
+    let mut subs = existing.multi_fields.clone();
+    let incoming_subs = hash_ordered(
+        incoming.multi_fields.iter().map(|s| (leaf_name(s, &incoming.full_path), s.seq, s)).collect(),
+    );
+    for (leaf, sub) in incoming_subs {
+        match subs.iter().position(|s| leaf_name(s, full) == leaf) {
+            Some(i) => subs[i] = merge_field(&subs[i], sub, budget)?,
+            None => {
+                budget.decrement(1 + sub.multi_fields.len())?;
+                subs.push(sub.clone());
+            }
+        }
+    }
+    // MultiFields: built sorted by full path (String.compareTo)
+    subs.sort_by(|a, b| a.full_path.encode_utf16().cmp(b.full_path.encode_utf16()));
+    // validate() passes: the incoming builder passed it when parsed, and
+    // the merged parameters hold the incoming values
+    if !conflicts.is_empty() {
+        return Err(MergeError::IllegalArgument(format!(
+            "Mapper for [{full}] conflicts with existing mapper:\n\t{}",
+            conflicts.join("\n\t")
+        )));
+    }
+    Ok(FieldMapping { full_path: existing.full_path.clone(), multi_fields: subs, seq: existing.seq, ..incoming.clone() })
+}
+
+/// ObjectMapper.Builder.merge: `enabled` when given, `dynamic` when given,
+/// then the children (mergeChildMappers): a new one is added within the
+/// budget, an existing one merges, an omitted one stays.
+fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &str, budget: &mut Budget) -> Result<(), MergeError> {
+    if incoming.explicit_enabled && existing.enabled != incoming.enabled {
+        return Err(MergeError::Mapper(format!("the [enabled] parameter can't be updated for the object mapping [{path}]")));
+    }
+    if incoming.dynamic.is_some() {
+        existing.dynamic = incoming.dynamic;
+    }
+    let children = hash_ordered(
+        incoming
+            .properties
+            .iter()
+            .map(|(name, m)| {
+                let seq = match m {
+                    Mapper::Leaf(f) => f.seq,
+                    Mapper::Object(o) => o.seq,
+                };
+                (name.as_str(), seq, m)
+            })
+            .collect(),
+    );
+    for (name, child) in children {
+        match (existing.properties.get_mut(name), child) {
+            (None, m) => {
+                budget.decrement(total_fields(m))?;
+                existing.properties.insert(name.to_string(), m.clone());
+            }
+            (Some(Mapper::Leaf(mine)), Mapper::Leaf(theirs)) => *mine = merge_field(mine, theirs, budget)?,
+            (Some(Mapper::Object(mine)), Mapper::Object(theirs)) => {
+                let child_path = theirs.full_path.clone();
+                merge_object(mine, theirs, &child_path, budget)?
+            }
+            (Some(_), Mapper::Leaf(f)) => return Err(object_conflict(&f.full_path)),
+            (Some(_), Mapper::Object(o)) => return Err(object_conflict(&o.full_path)),
+        }
+    }
+    Ok(())
+}
+
+impl Mapping {
+    /// MapperService.mergeBuilders for a MAPPING_UPDATE: `incoming` (a
+    /// put-mapping body, Mapping::parse_put) merged into this mapping. The
+    /// merge's own failures are thrown as they are, not wrapped.
+    pub fn merge_update(&self, incoming: &Mapping) -> Result<Mapping, MergeError> {
+        let mut merged = self.clone();
+        let mut budget = Budget { remaining: TOTAL_FIELDS_LIMIT - self.total_fields_count() as i64 };
+        // MappingBuilder.mergeWith: the root object (its fullPath is the
+        // type), then the root parameters given (RootObjectMapper), then
+        // _meta, which an update replaces as a whole
+        merge_object(&mut merged.root, &incoming.root, "_doc", &mut budget)?;
+        if incoming.numeric_detection.is_some() {
+            merged.numeric_detection = incoming.numeric_detection;
+        }
+        if incoming.date_detection.is_some() {
+            merged.date_detection = incoming.date_detection;
+        }
+        if incoming.meta.is_some() {
+            merged.meta = incoming.meta.clone();
+        }
+        Ok(merged)
+    }
+
+    /// MapperService.mergeBuilders for an index without a mapping yet: the
+    /// incoming mapping within the total fields budget, every failure
+    /// wrapped.
+    pub fn first_update(incoming: &Mapping) -> Result<Mapping, MergeError> {
+        if incoming.total_fields_count() as i64 > TOTAL_FIELDS_LIMIT {
+            return Err(MergeError::Parse(MappingError::parse_iae(format!(
+                "Failed to parse mapping: Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded"
+            ))));
+        }
+        Ok(incoming.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mapping_source::mapping_source_bytes;
+    use serde_json::json;
+
+    fn mapping(v: serde_json::Value) -> Mapping {
+        Mapping::parse_put(&v).unwrap()
+    }
+
+    fn merged(existing: serde_json::Value, update: serde_json::Value) -> Result<String, MergeError> {
+        let m = mapping(existing).merge_update(&mapping(update))?;
+        Ok(String::from_utf8(mapping_source_bytes(&m)).unwrap())
+    }
+
+    fn iae(existing: serde_json::Value, update: serde_json::Value) -> String {
+        match merged(existing, update) {
+            Err(MergeError::IllegalArgument(m)) => m,
+            other => panic!("expected an IllegalArgumentException, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fields_merge_like_es() {
+        // new fields and multi-fields are added, nothing is dropped
+        assert_eq!(
+            merged(
+                json!({"properties": {"a": {"type": "text", "fields": {"r": {"type": "keyword"}}}}}),
+                json!({"properties": {"a": {"type": "text", "fields": {"s": {"type": "keyword"}}}, "b": {"type": "long"}}})
+            )
+            .unwrap(),
+            r#"{"_doc":{"properties":{"a":{"type":"text","fields":{"r":{"type":"keyword"},"s":{"type":"keyword"}}},"b":{"type":"long"}}}}"#
+        );
+        // updateable parameters take the incoming value, omitted ones reset
+        assert_eq!(
+            merged(
+                json!({"properties": {"k": {"type": "keyword", "ignore_above": 5, "meta": {"a": "1"}}}}),
+                json!({"properties": {"k": {"type": "keyword", "eager_global_ordinals": true}}})
+            )
+            .unwrap(),
+            r#"{"_doc":{"properties":{"k":{"type":"keyword","eager_global_ordinals":true}}}}"#
+        );
+        // norms may only be switched off
+        assert_eq!(
+            merged(json!({"properties": {"k": {"type": "keyword", "norms": true}}}), json!({"properties": {"k": {"type": "keyword"}}}))
+                .unwrap(),
+            r#"{"_doc":{"properties":{"k":{"type":"keyword"}}}}"#
+        );
+        assert_eq!(
+            iae(json!({"properties": {"t": {"type": "text", "norms": false}}}), json!({"properties": {"t": {"type": "text"}}})),
+            "Mapper for [t] conflicts with existing mapper:\n\tCannot update parameter [norms] from [false] to [true]"
+        );
+    }
+
+    #[test]
+    fn conflicts_print_like_es() {
+        assert_eq!(
+            iae(
+                json!({"properties": {"a": {"type": "long", "index": false, "store": true, "null_value": 3, "doc_values": false}}}),
+                json!({"properties": {"a": {"type": "long"}}})
+            ),
+            "Mapper for [a] conflicts with existing mapper:\n\tCannot update parameter [index] from [false] to [true]\n\t\
+             Cannot update parameter [doc_values] from [Values[enabled=false, cardinality=low, multiValue=true, nullability=true, onFailure=fail]] \
+             to [Values[enabled=true, cardinality=low, multiValue=true, nullability=true, onFailure=fail]]\n\t\
+             Cannot update parameter [store] from [true] to [false]\n\tCannot update parameter [null_value] from [3] to [null]"
+        );
+        assert_eq!(
+            iae(json!({"properties": {"a": {"type": "keyword", "null_value": "null"}}}), json!({"properties": {"a": {"type": "keyword"}}})),
+            "Mapper for [a] conflicts with existing mapper:\n\tCannot update parameter [null_value] from [null] to [null]"
+        );
+        assert_eq!(
+            iae(
+                json!({"properties": {"a": {"type": "date", "format": "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis"}}}),
+                json!({"properties": {"a": {"type": "date", "locale": ""}}})
+            ),
+            "Mapper for [a] conflicts with existing mapper:\n\tCannot update parameter [format] from [yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis] \
+             to [strict_date_optional_time||epoch_millis]\n\tCannot update parameter [locale] from [en] to []"
+        );
+        assert_eq!(
+            iae(json!({"properties": {"a": {"type": "keyword"}}}), json!({"properties": {"a": {"type": "long"}}})),
+            "mapper [a] cannot be changed from type [keyword] to [long]"
+        );
+        // a multi-field's failure comes before its parent's conflicts
+        assert_eq!(
+            iae(
+                json!({"properties": {"a": {"type": "keyword", "index": false, "fields": {"r": {"type": "long"}}}}}),
+                json!({"properties": {"a": {"type": "keyword", "fields": {"r": {"type": "keyword"}}}}})
+            ),
+            "mapper [a.r] cannot be changed from type [long] to [keyword]"
+        );
+    }
+
+    #[test]
+    fn objects_merge_like_es() {
+        assert_eq!(
+            iae(json!({"properties": {"a": {"type": "keyword"}}}), json!({"properties": {"a": {"properties": {"b": {"type": "long"}}}}})),
+            "can't merge a non object mapping [a] with an object mapping"
+        );
+        assert_eq!(
+            iae(json!({"properties": {"a": {"properties": {"b": {"type": "long"}}}}}), json!({"properties": {"a": {"type": "keyword"}}})),
+            "can't merge a non object mapping [a] with an object mapping"
+        );
+        match merged(json!({"properties": {"o": {"type": "object", "enabled": false}}}), json!({"properties": {"o": {"type": "object", "enabled": true}}})) {
+            Err(MergeError::Mapper(m)) => assert_eq!(m, "the [enabled] parameter can't be updated for the object mapping [o]"),
+            other => panic!("{other:?}"),
+        }
+        match merged(json!({"enabled": false}), json!({"enabled": true})) {
+            Err(MergeError::Mapper(m)) => assert_eq!(m, "the [enabled] parameter can't be updated for the object mapping [_doc]"),
+            other => panic!("{other:?}"),
+        }
+        // enabled is checked only when given; dynamic and the root
+        // parameters are taken when given; _meta is replaced
+        assert_eq!(
+            merged(
+                json!({"dynamic": "strict", "date_detection": false, "_meta": {"x": 1}, "properties": {"o": {"enabled": false}}}),
+                json!({"numeric_detection": true, "_meta": {"y": 2}, "properties": {"o": {"type": "object"}, "p.q": {"type": "long"}}})
+            )
+            .unwrap(),
+            r#"{"_doc":{"dynamic":"strict","_meta":{"y":2},"date_detection":false,"numeric_detection":true,"properties":{"o":{"type":"object","enabled":false},"p":{"properties":{"q":{"type":"long"}}}}}}"#
+        );
+    }
+
+    #[test]
+    fn siblings_merge_in_hash_map_order() {
+        // "aa", "bb" and "cc" share a bucket: insertion order decides
+        assert_eq!(
+            iae(
+                json!({"properties": {"aa": {"type": "keyword"}, "bb": {"type": "long"}, "cc": {"type": "long"}}}),
+                json!({"properties": {"cc": {"type": "keyword"}, "bb": {"type": "keyword"}, "aa": {"type": "long"}}})
+            ),
+            "mapper [cc] cannot be changed from type [long] to [keyword]"
+        );
+        assert_eq!(
+            iae(
+                json!({"properties": {"a": {"type": "keyword"}, "b": {"type": "long"}}}),
+                json!({"properties": {"b": {"type": "keyword"}, "a": {"type": "long"}}})
+            ),
+            "mapper [a] cannot be changed from type [keyword] to [long]"
+        );
+    }
+
+    #[test]
+    fn total_fields_budget() {
+        let props: serde_json::Map<String, serde_json::Value> =
+            (0..999).map(|i| (format!("f{i}"), json!({"type": "keyword"}))).collect();
+        let existing = mapping(json!({ "properties": props }));
+        assert!(existing.merge_update(&mapping(json!({"properties": {"x": {"type": "long"}}}))).is_ok());
+        match existing.merge_update(&mapping(json!({"properties": {"x": {"type": "long", "fields": {"y": {"type": "keyword"}}}}}))) {
+            Err(MergeError::IllegalArgument(m)) => assert_eq!(m, "Limit of total fields [1000] has been exceeded"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn put_bodies() {
+        // the first key `_doc` is the mapping; others after it are dropped
+        let m = Mapping::parse_put(&json!({"_doc": {"properties": {"a": {"type": "keyword"}}}, "x": 1})).unwrap();
+        assert!(m.lookup("a").is_some());
+        // not an object: an empty map
+        assert_eq!(Mapping::parse_put(&json!([1])).unwrap().total_fields_count(), 0);
+        let e = Mapping::parse_put(&json!({"_doc": 5})).unwrap_err();
+        assert_eq!(e.cause_type, "class_cast_exception");
+        let e = Mapping::parse_put(&json!({"_doc": null})).unwrap_err();
+        assert_eq!(e.cause_type, "null_pointer_exception");
+        let e = Mapping::parse_put(&json!({"x": 1, "_doc": {}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Root mapping definition has unsupported parameters:  [x : 1] [_doc : {}]");
+    }
+}

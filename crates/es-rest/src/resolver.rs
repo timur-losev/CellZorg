@@ -1020,6 +1020,46 @@ pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: 
     Ok(write_index)
 }
 
+/// IndexNameExpressionResolver.concreteWriteIndex(project, options, index,
+/// allowNoIndices, includeDataStreams) with the request's allow_no_indices:
+/// the write index of each resource the expression resolves to (an index
+/// is its own), which must come to one index (none only when allowed).
+pub fn concrete_write_index(
+    project: &Project,
+    options: IndicesOptions,
+    expression: &str,
+    include_data_streams: bool,
+) -> Result<Option<String>, EsException> {
+    let ctx = Context { project, options, include_data_streams, preserve_aliases: false };
+    let resources = resolve_expressions_to_resources(&ctx, &[expression.to_string()])?;
+    let mut result: Vec<String> = Vec::new();
+    for (resource, _) in &resources {
+        let write_index = match project.lookup(resource).expect("resolved resources exist") {
+            Abstraction::Index(meta) => meta.name.clone(),
+            Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+            Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
+            Abstraction::DataStream(ds) => {
+                return Err(EsException::not_supported(format!(
+                    "resolving the write index of data stream [{}] is not supported yet",
+                    ds.name
+                )))
+            }
+        };
+        if !result.contains(&write_index) {
+            result.push(write_index);
+        }
+    }
+    if options.allow_no_indices && result.is_empty() {
+        return Ok(None);
+    }
+    if result.len() != 1 {
+        return Err(EsException::illegal_argument(format!(
+            "The index expression [{expression}] and options provided did not point to a single write-index"
+        )));
+    }
+    Ok(result.pop())
+}
+
 /// ProjectMetadata.resolveWriteIndexRouting
 pub fn resolve_write_index_routing(project: &Project, routing: Option<String>, alias_or_index: &str) -> Result<Option<String>, EsException> {
     let Some(alias) = project.aliases.get(alias_or_index) else {

@@ -41,6 +41,8 @@ const EXTRA_ROUTES: &[SpecRoute] = &[
     // RestGetMappingAction
     SpecRoute { path: "/_mappings", methods: &["GET"], api: "indices.get_mapping" },
     SpecRoute { path: "/{index}/_mappings", methods: &["GET"], api: "indices.get_mapping" },
+    // RestPutMappingAction
+    SpecRoute { path: "/{index}/_mappings", methods: &["POST", "PUT"], api: "indices.put_mapping" },
     // RestGetSettingsAction
     SpecRoute { path: "/{index}/_setting/{name}", methods: &["GET"], api: "indices.get_settings" },
     // RestGetAliasesAction

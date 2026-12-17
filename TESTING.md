@@ -146,6 +146,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-17 | the aliases slice | 166 (6.4%): no test that passed before fails; the 87 new passes are mostly the `indices.*_alias*` suites |
 | 2026-12-17 | fields without terms | 181 (7.0%): no regressions; no 500 answers left |
 | 2026-12-17 | multi-shard indices and multi-target search | 202 (7.8%): no regressions; 21 new passes (`indices.get_settings`, `indices.refresh`, `search/20_default_values`, `delete/30_routing`). Most of the 151 tests that stopped at "one shard only" now stop at their next gap |
+| 2026-12-17 | ip, half_float and binary fields (98b62b7) | 211 (8.1%): no regressions; 9 new passes (versioned get, `exists`, ip `ignore_malformed`, the doc_values object-form and multi-value rejections) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
