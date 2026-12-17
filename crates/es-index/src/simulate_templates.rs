@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   action/admin/indices/template/post/TransportSimulateIndexTemplateAction.java
+//     (localClusterStateOperation, removeExistingAbstractions, resolveTemplate,
+//     collectMappings, collectSettings)
+//   action/admin/indices/template/post/TransportSimulateTemplateAction.java
+//     (localClusterStateOperation)
+//   cluster/metadata/MetadataIndexTemplateService.java (findConflictingV1Templates,
+//     findConflictingV2Templates(project, name, patterns))
+//   cluster/routing/allocation/DataTier.java (DefaultHotAllocationSettingProvider)
+//
+// The simulate APIs resolve what a composable template gives a new index
+// without changing the cluster state: a template given in the request is
+// put into a copy of the template map the way a put would put it (every
+// validation included), the template that applies is resolved there, and
+// its settings, merged mapping and aliases are returned with the templates
+// whose patterns overlap its own.
+//
+// Index setting providers: of those a node registers, only
+// DefaultHotAllocationSettingProvider adds a setting to an index that is
+// not in a data stream and has no index mode (the tier preference
+// data_content); the ES95 codec provider acts for time-series indices only
+// and the data stream module's provider for data streams, neither of which
+// is served here.
+
+use std::collections::BTreeMap;
+
+use core_codec_lucene::java_hash::hash_map_order;
+use es_codec::index_metadata::{AliasMetadata, SettingValue};
+use es_data::mapping_source::mapping_source_bytes;
+use serde_json::Value;
+
+use crate::aliases::validate_alias;
+use crate::errors::EsException;
+use crate::index_templates::{
+    add_index_template_v2, collect_mappings, compose_mappings, find_conflicting_v2, find_v2_template, patterns_overlap, resolve_aliases,
+    resolve_settings, resolve_template_aliases, throwaway_index, validate_v2_request, ComposableIndexTemplate, TemplateChecks, Templates,
+};
+use crate::indices::{FilterValidator, IndicesService};
+use crate::templates::TemplateSettings;
+use crate::uuids::random_base64_uuid;
+
+/// DataTier.TIER_PREFERENCE
+const TIER_PREFERENCE: &str = "index.routing.allocation.include._tier_preference";
+
+/// A composable template given in a simulate request, as put would take
+/// it: settings and mappings normalized, `raw_settings` the settings as the
+/// request gave them.
+pub struct SimulateBody {
+    pub template: ComposableIndexTemplate,
+    pub raw_settings: Option<TemplateSettings>,
+    pub create: bool,
+}
+
+/// TransportSimulateIndexTemplateAction.resolveTemplate's Template with the
+/// overlapping templates of the response.
+pub struct ResolvedTemplate {
+    /// the providers' settings, then the templates' over them (nulls kept)
+    pub settings: TemplateSettings,
+    /// the merged mapping source (`{"_doc": ...}`), none when no template
+    /// holds a mapping
+    pub mapping: Option<Value>,
+    /// in the order of the HashMap Collectors.toMap fills
+    pub aliases: Vec<(String, AliasMetadata)>,
+    /// template name and patterns, in the order of the HashMap the V1 then
+    /// the V2 conflicts are put into
+    pub overlapping: Vec<(String, Vec<String>)>,
+}
+
+impl IndicesService {
+    /// TransportSimulateIndexTemplateAction: what a new index of this name
+    /// would take from the composable templates (none: no template
+    /// matches).
+    pub fn simulate_index_template(
+        &self,
+        index: &str,
+        body: Option<SimulateBody>,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<Option<ResolvedTemplate>, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let templates = gateway.templates();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let simulated = match body {
+            None => templates,
+            Some(body) => {
+                let name = format!("simulate_index_template_{}", random_base64_uuid().to_lowercase());
+                validate_v2_request(&templates, &name, &body.template, body.raw_settings.as_ref())?;
+                // addIndexTemplateV2 validates against the cluster state as it is
+                let taken = |n: &str| self.name_taken(n, &streams);
+                let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+                match add_index_template_v2(&templates, body.create, &name, body.template, &checks)? {
+                    Some(t) => templates.with_index_template(&name, t),
+                    None => templates,
+                }
+            }
+        };
+        // removeExistingAbstractions: every index and the data stream of
+        // this name are left out; the temporary index of this name is put in
+        let Some(matching) = find_v2_template(&simulated, &simulated.index, index, false)? else { return Ok(None) };
+        let taken = |n: &str| n == index || (n != index && streams.streams.iter().any(|s| s.name == n));
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let mut resolved = resolve_template(&simulated, &matching, index, &checks)?;
+        let template = simulated.index_template(&matching).expect("the matched template exists");
+        resolved.overlapping = overlapping(&gateway.parsed_legacy_templates(), &simulated, &matching, template)?;
+        Ok(Some(resolved))
+    }
+
+    /// TransportSimulateTemplateAction: what a new index would take from a
+    /// composable template, given by name or in the request (with a name:
+    /// replacing the template of that name).
+    pub fn simulate_template(
+        &self,
+        name: Option<&str>,
+        body: Option<SimulateBody>,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<ResolvedTemplate, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let templates = gateway.templates();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let uuid = random_base64_uuid().to_lowercase();
+        let temporary_index = format!("simulate_template_index_{uuid}");
+        let taken = |n: &str| self.name_taken(n, &streams);
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let (simulated, added) = match body {
+            None => (templates, None),
+            Some(body) => {
+                let added = name.map(str::to_string).unwrap_or_else(|| format!("simulate_template_{uuid}"));
+                validate_v2_request(&templates, &added, &body.template, body.raw_settings.as_ref())?;
+                let simulated = match add_index_template_v2(&templates, body.create, &added, body.template, &checks)? {
+                    Some(t) => templates.with_index_template(&added, t),
+                    None => templates,
+                };
+                (simulated, Some(added))
+            }
+        };
+        let Some(matching) = name.map(str::to_string).or(added) else {
+            return Err(EsException::illegal_argument("a template name to match or a new template body must be specified"));
+        };
+        let Some(template) = simulated.index_template(&matching) else {
+            return Err(EsException::illegal_argument(format!("unable to simulate template [{matching}] that does not exist")));
+        };
+        let overlaps = overlapping(&gateway.parsed_legacy_templates(), &simulated, &matching, template)?;
+        // the temporary index is in the project the aliases are checked in
+        let taken = |n: &str| n == temporary_index || self.name_taken(n, &streams);
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let mut resolved = resolve_template(&simulated, &matching, &temporary_index, &checks)?;
+        resolved.overlapping = overlaps;
+        Ok(resolved)
+    }
+}
+
+/// TransportSimulateIndexTemplateAction.resolveTemplate for an index that is
+/// not in a data stream (the overlapping templates are left empty).
+fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: &TemplateChecks) -> Result<ResolvedTemplate, EsException> {
+    let template = templates.index_template(matching).expect("the matched template exists");
+    template.modelled(matching)?;
+    if template.data_stream.is_some() {
+        return Err(EsException::not_supported(format!("simulating data stream template [{matching}] is not supported yet")));
+    }
+    let alias_maps = resolve_aliases(template, templates)?;
+    let template_settings = resolve_settings(template, templates)?;
+    let mappings = collect_mappings(template, templates)?;
+    let additional = default_hot_allocation(&template_settings);
+    // the aliases are resolved and validated on an index without mappings
+    let throwaway = throwaway_index(index);
+    let mut validate = |alias: &str, meta: &AliasMetadata| -> Result<(), EsException> {
+        validate_alias(alias, index, meta.index_routing.as_deref(), |n| (checks.name_taken)(n))?;
+        if let Some(filter) = meta.filter.as_deref() {
+            (checks.validate_filter)(&throwaway, alias, filter)?;
+        }
+        Ok(())
+    };
+    let aliases = resolve_template_aliases(index, &[], &alias_maps, checks.resolve_alias_name, &mut validate)?;
+    // Collectors.toMap: a HashMap of the aliases by name
+    let names: Vec<&str> = aliases.iter().map(|(n, _)| n.as_str()).collect();
+    let aliases = hash_map_order(&names).into_iter().map(|i| aliases[i].clone()).collect();
+    let mapping = compose_mappings(&mappings)?
+        .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON"));
+    let mut settings = additional;
+    settings.extend(template_settings);
+    Ok(ResolvedTemplate { settings, mapping, aliases, overlapping: Vec::new() })
+}
+
+/// DataTier.DefaultHotAllocationSettingProvider for an index outside data
+/// streams: a null marker when the templates give the tier preference,
+/// nothing when they filter allocation otherwise, else data_content.
+fn default_hot_allocation(settings: &TemplateSettings) -> TemplateSettings {
+    let mut out = BTreeMap::new();
+    if settings.contains_key(TIER_PREFERENCE) {
+        out.insert(TIER_PREFERENCE.to_string(), None);
+    } else if !settings.keys().any(|k| {
+        ["index.routing.allocation.require.", "index.routing.allocation.exclude.", "index.routing.allocation.include."]
+            .iter()
+            .any(|p| k.starts_with(p))
+    }) {
+        out.insert(TIER_PREFERENCE.to_string(), Some(SettingValue::Str("data_content".into())));
+    }
+    out
+}
+
+/// findConflictingV1Templates then findConflictingV2Templates (unchecked
+/// priority, the template itself left out), put into one HashMap.
+fn overlapping(
+    legacy: &[(String, Result<crate::legacy_templates::IndexTemplateMetadata, crate::templates::Unmodelled>)],
+    templates: &Templates,
+    matching: &str,
+    template: &ComposableIndexTemplate,
+) -> Result<Vec<(String, Vec<String>)>, EsException> {
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    // a HashMap filled in the legacy map's order
+    let mut v1: Vec<(String, Vec<String>)> = Vec::new();
+    for (name, t) in legacy {
+        let t = t.as_ref().map_err(|u| u.clone().into_legacy_template_exception(name))?;
+        if patterns_overlap(&template.index_patterns, &t.patterns)? {
+            v1.push((name.clone(), t.patterns.clone()));
+        }
+    }
+    let v1_names: Vec<&str> = v1.iter().map(|(n, _)| n.as_str()).collect();
+    for i in hash_map_order(&v1_names) {
+        entries.push(v1[i].clone());
+    }
+    // putAll of the V2 TreeMap: a name already there keeps its place
+    for (name, patterns) in find_conflicting_v2(&templates.index, matching, &template.index_patterns, false, 0)? {
+        match entries.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = patterns,
+            None => entries.push((name, patterns)),
+        }
+    }
+    let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+    Ok(hash_map_order(&names).into_iter().map(|i| entries[i].clone()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tier_preference_is_added_unless_allocation_is_filtered() {
+        let s = |pairs: &[&str]| -> TemplateSettings { pairs.iter().map(|k| (k.to_string(), Some(SettingValue::Str("x".into())))).collect() };
+        assert_eq!(default_hot_allocation(&s(&[])).get(TIER_PREFERENCE), Some(&Some(SettingValue::Str("data_content".into()))));
+        assert_eq!(default_hot_allocation(&s(&[TIER_PREFERENCE])).get(TIER_PREFERENCE), Some(&None));
+        assert!(default_hot_allocation(&s(&["index.routing.allocation.require.box"])).is_empty());
+        assert_eq!(default_hot_allocation(&s(&["index.number_of_shards"])).len(), 1);
+    }
+}

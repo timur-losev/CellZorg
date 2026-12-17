@@ -186,7 +186,7 @@ fn parse_component_template(root: &JNode) -> Result<ComponentTemplate, EsExcepti
 }
 
 /// ComposableIndexTemplate.parse
-fn parse_index_template(root: &JNode) -> Result<ComposableIndexTemplate, EsException> {
+pub(crate) fn parse_index_template(root: &JNode) -> Result<ComposableIndexTemplate, EsException> {
     const P: &str = "index_template";
     let mut c = Cursor::new(root);
     expect_start_object(&mut c, P)?;
@@ -526,7 +526,7 @@ fn normalize(mut t: ComponentTemplate) -> Result<ComponentTemplate, EsException>
 
 /// The settings and mappings of a template as normalizeComponentTemplate
 /// and addIndexTemplateV2 normalize them.
-fn normalize_template(t: &mut Template) -> Result<(), EsException> {
+pub(crate) fn normalize_template(t: &mut Template) -> Result<(), EsException> {
     if let Some(s) = t.settings.take() {
         // Settings.maybeNormalizePrefix("index.")
         t.settings = Some(s.into_iter().map(|(k, v)| if k.starts_with("index.") { (k, v) } else { (format!("index.{k}"), v) }).collect());

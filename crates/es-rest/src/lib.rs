@@ -34,4 +34,5 @@ pub mod router;
 pub mod search;
 pub mod search_params;
 pub mod settings_xcontent;
+pub mod simulate_templates;
 pub mod templates;

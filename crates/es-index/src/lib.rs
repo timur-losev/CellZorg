@@ -19,6 +19,7 @@ pub mod legacy_templates;
 pub mod routing;
 pub mod settings;
 pub mod shard;
+pub mod simulate_templates;
 pub mod templates;
 pub mod translog;
 pub mod uuids;

@@ -313,6 +313,18 @@ impl Node {
                 bind(r, &[("name", name)]);
                 ("cluster.delete_component_template", Box::new(|r| crate::templates::delete_component_template(self, r)))
             }
+            // RestSimulateIndexTemplateAction, RestSimulateTemplateAction
+            ("POST", ["_index_template", "_simulate_index", name]) if route.api == "indices.simulate_index_template" => {
+                bind(r, &[("name", name)]);
+                ("indices.simulate_index_template", Box::new(|r| crate::simulate_templates::simulate_index_template(self, r)))
+            }
+            ("POST", ["_index_template", "_simulate"]) if route.api == "indices.simulate_template" => {
+                ("indices.simulate_template", Box::new(|r| crate::simulate_templates::simulate_template(self, r)))
+            }
+            ("POST", ["_index_template", "_simulate", name]) if route.api == "indices.simulate_template" => {
+                bind(r, &[("name", name)]);
+                ("indices.simulate_template", Box::new(|r| crate::simulate_templates::simulate_template(self, r)))
+            }
             // RestPutComposableIndexTemplateAction, RestGetComposableIndexTemplateAction,
             // RestDeleteComposableIndexTemplateAction
             ("PUT" | "POST", ["_index_template", name]) if route.api == "indices.put_index_template" => {

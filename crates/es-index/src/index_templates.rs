@@ -276,7 +276,7 @@ impl Templates {
     }
 
     /// ProjectMetadata.Builder.put: a copy of the map with the entry put
-    fn with_index_template(&self, name: &str, t: ComposableIndexTemplate) -> Templates {
+    pub(crate) fn with_index_template(&self, name: &str, t: ComposableIndexTemplate) -> Templates {
         let mut order = self.index_order.copy_of_map();
         order.insert(name);
         let mut entries = self.index.clone();
@@ -568,6 +568,44 @@ pub fn validate_v2_request(templates: &Templates, name: &str, t: &ComposableInde
     Ok(())
 }
 
+/// MetadataIndexTemplateService.addIndexTemplateV2 (V2 overlaps validated),
+/// after validateV2TemplateRequest: the template as it would be stored,
+/// None when it equals the existing one (nothing changes).
+pub(crate) fn add_index_template_v2(
+    templates: &Templates,
+    create: bool,
+    name: &str,
+    template: ComposableIndexTemplate,
+    checks: &TemplateChecks,
+) -> Result<Option<ComposableIndexTemplate>, EsException> {
+    if template.data_stream.is_some() {
+        return Err(EsException::not_supported(format!("data stream template [{name}] is not supported yet")));
+    }
+    let existing = templates.index_template(name);
+    if create && existing.is_some() {
+        return Err(EsException::illegal_argument(format!("index template [{name}] already exists")));
+    }
+    v2_template_overlaps(&templates.index, name, &template)?;
+    // findConflictingV1Templates: its warning header is DIVERGENCES D-0006
+    let now = now_millis() as i64;
+    let mut t = template;
+    match existing {
+        None => {
+            t.created_date_millis = Some(now);
+            t.modified_date_millis = Some(now);
+        }
+        Some(e) => {
+            if t.content_equals(e) {
+                return Ok(None);
+            }
+            t.created_date_millis = e.created_date_millis;
+            t.modified_date_millis = Some(now);
+        }
+    }
+    validate_index_template_v2(templates, name, &t, checks)?;
+    Ok(Some(t))
+}
+
 /// MetadataIndexTemplateService.validateIndexTemplateV2
 fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableIndexTemplate, checks: &TemplateChecks) -> Result<(), EsException> {
     t.modelled(name)?;
@@ -647,7 +685,7 @@ fn resolve_and_validate_template_aliases(index: &str, alias_maps: &[Vec<(String,
 
 /// The throwaway index metadata templates are validated against: no
 /// mappings yet (aliases are resolved before the mappings are merged).
-fn throwaway_index(name: &str) -> IndexMetadata {
+pub(crate) fn throwaway_index(name: &str) -> IndexMetadata {
     IndexMetadata {
         name: name.to_string(),
         version: 1,
@@ -957,35 +995,10 @@ impl IndicesService {
         let mut gateway = self.gateway.lock().unwrap();
         let templates = gateway.templates();
         validate_v2_request(&templates, name, &template, raw_settings)?;
-        if template.data_stream.is_some() {
-            return Err(EsException::not_supported(format!("data stream template [{name}] is not supported yet")));
-        }
-        // addIndexTemplateV2
-        let existing = templates.index_template(name);
-        if create && existing.is_some() {
-            return Err(EsException::illegal_argument(format!("index template [{name}] already exists")));
-        }
-        v2_template_overlaps(&templates.index, name, &template)?;
-        // findConflictingV1Templates: its warning header is DIVERGENCES D-0006
-        let now = now_millis() as i64;
-        let mut t = template;
-        match existing {
-            None => {
-                t.created_date_millis = Some(now);
-                t.modified_date_millis = Some(now);
-            }
-            Some(e) => {
-                if t.content_equals(e) {
-                    return Ok(());
-                }
-                t.created_date_millis = e.created_date_millis;
-                t.modified_date_millis = Some(now);
-            }
-        }
         let streams = self.template_checks_inputs(&gateway)?;
         let taken = |n: &str| self.name_taken(n, &streams);
         let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
-        validate_index_template_v2(&templates, name, &t, &checks)?;
+        let Some(t) = add_index_template_v2(&templates, create, name, template, &checks)? else { return Ok(()) };
         gateway.put_template_entry(INDEX_TEMPLATE_CUSTOM, name, t.to_gateway())?;
         gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
         Ok(())
