@@ -399,6 +399,13 @@ impl GatewayState {
         Ok(())
     }
 
+    /// Replace (or add, after the others) a field of the default project,
+    /// such as its legacy "templates".
+    pub(crate) fn set_project_field(&mut self, name: &str, v: SmileValue) -> Result<(), BoxErr> {
+        set_field(self.project_mut()?, name, v);
+        Ok(())
+    }
+
     /// The default project's data streams.
     pub fn data_streams(&self) -> Result<DataStreams, BoxErr> {
         data_streams(&self.global)

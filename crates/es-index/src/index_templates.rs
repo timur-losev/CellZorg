@@ -43,14 +43,14 @@
 // the highest priority: the template's settings (its component templates'
 // first) under the request's, its mappings and the request's merged as
 // MapperService merges template mappings, the request's aliases then the
-// templates' (indices.rs runs the creation).
+// templates' (indices.rs runs the creation). Without one, the legacy
+// templates that match apply (legacy_templates.rs).
 //
 // Not modelled here, each refused explicitly: data stream templates
 // (put: feature_not_supported; stored ones are kept and shown, and an index
 // they match is refused as Elasticsearch refuses it), data stream
 // lifecycles and options in templates (templates.rs), index setting
-// providers (they add settings for data streams and index modes only),
-// applying legacy templates.
+// providers (they add settings for data streams and index modes only).
 
 use std::collections::BTreeMap;
 
@@ -66,6 +66,7 @@ use crate::errors::EsException;
 use crate::gateway::{DataStreams, GatewayState};
 use crate::glob::glob_match;
 use crate::indices::{mapping_exception, FilterValidator, IndicesService};
+use crate::legacy_templates::{find_v1_templates, resolve_v1_aliases, resolve_v1_settings, v1_mapping_sources, IndexTemplateMetadata};
 use crate::settings::SettingRaw;
 use crate::shard::now_millis;
 use crate::templates::{
@@ -320,24 +321,6 @@ impl GatewayState {
     pub fn index_templates(&self) -> Vec<(String, SmileValue)> {
         self.template_entries(INDEX_TEMPLATE_CUSTOM)
     }
-
-    /// The legacy templates' names and patterns (IndexTemplateMetadata in
-    /// the project's "templates"), as stored.
-    pub fn legacy_template_patterns(&self) -> Vec<(String, Vec<String>)> {
-        let Some(SmileValue::Object(entries)) = self.project().and_then(|p| p.get("templates")) else {
-            return Vec::new();
-        };
-        entries
-            .iter()
-            .map(|(name, t)| {
-                let patterns = match t.get("index_patterns") {
-                    Some(SmileValue::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-                    _ => Vec::new(),
-                };
-                (name.clone(), patterns)
-            })
-            .collect()
-    }
 }
 
 // ------------------------------------------------------------ resolution
@@ -496,7 +479,7 @@ fn globs_intersect(a: &str, b: &str) -> bool {
 /// MetadataIndexTemplateService.findConflictingV2Templates: the templates
 /// (by name, sorted: a TreeMap) whose patterns overlap the given ones, of
 /// the given priority when checkPriority; the candidate itself left out.
-fn find_conflicting_v2(
+pub(crate) fn find_conflicting_v2(
     index: &[(String, ComposableIndexTemplate)],
     candidate: &str,
     patterns: &[String],
@@ -1109,9 +1092,8 @@ impl IndicesService {
 pub(crate) enum CreationTemplates {
     None,
     Composable { name: String, template: ComposableIndexTemplate, templates: Templates },
-    /// the first legacy template matching (applying those is not supported
-    /// yet)
-    Legacy(String),
+    /// the legacy templates matching, highest order first (never empty)
+    Legacy(Vec<(String, IndexTemplateMetadata)>),
 }
 
 impl CreationTemplates {
@@ -1120,6 +1102,37 @@ impl CreationTemplates {
         match self {
             CreationTemplates::Composable { name, template, .. } => Some((name, template)),
             _ => None,
+        }
+    }
+
+    /// The templates' settings aggregateIndexSettings starts from
+    /// (resolveSettings), none without templates.
+    pub(crate) fn settings(&self) -> Result<Option<TemplateSettings>, EsException> {
+        match self {
+            CreationTemplates::None => Ok(None),
+            CreationTemplates::Composable { template, templates, .. } => resolve_settings(template, templates).map(Some),
+            CreationTemplates::Legacy(list) => Ok(Some(resolve_v1_settings(list))),
+        }
+    }
+
+    /// The mapping sources MapperService merges for the new index: the
+    /// composable template's and the request's (collectV2Mappings), or the
+    /// request's with the legacy templates' merged in (parseV1Mappings).
+    pub(crate) fn mapping_sources(&self, request: Option<&Value>) -> Result<Vec<Vec<u8>>, EsException> {
+        match self {
+            CreationTemplates::None => Ok(request.map(|r| serde_json::to_vec(r).expect("JSON serializes")).into_iter().collect()),
+            CreationTemplates::Composable { template, templates, .. } => creation_mappings(template, templates, request),
+            CreationTemplates::Legacy(list) => Ok(v1_mapping_sources(request, list)),
+        }
+    }
+
+    /// The templates' alias maps resolveAndValidateAliases takes after the
+    /// request's (resolveAliases).
+    pub(crate) fn alias_maps(&self) -> Result<Vec<Vec<(String, AliasMetadata)>>, EsException> {
+        match self {
+            CreationTemplates::None => Ok(Vec::new()),
+            CreationTemplates::Composable { template, templates, .. } => resolve_aliases(template, templates),
+            CreationTemplates::Legacy(list) => Ok(resolve_v1_aliases(list)),
         }
     }
 }
@@ -1132,12 +1145,10 @@ pub(crate) fn creation_templates(gateway: &GatewayState, index: &str) -> Result<
         let template = templates.index_template(&name).expect("the winner is a template").clone();
         return Ok(CreationTemplates::Composable { name, template, templates });
     }
-    for (name, patterns) in gateway.legacy_template_patterns() {
-        if patterns.iter().any(|p| glob_match(p, index)) {
-            return Ok(CreationTemplates::Legacy(name));
-        }
-    }
-    Ok(CreationTemplates::None)
+    let legacy = find_v1_templates(gateway, index)?;
+    // several legacy templates matching: a deprecation warning there
+    // (DIVERGENCES D-0006)
+    Ok(if legacy.is_empty() { CreationTemplates::None } else { CreationTemplates::Legacy(legacy) })
 }
 
 /// MetadataCreateIndexService.applyCreateIndexRequestWithV2Template(name):

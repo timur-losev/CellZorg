@@ -171,6 +171,10 @@ impl Unmodelled {
     pub fn into_index_template_exception(self, name: &str) -> EsException {
         EsException::not_supported(format!("index template [{name}] holds [{}], which is not supported yet", self.0))
     }
+
+    pub fn into_legacy_template_exception(self, name: &str) -> EsException {
+        EsException::not_supported(format!("legacy index template [{name}] holds [{}], which is not supported yet", self.0))
+    }
 }
 
 /// Template.reduceMapping
@@ -194,7 +198,7 @@ fn mappings_equals(a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
     }
 }
 
-fn write_settings_node(g: &mut SmileGenerator, n: &SettingsNode) {
+pub(crate) fn write_settings_node(g: &mut SmileGenerator, n: &SettingsNode) {
     match n {
         SettingsNode::Value(None) => {
             g.null();
@@ -458,6 +462,19 @@ pub fn invalid_index_template(name: &str, cause: &str) -> EsException {
 /// setting outside the supported set fails as feature_not_supported
 /// (DIVERGENCES D-0004).
 fn settings_validation_errors(settings: &TemplateSettings) -> Result<Vec<String>, EsException> {
+    match validate_template_settings(settings) {
+        Ok(()) => Ok(Vec::new()),
+        Err(e) if e.error_type == "feature_not_supported" => Err(e),
+        Err(e) => Ok(std::iter::once(e.reason).chain(e.suppressed.into_iter().map(|s| s.reason)).collect()),
+    }
+}
+
+/// IndexScopedSettings.validate(settings, true) as a failure: the first
+/// problem, the others suppressed by it (TransportPutIndexTemplateAction
+/// runs it before the template service). A null value reads as the
+/// setting's default; a setting outside the supported set fails as
+/// feature_not_supported (DIVERGENCES D-0004).
+pub(crate) fn validate_template_settings(settings: &TemplateSettings) -> Result<(), EsException> {
     let mut given = BTreeMap::new();
     for (k, v) in settings {
         if !SUPPORTED_INDEX_SETTINGS.contains(&k.as_str()) {
@@ -471,11 +488,7 @@ fn settings_validation_errors(settings: &TemplateSettings) -> Result<Vec<String>
             given.insert(k.clone(), raw);
         }
     }
-    match validate_create_settings(&given) {
-        Ok(_) => Ok(Vec::new()),
-        Err(e) if e.error_type == "feature_not_supported" => Err(e),
-        Err(e) => Ok(std::iter::once(e.reason).chain(e.suppressed.into_iter().map(|s| s.reason)).collect()),
-    }
+    validate_create_settings(&given).map(|_| ())
 }
 
 /// Strings.validFileNameExcludingAstrix

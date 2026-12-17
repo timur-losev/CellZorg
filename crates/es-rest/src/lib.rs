@@ -22,6 +22,7 @@ pub mod http;
 pub mod index_versions;
 pub mod indices_options;
 pub mod json;
+pub mod legacy_templates;
 pub mod media_type;
 pub mod path_trie;
 pub mod put_mapping;

@@ -73,8 +73,8 @@ use crate::engine::{BoxErr, EngineError, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
 use crate::gateway::{DataStreams, GatewayState, LoadedIndex};
 use crate::index_templates::{
-    aggregate_settings, check_not_data_stream_template, compose_mappings, creation_mappings, creation_templates, resolve_aliases,
-    resolve_settings, resolve_template_aliases, ComposableIndexTemplate, CreationTemplates,
+    aggregate_settings, check_not_data_stream_template, compose_mappings, creation_templates, resolve_template_aliases,
+    ComposableIndexTemplate, CreationTemplates,
 };
 use crate::routing::{calculate_num_routing_shards, IndexRouting};
 use crate::settings::{
@@ -1057,26 +1057,17 @@ impl IndicesService {
         if let Some(check) = auto_create {
             check(creation.composable())?;
         }
-        let applied = match creation {
-            CreationTemplates::None => None,
-            CreationTemplates::Legacy(name) => {
-                return Err(EsException::not_supported(format!(
-                    "creating index [{}], which legacy index template [{name}] matches, is not supported yet",
-                    req.name
-                )))
-            }
-            CreationTemplates::Composable { name, template, templates } => {
-                check_not_data_stream_template(&req.name, &name, &template)?;
-                template.modelled(&name)?;
-                Some((template, templates))
-            }
-        };
-        match &applied {
+        if let CreationTemplates::Composable { name, template, .. } = &creation {
+            check_not_data_stream_template(&req.name, name, template)?;
+            template.modelled(name)?;
+        }
+        let templated = !matches!(creation, CreationTemplates::None);
+        match creation.settings()? {
             // aggregateIndexSettings: the shard limit, before the mapping is
             // parsed
             None => self.validate_shard_limit(settings.shards, settings.replicas)?,
-            Some((template, templates)) => {
-                let combined = aggregate_settings(&resolve_settings(template, templates)?, &request_settings);
+            Some(template_settings) => {
+                let combined = aggregate_settings(&template_settings, &request_settings);
                 // the shard limit, then getIndexNumberOfRoutingShards reads
                 // the routing shards (validating them against the shards)
                 let mut without_routing = combined.clone();
@@ -1097,16 +1088,12 @@ impl IndicesService {
                 )));
             }
         }
-        // the request's mapping alone, or merged into the templates' as
+        // the request's mapping alone, or merged with the templates' as
         // MapperService.merge does for INDEX_TEMPLATE
-        let sources = match &applied {
-            None => None,
-            Some((template, templates)) => Some(creation_mappings(template, templates, req.mapping.as_ref())?),
-        };
-        let parsed = match (&sources, &req.mapping) {
-            (Some(sources), _) => compose_mappings(sources)?,
-            (None, Some(def)) => Some(Mapping::parse(def).map_err(mapping_exception)?),
-            (None, None) => None,
+        let parsed = match (templated, &req.mapping) {
+            (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?)?,
+            (false, Some(def)) => Some(Mapping::parse(def).map_err(mapping_exception)?),
+            (false, None) => None,
         };
         let (mapping, mapping_bytes) = match parsed {
             Some(m) => {
@@ -1168,7 +1155,7 @@ impl IndicesService {
             }
             meta.aliases.insert(alias.clone(), alias_meta.clone());
         }
-        if let Some((template, templates)) = &applied {
+        if templated {
             let request_names: Vec<String> = req.aliases.iter().map(|(n, _)| n.clone()).collect();
             let checked = meta.clone();
             let mut validate = |alias: &str, alias_meta: &AliasMetadata| -> Result<(), EsException> {
@@ -1178,7 +1165,7 @@ impl IndicesService {
                 }
                 Ok(())
             };
-            let maps = resolve_aliases(template, templates)?;
+            let maps = creation.alias_maps()?;
             for (alias, alias_meta) in resolve_template_aliases(&req.name, &request_names, &maps, resolve_alias_name, &mut validate)? {
                 meta.aliases.insert(alias, alias_meta);
             }

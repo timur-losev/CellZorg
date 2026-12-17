@@ -150,6 +150,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-17 | put mapping (b59d1f3) | 276 (10.6%): no regressions; 65 new passes, 60 of them `search/160_exists_query` (its setup puts mappings), 3 `indices.put_mapping/10_basic` |
 | 2026-12-17 | close and open (79e8529) | 315 (12.1%): no regressions; 39 new passes (`indices.open`, `indices.get/10_basic`, `indices.get_mapping/50_wildcard_expansion`, `indices.put_mapping/all_path_options`, closed-index cases of `cat.segments` and `indices.get_alias`) |
 | 2026-12-17 | request bodies in the source parameter, request media types (317a1f2) | 331 (12.8%): 17 new passes (13 of `search/160_exists_query`, `search/220_total_hits_object`, `delete/50_refresh`); one test now refused on purpose: `get/50_with_headers` asks for a YAML response, which cz used to answer in JSON and now answers feature_not_supported |
+| 2026-12-17 | component and composable index templates (c5876ef) | 358 (13.8%): no regressions; 27 new passes (`cluster.component_template/10_basic`, `20_tracking`, `indices.get_index_template`, `indices.put_index_template/10_basic`, `20_tracking`). Templates are not yet applied at index creation in this build |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding

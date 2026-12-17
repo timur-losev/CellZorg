@@ -332,6 +332,23 @@ impl Node {
                 bind(r, &[("name", name)]);
                 ("indices.delete_index_template", Box::new(|r| crate::templates::delete_index_template(self, r)))
             }
+            // RestPutIndexTemplateAction, RestGetIndexTemplateAction,
+            // RestDeleteIndexTemplateAction
+            ("PUT" | "POST", ["_template", name]) if route.api == "indices.put_template" => {
+                bind(r, &[("name", name)]);
+                ("indices.put_template", Box::new(|r| crate::legacy_templates::put_template(self, r)))
+            }
+            ("GET", ["_template"]) if route.api == "indices.get_template" => {
+                ("indices.get_template", Box::new(|r| crate::legacy_templates::get_templates(self, r, false)))
+            }
+            ("GET" | "HEAD", ["_template", name]) if matches!(route.api, "indices.get_template" | "indices.exists_template") => {
+                bind(r, &[("name", name)]);
+                (route.api, Box::new(move |r| crate::legacy_templates::get_templates(self, r, head)))
+            }
+            ("DELETE", ["_template", name]) if route.api == "indices.delete_template" => {
+                bind(r, &[("name", name)]);
+                ("indices.delete_template", Box::new(|r| crate::legacy_templates::delete_template(self, r)))
+            }
             // RestIndicesAliasesAction, RestIndexPutAliasAction,
             // RestIndexDeleteAliasesAction, RestGetAliasesAction
             ("POST", ["_aliases"]) if route.api == "indices.update_aliases" => {

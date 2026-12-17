@@ -791,6 +791,12 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     })
 }
 
+/// Object.toString of a value XContentParser.map() read (HashMaps, ArrayLists,
+/// Jackson's numbers), as messages and String.valueOf print it.
+pub fn java_value_string(v: &JVal) -> String {
+    preview(v)
+}
+
 /// Value preview: AbstractXContentParser.readValue(parser, HashMap::new).toString()
 fn preview(v: &JVal) -> String {
     match v {

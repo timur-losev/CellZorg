@@ -15,6 +15,7 @@ pub mod gateway;
 pub mod glob;
 pub mod index_templates;
 pub mod indices;
+pub mod legacy_templates;
 pub mod routing;
 pub mod settings;
 pub mod shard;
