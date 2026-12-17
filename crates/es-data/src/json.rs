@@ -228,11 +228,11 @@ impl<'a> Reader<'a> {
             if self.peek() != Some(b'"') {
                 return Err(self.err("was expecting double-quote to start field name"));
             }
-            let key_at = self.i;
             let key_location = self.line_col();
             let key = self.string()?;
             if !seen.insert(key.clone()) {
-                self.i = key_at;
+                // Jackson checks the name as soon as it is read: located
+                // just after its closing quote
                 return Err(self.err(&format!("Duplicate field '{key}'")));
             }
             self.ws();
@@ -435,7 +435,9 @@ mod tests {
 
     #[test]
     fn rejects_duplicates_leading_zeroes_and_trailing_data() {
-        assert!(parse(br#"{"a":1,"a":2}"#).unwrap_err().message.contains("Duplicate field 'a'"));
+        let e = parse(br#"{"a":1,"a":2}"#).unwrap_err();
+        assert!(e.message.contains("Duplicate field 'a'"));
+        assert_eq!((e.line, e.column), (1, 11));
         assert!(parse(br#"{"a":01}"#).unwrap_err().message.contains("Leading zeroes"));
         assert!(parse(br#"{"a":1} x"#).is_err());
         assert!(parse(br#"{"a":"\ud800"}"#).is_err());

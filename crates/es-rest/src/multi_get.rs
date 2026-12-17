@@ -8,7 +8,6 @@
 //   action/get/TransportMultiGetAction.java (executeOnce)
 //   action/get/TransportShardMultiGetAction.java (per-item failures)
 //   action/get/MultiGetResponse.java (toXContentChunked)
-//   search/fetch/subphase/FetchSourceContext.java (parseFromRestRequest)
 //   index/SliceIndexing.java (validateUserSliceValue, validateSliceRoutingRequirement)
 //   rest/RestRequest.java (contentOrSourceParam)
 //
@@ -27,37 +26,19 @@ use es_index::errors::EsException;
 use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{Cursor, Kind};
-use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, parse_source_param, resolve_get_target, shard_get, VersionType};
+use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, resolve_get_target, shard_get, VersionType};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
 use crate::json::string;
 use crate::rest::{failure_xcontent, RestRequest};
 use crate::search_params::content_or_source_param;
+use crate::source_filter::{fetched_source, FetchSourceContext as FetchSource};
 
-/// FetchSourceContext as far as the request carries it.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct FetchSource {
-    fetch: bool,
-    includes: Vec<String>,
-    excludes: Vec<String>,
-}
-
-impl FetchSource {
-    fn of(fetch: bool, includes: Vec<String>, excludes: Vec<String>) -> FetchSource {
-        FetchSource { fetch, includes, excludes }
-    }
-
-    fn filtered(&self) -> bool {
-        !self.includes.is_empty() || !self.excludes.is_empty()
-    }
-
-    /// FetchSourceContext.of(fetch, includes, excludes) over a previous
-    /// context of the item: the includes replace its includes; its fetch
-    /// flag and excludes carry over.
-    fn with_includes(prev: Option<FetchSource>, includes: Vec<String>) -> FetchSource {
-        let fetch = prev.as_ref().is_none_or(|p| p.fetch);
-        FetchSource::of(fetch, includes, prev.map(|p| p.excludes).unwrap_or_default())
-    }
+/// FetchSourceContext.of over a previous context of the item: the
+/// includes replace its includes; its fetch flag and excludes carry over.
+fn with_includes(prev: Option<FetchSource>, includes: Vec<String>) -> FetchSource {
+    let fetch = prev.as_ref().is_none_or(|p| p.fetch);
+    FetchSource::of(fetch, includes, prev.map(|p| p.excludes).unwrap_or_default())
 }
 
 /// MultiGetRequest.Item
@@ -186,7 +167,7 @@ fn parse_documents(c: &mut Cursor, d: &Defaults, items: &mut Vec<Item>) -> Resul
                                 Some(p) => FetchSource::of(b, p.includes, p.excludes),
                             }
                         } else if k == Kind::String {
-                            FetchSource::with_includes(prev, vec![c.text()?])
+                            with_includes(prev, vec![c.text()?])
                         } else {
                             return Err(parse_exception(format!("illegal type for _source: [{}]", k.name())));
                         });
@@ -198,7 +179,7 @@ fn parse_documents(c: &mut Cursor, d: &Defaults, items: &mut Vec<Item>) -> Resul
                     "stored_fields" => item.stored_fields = Some(text_list(c)?),
                     "_source" => {
                         let includes = text_list(c)?;
-                        item.fetch_source = Some(FetchSource::with_includes(item.fetch_source.take(), includes));
+                        item.fetch_source = Some(with_includes(item.fetch_source.take(), includes));
                     }
                     // not skipped: the elements are read as values of the field
                     _ => {}
@@ -363,30 +344,6 @@ fn validate_user_slice_value(slice: &str) -> Result<(), EsException> {
     Ok(())
 }
 
-/// FetchSourceContext.parseFromRestRequest
-fn fetch_source_param(req: &RestRequest) -> Result<Option<FetchSource>, EsException> {
-    let mut fetch: Option<bool> = None;
-    let mut includes: Option<Vec<String>> = None;
-    let mut excludes: Option<Vec<String>> = None;
-    if let Some(s) = req.param("_source") {
-        match parse_source_param(&s) {
-            Some(b) => fetch = Some(b),
-            None => includes = Some(split_string_by_comma(&s)),
-        }
-    }
-    if let Some(s) = req.param("_source_includes") {
-        includes = Some(split_string_by_comma(&s));
-    }
-    if let Some(s) = req.param("_source_excludes") {
-        excludes = Some(split_string_by_comma(&s));
-    }
-    let exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
-    if exclude_vectors.is_some() || fetch.is_some() || includes.is_some() || excludes.is_some() {
-        return Ok(Some(FetchSource::of(fetch.unwrap_or(true), includes.unwrap_or_default(), excludes.unwrap_or_default())));
-    }
-    Ok(None)
-}
-
 /// RestMultiGetAction, then TransportMultiGetAction
 pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let refresh = req.param_as_bool("refresh", false)?;
@@ -399,7 +356,7 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
         ));
     }
     let stored_fields = req.param("stored_fields").map(|s| split_string_by_comma(&s));
-    let fetch_source = fetch_source_param(req)?;
+    let fetch_source = FetchSource::parse_from_rest_request(req)?;
     // SliceIndexing.parseRoutingOrSliceWithProvenance, slices off
     let routing = parse_routing(req)?;
     // RestRequest.contentOrSourceParam
@@ -433,8 +390,6 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
         Some("[force_synthetic_source] is not supported yet")
     } else if items.iter().any(|i| i.stored_fields.is_some()) {
         Some("[stored_fields] is not supported yet")
-    } else if items.iter().any(|i| i.fetch_source.as_ref().is_some_and(FetchSource::filtered)) {
-        Some("source filtering is not supported yet")
     } else {
         None
     };
@@ -446,9 +401,8 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
         .map(|item| {
             let index = item.index.as_deref().expect("validated");
             let id = item.id.as_deref().expect("validated");
-            let fetch = item.fetch_source.as_ref().is_none_or(|f| f.fetch);
             match get_item(node, item, index, id, realtime, refresh) {
-                Ok((concrete, found)) => get_result_xcontent(&concrete, id, found.as_ref(), fetch),
+                Ok((concrete, found, source)) => get_result_xcontent(&concrete, id, found.as_ref(), source.as_deref()),
                 // MultiGetResponse.Failure
                 Err((name, e)) => format!(r#"{{"_index":{},"_id":{},{}}}"#, string(&name), string(id), failure_xcontent(&e)),
             }
@@ -458,9 +412,9 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
 }
 
 /// One item: TransportMultiGetAction's resolution, then the shard's get.
-/// Ok holds the concrete index and the document; Err the index the
-/// failure names (the item's own for a resolution failure, the concrete
-/// one for a shard failure) and the failure.
+/// Ok holds the concrete index, the document and the source fetched; Err
+/// the index the failure names (the item's own for a resolution failure,
+/// the concrete one for a shard failure) and the failure.
 fn get_item(
     node: &Node,
     item: &Item,
@@ -468,7 +422,7 @@ fn get_item(
     id: &str,
     realtime: bool,
     refresh: bool,
-) -> Result<(String, Option<GetResult>), (String, EsException)> {
+) -> Result<(String, Option<GetResult>, Option<Vec<u8>>), (String, EsException)> {
     let (svc, routing) = resolve_get_target(node, index, item.routing.clone()).map_err(|e| (index.to_string(), e))?;
     // SliceIndexing.validateSliceRoutingRequirement: no index of this node
     // has [index.slice.enabled]
@@ -479,9 +433,16 @@ fn get_item(
         return Err((index.to_string(), e));
     }
     let concrete = svc.name().to_string();
-    let found =
-        shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type).map_err(|e| (concrete.clone(), e))?;
-    Ok((concrete, found))
+    let shard = || {
+        let found = shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type)?;
+        let source = match &found {
+            Some(g) => fetched_source(&g.source, item.fetch_source.as_ref())?,
+            None => None,
+        };
+        Ok((found, source))
+    };
+    let (found, source) = shard().map_err(|e| (concrete.clone(), e))?;
+    Ok((concrete, found, source))
 }
 
 #[cfg(test)]

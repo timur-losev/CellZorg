@@ -69,6 +69,7 @@ use crate::json::string;
 use crate::indices_options::IndicesOptions;
 use crate::resolver::{concrete_index_names, resolve_index_routing, resolve_write_index, resolve_write_index_routing, Project};
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
+use crate::source_filter::{fetched_source, FetchSourceContext};
 
 /// Versions.MATCH_ANY / MATCH_DELETED
 pub const MATCH_ANY: i64 = -3;
@@ -862,18 +863,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
         Some(v) => VersionType::from_string(&v)?,
         None => VersionType::Internal,
     };
-    // FetchSourceContext.parseFromRestRequest
-    let mut fetch_source = true;
-    let mut filtered = false;
-    if let Some(s) = req.param("_source") {
-        match s.as_str() {
-            "true" => {}
-            "false" => fetch_source = false,
-            _ => filtered = true,
-        }
-    }
-    filtered |= req.param("_source_includes").is_some() | req.param("_source_excludes").is_some();
-    let _exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
+    let fetch = FetchSourceContext::parse_from_rest_request(req)?;
     let force_synthetic = req.param_as_bool("force_synthetic_source", false)?;
     req.finish_prepare()?;
     // GetRequest.validate
@@ -892,8 +882,6 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
         Some("[preference] values starting with '_' are not supported yet")
     } else if stored_fields.is_some() {
         Some("[stored_fields] is not supported yet")
-    } else if filtered {
-        Some("source filtering is not supported yet")
     } else if force_synthetic {
         Some("[force_synthetic_source] is not supported yet")
     } else {
@@ -905,8 +893,12 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
     let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, version, version_type)?;
+    let source = match &found {
+        Some(g) => fetched_source(&g.source, fetch.as_ref())?,
+        None => None,
+    };
     let status = if found.is_some() { 200 } else { 404 };
-    let body = get_result_xcontent(&index, &id, found.as_ref(), fetch_source);
+    let body = get_result_xcontent(&index, &id, found.as_ref(), source.as_deref());
     Ok(Response::json(status, if head { String::new() } else { body }))
 }
 
@@ -977,8 +969,9 @@ pub(crate) fn shard_get(
     Ok(found)
 }
 
-/// GetResult.toXContent
-pub(crate) fn get_result_xcontent(index: &str, id: &str, found: Option<&es_index::engine::GetResult>, fetch_source: bool) -> String {
+/// GetResult.toXContent; `source` is the source fetched (None: not
+/// fetched).
+pub(crate) fn get_result_xcontent(index: &str, id: &str, found: Option<&es_index::engine::GetResult>, source: Option<&[u8]>) -> String {
     let Some(g) = found else {
         return format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(index), string(id));
     };
@@ -994,9 +987,9 @@ pub(crate) fn get_result_xcontent(index: &str, id: &str, found: Option<&es_index
         b.push_str(&format!(r#","_routing":{}"#, string(r)));
     }
     b.push_str(r#","found":true"#);
-    if fetch_source {
+    if let Some(source) = source {
         b.push_str(r#","_source":"#);
-        b.push_str(&String::from_utf8_lossy(&g.source));
+        b.push_str(&String::from_utf8_lossy(source));
     }
     b.push('}');
     b
@@ -1011,50 +1004,30 @@ pub fn get_source(node: &Node, req: &RestRequest, head: bool) -> Result<Response
     let routing = req.param("routing");
     let preference = req.param("preference");
     let realtime = req.param_as_bool("realtime", true)?;
-    // FetchSourceContext.parseFromRestRequest
-    let mut fetch_source: Option<bool> = None;
-    let mut filtered = false;
-    if let Some(s) = req.param("_source") {
-        match parse_source_param(&s) {
-            Some(b) => fetch_source = Some(b),
-            None => filtered = true,
-        }
-    }
-    filtered |= req.param("_source_includes").is_some() | req.param("_source_excludes").is_some();
-    let _exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
+    let fetch = FetchSourceContext::parse_from_rest_request(req)?;
     req.finish_prepare()?;
-    if fetch_source == Some(false) {
+    if fetch.as_ref().is_some_and(|f| !f.fetch) {
         return Err(EsException::validation(&["fetching source can not be disabled".to_string()]));
     }
     // GetRequest.validate: the route holds an id
     if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
         return Err(EsException::not_supported("[preference] values starting with '_' are not supported yet"));
     }
-    if filtered {
-        return Err(EsException::not_supported("source filtering is not supported yet"));
-    }
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
     let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal)?;
-    // RestGetSourceResponseListener.checkResource
-    let Some(g) = found else {
-        return Err(EsException::new("resource_not_found_exception", format!("Document not found [{index}]/[{id}]"), 404));
+    let source = match &found {
+        Some(g) => fetched_source(&g.source, fetch.as_ref())?.unwrap_or_default(),
+        None => Vec::new(),
     };
-    if g.source.is_empty() {
+    // RestGetSourceResponseListener.checkResource
+    if found.is_none() {
+        return Err(EsException::new("resource_not_found_exception", format!("Document not found [{index}]/[{id}]"), 404));
+    }
+    if source.is_empty() {
         return Err(EsException::new("resource_not_found_exception", format!("Source not found [{index}]/[{id}]"), 404));
     }
-    Ok(Response::json(200, if head { String::new() } else { String::from_utf8_lossy(&g.source).into_owned() }))
-}
-
-/// FetchSourceContext.parseFromRestRequest's reading of `_source`: a
-/// boolean (Booleans.parseBoolean, lenient to the forms isFalse/isTrue
-/// take), else None for a list of includes.
-pub(crate) fn parse_source_param(s: &str) -> Option<bool> {
-    match s {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
+    Ok(Response::json(200, if head { String::new() } else { String::from_utf8_lossy(&source).into_owned() }))
 }
 
 // -------------------------------------------------------------- bulk API

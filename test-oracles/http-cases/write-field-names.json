@@ -1,0 +1,819 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-fn-d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fn-f",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic": false,
+    "properties": {
+     "o": {
+      "type": "object"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   " ": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "\t": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "\u2028": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "\u00a0": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "\u2007": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "\u0085": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a.": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a..": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   ".a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a..b": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a. .b": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   " .a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a. ": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   ".": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "..": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a.b.": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "  .": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "a.b..": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "x. y": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/1",
+  "body": {
+   "k": 1,
+   "x .y": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": {
+    "": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "x.y": {
+    "": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     "": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "u": {
+    "": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": {
+    " ": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "x.y": {
+    " ": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     " ": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "u": {
+    " ": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": {
+    "a..b": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "x.y": {
+    "a..b": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     "a..b": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "u": {
+    "a..b": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": {
+    ".": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "x.y": {
+    ".": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     ".": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "u": {
+    ".": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": {
+    "a.": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "x.y": {
+    "a.": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     "a.": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/2",
+  "body": {
+   "u": {
+    "a.": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-d/_doc/3",
+  "raw": "{\n  \"k\": 1,\n     \" \"  :  2\n}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   " ": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "\t": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "\u2028": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "\u00a0": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "\u2007": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "\u0085": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a.": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a..": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   ".a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a..b": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a. .b": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   " .a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a. ": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   ".": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "..": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a.b.": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "  .": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "a.b..": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "x. y": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/1",
+  "body": {
+   "k": 1,
+   "x .y": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": {
+    "": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "x.y": {
+    "": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     "": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "u": {
+    "": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": {
+    " ": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "x.y": {
+    " ": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     " ": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "u": {
+    " ": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": {
+    "a..b": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "x.y": {
+    "a..b": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     "a..b": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "u": {
+    "a..b": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": {
+    ".": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "x.y": {
+    ".": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     ".": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "u": {
+    ".": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": {
+    "a.": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "x.y": {
+    "a.": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "o": [
+    {
+     "z": 1
+    },
+    {
+     "a.": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/2",
+  "body": {
+   "u": {
+    "a.": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fn-f/_doc/3",
+  "raw": "{\n  \"k\": 1,\n     \" \"  :  2\n}"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fn-d/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fn-d/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"zz-fn-d\",\"_id\":\"4\"}}\n{\"\": 1}\n{\"index\":{\"_index\":\"zz-fn-d\",\"_id\":\"5\"}}\n{\"a.\": 1}\n"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fn-d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fn-f",
+  "compare": false
+ }
+]

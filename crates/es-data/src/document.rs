@@ -4,6 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java
+//   server/src/main/java/org/elasticsearch/index/mapper/DotExpandingXContentParser.java (expandDots, doExpandDots)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (ignored fields, _field_names,
 //   dynamic mappers: addDynamicMapper, getDynamicMapper)
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
@@ -425,20 +426,56 @@ fn object_name(o: &ObjectMapping) -> &str {
 fn parse_object(ctx: &mut Ctx, obj: &ObjectMapping, entries: &[(String, Node)], inherited: Dynamic) -> Result<(), DocError> {
     let dynamic = obj.dynamic.unwrap_or(inherited);
     for (key, node) in entries {
-        if key.is_empty() {
-            return Err(DocError::parsing(&node.location(), "field name cannot be an empty string"));
-        }
-        // DotExpandingXContentParser: "a.b": v is {"a": {"b": v}}
-        let parts: Vec<&str> = key.split('.').collect();
-        if parts.iter().any(|p| p.trim().is_empty()) {
-            return Err(DocError::parsing(
-                &node.location(),
-                format!("field name cannot contain only whitespace: ['{key}']"),
-            ));
+        // the parser stands on the field name when either check fails
+        let at = node.key_location();
+        let parts = expand_dots(key).map_err(|reason| failed_to_parse(&at, DocError::iae(reason)))?;
+        // DocumentParser.innerParseObject: throwFieldNameBlank
+        if parts.len() == 1 && java_is_blank(parts[0]) {
+            let path = if obj.full_path.is_empty() { parts[0].to_string() } else { format!("{}.{}", obj.full_path, parts[0]) };
+            return Err(DocError::parsing(&at, format!("Field name cannot contain only whitespace: [{path}]")));
         }
         parse_path(ctx, obj, &parts, node, dynamic)?;
     }
     Ok(())
+}
+
+/// DotExpandingXContentParser.expandDots: the path a field name stands
+/// for ("a.b": v is {"a": {"b": v}}; trailing dots are dropped, so "a."
+/// is "a"), or the IllegalArgumentException the name raises.
+fn expand_dots(field: &str) -> Result<Vec<&str>, String> {
+    if field.is_empty() {
+        return Err("field name cannot be an empty string".into());
+    }
+    if !field.contains('.') {
+        return Ok(vec![field]);
+    }
+    let list: Vec<&str> = field.split('.').collect();
+    let mut size = list.len();
+    while size > 0 && list[size - 1].is_empty() {
+        size -= 1;
+    }
+    if size == 0 {
+        return Err("field name cannot contain only dots".into());
+    }
+    // throwOnBlankOrEmptyPart
+    for part in &list[..size] {
+        if java_is_blank(part) {
+            return Err(if part.is_empty() {
+                format!("field name cannot contain only whitespace: ['{field}']")
+            } else {
+                format!("field name starting or ending with a [.] makes object resolution ambiguous: [{field}]")
+            });
+        }
+    }
+    Ok(list[..size].to_vec())
+}
+
+/// String.isBlank: empty, or nothing but Character.isWhitespace
+fn java_is_blank(s: &str) -> bool {
+    s.chars().all(|c| {
+        matches!(c, '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{1C}'..='\u{1F}' | ' ' | '\u{1680}' | '\u{2000}'..='\u{2006}'
+            | '\u{2008}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{205F}' | '\u{3000}')
+    })
 }
 
 fn parse_path(ctx: &mut Ctx, obj: &ObjectMapping, parts: &[&str], node: &Node, dynamic: Dynamic) -> Result<(), DocError> {

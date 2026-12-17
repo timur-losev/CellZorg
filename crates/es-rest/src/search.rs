@@ -16,6 +16,7 @@
 //   search/internal/DefaultSearchContext.java (buildFilteredQuery)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
+//   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -54,6 +55,7 @@ use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{java_float, string};
 use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
 use crate::rest::RestRequest;
+use crate::source_filter::{FetchSourceContext, SourceFilter};
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -68,7 +70,7 @@ const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 +
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
 const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
-const SEARCH_BODY_KEYS: &[&str] = &["query", "size", "from", "aggs", "aggregations"];
+const SEARCH_BODY_KEYS: &[&str] = &["query", "size", "from", "aggs", "aggregations", "_source"];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
 fn internal(e: impl std::fmt::Display) -> EsException {
@@ -242,7 +244,7 @@ impl Node {
         let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
         req.finish_prepare()?;
         params.check_supported(if is_search { "_search" } else { "_count" })?;
-        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, body, .. } = params;
+        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, body, fetch_source, .. } = params;
         let request = ShardRequest { q, size, from, body, is_search };
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
 
@@ -349,11 +351,23 @@ impl Node {
 
         // the fetch phase: the window's stored _id / _routing / _source
         // and the _ignored doc values
+        let source_phase = SourcePhase::new(fetch_source.as_ref());
         let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
         let mut hit_json = Vec::new();
         for &(score, i, doc) in merged.iter().skip(from).take(size) {
             let index = &targets[shards[i].1].name;
-            hit_json.push(fetch_hit(&results[i].reader, &mut stored, i, doc, score, index)?);
+            let hit = fetch_hit(&results[i].reader, &mut stored, i, doc, score, index, &source_phase);
+            hit_json.push(hit.map_err(|e| {
+                if shards.len() == 1 {
+                    // the shard failed: its cause alone (DIVERGENCES D-0001)
+                    e
+                } else {
+                    EsException::not_supported(format!(
+                        "a search whose fetch phase fails on a shard (partial results) is not supported yet: {}",
+                        e.reason
+                    ))
+                }
+            })?);
         }
 
         let total_hits = TotalHitsOptions {
@@ -441,6 +455,46 @@ struct LeafFetch {
     ignored: Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>,
 }
 
+/// FetchSourcePhase.getProcessor: no source when it is not fetched, the
+/// stored bytes as they are without a filter, else filtered (an exclude
+/// of `*` is an empty source, filtering skipped).
+enum SourcePhase {
+    Skip,
+    Raw,
+    Empty,
+    Filter(SourceFilter),
+}
+
+impl SourcePhase {
+    fn new(fetch: Option<&FetchSourceContext>) -> SourcePhase {
+        match fetch {
+            None => SourcePhase::Raw,
+            Some(f) if !f.fetch => SourcePhase::Skip,
+            Some(f) if !f.has_filter() => SourcePhase::Raw,
+            Some(f) => {
+                let filter = f.filter();
+                if filter.excludes_all() {
+                    SourcePhase::Empty
+                } else {
+                    SourcePhase::Filter(filter)
+                }
+            }
+        }
+    }
+
+    /// The hit's _source as rendered; the filter's error is a failure of
+    /// the hit's shard.
+    fn render(&self, source: &[u8]) -> Result<Option<String>, EsException> {
+        Ok(match self {
+            SourcePhase::Skip => None,
+            // a raw copy, like ES's rawField path
+            SourcePhase::Raw => Some(String::from_utf8_lossy(source).into_owned()),
+            SourcePhase::Empty => Some("{}".into()),
+            SourcePhase::Filter(f) => Some(String::from_utf8_lossy(&f.filter_bytes(source)?).into_owned()),
+        })
+    }
+}
+
 /// One hit of the returned window, as SearchHit renders it: _ignored
 /// (the only multi-valued metadata field) before _routing.
 fn fetch_hit(
@@ -450,6 +504,7 @@ fn fetch_hit(
     doc: i32,
     score: f32,
     index: &str,
+    source_phase: &SourcePhase,
 ) -> Result<String, EsException> {
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
     let leaf = &reader.leaves[leaf_idx];
@@ -470,7 +525,7 @@ fn fetch_hit(
         match (name, &sf.value) {
             (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
             (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
-            (Some("_source"), StoredValue::Binary(b)) => source = Some(String::from_utf8_lossy(b).into_owned()),
+            (Some("_source"), StoredValue::Binary(b)) => source = source_phase.render(b)?,
             _ => {}
         }
     }
@@ -487,7 +542,7 @@ fn fetch_hit(
     }
     if let Some(src) = source {
         one.push_str(r#","_source":"#);
-        one.push_str(&src); // raw copy, like ES's rawField path
+        one.push_str(&src);
     }
     one.push('}');
     Ok(one)

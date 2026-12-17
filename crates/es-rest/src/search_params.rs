@@ -10,7 +10,8 @@
 //   SliceIndexing.parseSearchRoutingOrSliceWithProvenance,
 //   IndicesOptions.fromRequest, SearchParamsParser.parseCcsMinimizeRoundtrips,
 //   SearchType.fromString, Operator.fromString (server/, same release),
-//   RestRequest.contentOrSourceParam, RestActions.getQueryContent
+//   RestRequest.contentOrSourceParam, RestActions.getQueryContent,
+//   SearchSourceBuilder.parseXContent (the root token and the `_source` key)
 //
 // The URL parameters of _search and _count, read in the handlers' order.
 // The order is a contract twice over: the first invalid value is the error
@@ -21,10 +22,13 @@
 // yet are collected and refused only after the unrecognized-parameter check,
 // the point where ES would have gone on to execute them.
 
+use es_data::json::{JVal, Node};
 use es_index::errors::EsException;
 
+use crate::admin::body_parse_error;
 use crate::media_type::XContentType;
 use crate::rest::RestRequest;
+use crate::source_filter::{token_name, FetchSourceContext};
 
 /// The URL parameters a search or count request carries.
 #[derive(Debug, Default)]
@@ -43,6 +47,8 @@ pub struct SearchParams {
     pub not_yet: Vec<&'static str>,
     /// the request body, from the content or the `source` parameter
     pub body: Vec<u8>,
+    /// the body's `_source`, replaced by the URL's when one is given
+    pub fetch_source: Option<FetchSourceContext>,
 }
 
 impl SearchParams {
@@ -168,6 +174,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     if !req.has_content() && req.has_param("source") && p.body.iter().all(u8::is_ascii_whitespace) {
         return Err(EsException::parsing(1, 0, "Expected [START_OBJECT] but found [null]"));
     }
+    p.fetch_source = body_fetch_source(&p.body)?;
     let nv = &mut p.not_yet;
     req.param("index");
     mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
@@ -226,11 +233,11 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     }
     mark(nv, "stored_fields", req.param("stored_fields").is_some());
     mark(nv, "docvalue_fields", req.param("docvalue_fields").is_some());
-    // FetchSourceContext.parseFromRestRequest
-    for key in ["_source", "_source_includes", "_source_excludes"] {
-        mark(nv, key, req.param(key).is_some());
+    // FetchSourceContext.parseFromRestRequest: replaces the body's
+    if let Some(fetch) = FetchSourceContext::parse_from_rest_request(req)? {
+        p.fetch_source = Some(fetch);
     }
-    mark(nv, "_source_exclude_vectors", opt_bool(req, "_source_exclude_vectors")?);
+    let nv = &mut p.not_yet;
     if req.has_param("track_scores") {
         req.param_as_bool("track_scores", false)?;
         nv.push("track_scores");
@@ -317,6 +324,38 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     Ok(p)
 }
 
+/// The body read as JSON: None when it holds no token; a syntax error is
+/// an x_content_parse_exception, a root that is not an object the
+/// ParsingException of SearchSourceBuilder.parseXContent and
+/// RestActions.getQueryContent (both word it alike).
+fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let root = es_data::json::parse(body).map_err(body_parse_error)?;
+    if !matches!(root.val, JVal::Obj(_)) {
+        let reason = format!("Expected [START_OBJECT] but found [{}]", token_name(&root.val));
+        return Err(EsException::parsing(root.line, root.column, reason));
+    }
+    Ok(Some(root))
+}
+
+/// SearchSourceBuilder.parseXContent's `_source` key (the other keys are
+/// parsed by the query translator, search.rs): a null is no value, the
+/// builder's unknown key; anything else is FetchSourceContext.fromXContent.
+fn body_fetch_source(body: &[u8]) -> Result<Option<FetchSourceContext>, EsException> {
+    let Some(JVal::Obj(entries)) = body_root(body)?.map(|n| n.val) else {
+        return Ok(None);
+    };
+    match entries.iter().find(|(k, _)| k == "_source") {
+        None => Ok(None),
+        Some((_, v)) if v.val == JVal::Null => {
+            Err(EsException::parsing(v.line, v.column, "Unknown key for a VALUE_NULL in [_source]."))
+        }
+        Some((_, v)) => FetchSourceContext::from_xcontent(v).map(Some),
+    }
+}
+
 /// RestCountAction.prepareRequest up to the unconsumed-parameter check.
 /// With a body the query comes from it and `q` is not read at all.
 pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException> {
@@ -324,9 +363,17 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     req.param("index");
     indices_options(req, &mut p.not_yet);
     p.body = content_or_source_param(req)?;
-    // RestActions.getQueryContent: a body holding no token is no query
+    // RestActions.getQueryContent: a body holding no token is no query;
+    // an object of the query alone (project_routing goes on to the
+    // translator, which refuses it as not supported)
     if p.body.iter().all(u8::is_ascii_whitespace) {
         p.body.clear();
+    }
+    if let Some(JVal::Obj(entries)) = body_root(&p.body)?.map(|n| n.val) {
+        if let Some((k, v)) = entries.iter().find(|(k, _)| k != "query" && k != "project_routing") {
+            let (line, column) = v.key.unwrap_or((v.line, v.column));
+            return Err(EsException::parsing(line, column, format!("request does not support [{k}]")));
+        }
     }
     if !req.has_content() && !req.has_param("source") {
         p.q = url_query(req, &mut p.not_yet)?;
