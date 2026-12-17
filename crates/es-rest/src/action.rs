@@ -194,7 +194,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
-    "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source",
+    "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -447,6 +447,15 @@ impl Node {
             ("PUT" | "POST", [index, "_create", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
                 ("create", Box::new(|r| crate::documents::index_document(self, r, IndexHandler::Create)))
+            }
+            // RestUpdateAction
+            ("POST", [index, "_update", id]) => {
+                bind(r, &[("index", index), ("id", id)]);
+                ("update", Box::new(|r| crate::update::update_document(self, r)))
+            }
+            ("POST", [index, slice, "_update", id]) => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
+                ("update", Box::new(|r| crate::update::update_document(self, r)))
             }
             ("POST", [index, "_doc"]) => {
                 bind(r, &[("index", index)]);

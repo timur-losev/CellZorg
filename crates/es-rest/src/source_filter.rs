@@ -87,15 +87,22 @@ impl FetchSourceContext {
     /// `exclude_vectors` is validated; it drops dense vector fields, which
     /// this port does not map yet, so it never changes a source here.
     pub fn from_xcontent(node: &Node) -> Result<FetchSourceContext, EsException> {
+        FetchSourceContext::from_xcontent_located(node).map_err(|(e, _)| e)
+    }
+
+    /// from_xcontent, a failure with the location of the token the parser
+    /// was on when it failed (where an ObjectParser wraps it).
+    pub fn from_xcontent_located(node: &Node) -> Result<FetchSourceContext, (EsException, (usize, usize))> {
+        let at = |token: &Node| (token.line, token.column);
         let unknown_key = |token: &Node, field: &str| {
-            EsException::parsing(token.line, token.column, format!("Unknown key for a {} in [{field}].", token.val.token_name()))
+            (EsException::parsing(token.line, token.column, format!("Unknown key for a {} in [{field}].", token.val.token_name())), at(token))
         };
         let mut ctx = FetchSourceContext::of(true, Vec::new(), Vec::new());
         match &node.val {
             JVal::Bool(b) => ctx.fetch = *b,
             JVal::Str(s) => ctx.includes = vec![s.clone()],
             JVal::Arr(items) => {
-                ctx.includes = items.iter().map(text).collect::<Result<_, _>>()?;
+                ctx.includes = items.iter().map(|i| text(i).map_err(|e| (e, at(i)))).collect::<Result<_, _>>()?;
             }
             JVal::Obj(entries) => {
                 for (field, value) in entries {
@@ -122,9 +129,10 @@ impl FetchSourceContext {
                         // booleanValue on a string: Booleans.parseBoolean
                         JVal::Str(s) if field == "exclude_vectors" => {
                             if s != "true" && s != "false" {
-                                return Err(EsException::illegal_argument(format!(
-                                    "Failed to parse value [{s}] as only [true] or [false] are allowed."
-                                )));
+                                return Err((
+                                    EsException::illegal_argument(format!("Failed to parse value [{s}] as only [true] or [false] are allowed.")),
+                                    at(value),
+                                ));
                             }
                         }
                         JVal::Bool(_) if field == "exclude_vectors" => {}
@@ -133,13 +141,16 @@ impl FetchSourceContext {
                 }
             }
             other => {
-                return Err(EsException::parsing(
-                    node.line,
-                    node.column,
-                    format!(
-                        "Expected one of [VALUE_BOOLEAN, VALUE_STRING, START_ARRAY, START_OBJECT] but found [{}]",
-                        other.token_name()
+                return Err((
+                    EsException::parsing(
+                        node.line,
+                        node.column,
+                        format!(
+                            "Expected one of [VALUE_BOOLEAN, VALUE_STRING, START_ARRAY, START_OBJECT] but found [{}]",
+                            other.token_name()
+                        ),
                     ),
+                    at(node),
                 ))
             }
         }
@@ -259,32 +270,52 @@ impl SourceFilter {
         if !matches!(root.val, JVal::Obj(_)) {
             return Err(EsException::not_supported("filtering a _source that is not a JSON object is not supported yet"));
         }
+        if !self.can_filter_bytes {
+            return Ok(filter_map_root(&root, &self.includes, &self.excludes).into_bytes());
+        }
+        let include_paths = FilterPath::compile(&self.includes)?;
+        let exclude_paths = FilterPath::compile(&self.excludes)?;
+        let mut tree = Some(Tree::Whole(&root));
+        if let (Some(paths), Some(t)) = (&exclude_paths, &tree) {
+            tree = filter_root(t, &FilterPathBasedFilter::new(paths.iter().collect(), false, true));
+        }
+        if let (Some(paths), Some(t)) = (&include_paths, &tree) {
+            tree = filter_root(t, &FilterPathBasedFilter::new(paths.iter().collect(), true, true));
+        }
         let mut out = String::new();
-        if self.can_filter_bytes {
-            let include_paths = FilterPath::compile(&self.includes)?;
-            let exclude_paths = FilterPath::compile(&self.excludes)?;
-            let mut tree = Some(Tree::Whole(&root));
-            if let (Some(paths), Some(t)) = (&exclude_paths, &tree) {
-                tree = filter_root(t, &FilterPathBasedFilter::new(paths.iter().collect(), false, true));
-            }
-            if let (Some(paths), Some(t)) = (&include_paths, &tree) {
-                tree = filter_root(t, &FilterPathBasedFilter::new(paths.iter().collect(), true, true));
-            }
-            match tree {
-                // the filtered parser had no token: Source.empty
-                None => out.push_str("{}"),
-                Some(t) => write(&t, &mut out),
-            }
-        } else {
-            let match_all = Automaton::any();
-            let include = Automaton::compile(&self.includes, Automaton::any());
-            let exclude = Automaton::compile(&self.excludes, Automaton::empty());
-            let JVal::Obj(fields) = &root.val else { unreachable!() };
-            let filtered = filter_map(fields, &include, include.start(), &exclude, exclude.start(), &match_all);
-            write_out(&Out::Map(filtered), &mut out);
+        match tree {
+            // the filtered parser had no token: Source.empty
+            None => out.push_str("{}"),
+            Some(t) => write(&t, &mut out),
         }
         Ok(out.into_bytes())
     }
+
+    /// Source.filter on a source held as a map (Source.fromMap): filterMap,
+    /// over the map's JSON as XContentBuilder wrote it (so in the map's
+    /// iteration order).
+    pub fn filter_map_bytes(&self, source: &[u8]) -> Result<Vec<u8>, EsException> {
+        if self.empty {
+            return Ok(source.to_vec());
+        }
+        let root = parse(source).map_err(|_| EsException::not_supported("filtering a _source that is not JSON is not supported yet"))?;
+        if !matches!(root.val, JVal::Obj(_)) {
+            return Err(EsException::not_supported("filtering a _source that is not a JSON object is not supported yet"));
+        }
+        Ok(filter_map_root(&root, &self.includes, &self.excludes).into_bytes())
+    }
+}
+
+/// SourceFilter.filterMap: XContentMapValues.filter over the root object.
+fn filter_map_root(root: &Node, includes: &[String], excludes: &[String]) -> String {
+    let match_all = Automaton::any();
+    let include = Automaton::compile(includes, Automaton::any());
+    let exclude = Automaton::compile(excludes, Automaton::empty());
+    let JVal::Obj(fields) = &root.val else { unreachable!("checked by the caller") };
+    let filtered = filter_map(fields, &include, include.start(), &exclude, exclude.start(), &match_all);
+    let mut out = String::new();
+    write_out(&Out::Map(filtered), &mut out);
+    out
 }
 
 /// SourceFilter.expandFilters: each filter, then its escaped-dot reading,

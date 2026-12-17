@@ -1,0 +1,1458 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-up-a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-c",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-e",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-a",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "number_of_shards": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "raw": "{\"doc\": {\"a\": 1, \"b\": {\"c\": 2}, \"n\": 1.0, \"e\": 1e2, \"z\": -0, \"s\": \"\\u00e9\\/\"}, \"doc_as_upsert\": true}"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "b": {
+     "d": 3,
+     "c": 2
+    },
+    "list": [
+     1,
+     2
+    ],
+    "a": 1,
+    "zz": 1,
+    "aa": 2,
+    "mm": {
+     "b": 2,
+     "a": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "a": 1,
+    "b": {
+     "c": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": "b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1?_source_includes=b.c,a",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "n": 1.0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "raw": "{\"doc\": {\"a\": 1.0}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "raw": "{\"doc\": {\"a\": 1}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "detect_noop": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "b": {
+     "c": 2
+    },
+    "a": 1
+   },
+   "_source": true,
+   "detect_noop": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1?_source=true",
+  "body": {
+   "doc": {
+    "b": {
+     "c": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1?_source=false",
+  "body": {
+   "doc": {
+    "b": {
+     "c": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1?_source_excludes=b",
+  "body": {
+   "doc": {
+    "b": {
+     "c": 4
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/2",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "upsert": {
+    "y": 2,
+    "ab": {
+     "b": 1
+    }
+   },
+   "_source": "ab"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/2",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "upsert": {
+    "y": 2
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/2"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/3",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "upsert": {
+    "y": 2,
+    "zz": 1,
+    "aa": 1,
+    "bb": 1
+   },
+   "_source": [
+    "y",
+    "zz",
+    "aa",
+    "bb"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/3",
+  "body": {
+   "doc": {
+    "x": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/3?_source_excludes=x",
+  "body": {
+   "doc": {
+    "x": 3
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/4",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true,
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/5",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "upsert": {},
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/6?routing=r1",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/6?routing=r1",
+  "body": {
+   "doc": {
+    "x": 2
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/6?routing=r1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/6",
+  "body": {
+   "doc": {
+    "x": 3
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/6?routing=r1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?refresh=true",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?refresh=wait_for",
+  "body": {
+   "doc": {
+    "x": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?refresh=",
+  "body": {
+   "doc": {
+    "x": 3
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?refresh=true",
+  "body": {
+   "doc": {
+    "x": 3
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1?if_seq_no=0&if_primary_term=1",
+  "body": {
+   "doc": {
+    "q": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/nope?if_seq_no=0&if_primary_term=1",
+  "body": {
+   "doc": {
+    "q": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?if_seq_no=100&if_primary_term=1",
+  "body": {
+   "doc": {
+    "q": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7",
+  "body": {
+   "doc": {
+    "q": 1
+   },
+   "if_seq_no": 1,
+   "if_primary_term": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?if_seq_no=-5&if_primary_term=1",
+  "body": {
+   "doc": {
+    "q": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?if_seq_no=1",
+  "body": {
+   "doc": {
+    "q": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/7?retry_on_conflict=3",
+  "body": {
+   "doc": {
+    "q": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {}
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "script": "ctx._source.a = 2"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?version=2",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?version_type=external&bogus=1",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?if_seq_no=1&if_primary_term=1&retry_on_conflict=1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?if_seq_no=1&if_primary_term=1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "upsert": {
+    "a": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?retry_on_conflict=x",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?doc_as_upsert=yes",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?bogus=1",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "dco": {}
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "detect_noop": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "doc_as_upsert": "true"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "doc_as_upsert": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "if_seq_no": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "upsert": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "raw": "[]"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "raw": "{\"doc\": {\"a\": 1}} x"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "raw": "{\"doc\": {\"a\": 1}, \"doc_as_upsert\": true, \"scripted_upsert\": true}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "raw": "  "
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "raw": "/* c */"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?source=%7B%22doc%22%3A+%7B%22s%22%3A+1%7D%7D&source_content_type=application%2Fjson"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": {
+    "includes": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": [
+    {}
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": {
+    "exclude_vectors": "x"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "if_seq_no": -5
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "script": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "_source": {
+    "includes": [
+     "a"
+    ],
+    "excludes": [
+     "b"
+    ]
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/8?retry_on_conflict=-1",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/40",
+  "body": {
+   "script": "ctx._source.x = 1"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/41",
+  "body": {
+   "script": "ctx._source.x = 1",
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/42",
+  "body": {
+   "script": {
+    "source": "ctx._source.x = 1"
+   },
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "bogus": 1
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {},
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "lang": 1
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "source": "x",
+    "id": "y"
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "id": "s",
+    "lang": "painless"
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "id": "s",
+    "options": {
+     "a": "b"
+    }
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "source": "x",
+    "options": {
+     "b": "1",
+     "a": "2"
+    }
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "source": {
+     "q": 1
+    },
+    "options": {
+     "x": "y"
+    }
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "source": "x",
+    "options": {
+     "a": {}
+    }
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "source": "x",
+    "params": 1
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "inline": "x",
+    "source": "y"
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "stored": 1
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/44",
+  "body": {
+   "script": {
+    "sorce": "x"
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/45",
+  "body": {
+   "script": {
+    "source": "x",
+    "options": {
+     "content_type": "text/plain"
+    }
+   },
+   "upsert": {
+    "y": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/46",
+  "body": {
+   "script": {
+    "id": "nope"
+   },
+   "upsert": {
+    "y": 1
+   },
+   "scripted_upsert": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/43",
+  "body": {
+   "doc": {},
+   "doc_as_upsert": true,
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/43",
+  "body": {
+   "doc": {}
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/43",
+  "body": {
+   "doc": {},
+   "detect_noop": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/30",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "upsert": {
+    "y": 1
+   }
+  },
+  "headers": {
+   "If-Match": "3"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/31",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true
+  },
+  "headers": {
+   "If-Match": "3"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/31",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true
+  },
+  "headers": {
+   "If-Match": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "x": 1
+   }
+  },
+  "headers": {
+   "If-Match": "3"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-a/_alias/zz-up-al",
+  "body": {
+   "routing": "ar"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-al/_update/20",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/20?routing=ar"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-al/_update/20?routing=other",
+  "body": {
+   "doc": {
+    "x": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-al/_update/20",
+  "body": {
+   "doc": {
+    "x": 2
+   },
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-al/_update/21?require_alias=true",
+  "body": {
+   "doc": {
+    "x": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-a/_doc/50?routing=zz",
+  "body": {
+   "x": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-al/_update/50",
+  "body": {
+   "doc": {
+    "x": 2
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-a/_doc/50?routing=zz"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-d",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "dynamic": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-d/_doc/1",
+  "body": {
+   "a": 1,
+   "m": {
+    "x": 1
+   },
+   "l": [
+    {
+     "k": 1,
+     "j": 2
+    }
+   ],
+   "s": "v"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "a": {
+     "k": 1
+    },
+    "m": 5
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-d/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "l": [
+     {
+      "j": 2,
+      "k": 1
+     }
+    ]
+   },
+   "_source": [
+    "l"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "l": [
+     {
+      "j": 2,
+      "k": 1
+     }
+    ]
+   },
+   "_source": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "new": {
+     "b": 1,
+     "a": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-d/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "m": null
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "m": null
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "f": 0.0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"f\": -0.0}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"big\": 12345678901234567890}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"big\": 12345678901234567890}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"n\": 2147483648}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"n\": 2147483648.0}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"g\": 1e400, \"h\": 1.5e-7, \"i\": 123456789.0}}"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-d/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1?_source_excludes=m*,l",
+  "body": {
+   "doc": {
+    "a": {
+     "k": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "a": {
+     "k": 1
+    }
+   },
+   "_source": {
+    "includes": [
+     "a",
+     "new"
+    ],
+    "excludes": [
+     "a.k"
+    ]
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "body": {
+   "doc": {
+    "a": {
+     "k": 2,
+     "z": {
+      "q": [
+       1,
+       {
+        "w": 1
+       }
+      ]
+     }
+    }
+   },
+   "_source": [
+    "a.*"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-d/_update/1",
+  "raw": "{\"doc\": {\"c\": 1 /* comment */, \"d\": \"\\u00e9\"}}"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-d/_doc/1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-e",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "number_of_shards": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-e/_close",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-e/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/9?require_alias=true",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-b/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-b/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-c/_update/1",
+  "body": {
+   "doc": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-up-c"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-a/_mapping",
+  "body": {
+   "properties": {
+    "num": {
+     "type": "long"
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/1",
+  "body": {
+   "doc": {
+    "num": "nope"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-a/_update/10",
+  "body": {
+   "doc": {
+    "num": "nope"
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-c",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-e",
+  "compare": false
+ }
+]

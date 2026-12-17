@@ -1,0 +1,17 @@
+[
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_update/1",
+  "raw": "{\"doc\": {\"a\": 1}, \"doc\": {\"b\": 2}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_update/1",
+  "raw": "{\"doc\": {\"a\": 1,}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_update/1",
+  "raw": "{\"doc\": {\"a\": 1}"
+ }
+]

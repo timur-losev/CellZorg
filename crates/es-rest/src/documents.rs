@@ -74,7 +74,7 @@ use crate::source_filter::{detected_as_json, fetched_source, not_x_content, Fetc
 /// Versions.MATCH_ANY / MATCH_DELETED
 pub const MATCH_ANY: i64 = -3;
 pub const MATCH_DELETED: i64 = -4;
-const UNASSIGNED_PRIMARY_TERM: i64 = 0;
+pub(crate) const UNASSIGNED_PRIMARY_TERM: i64 = 0;
 /// DocWriteRequest.MAX_DOCUMENT_ID_LENGTH_IN_BYTES
 const MAX_DOCUMENT_ID_LENGTH_IN_BYTES: usize = 512;
 
@@ -155,14 +155,14 @@ pub fn parse_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
 }
 
 /// IndexRequest.setIfSeqNo / setIfPrimaryTerm argument checks
-fn check_if_seq_no(v: i64) -> Result<i64, EsException> {
+pub(crate) fn check_if_seq_no(v: i64) -> Result<i64, EsException> {
     if v < 0 && v != UNASSIGNED_SEQ_NO {
         return Err(EsException::illegal_argument(format!("sequence numbers must be non negative. got [{v}].")));
     }
     Ok(v)
 }
 
-fn check_if_primary_term(v: i64) -> Result<i64, EsException> {
+pub(crate) fn check_if_primary_term(v: i64) -> Result<i64, EsException> {
     if v < 0 {
         return Err(EsException::illegal_argument(format!("primary term must be non negative. got [{v}]")));
     }
@@ -170,7 +170,7 @@ fn check_if_primary_term(v: i64) -> Result<i64, EsException> {
 }
 
 /// RestActions.parseVersion
-fn parse_version(req: &RestRequest) -> Result<i64, EsException> {
+pub(crate) fn parse_version(req: &RestRequest) -> Result<i64, EsException> {
     if req.has_param("version") {
         return req.param_as_long("version", MATCH_ANY);
     }
@@ -203,7 +203,7 @@ pub struct WriteItem {
 }
 
 impl WriteItem {
-    fn new(index: String) -> WriteItem {
+    pub(crate) fn new(index: String) -> WriteItem {
         WriteItem {
             index,
             id: None,
@@ -258,7 +258,7 @@ impl WriteItem {
 
     /// IndexRequest.validate / DeleteRequest.validate (ReplicationRequest
     /// .validate first)
-    fn validate(&self) -> Vec<String> {
+    pub(crate) fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
         if self.delete {
             if self.index_missing {
@@ -312,19 +312,19 @@ impl WriteItem {
 /// The outcome of one item.
 pub struct ItemOutcome {
     op: &'static str,
-    index: String,
-    id: Option<String>,
+    pub(crate) index: String,
+    pub(crate) id: Option<String>,
     /// the routing the shard request carried: the request's own, or the one
     /// an alias set (BulkOperation mutates the request; the index API's
     /// Location header reads it back)
-    routing: Option<String>,
-    result: Result<(WriteResult, u32), EsException>,
+    pub(crate) routing: Option<String>,
+    pub(crate) result: Result<(WriteResult, u32), EsException>,
     forced_refresh: bool,
 }
 
 impl ItemOutcome {
     /// DocWriteResponse.innerToXContent
-    fn response_fields(&self, r: &WriteResult, total: u32) -> String {
+    pub(crate) fn response_fields(&self, r: &WriteResult, total: u32) -> String {
         format!(
             r#""_index":{},"_id":{},"_version":{},"result":"{}",{}"_shards":{{"total":{total},"successful":1,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
             string(&self.index),
@@ -354,7 +354,7 @@ impl ItemOutcome {
 }
 
 /// URLEncoder.encode (application/x-www-form-urlencoded, UTF-8)
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -367,7 +367,7 @@ fn url_encode(s: &str) -> String {
 }
 
 /// IndexNotFoundException(message, index)
-fn index_not_found_because(index: &str, why: &str) -> EsException {
+pub(crate) fn index_not_found_because(index: &str, why: &str) -> EsException {
     EsException::new("index_not_found_exception", format!("no such index [{index}] and {why}"), 404).with_index(index, "_na_")
 }
 
@@ -417,7 +417,7 @@ fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
 
 /// An index name that is a date math expression (`<...>`), which
 /// IndexNameExpressionResolver.resolveDateMathExpression would resolve.
-fn is_date_math(index: &str) -> bool {
+pub(crate) fn is_date_math(index: &str) -> bool {
     index.len() > 1 && index.starts_with('<') && index.ends_with('>')
 }
 
