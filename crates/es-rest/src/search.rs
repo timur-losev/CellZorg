@@ -240,10 +240,9 @@ impl Node {
         let started = Instant::now();
         let index = req.param("index");
         let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
-        let body = if req.has_content() { req.content().to_vec() } else { Vec::new() };
         req.finish_prepare()?;
         params.check_supported(if is_search { "_search" } else { "_count" })?;
-        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, .. } = params;
+        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, body, .. } = params;
         let request = ShardRequest { q, size, from, body, is_search };
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
 

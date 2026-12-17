@@ -1,0 +1,235 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-sp",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sp",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sp/_bulk?refresh=true",
+  "body": null,
+  "raw": "{\"index\":{\"_id\":\"1\"}}\n{\"t\":\"a\",\"n\":1}\n{\"index\":{\"_id\":\"2\"}}\n{\"t\":\"b\",\"n\":2}\n",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_count?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sp/_count?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Fjson%3B%20charset%3DUTF-8",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=APPLICATION%2FJSON",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Fvnd.elasticsearch%2Bjson%3Bcompatible-with%3D9",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Fx-ndjson",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2F%2A",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=%2A%2F%2A",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=text%2Fplain",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Fjson%2Ctext%2Fplain",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2F",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=%20application%2Fjson",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%20%2Fjson",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Fjson%20%3Bx%3D1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=a%2Fb%2Fc",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=%20%3B",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Fvnd.elasticsearch%2Bjson%3Bcompatible-with%3D7",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application%2Ffoo",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_count?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_count?source=&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_count?source=%20&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%20%0A&source_content_type=application/json",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22size%22%3A0%7D&source_content_type=application/json&size=1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sp/_search?source=%7B%22size%22%3A0%7D&source_content_type=application/json",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sp/_count?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_count?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json&q=t:b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json&q=t:b",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=application/json&siz=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&source_content_type=bogus&from=-1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sp/_search?source=%7B%22query%22%3A%7B%22match%22%3A%7B%22t%22%3A%22a%22%7D%7D%7D&from=-1",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sp",
+  "body": null,
+  "compare": false
+ }
+]

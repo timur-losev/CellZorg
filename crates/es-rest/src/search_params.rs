@@ -9,7 +9,9 @@
 //   StoredFieldsContext.fromRestRequest, FetchSourceContext.parseFromRestRequest,
 //   SliceIndexing.parseSearchRoutingOrSliceWithProvenance,
 //   IndicesOptions.fromRequest, SearchParamsParser.parseCcsMinimizeRoundtrips,
-//   SearchType.fromString, Operator.fromString (server/, same release)
+//   SearchType.fromString, Operator.fromString (server/, same release),
+//   RestRequest.contentOrSourceParam and parseContentType,
+//   libs/x-content/.../ParsedMediaType.parseMediaType, XContentType (media type registry)
 //
 // The URL parameters of _search and _count, read in the handlers' order.
 // The order is a contract twice over: the first invalid value is the error
@@ -39,6 +41,8 @@ pub struct SearchParams {
     pub routing: Option<String>,
     /// accepted by ES, not run here yet (first one is reported)
     pub not_yet: Vec<&'static str>,
+    /// the request body, from the content or the `source` parameter
+    pub body: Vec<u8>,
 }
 
 impl SearchParams {
@@ -130,27 +134,122 @@ fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
     Ok(routing)
 }
 
-/// RestRequest.hasContentOrSourceParam / contentOrSourceParam: a body given
-/// in the `source` parameter.
-fn source_param(req: &RestRequest, not_yet: &mut Vec<&'static str>) -> bool {
-    if req.has_param("source") {
-        req.param("source");
-        req.param("source_content_type");
-        not_yet.push("source");
-        return true;
+/// The XContent types (XContentType's media type registry, the
+/// vnd.elasticsearch+ variants folded into their base type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XContentKind {
+    Json,
+    Smile,
+    Yaml,
+    Cbor,
+}
+
+/// ParsedMediaType's token characters (RFC 7230 tchar)
+fn is_tchars(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
+}
+
+/// Java String.split: the pieces, trailing empty ones dropped.
+fn java_split<'a>(s: &'a str, pieces: Vec<&'a str>) -> Vec<&'a str> {
+    let mut v = pieces;
+    if s.is_empty() {
+        return vec![""];
     }
-    false
+    while v.len() > 1 && v.last() == Some(&"") {
+        v.pop();
+    }
+    if v.len() == 1 && v[0].is_empty() {
+        v.clear();
+    }
+    v
+}
+
+/// RestRequest.parseContentType for one header value: None when no XContent
+/// type is registered for it (or it is a media range).
+pub fn parse_content_type(raw: &str) -> Result<Option<XContentKind>, EsException> {
+    let invalid = || EsException::illegal_argument(format!("invalid Content-Type header [{raw}]"));
+    // split("[ \t]*;")
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (i, c) in raw.char_indices() {
+        if c == ';' {
+            parts.push(raw[start..i].trim_end_matches([' ', '\t']));
+            start = i + 1;
+        }
+    }
+    parts.push(&raw[start..]);
+    let elements = java_split(raw, parts);
+    let Some(first) = elements.first() else {
+        return Err(EsException::illegal_argument("empty Content-Type header"));
+    };
+    let split = java_split(first, first.split('/').collect());
+    if !(split.len() == 2 && is_tchars(split[0]) && is_tchars(split[1].trim())) {
+        return Err(invalid());
+    }
+    // XContentType.fromMediaType(elements[0]): ParsedMediaType.parseMediaType
+    // (its media-range test cannot fire here: a ',' already failed above)
+    if *first == "*/*" {
+        return Ok(None);
+    }
+    let lower = first.to_lowercase();
+    let typ: Vec<&str> = lower.split('/').collect();
+    let (t, sub) = (typ[0].trim(), typ[1].trim());
+    if !(is_tchars(t) && is_tchars(sub)) {
+        return Err(EsException::illegal_argument(format!("invalid media-type [{first}]")));
+    }
+    Ok(match (t, sub) {
+        ("application", "json" | "x-ndjson" | "*" | "vnd.elasticsearch+json" | "vnd.elasticsearch+x-ndjson") => Some(XContentKind::Json),
+        ("application", "smile" | "vnd.elasticsearch+smile") => Some(XContentKind::Smile),
+        ("application", "yaml" | "vnd.elasticsearch+yaml") => Some(XContentKind::Yaml),
+        ("application", "cbor" | "vnd.elasticsearch+cbor") => Some(XContentKind::Cbor),
+        _ => None,
+    })
+}
+
+/// RestRequest.contentOrSourceParam, for handlers that read it: the body,
+/// else the `source` parameter as the XContent type `source_content_type`
+/// names (both required). With a body, `source` is not read, so it is then
+/// an unrecognized parameter. Empty: neither was given.
+pub fn content_or_source_param(req: &RestRequest) -> Result<Vec<u8>, EsException> {
+    if req.has_content() {
+        return Ok(req.content().to_vec());
+    }
+    if !req.has_param("source") {
+        return Ok(Vec::new());
+    }
+    let source = req.param("source");
+    let type_param = req.param("source_content_type");
+    let (Some(source), Some(type_param)) = (source, type_param) else {
+        return Err(EsException::validation_base(&["source and source_content_type parameters are required".to_string()]));
+    };
+    match parse_content_type(&type_param)? {
+        Some(XContentKind::Json) => Ok(source.into_bytes()),
+        Some(kind) => {
+            let name = match kind {
+                XContentKind::Smile => "smile",
+                XContentKind::Yaml => "yaml",
+                XContentKind::Cbor => "cbor",
+                XContentKind::Json => unreachable!("handled above"),
+            };
+            Err(EsException::not_supported(format!("{name} request bodies are not supported yet")))
+        }
+        None => Err(EsException::validation_base(&[format!("Unknown value for source_content_type [{type_param}]")])),
+    }
 }
 
 /// RestSearchAction.prepareRequest up to the unconsumed-parameter check.
 pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException> {
     let mut p = SearchParams::default();
-    let nv = &mut p.not_yet;
     // the BwC parameter is read and dropped, as ES does
     req.param("min_compatible_shard_node");
-    // parseSearchRequest
+    // withContentOrSourceParamParserOrNull, then parseSearchRequest, which
+    // parses the body first: a `source` holding no token fails there
+    p.body = content_or_source_param(req)?;
+    if !req.has_content() && req.has_param("source") && p.body.iter().all(u8::is_ascii_whitespace) {
+        return Err(EsException::parsing(1, 0, "Expected [START_OBJECT] but found [null]"));
+    }
+    let nv = &mut p.not_yet;
     req.param("index");
-    source_param(req, nv);
     mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
     if req.has_param("pre_filter_shard_size") {
         req.param_as_int("pre_filter_shard_size")?;
@@ -304,8 +403,12 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     let mut p = SearchParams::default();
     req.param("index");
     indices_options(req, &mut p.not_yet);
-    let from_source_param = source_param(req, &mut p.not_yet);
-    if !req.has_content() && !from_source_param {
+    p.body = content_or_source_param(req)?;
+    // RestActions.getQueryContent: a body holding no token is no query
+    if p.body.iter().all(u8::is_ascii_whitespace) {
+        p.body.clear();
+    }
+    if !req.has_content() && !req.has_param("source") {
         p.q = url_query(req, &mut p.not_yet)?;
     }
     p.routing = search_routing(req)?;
@@ -430,6 +533,57 @@ mod tests {
         assert_eq!(
             r.finish_prepare().unwrap_err().reason,
             "request [/i/_count] contains unrecognized parameter: [q]"
+        );
+    }
+
+    #[test]
+    fn content_types_follow_parsed_media_type() {
+        use XContentKind::*;
+        let kind = |raw: &str| parse_content_type(raw).map_err(|e| e.reason);
+        assert_eq!(kind("application/json"), Ok(Some(Json)));
+        assert_eq!(kind("Application/JSON; charset=UTF-8"), Ok(Some(Json)));
+        assert_eq!(kind("application/vnd.elasticsearch+json;compatible-with=9"), Ok(Some(Json)));
+        assert_eq!(kind("application/*"), Ok(Some(Json)));
+        assert_eq!(kind("application/yaml"), Ok(Some(Yaml)));
+        assert_eq!(kind("*/*"), Ok(None));
+        assert_eq!(kind("text/plain"), Ok(None));
+        assert_eq!(kind("application/json,text/plain"), Err("invalid Content-Type header [application/json,text/plain]".to_string()));
+        // Java's split keeps a lone empty piece but drops trailing ones
+        assert_eq!(kind(""), Err("invalid Content-Type header []".to_string()));
+        assert_eq!(kind(" ;"), Err("empty Content-Type header".to_string()));
+        assert_eq!(kind("application/"), Err("invalid Content-Type header [application/]".to_string()));
+        assert_eq!(kind("a/b/c"), Err("invalid Content-Type header [a/b/c]".to_string()));
+    }
+
+    #[test]
+    fn source_parameter_stands_in_for_the_body() {
+        let body = |uri: &str| {
+            let r = req("GET", uri, b"");
+            read_search_params(&r).map(|p| String::from_utf8(p.body).unwrap()).map_err(|e| e.reason)
+        };
+        assert_eq!(body("/i/_search?source=%7B%7D&source_content_type=application/json"), Ok("{}".to_string()));
+        assert_eq!(body("/i/_search"), Ok(String::new()));
+        let missing = Err("Validation Failed: 1: source and source_content_type parameters are required;".to_string());
+        assert_eq!(body("/i/_search?source=%7B%7D"), missing);
+        assert_eq!(body("/i/_search?source_content_type=application/json"), Ok(String::new()));
+        assert_eq!(
+            body("/i/_search?source=%7B%7D&source_content_type=text/plain"),
+            Err("Validation Failed: 1: Unknown value for source_content_type [text/plain];".to_string())
+        );
+        // the search parser meets no token
+        assert_eq!(
+            body("/i/_search?source=%20&source_content_type=application/json"),
+            Err("Expected [START_OBJECT] but found [null]".to_string())
+        );
+        // _count reads a blank body as no query
+        let r = req("GET", "/i/_count?source=&source_content_type=application/json", b"");
+        assert!(read_count_params(&r).unwrap().body.is_empty());
+        // with a body, source is not read
+        let r = req("POST", "/i/_search?source=%7B%7D&source_content_type=application/json", b"{}");
+        read_search_params(&r).unwrap();
+        assert_eq!(
+            r.finish_prepare().unwrap_err().reason,
+            "request [/i/_search] contains unrecognized parameters: [source] -> did you mean [_source]?, [source_content_type]"
         );
     }
 }
