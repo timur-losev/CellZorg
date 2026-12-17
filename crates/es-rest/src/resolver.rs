@@ -12,6 +12,7 @@
 //   transport/RemoteClusterAware.java (isRemoteIndexName, getRemoteIndexExpressions)
 //   action/support/IndexComponentSelector.java
 //   cluster/metadata/ProjectMetadata.java (getConcrete*Indices, findDataStreams)
+//   cluster/metadata/IndexAbstraction.java (isDataStreamRelated)
 //
 // Index expressions to concrete index names, against the project view this
 // node holds: the indices it serves (writable and read-only) and the data
@@ -146,6 +147,12 @@ impl Project {
         Ok(project)
     }
 
+    /// IndexNameExpressionResolver.hasIndexAbstraction (without date math):
+    /// an index, data stream or alias of that name exists
+    pub fn has_abstraction(&self, name: &str) -> bool {
+        self.lookup(name).is_some()
+    }
+
     fn lookup(&self, name: &str) -> Option<Abstraction<'_>> {
         if let Some(i) = self.indices.get(name) {
             return Some(Abstraction::Index(i));
@@ -198,12 +205,10 @@ impl Abstraction<'_> {
         }
     }
 
+    /// IndexAbstraction.isDataStreamRelated: a data stream (and a data
+    /// stream alias); a concrete index never is, backing indices included
     fn is_data_stream_related(&self) -> bool {
-        match self {
-            Abstraction::Index(i) => i.data_stream.is_some(),
-            Abstraction::DataStream(_) => true,
-            Abstraction::Alias(_) => false,
-        }
+        matches!(self, Abstraction::DataStream(_))
     }
 }
 
@@ -522,7 +527,15 @@ fn ensure_alias_or_index_exists(ctx: &Context, name: &str, selector: Option<Sele
         return if ignore_unavailable { Ok(false) } else { Err(not_found(&[name.to_string()])) };
     };
     if let Abstraction::Alias(a) = abstraction {
-        // ignoreAliases is never set by the APIs served here
+        // ignoreAliases (delete index): an alias counts as unavailable
+        if ctx.options.ignore_aliases {
+            if ignore_unavailable {
+                return Ok(false);
+            }
+            return Err(EsException::illegal_argument(format!(
+                "The provided expression [{name}] matches an alias, specify the corresponding concrete indices instead."
+            )));
+        }
         return Err(aliases_not_supported(a));
     }
     if abstraction.is_data_stream_related() && !ctx.include_data_streams {
@@ -558,13 +571,17 @@ fn resolve_all(ctx: &Context, selector: Option<Selector>) -> Result<Vec<Resolved
             }
         }
     }
-    // data streams and aliases (ignoreAliases is false for these APIs)
+    if !ctx.include_data_streams && o.ignore_aliases {
+        return Ok(resolved);
+    }
+    // data streams and aliases
     for a in ctx.project.abstractions() {
         if !(o.include_hidden || !a.is_hidden()) {
             continue;
         }
         let candidate = match a {
             Abstraction::DataStream(_) => ctx.include_data_streams,
+            Abstraction::Alias(_) if o.ignore_aliases => false,
             Abstraction::Alias(name) => return Err(aliases_not_supported(name)),
             Abstraction::Index(_) => false,
         };
@@ -610,6 +627,9 @@ fn match_wildcard_to_resources(ctx: &Context, pattern: &str, selector: Option<Se
 
 /// shouldExpandToIndexAbstraction
 fn should_expand_to_index_abstraction(ctx: &Context, pattern: &str, a: Abstraction) -> Result<bool, EsException> {
+    if ctx.options.ignore_aliases && matches!(a, Abstraction::Alias(_)) {
+        return Ok(false);
+    }
     if !ctx.include_data_streams && a.is_data_stream_related() {
         return Ok(false);
     }
@@ -777,6 +797,39 @@ mod tests {
         let all = IndicesOptions { include_hidden: true, ..STRICT };
         // Elasticsearch's order here is a HashSet's; this port's is by name
         assert_eq!(resolve(&["_all"], all).unwrap(), [".ds-ilm-1", "h1", "logs1", "w1", "w2"]);
+    }
+
+    #[test]
+    fn delete_index_options_skip_aliases_and_data_streams() {
+        // DeleteIndexRequest.DEFAULT_INDICES_OPTIONS, includeDataStreams false
+        let delete = IndicesOptions {
+            match_closed: true,
+            allow_alias_to_multiple_indices: false,
+            allow_selectors: false,
+            ignore_aliases: true,
+            ..STRICT
+        };
+        let mut p = project();
+        p.aliases.insert("al".into());
+        let run = |exprs: &[&str], o: IndicesOptions| {
+            let exprs: Vec<String> = exprs.iter().map(|s| s.to_string()).collect();
+            concrete_index_names(&p, o, false, &exprs)
+        };
+        // a backing index is a concrete index, not data-stream related
+        assert_eq!(run(&[".ds-*"], delete).unwrap(), [".ds-ilm-1"]);
+        assert_eq!(run(&[".ds-ilm-1"], delete).unwrap(), [".ds-ilm-1"]);
+        let e = run(&["ilm"], delete).unwrap_err();
+        assert_eq!(e.reason, "no such index [ilm]");
+        assert!(e.metadata.iter().any(|(k, v)| k == "excluded_ds" && v == &["true".to_string()]));
+        assert_eq!(run(&["*"], delete).unwrap(), ["logs1", "w1", "w2"]);
+        let all = IndicesOptions { include_hidden: true, ..delete };
+        assert_eq!(run(&["*", "-.ds-*"], all).unwrap(), ["h1", "logs1", "w1", "w2"]);
+        assert_eq!(run(&["a*"], delete).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&["al"], delete).unwrap_err().reason,
+            "The provided expression [al] matches an alias, specify the corresponding concrete indices instead."
+        );
+        assert_eq!(run(&["al", "w1"], IndicesOptions { ignore_unavailable: true, ..delete }).unwrap(), ["w1"]);
     }
 
     #[test]

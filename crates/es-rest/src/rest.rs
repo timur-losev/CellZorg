@@ -297,9 +297,13 @@ impl RestRequest {
         // `human` adds human-readable variants of the fields that have one;
         // a handler with such fields reads it through human()
         self.param_as_bool("human", false)?;
-        if self.param_as_bool("error_trace", false)? {
-            return Err(EsException::not_supported("[error_trace] is not supported yet"));
-        }
+        // RestController.validateErrorTrace consumes error_trace first; it
+        // fails only with http.detailed_errors.enabled=false, a setting this
+        // node does not offer (detailed errors are always on). A true value
+        // makes Elasticsearch add each exception's Java stack trace as
+        // `stack_trace`; there is no Java stack here, so the error body is
+        // the same as without it (DIVERGENCES D-0012).
+        self.param_as_bool("error_trace", false)?;
         Ok(())
     }
 

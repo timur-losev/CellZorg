@@ -3,6 +3,8 @@
 //   server/src/main/java/org/elasticsearch/rest/action/search/{RestSearchAction,RestCountAction}.java
 //   server/src/main/java/org/elasticsearch/search/{SearchHit,SearchHits}.java (toXContent shape)
 //   server/src/main/java/org/elasticsearch/rest/RestController.java (route dispatch)
+//   server/src/main/java/org/elasticsearch/action/search/{SearchPhaseController,CountOnlyQueryPhaseResultConsumer}.java
+//     (newSearchPhaseResults, TopDocsStats.getTotalHits)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -31,7 +33,10 @@ use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
 use crate::json::{java_float, string};
 use crate::rest::{error_response, no_handler, RestRequest};
-use crate::search_params::{read_count_params, read_search_params, SearchParams};
+use crate::search_params::{
+    read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
+    TRACK_TOTAL_HITS_DISABLED,
+};
 
 /// A read-only index: a shard directory served from its latest commit.
 pub struct IndexEntry {
@@ -60,6 +65,13 @@ pub struct NodeSettings {
     pub node_name: String,
     /// cluster.name (ClusterName.DEFAULT: "elasticsearch")
     pub cluster_name: String,
+    /// action.destructive_requires_name (DestructiveOperations.REQUIRES_NAME_SETTING,
+    /// default true). Elasticsearch also updates it through the cluster
+    /// settings API, which this node does not serve yet.
+    pub destructive_requires_name: bool,
+    /// action.auto_create_index (AutoCreateIndex.AUTO_CREATE_INDEX_SETTING,
+    /// default "true"); dynamic in Elasticsearch, a node setting here
+    pub auto_create_index: crate::auto_create::AutoCreate,
 }
 
 impl NodeSettings {
@@ -68,11 +80,20 @@ impl NodeSettings {
     pub fn parse(pairs: &[String]) -> Result<NodeSettings, String> {
         let mut node_name = None;
         let mut cluster_name = None;
+        let mut destructive_requires_name = true;
+        let mut auto_create_index = crate::auto_create::AutoCreate::default();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             match k {
                 "node.name" => node_name = Some(v.to_string()),
                 "cluster.name" => cluster_name = Some(v.to_string()),
+                // Setting.boolSetting: Booleans.parseBoolean, wrapped by Setting.get
+                "action.destructive_requires_name" => {
+                    destructive_requires_name = crate::rest::parse_boolean(v).map_err(|e| {
+                        format!("Failed to parse value [{v}] for setting [{k}]: {}", e.reason)
+                    })?
+                }
+                "action.auto_create_index" => auto_create_index = crate::auto_create::AutoCreate::parse(v)?,
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
@@ -80,6 +101,8 @@ impl NodeSettings {
         Ok(NodeSettings {
             node_name: node_name.unwrap_or_else(host),
             cluster_name: cluster_name.unwrap_or_else(|| "elasticsearch".into()),
+            destructive_requires_name,
+            auto_create_index,
         })
     }
 }
@@ -194,7 +217,6 @@ fn api_not_supported(api: &str) -> EsException {
     EsException::not_supported(format!("the [{api}] API is not supported yet"))
 }
 
-const TRACK_TOTAL_HITS: usize = 10_000;
 
 /// Elasticsearch's default "BM25" similarity is LegacyBM25Similarity, which
 /// scores with BM25Similarity.scorer(boost * (1 + k1), ...) — k1 = 1.2f.
@@ -221,10 +243,24 @@ impl Node {
             Ok(r) => r,
             Err(e) => return error_response(&e),
         };
-        let mut resp = match self.dispatch(&mut r) {
-            Some(Ok(resp)) => resp,
-            Some(Err(e)) => error_response(&e),
-            None => no_handler(&raw_uri, &method),
+        // a panic is a bug of this node: answer it as Elasticsearch answers
+        // an unexpected exception (500) instead of dropping the connection.
+        // Locks it held stay poisoned: requests needing them fail the same
+        // way until restart, which keeps a half-done change from being
+        // built on.
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch(&mut r)));
+        let mut resp = match dispatched {
+            Ok(Some(Ok(resp))) => resp,
+            Ok(Some(Err(e))) => error_response(&e),
+            Ok(None) => no_handler(&raw_uri, &method),
+            Err(panic) => {
+                let what = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown panic");
+                error_response(&EsException::internal(format!("internal error: {what}")))
+            }
         };
         // AbstractRestChannel: ?pretty lays out every response it builds,
         // errors included
@@ -272,6 +308,7 @@ impl Node {
                 bind(r, &[("index", index)]);
                 Box::new(|r| crate::admin::create_index(self, r))
             }
+            ("DELETE", []) => Box::new(|r| crate::admin::delete_index(self, r)),
             ("DELETE", [index]) => {
                 bind(r, &[("index", index)]);
                 Box::new(|r| crate::admin::delete_index(self, r))
@@ -374,7 +411,7 @@ impl Node {
         let body = if req.has_content() { req.content().to_vec() } else { Vec::new() };
         req.finish_prepare()?;
         params.check_supported(if is_search { "_search" } else { "_count" })?;
-        let SearchParams { q, size, from, .. } = params;
+        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, .. } = params;
         let target = self.resolve(&index).ok_or_else(|| EsException::index_not_found(&index))?;
         let (mut reader, kinds) = match &target {
             Resolved::Static(e) if e.number_of_shards != 1 => {
@@ -403,7 +440,11 @@ impl Node {
         };
         let types = dsl::FieldTypes::Mapping(&kinds);
         if is_search {
-            search(&mut reader, &types, &index, q, size, from, &body)
+            let total_hits = TotalHitsOptions {
+                up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
+                as_int: total_hits_as_int,
+            };
+            search(&mut reader, &types, &index, q, size, from, total_hits, &body)
         } else {
             let (query, _, _) = parse_request(q, None, None, &body, &types, &["query"]).map_err(dsl_exception)?;
             let n = count(&mut reader, &query).map_err(internal)?;
@@ -412,6 +453,36 @@ impl Node {
     }
 }
 
+/// How hits.total is counted and rendered.
+#[derive(Clone, Copy)]
+struct TotalHitsOptions {
+    /// trackTotalHitsUpTo (SearchContext constants)
+    up_to: i32,
+    /// rest_total_hits_as_int
+    as_int: bool,
+}
+
+impl TotalHitsOptions {
+    /// SearchPhaseController.TopDocsStats.getTotalHits, then SearchHits'
+    /// rendering: `"total":N` as a number (-1 when not tracked), else an
+    /// object, absent when not tracked.
+    fn render(self, total: usize) -> String {
+        let tracked = match self.up_to {
+            TRACK_TOTAL_HITS_DISABLED => None,
+            TRACK_TOTAL_HITS_ACCURATE => Some((total, "eq")),
+            n if total <= n as usize => Some((total, "eq")),
+            n => Some((n as usize, "gte")),
+        };
+        match (self.as_int, tracked) {
+            (true, Some((value, _))) => format!(r#""total":{value},"#),
+            (true, None) => r#""total":-1,"#.to_string(),
+            (false, Some((value, relation))) => format!(r#""total":{{"value":{value},"relation":"{relation}"}},"#),
+            (false, None) => String::new(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn search(
     reader: &mut IndexReader,
     types: &dsl::FieldTypes,
@@ -419,6 +490,7 @@ fn search(
     q: Option<String>,
     size_param: Option<i32>,
     from_param: Option<i32>,
+    total_hits: TotalHitsOptions,
     body: &[u8],
 ) -> Result<Response, EsException> {
     let started = Instant::now();
@@ -426,7 +498,9 @@ fn search(
     let (query, size, from) = parse_request(q, size_param, from_param, body, types, &allowed).map_err(dsl_exception)?;
     let total = count(reader, &query).map_err(internal)?;
     // aggregations over the live matching docs
-    let agg_specs = body_aggs(body).map_err(dsl_exception)?;
+    let agg_request = body_aggs(body).map_err(dsl_exception)?;
+    let aggs_requested = agg_request.is_some();
+    let agg_specs = agg_request.unwrap_or_default();
     let aggs_json = if agg_specs.is_empty() {
         None
     } else {
@@ -471,12 +545,21 @@ fn search(
         one.push('}');
         hit_json.push(one);
     }
-    let (value, relation) = if total > TRACK_TOTAL_HITS { (TRACK_TOTAL_HITS, "gte") } else { (total, "eq") };
+    let total_json = total_hits.render(total);
+    // SearchPhaseController.newSearchPhaseResults: a request that only wants
+    // an accurate count (size 0, no aggregations; suggest, rank, knn and
+    // profile are not served here) is reduced by CountOnlyQueryPhaseResultConsumer,
+    // whose terminatedEarly is always set, so the response carries it
+    let terminated_early = if size == 0 && !aggs_requested && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE {
+        r#""terminated_early":false,"#
+    } else {
+        ""
+    };
     let took = started.elapsed().as_millis();
     Ok(Response::json(
         200,
         format!(
-            r#"{{"took":{took},"timed_out":false,{SHARDS_OK},"hits":{{"total":{{"value":{value},"relation":"{relation}"}},"max_score":{},"hits":[{}]}}{}}}"#,
+            r#"{{"took":{took},"timed_out":false,{terminated_early}{SHARDS_OK},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}}}"#,
             max_score.map(java_float).unwrap_or_else(|| "null".into()),
             hit_json.join(","),
             aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
@@ -548,16 +631,30 @@ fn parse_request(
 }
 
 /// The "aggs"/"aggregations" section of a search body, if any.
-fn body_aggs(body: &[u8]) -> Result<Vec<crate::aggs::AggSpec>, DslError> {
+/// The body's aggregations; None when it has no aggs / aggregations key.
+fn body_aggs(body: &[u8]) -> Result<Option<Vec<crate::aggs::AggSpec>>, DslError> {
     if body.is_empty() {
-        return Ok(vec![]);
+        return Ok(None);
     }
     let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
         kind: "x_content_parse_exception",
         reason: e.to_string(),
     })?;
-    match body.get("aggs").or_else(|| body.get("aggregations")) {
-        Some(a) => crate::aggs::parse_aggs(a),
-        None => Ok(vec![]),
+    body.get("aggs").or_else(|| body.get("aggregations")).map(crate::aggs::parse_aggs).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn total_hits_render_like_search_hits() {
+        let t = |up_to, as_int| TotalHitsOptions { up_to, as_int };
+        assert_eq!(t(DEFAULT_TRACK_TOTAL_HITS_UP_TO, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
+        assert_eq!(t(3, false).render(5), r#""total":{"value":3,"relation":"gte"},"#);
+        assert_eq!(t(5, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
+        assert_eq!(t(TRACK_TOTAL_HITS_DISABLED, false).render(5), "");
+        assert_eq!(t(TRACK_TOTAL_HITS_ACCURATE, true).render(20_000), r#""total":20000,"#);
+        assert_eq!(t(TRACK_TOTAL_HITS_DISABLED, true).render(5), r#""total":-1,"#);
     }
 }

@@ -22,7 +22,7 @@
 
 use es_index::errors::EsException;
 
-use crate::rest::{parse_boolean, RestRequest};
+use crate::rest::RestRequest;
 
 /// The URL parameters a search or count request carries.
 #[derive(Debug, Default)]
@@ -30,6 +30,11 @@ pub struct SearchParams {
     pub q: Option<String>,
     pub size: Option<i32>,
     pub from: Option<i32>,
+    /// SearchSourceBuilder.trackTotalHitsUpTo set from the URL (None: unset,
+    /// i32::MAX: accurate, -1: disabled)
+    pub track_total_hits_up_to: Option<i32>,
+    /// rest_total_hits_as_int: hits.total rendered as a number
+    pub total_hits_as_int: bool,
     /// accepted by ES, not run here yet (first one is reported)
     pub not_yet: Vec<&'static str>,
 }
@@ -43,6 +48,12 @@ impl SearchParams {
         }
     }
 }
+
+/// SearchContext.TRACK_TOTAL_HITS_ACCURATE / TRACK_TOTAL_HITS_DISABLED /
+/// DEFAULT_TRACK_TOTAL_HITS_UP_TO
+pub const TRACK_TOTAL_HITS_ACCURATE: i32 = i32::MAX;
+pub const TRACK_TOTAL_HITS_DISABLED: i32 = -1;
+pub const DEFAULT_TRACK_TOTAL_HITS_UP_TO: i32 = 10_000;
 
 /// RestActions.queryStringParams
 const QUERY_STRING_PARAMS: [&str; 5] = ["df", "analyzer", "analyze_wildcard", "lenient", "default_operator"];
@@ -207,10 +218,23 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     }
     if req.has_param("track_total_hits") {
         let v = req.param("track_total_hits").unwrap_or_default();
-        if parse_boolean(&v).is_err() || v.is_empty() {
-            req.param_as_int("track_total_hits")?;
-        }
-        nv.push("track_total_hits");
+        // Booleans.isBoolean: exactly "true" or "false"
+        p.track_total_hits_up_to = Some(if v == "true" || v == "false" {
+            if req.param_as_bool("track_total_hits", true)? {
+                TRACK_TOTAL_HITS_ACCURATE
+            } else {
+                TRACK_TOTAL_HITS_DISABLED
+            }
+        } else {
+            // SearchSourceBuilder.trackTotalHitsUpTo
+            let n = req.param_as_int("track_total_hits")?.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO);
+            if n < TRACK_TOTAL_HITS_DISABLED {
+                return Err(EsException::illegal_argument(format!(
+                    "[track_total_hits] parameter must be positive or equals to -1, got {n}"
+                )));
+            }
+            n
+        });
     }
     mark(nv, "sort", req.param("sort").is_some());
     mark(nv, "stats", req.param("stats").is_some());
@@ -245,10 +269,20 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     search_routing(req)?;
     mark(nv, "preference", req.param("preference").is_some());
     indices_options(req, nv);
-    // validateSearchRequest
-    let total_hits_as_int = req.has_param("rest_total_hits_as_int");
-    req.param_as_bool("rest_total_hits_as_int", false)?;
-    mark(nv, "rest_total_hits_as_int", total_hits_as_int);
+    // validateSearchRequest: checkRestTotalHits
+    p.total_hits_as_int = req.param_as_bool("rest_total_hits_as_int", false)?;
+    if p.total_hits_as_int {
+        match p.track_total_hits_up_to {
+            None => p.track_total_hits_up_to = Some(TRACK_TOTAL_HITS_ACCURATE),
+            Some(n) if n != TRACK_TOTAL_HITS_ACCURATE && n != TRACK_TOTAL_HITS_DISABLED => {
+                return Err(EsException::illegal_argument(format!(
+                    "[rest_total_hits_as_int] cannot be used if the tracking of total hits is not accurate, got {n}"
+                )))
+            }
+            Some(_) => {}
+        }
+    }
+    let nv = &mut p.not_yet;
     let named_scores = req.has_param("include_named_queries_score");
     req.param_as_bool("include_named_queries_score", false)?;
     mark(nv, "include_named_queries_score", named_scores);
@@ -345,6 +379,33 @@ mod tests {
         let e = read_count_params(&r).unwrap_err();
         assert_eq!(e.reason, "Failed to parse float parameter [min_score] with value [abc]");
         assert_eq!(e.caused_by.unwrap().error_type, "number_format_exception");
+    }
+
+    #[test]
+    fn total_hits_tracking_follows_elasticsearch() {
+        let track = |uri: &str| read_search_params(&req("GET", uri, b"")).map(|p| (p.track_total_hits_up_to, p.total_hits_as_int));
+        assert_eq!(track("/i/_search").unwrap(), (None, false));
+        assert_eq!(track("/i/_search?track_total_hits=true").unwrap(), (Some(TRACK_TOTAL_HITS_ACCURATE), false));
+        assert_eq!(track("/i/_search?track_total_hits=false").unwrap(), (Some(TRACK_TOTAL_HITS_DISABLED), false));
+        assert_eq!(track("/i/_search?track_total_hits=7").unwrap(), (Some(7), false));
+        // rest_total_hits_as_int turns an unset tracking accurate
+        assert_eq!(track("/i/_search?rest_total_hits_as_int").unwrap(), (Some(TRACK_TOTAL_HITS_ACCURATE), true));
+        assert_eq!(
+            track("/i/_search?rest_total_hits_as_int=true&track_total_hits=false").unwrap(),
+            (Some(TRACK_TOTAL_HITS_DISABLED), true)
+        );
+        assert_eq!(
+            track("/i/_search?track_total_hits=-2").unwrap_err().reason,
+            "[track_total_hits] parameter must be positive or equals to -1, got -2"
+        );
+        assert_eq!(
+            track("/i/_search?track_total_hits=TRUE").unwrap_err().reason,
+            "Failed to parse int parameter [track_total_hits] with value [TRUE]"
+        );
+        assert_eq!(
+            track("/i/_search?rest_total_hits_as_int=true&track_total_hits=3").unwrap_err().reason,
+            "[rest_total_hits_as_int] cannot be used if the tracking of total hits is not accurate, got 3"
+        );
     }
 
     #[test]

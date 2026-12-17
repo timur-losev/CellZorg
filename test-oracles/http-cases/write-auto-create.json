@@ -1,0 +1,322 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/ac-one",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-two",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-bulk1",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-bulk2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-ra",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-ds",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-missing",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-create",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-dot-free",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del1",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del3",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-one/_doc/1",
+  "body": {
+   "a": 1,
+   "s": "text",
+   "o": {
+    "b": true
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ac-one",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-one/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-one/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-one/_doc/1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ac-two/_doc",
+  "body": {
+   "x": "y"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ac-two/_mapping",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-create/_create/1",
+  "body": {
+   "n": 1.5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ac-create",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-Upper/_doc/1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ac%20sp/_doc/1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ac%23hash/_doc/1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/-ac/_doc/1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ac%3Acolon/_doc/1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-ra/_doc/1?require_alias=true",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ac-ra",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-ds/_doc/1?require_data_stream=true",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ac-ds",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-missing/_doc/1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-missing",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "body": null,
+  "raw": "{\"index\": {\"_index\": \"ac-bulk2\", \"_id\": \"1\"}}\n{\"k\": \"v\"}\n{\"index\": {\"_index\": \"ac-bulk1\", \"_id\": \"1\"}}\n{\"k\": 1}\n{\"create\": {\"_index\": \"ac-bulk1\", \"_id\": \"2\"}}\n{\"k\": 2}\n{\"index\": {\"_index\": \"ac-BAD\", \"_id\": \"1\"}}\n{\"k\": 3}\n{\"index\": {\"_index\": \"ac-ra\", \"_id\": \"1\", \"require_alias\": true}}\n{\"k\": 4}\n{\"delete\": {\"_index\": \"ac-missing\", \"_id\": \"1\"}}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/ac-bulk1/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-bulk2/_mapping",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-ra",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-del1",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-del2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/ac-del3",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-*",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/_all",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/*,-*",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del1,ac-nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-del1",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del1,ac-nope?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-del1",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-nope",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-nope?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del2?expand_wildcards=bogus",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del2?allow_no_indices=maybe",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-del2,ac-del3",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-del2",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-one,ac-two,ac-create,ac-bulk1,ac-bulk2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ac-one",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ac-one",
+  "body": null
+ }
+]

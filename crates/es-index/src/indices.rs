@@ -9,7 +9,8 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
 //     (validateIndexName, validateIndexOrAliasName, aggregateIndexSettings, calculateNumRoutingShards)
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex)
-//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (tombstones)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java
 //     (writeDanglingIndicesInfo, AsyncRefreshTask, AsyncTrimTranslogTask, AsyncRetentionLeaseSyncTask)
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (inactivity check)
@@ -40,6 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use core_codec_lucene::segment_infos;
 use es_codec::index_metadata::{
     IndexMetadata, IndexState, NodeMetadata, SettingValue, INDEX_STATE_PREFIX, INDEX_VERSION_CURRENT,
@@ -705,10 +707,11 @@ impl IndicesService {
         Ok(())
     }
 
-    /// The metadata of every index this node serves, plus `extra`.
-    fn owned_metadata(&self, extra: Option<&IndexMetadata>, without: Option<&str>) -> Vec<IndexMetadata> {
+    /// The metadata of every index this node serves except `without`, plus
+    /// `extra`.
+    fn owned_metadata(&self, extra: Option<&IndexMetadata>, without: &[&str]) -> Vec<IndexMetadata> {
         let mut out: Vec<IndexMetadata> =
-            self.all().iter().filter(|s| Some(s.name()) != without).map(|s| s.metadata()).collect();
+            self.all().iter().filter(|s| !without.contains(&s.name())).map(|s| s.metadata()).collect();
         out.extend(extra.cloned());
         out
     }
@@ -776,7 +779,7 @@ impl IndicesService {
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // the master publishes the new index (3) before any shard exists
-        gateway.publish(&self.owned_metadata(Some(&meta), None), &[]).map_err(publish_failed)?;
+        gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[]).map_err(publish_failed)?;
         let created = (|| -> Result<IndexService, BoxErr> {
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
             let shard = IndexShard::create(
@@ -790,7 +793,7 @@ impl IndicesService {
             // the started shard joins the in-sync set (4)
             meta.version += 1;
             meta.in_sync_allocations.insert(0, vec![allocation_id.clone()]);
-            gateway.publish(&self.owned_metadata(Some(&meta), None), &[])?;
+            gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[])?;
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
             IndexService::new(meta.clone(), path.clone(), mapping.clone(), shard)
         })();
@@ -803,44 +806,104 @@ impl IndicesService {
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&path);
                 // the index leaves the cluster state again
-                gateway.publish(&self.owned_metadata(None, None), &[]).map_err(publish_failed)?;
+                gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
                 Err(EsException::internal(format!("failed to create index [{}]: {e}", req.name)))
             }
         }
     }
 
-    /// MetadataDeleteIndexService + IndicesService.removeIndex(DELETED).
+    /// Delete one index; a name that is not in the cluster state is
+    /// index_not_found.
     pub fn delete_index(&self, name: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
-        let Some(svc) = self.get(name) else {
-            if self.foreign.contains_key(name) {
-                return Err(EsException::not_supported(format!(
-                    "deleting index [{name}], which this node serves read-only, is not supported yet"
-                )));
-            }
+        if self.get(name).is_none() && !self.foreign.contains_key(name) {
             return Err(EsException::index_not_found(name));
-        };
-        // the master publishes the deletion with a tombstone, then the data
-        // node removes the index
-        gateway
-            .publish(&self.owned_metadata(None, Some(name)), &[(svc.name().to_string(), svc.uuid().to_string())])
-            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
-        self.indices.write().unwrap().remove(name);
-        svc.close();
-        // a concurrent reader may hold a file for a moment (Windows)
-        let mut last = None;
-        for _ in 0..50 {
-            match std::fs::remove_dir_all(&svc.path) {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => last = Some(e),
-            }
-            std::thread::sleep(Duration::from_millis(20));
         }
-        Err(EsException::internal(format!(
-            "failed to delete index [{name}] files: {}",
-            last.map(|e| e.to_string()).unwrap_or_default()
-        )))
+        self.delete_indices(&[name.to_string()])
+    }
+
+    /// MetadataDeleteIndexService.deleteIndices + IndicesService.removeIndex(DELETED):
+    /// one cluster state update removes every index and adds a tombstone
+    /// for each, or fails before removing any. A name no longer in the
+    /// state (deleted by a concurrent request after resolution) is skipped.
+    pub fn delete_indices(&self, names: &[String]) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        // (name, uuid, served here) of the indices still in the state
+        let mut targets: Vec<(String, String, Option<Arc<IndexService>>)> = Vec::new();
+        for name in names {
+            if targets.iter().any(|t| &t.0 == name) {
+                continue;
+            }
+            if let Some(svc) = self.get(name) {
+                targets.push((name.clone(), svc.uuid().to_string(), Some(svc)));
+            } else if let Some(f) = self.foreign.get(name) {
+                targets.push((name.clone(), f.uuid.clone(), None));
+            }
+        }
+        if targets.is_empty() {
+            return Ok(());
+        }
+        // the task walks a HashSet<Index> (Index.hashCode: 31 * name + uuid);
+        // its order decides which write index is reported and the order of
+        // the tombstones
+        let hashes: Vec<i32> = targets
+            .iter()
+            .map(|(n, u, _)| string_hash_code(n).wrapping_mul(31).wrapping_add(string_hash_code(u)))
+            .collect();
+        let targets: Vec<_> = hash_code_order(&hashes).into_iter().map(|i| targets[i].clone()).collect();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        for (name, _, _) in &targets {
+            for ds in &streams.streams {
+                let failure_write = ds.failure_indices.last() == Some(name);
+                if failure_write || ds.indices.last() == Some(name) {
+                    return Err(EsException::illegal_argument(format!(
+                        "index [{name}] is the {}write index for data stream [{}] and cannot be deleted",
+                        if failure_write { "failure store " } else { "" },
+                        ds.name
+                    )));
+                }
+            }
+        }
+        if let Some((name, _, _)) = targets.iter().find(|t| t.2.is_none()) {
+            return Err(EsException::not_supported(format!(
+                "deleting index [{name}], which this node serves read-only, is not supported yet"
+            )));
+        }
+        // the master publishes the deletion with the tombstones, then the
+        // data node removes the indices
+        let without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
+        let tombstones: Vec<(String, String)> = targets.iter().map(|(n, u, _)| (n.clone(), u.clone())).collect();
+        gateway
+            .publish(&self.owned_metadata(None, &without), &tombstones)
+            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        let mut failed = Vec::new();
+        for (name, _, svc) in targets {
+            let svc = svc.expect("read-only targets were refused");
+            self.indices.write().unwrap().remove(&name);
+            svc.close();
+            // a concurrent reader may hold a file for a moment (Windows)
+            let mut last = None;
+            for _ in 0..50 {
+                match std::fs::remove_dir_all(&svc.path) {
+                    Ok(()) => {
+                        last = None;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        last = None;
+                        break;
+                    }
+                    Err(e) => last = Some(e),
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if let Some(e) = last {
+                failed.push(format!("[{name}]: {e}"));
+            }
+        }
+        if !failed.is_empty() {
+            return Err(EsException::internal(format!("failed to delete index files {}", failed.join(", "))));
+        }
+        Ok(())
     }
 
     /// The write operations of a request for one index, each in order
@@ -881,7 +944,7 @@ impl IndicesService {
         }
         meta.version += 1;
         gateway
-            .publish(&self.owned_metadata(Some(&meta), Some(svc.name())), &[])
+            .publish(&self.owned_metadata(Some(&meta), &[svc.name()]), &[])
             .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
         // the data node records the new metadata with the index (dangling
         // indices info) and its mapper service merges the mapping

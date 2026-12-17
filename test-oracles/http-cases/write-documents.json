@@ -454,6 +454,27 @@
   "body": null
  },
  {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"dw-docs\", \"_id\": \"\"}}\n{\"f\": 1}\n{\"index\": {\"_index\": \"dw-docs\", \"_id\": \"e1\"}}\n{\"f\": 2}\n{\"create\": {\"_index\": \"dw-docs\", \"_id\": \"\"}}\n{\"f\": 3}\n{\"index\": {\"_index\": \"dw-docs\", \"_id\": \"\", \"pipeline\": \"_none\"}}\n{\"f\": 4}\n{\"delete\": {\"_index\": \"dw-docs\", \"_id\": \"\"}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"dw-empty-id-new\", \"_id\": \"\"}}\n{\"f\": 1}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/dw-empty-id-new/_mapping",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/dw-empty-id-new",
+  "body": null,
+  "compare": false
+ },
+ {
   "method": "DELETE",
   "path": "/dw-docs",
   "body": null

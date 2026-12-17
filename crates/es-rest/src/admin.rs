@@ -9,14 +9,15 @@
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/CreateIndexResponse.java
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestDeleteIndexAction.java
 //   server/src/main/java/org/elasticsearch/action/support/DestructiveOperations.java
+//   server/src/main/java/org/elasticsearch/action/admin/indices/delete/{DeleteIndexRequest,TransportDeleteIndexAction}.java
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/{RestRefreshAction,RestFlushAction}.java
 //   server/src/main/java/org/elasticsearch/action/support/IndicesOptions.java (fromRequest parameters)
 //   server/src/main/java/org/elasticsearch/action/support/broadcast/BaseBroadcastResponse.java (_shards)
 //
-// Index administration: create, delete, refresh, flush. Index expressions
-// are concrete names (comma-separated); wildcards and the indices options
-// that change how expressions resolve are explicit feature_not_supported
-// errors.
+// Index administration: create, delete, refresh, flush. Delete resolves
+// index expressions (wildcards, exclusions, indices options) like
+// Elasticsearch; refresh and flush take concrete names only, their
+// wildcards and indices options are explicit feature_not_supported errors.
 
 use core_codec_lucene::java_hash::hash_map_order;
 use es_data::json::{parse as parse_json, JVal, Node as JNode};
@@ -27,7 +28,9 @@ use serde_json::Value;
 
 use crate::action::{Node, Resolved};
 use crate::http::Response;
+use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::string;
+use crate::resolver::{concrete_index_names, Project};
 use crate::rest::RestRequest;
 
 /// The order-preserving tree es-data reads, as serde_json values.
@@ -154,26 +157,58 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     ))
 }
 
-/// RestDeleteIndexAction + MetadataDeleteIndexService.
-pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
-    let expr = req.param("index").unwrap_or_default();
-    let _ack_timeout = req.param_as_time("timeout")?;
-    let _master_timeout = req.param_as_time("master_timeout")?;
-    reject_indices_options(req)?;
-    req.finish_prepare()?;
-    let names: Vec<&str> = expr.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    // DestructiveOperations (action.destructive_requires_name = true)
-    if names.is_empty() || names.iter().any(|n| *n == "_all" || n.contains('*')) {
+/// DeleteIndexRequest.DEFAULT_INDICES_OPTIONS: open and closed indices,
+/// aliases never resolve, no selectors.
+const DELETE_INDEX_OPTIONS: IndicesOptions = IndicesOptions {
+    ignore_unavailable: false,
+    match_open: true,
+    match_closed: true,
+    include_hidden: false,
+    allow_no_indices: true,
+    allow_alias_to_multiple_indices: false,
+    allow_closed_indices: true,
+    allow_selectors: false,
+    include_failure_indices: false,
+    ignore_throttled: false,
+    ignore_aliases: true,
+};
+
+/// DestructiveOperations.failDestructive
+fn fail_destructive(requires_name: bool, expressions: &[String]) -> Result<(), EsException> {
+    if !requires_name {
+        return Ok(());
+    }
+    let wildcard = |e: &String| e == "_all" || e.contains('*');
+    let refused = match expressions {
+        [] => true,
+        [one] => wildcard(one),
+        // MATCH_NONE_PATTERN operates on no indices
+        [a, b] if a == "*" && b == "-*" => false,
+        many => many.iter().any(wildcard),
+    };
+    if refused {
         return Err(EsException::illegal_argument("Wildcard expressions or all indices are not allowed"));
     }
-    for n in &names {
-        if node.resolve(n).is_none() {
-            return Err(EsException::index_not_found(n));
-        }
+    Ok(())
+}
+
+/// RestDeleteIndexAction + TransportDeleteIndexAction + MetadataDeleteIndexService.
+pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let expressions = split_string_by_comma(&req.param("index").unwrap_or_default());
+    let _ack_timeout = req.param_as_time("timeout")?;
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    let options = IndicesOptions::from_request(req, DELETE_INDEX_OPTIONS)?;
+    req.finish_prepare()?;
+    // TransportAction.execute: validate, then doExecute
+    if expressions.is_empty() {
+        return Err(EsException::validation(&["index / indices is missing".to_string()]));
     }
-    let indices = node.indices_service()?;
-    for n in names {
-        indices.delete_index(n)?;
+    fail_destructive(node.settings.destructive_requires_name, &expressions)?;
+    // masterOperation: concreteIndices against the cluster state
+    let project = Project::from_node(node)?;
+    let names = concrete_index_names(&project, options, false, &expressions)?;
+    if !names.is_empty() {
+        node.indices_service()?.delete_indices(&names)?;
     }
     Ok(Response::json(200, r#"{"acknowledged":true}"#.into()))
 }
@@ -217,6 +252,24 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destructive_operations_need_names() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let refused = |xs: &[&str]| fail_destructive(true, &v(xs)).is_err();
+        assert!(refused(&[]));
+        assert!(refused(&["_all"]));
+        assert!(refused(&["logs-*"]));
+        assert!(refused(&["a", "b*"]));
+        assert!(!refused(&["*", "-*"]));
+        assert!(refused(&["-*", "*"]));
+        assert!(!refused(&["a", "b"]));
+        assert!(fail_destructive(false, &v(&["*"])).is_ok());
+        assert_eq!(
+            fail_destructive(true, &v(&["*"])).unwrap_err().reason,
+            "Wildcard expressions or all indices are not allowed"
+        );
+    }
 
     #[test]
     fn bodies_convert_with_number_text() {

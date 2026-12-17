@@ -23,16 +23,24 @@ pub fn string_hash_code(s: &str) -> i32 {
 /// Indices of `keys` (distinct, in insertion order) in the order a
 /// `new HashMap<>()` filled with them iterates.
 pub fn hash_map_order(keys: &[&str]) -> Vec<usize> {
+    let hashes: Vec<i32> = keys.iter().map(|k| string_hash_code(k)).collect();
+    hash_code_order(&hashes)
+}
+
+/// Indices of distinct keys, given by their hashCode() in insertion order,
+/// in the order a `new HashMap<>()` / `new HashSet<>()` filled with them
+/// iterates.
+pub fn hash_code_order(hashes: &[i32]) -> Vec<usize> {
     let mut capacity = 16usize;
-    while keys.len() * 4 > capacity * 3 {
+    while hashes.len() * 4 > capacity * 3 {
         capacity *= 2;
     }
-    let bucket = |k: &str| {
-        let h = string_hash_code(k) as u32;
+    let bucket = |h: i32| {
+        let h = h as u32;
         (h ^ (h >> 16)) as usize & (capacity - 1)
     };
-    let mut idx: Vec<usize> = (0..keys.len()).collect();
-    idx.sort_by_key(|&i| (bucket(keys[i]), i));
+    let mut idx: Vec<usize> = (0..hashes.len()).collect();
+    idx.sort_by_key(|&i| (bucket(hashes[i]), i));
     idx
 }
 

@@ -9,10 +9,14 @@
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestDeleteAction.java
 //   server/src/main/java/org/elasticsearch/action/delete/DeleteRequest.java (validate), DeleteResponse.java (status)
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestBulkAction.java
+//   server/src/main/java/org/elasticsearch/action/bulk/TransportBulkAction.java
+//     (populateMissingTargets, createMissingIndicesAndIndexData, createIndices)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/create/AutoCreateAction.java
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequest.java (validate)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkItemResponse.java, BulkResponse.java (toXContent)
 //   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java (validate, opType, autoGenerateId)
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (preProcess: empty _id)
 //   server/src/main/java/org/elasticsearch/action/DocWriteRequest.java (validateSeqNoBasedCASParams, id length)
 //   server/src/main/java/org/elasticsearch/action/DocWriteResponse.java (innerToXContent, getLocation)
 //   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
@@ -24,20 +28,23 @@
 //
 // Document write and read APIs: index / create / auto-id, delete, get,
 // bulk. A single-document index or delete request runs as a one-item bulk,
-// as in Elasticsearch. What this node cannot do yet (versioning other than
-// internal, ingest pipelines, auto-creating indices, update items, writes to
-// indices served read-only, waiting for more than one active copy) is an
-// explicit feature_not_supported error.
+// as in Elasticsearch; writes to missing indices create them first
+// (action.auto_create_index). What this node cannot do yet (versioning
+// other than internal, ingest pipelines, update items, writes to indices
+// served read-only or through aliases and data streams, date math index
+// names, waiting for more than one active copy) is an explicit
+// feature_not_supported error.
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use core_codec_lucene::java_hash::hash_map_order;
 use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::string_long_value;
 use es_data::json::{parse_prefix, JVal};
 use es_index::engine::{DeleteOp, IndexOp, OpType, WriteOp, WriteResult};
 use es_index::errors::EsException;
-use es_index::indices::{validate_index_name, IndexService};
+use es_index::indices::{CreateIndexRequest, IndexService};
 use es_index::settings::parse_active_shard_count;
 use es_index::shard::now_millis;
 use es_index::uuids::base64_uuid;
@@ -46,6 +53,7 @@ use crate::action::{Node, Resolved};
 use crate::admin::body_parse_error;
 use crate::http::Response;
 use crate::json::string;
+use crate::resolver::Project;
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
 
 /// Versions.MATCH_ANY / MATCH_DELETED
@@ -354,15 +362,134 @@ pub struct Rejected {
     pub error: EsException,
 }
 
-/// TransportBulkAction for index / create / delete items: resolve each target
-/// index, run each index's items as one shard request, apply the refresh
-/// policy per shard. Items keep their order.
+/// What this node cannot do yet for an item that reached its index.
+fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
+    if item.version_type != VersionType::Internal {
+        Some("external versioning is not supported yet")
+    } else if item.delete {
+        None
+    } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
+        Some("ingest pipelines are not supported yet")
+    } else if item.require_data_stream {
+        Some("[require_data_stream] is not supported yet")
+    } else if item.list_executed_pipelines {
+        Some("[list_executed_pipelines] is not supported yet")
+    } else if item.dynamic_templates {
+        Some("[dynamic_templates] is not supported yet")
+    } else {
+        None
+    }
+}
+
+/// An index name that is a date math expression (`<...>`), which
+/// IndexNameExpressionResolver.resolveDateMathExpression would resolve.
+fn is_date_math(index: &str) -> bool {
+    index.len() > 1 && index.starts_with('<') && index.ends_with('>')
+}
+
+/// TransportBulkAction.populateMissingTargets + createIndices +
+/// AutoCreateAction: before any item runs, every missing index an index or
+/// create item targets is created (in the order of the HashMap the bulk
+/// action collects them in), unless an item for it requires an alias. The
+/// result holds the failed creations; each fails all items of its index.
+/// Items this node refuses anyway trigger no creation (an ingest pipeline,
+/// for one, may send its document elsewhere first).
+fn auto_create_missing(node: &Node, items: &[Result<WriteItem, Rejected>]) -> Vec<(String, EsException)> {
+    let Some(indices) = node.indices.as_ref() else {
+        return Vec::new();
+    };
+    let mut project: Option<Project> = None;
+    let mut exists = |name: &str| -> bool {
+        if node.resolve(name).is_some() {
+            return true;
+        }
+        if project.is_none() {
+            project = Project::from_node(node).ok();
+        }
+        project.as_ref().is_some_and(|p| p.has_abstraction(name))
+    };
+    // (index, requireDataStream)
+    let mut to_create: Vec<(String, bool)> = Vec::new();
+    let mut require_alias: Vec<String> = Vec::new();
+    for item in items.iter().flatten() {
+        // deletes never create their index (external versioning would)
+        if item.delete || is_date_math(&item.index) || exists(&item.index) {
+            continue;
+        }
+        if unsupported_reason(item).is_some() && !item.require_data_stream {
+            continue;
+        }
+        if item.require_alias {
+            if !require_alias.contains(&item.index) {
+                require_alias.push(item.index.clone());
+                to_create.retain(|(n, _)| n != &item.index);
+            }
+        } else if !require_alias.contains(&item.index) {
+            match to_create.iter_mut().find(|(n, _)| n == &item.index) {
+                Some(entry) => entry.1 |= item.require_data_stream,
+                None => to_create.push((item.index.clone(), item.require_data_stream)),
+            }
+        }
+    }
+    let names: Vec<&str> = to_create.iter().map(|(n, _)| n.as_str()).collect();
+    let mut failures = Vec::new();
+    for i in hash_map_order(&names) {
+        let (name, require_data_stream) = &to_create[i];
+        let created = (|| {
+            // no index template here can make the index a data stream
+            if *require_data_stream {
+                return Err(index_not_found_because(
+                    name,
+                    "the index creation request requires a data stream, but no matching index template with data stream template was found for it",
+                ));
+            }
+            // AutoCreateIndex.shouldAutoCreate
+            node.settings.auto_create_index.check(name)?;
+            match indices.create_index(&CreateIndexRequest { name: name.clone(), ..Default::default() }) {
+                // created meanwhile by another request
+                Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
+                r => r.map(|_| ()),
+            }
+        })();
+        if let Err(e) = created {
+            failures.push((name.clone(), e));
+        }
+    }
+    failures
+}
+
+/// The failure of an index or create item whose index is still missing
+/// after the creation phase and was not refused by it.
+fn missing_write_target(node: &Node, item: &WriteItem) -> EsException {
+    if let Some(msg) = unsupported_reason(item) {
+        return EsException::not_supported(msg);
+    }
+    if node.indices.is_none() {
+        return EsException::not_supported(format!(
+            "index [{}] does not exist, and auto-creating it needs a node started with --data",
+            item.index
+        ));
+    }
+    if Project::from_node(node).is_ok_and(|p| p.has_abstraction(&item.index)) {
+        return EsException::not_supported(format!(
+            "writing to alias or data stream [{}] is not supported yet",
+            item.index
+        ));
+    }
+    // deleted again before the item ran
+    EsException::index_not_found(&item.index)
+}
+
+/// TransportBulkAction for index / create / delete items: create missing
+/// indices, resolve each target index, run each index's items as one shard
+/// request, apply the refresh policy per shard. Items keep their order.
 pub fn execute_writes(
     node: &Node,
     items: Vec<Result<WriteItem, Rejected>>,
     refresh: RefreshPolicy,
     wait_for_active_shards: Option<i32>,
 ) -> Vec<ItemOutcome> {
+    let creation_failures = auto_create_missing(node, &items);
     let mut outcomes: Vec<Option<ItemOutcome>> = Vec::new();
     // index name -> (service, [(item position, item, generated timestamp)])
     let mut groups: Vec<(Arc<IndexService>, Vec<(usize, WriteItem, i64)>)> = Vec::new();
@@ -388,6 +515,10 @@ pub fn execute_writes(
                 &item.index,
                 &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
             )),
+            _ if is_date_math(&item.index) => Err(EsException::not_supported(format!(
+                "date math index name [{}] in a write request is not supported yet",
+                item.index
+            ))),
             Some(Resolved::Managed(svc)) => Ok(svc),
             Some(Resolved::Static(_)) => Err(EsException::not_supported(format!(
                 "writing to index [{}], which this node serves read-only, is not supported yet",
@@ -395,12 +526,9 @@ pub fn execute_writes(
             ))),
             // deletes never auto-create their index
             None if item.delete => Err(EsException::index_not_found(&item.index)),
-            None => match validate_index_name(&item.index) {
-                Err(e) => Err(e),
-                Ok(()) => Err(EsException::not_supported(format!(
-                    "index [{}] does not exist and auto-creating indices is not supported yet",
-                    item.index
-                ))),
+            None => match creation_failures.iter().find(|(n, _)| n == &item.index) {
+                Some((_, e)) => Err(e.clone()),
+                None => Err(missing_write_target(node, &item)),
             },
         };
         let svc = match target {
@@ -410,22 +538,14 @@ pub fn execute_writes(
                 continue;
             }
         };
-        let unsupported = if item.version_type != VersionType::Internal {
-            Some("external versioning is not supported yet")
-        } else if item.delete {
-            None
-        } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
-            Some("ingest pipelines are not supported yet")
-        } else if item.require_data_stream {
-            Some("[require_data_stream] is not supported yet")
-        } else if item.list_executed_pipelines {
-            Some("[list_executed_pipelines] is not supported yet")
-        } else if item.dynamic_templates {
-            Some("[dynamic_templates] is not supported yet")
-        } else {
-            None
-        };
-        if let Some(msg) = unsupported {
+        // BulkOperation routing: IndexRequest.preRoutingProcess ->
+        // IndexRouting.preProcess (an ingest pipeline, refused below, runs
+        // before it and may set the id)
+        if !item.delete && item.id.as_deref() == Some("") && item.pipeline.as_deref().is_none_or(|p| p == "_none") {
+            outcomes.push(Some(fail(&item, EsException::illegal_argument("if _id is specified it must not be empty"))));
+            continue;
+        }
+        if let Some(msg) = unsupported_reason(&item) {
             outcomes.push(Some(fail(&item, EsException::not_supported(msg))));
             continue;
         }

@@ -1,0 +1,266 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/st-th",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/st-th",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "keyword"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "body": null,
+  "compare": false,
+  "raw": "{\"index\": {\"_index\": \"st-th\", \"_id\": \"1\"}}\n{\"t\": \"a\"}\n{\"index\": {\"_index\": \"st-th\", \"_id\": \"2\"}}\n{\"t\": \"a\"}\n{\"index\": {\"_index\": \"st-th\", \"_id\": \"3\"}}\n{\"t\": \"a\"}\n{\"index\": {\"_index\": \"st-th\", \"_id\": \"4\"}}\n{\"t\": \"b\"}\n{\"index\": {\"_index\": \"st-th\", \"_id\": \"5\"}}\n{\"t\": \"b\"}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=3&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=5&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=4&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=0&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=false&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=true&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=-1&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=-2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=abc",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=TRUE",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=2147483648",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&track_total_hits=false&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&track_total_hits=3",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&track_total_hits=true&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=false&track_total_hits=3&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=yes",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&track_total_hits=-1&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?q=t:a&rest_total_hits_as_int=true&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?q=t:b&track_total_hits=0&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&track_total_hits=3&sort=t",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=3&bogus=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=-5&size=-1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&track_total_hits=abc",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?rest_total_hits_as_int=true",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "ts": {
+     "terms": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?track_total_hits=2",
+  "body": {
+   "query": {
+    "term": {
+     "t": "a"
+    }
+   },
+   "size": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_count?track_total_hits=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_count?rest_total_hits_as_int=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=1&pretty",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?track_total_hits=true",
+  "body": {
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?track_total_hits=true",
+  "body": {
+   "size": 0,
+   "aggs": {}
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?track_total_hits=true&size=0",
+  "body": {
+   "query": {
+    "term": {
+     "t": "b"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=true&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?rest_total_hits_as_int=true&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=10000&size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/st-th/_search?track_total_hits=2147483647&size=0",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/st-th",
+  "body": null,
+  "compare": false
+ }
+]
