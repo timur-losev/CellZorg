@@ -153,7 +153,7 @@ impl Kahan {
 }
 
 /// DocValueFormat for date fields: strict_date_optional_time printer, UTC.
-fn format_date_millis(ms: i64) -> String {
+pub(crate) fn format_date_millis(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000);
     let rem = ms.rem_euclid(86_400_000);
     // civil_from_days

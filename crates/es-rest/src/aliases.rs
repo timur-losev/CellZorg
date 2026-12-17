@@ -54,7 +54,7 @@ use crate::rest::{parse_boolean, suggestions, RestRequest};
 
 /// XContentParser.Token
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     StartObject,
     EndObject,
     StartArray,
@@ -67,7 +67,7 @@ enum Kind {
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::StartObject => "START_OBJECT",
             Kind::EndObject => "END_OBJECT",
@@ -82,19 +82,19 @@ impl Kind {
     }
 
     /// Token.isValue (VALUE_NULL is not)
-    fn is_value(self) -> bool {
+    pub(crate) fn is_value(self) -> bool {
         matches!(self, Kind::String | Kind::Number { .. } | Kind::Boolean)
     }
 }
 
-struct Tok<'a> {
-    kind: Kind,
+pub(crate) struct Tok<'a> {
+    pub(crate) kind: Kind,
     /// XContentLocation of the token
-    loc: (usize, usize),
+    pub(crate) loc: (usize, usize),
     /// the value the token belongs to (for a field name, its value)
-    node: &'a JNode,
+    pub(crate) node: &'a JNode,
     /// field name, string, number or boolean text
-    text: Option<String>,
+    pub(crate) text: Option<String>,
     /// for a start token, the index of its end token
     end: usize,
 }
@@ -136,36 +136,36 @@ fn tokens<'a>(n: &'a JNode, key: Option<&'a str>, out: &mut Vec<Tok<'a>>) {
 }
 
 /// An XContentParser over a parsed document.
-struct Cursor<'a> {
+pub(crate) struct Cursor<'a> {
     toks: Vec<Tok<'a>>,
     /// the current token; None before the first
     pos: Option<usize>,
 }
 
 impl<'a> Cursor<'a> {
-    fn new(root: &'a JNode) -> Cursor<'a> {
+    pub(crate) fn new(root: &'a JNode) -> Cursor<'a> {
         let mut toks = Vec::new();
         tokens(root, None, &mut toks);
         Cursor { toks, pos: None }
     }
 
     /// nextToken: the new current token, None at the end of the input
-    fn next(&mut self) -> Option<&Tok<'a>> {
+    pub(crate) fn next(&mut self) -> Option<&Tok<'a>> {
         let p = self.pos.map_or(0, |p| p + 1).min(self.toks.len());
         self.pos = Some(p);
         self.toks.get(p)
     }
 
-    fn current(&self) -> Option<&Tok<'a>> {
+    pub(crate) fn current(&self) -> Option<&Tok<'a>> {
         self.pos.and_then(|p| self.toks.get(p))
     }
 
-    fn kind(&self) -> Option<Kind> {
+    pub(crate) fn kind(&self) -> Option<Kind> {
         self.current().map(|t| t.kind)
     }
 
     /// getTokenLocation (the last token's once the input is consumed)
-    fn loc(&self) -> (usize, usize) {
+    pub(crate) fn loc(&self) -> (usize, usize) {
         match self.current() {
             Some(t) => t.loc,
             None => self.toks.last().map_or((1, 1), |t| t.loc),
@@ -173,7 +173,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// skipChildren: from a start token to its end token
-    fn skip_children(&mut self) {
+    pub(crate) fn skip_children(&mut self) {
         if let Some(t) = self.current() {
             if matches!(t.kind, Kind::StartObject | Kind::StartArray) {
                 self.pos = Some(t.end);
@@ -182,7 +182,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// text(): the text of a value token
-    fn text(&self) -> Result<String, EsException> {
+    pub(crate) fn text(&self) -> Result<String, EsException> {
         match self.current() {
             Some(t) if t.kind.is_value() => Ok(t.text.clone().unwrap_or_default()),
             other => {
@@ -196,7 +196,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// booleanValue()
-    fn boolean_value(&self) -> Result<bool, EsException> {
+    pub(crate) fn boolean_value(&self) -> Result<bool, EsException> {
         let t = self.current().expect("on a value");
         match t.kind {
             Kind::Boolean => Ok(t.text.as_deref() == Some("true")),
@@ -216,9 +216,18 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// nextFieldName: one token on; its name if it is a field name
+    pub(crate) fn next_field_name(&mut self) -> Option<(String, (usize, usize))> {
+        let t = self.next()?;
+        match t.kind {
+            Kind::FieldName => Some((t.text.clone().unwrap_or_default(), t.loc)),
+            _ => None,
+        }
+    }
+
     /// mapOrdered() on a START_OBJECT: the object, the parser left on its
     /// END_OBJECT
-    fn map_ordered(&mut self) -> Value {
+    pub(crate) fn map_ordered(&mut self) -> Value {
         let node = self.current().expect("on an object").node;
         self.skip_children();
         to_value(node)
@@ -231,12 +240,12 @@ fn strict_boolean(text: &str) -> Result<bool, EsException> {
 }
 
 /// XContentParseException(location, message)
-fn xcp(loc: (usize, usize), message: impl std::fmt::Display) -> EsException {
+pub(crate) fn xcp(loc: (usize, usize), message: impl std::fmt::Display) -> EsException {
     EsException::java("x_content_parse_exception", format!("[{}:{}] {message}", loc.0, loc.1))
 }
 
 /// ObjectParser's message for an unknown field (SuggestingErrorOnUnknown)
-fn unknown_field(parser: &str, field: &str, candidates: &[&str]) -> String {
+pub(crate) fn unknown_field(parser: &str, field: &str, candidates: &[&str]) -> String {
     let scored = suggestions(field, candidates.iter().copied());
     let suggestion = match scored.as_slice() {
         [] => String::new(),
@@ -248,7 +257,7 @@ fn unknown_field(parser: &str, field: &str, candidates: &[&str]) -> String {
 
 /// A filter object as Alias / AliasActions keep it: none when empty, else
 /// the JSON XContentBuilder writes for the map.
-fn filter_text(map: &Value) -> Option<String> {
+pub(crate) fn filter_text(map: &Value) -> Option<String> {
     match map {
         Value::Object(m) if m.is_empty() => None,
         other => Some(json_value(other)),
@@ -646,7 +655,7 @@ fn action_field_names(kind: ActionType) -> Vec<&'static str> {
 
 /// ObjectParser.parse: on START_OBJECT, else one token further, which
 /// must be one.
-fn expect_start_object(c: &mut Cursor, parser: &str) -> Result<(), EsException> {
+pub(crate) fn expect_start_object(c: &mut Cursor, parser: &str) -> Result<(), EsException> {
     if c.kind() != Some(Kind::StartObject) {
         let kind = c.next().map(|t| t.kind);
         if kind != Some(Kind::StartObject) {

@@ -16,5 +16,6 @@ pub mod indices;
 pub mod routing;
 pub mod settings;
 pub mod shard;
+pub mod templates;
 pub mod translog;
 pub mod uuids;

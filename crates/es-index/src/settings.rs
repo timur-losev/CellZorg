@@ -248,6 +248,10 @@ pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
 pub const INDEX_NUMBER_OF_REPLICAS: &str = "index.number_of_replicas";
 pub const INDEX_REFRESH_INTERVAL: &str = "index.refresh_interval";
 pub const INDEX_NUMBER_OF_ROUTING_SHARDS: &str = "index.number_of_routing_shards";
+/// The index settings this node takes at index creation (others fail as
+/// feature_not_supported, D-0004).
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 4] =
+    [INDEX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_REPLICAS, INDEX_REFRESH_INTERVAL, INDEX_NUMBER_OF_ROUTING_SHARDS];
 /// IndexSettings.DEFAULT_REFRESH_INTERVAL
 pub const DEFAULT_REFRESH_INTERVAL_MS: u64 = 1000;
 

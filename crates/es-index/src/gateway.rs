@@ -44,6 +44,7 @@ use es_codec::index_metadata::{mapping_sha256, IndexMetadata, INDEX_VERSION_CURR
 use es_codec::smile::{self, SmileValue};
 use es_codec::smile_gen::SmileGenerator;
 use es_codec::state_format;
+use core_codec_lucene::java_hash::JavaHashSet;
 use serde_json::Value;
 
 use crate::engine::BoxErr;
@@ -207,6 +208,9 @@ pub struct GatewayState {
     foreign: Vec<StateDoc>,
     /// mapping documents those reference, as stored
     foreign_mappings: Vec<StateDoc>,
+    /// iteration order of the default project's component templates map
+    /// (templates.rs)
+    pub(crate) component_order: JavaHashSet,
 }
 
 impl GatewayState {
@@ -230,6 +234,7 @@ impl GatewayState {
                 version: 0,
                 foreign: Vec::new(),
                 foreign_mappings: Vec::new(),
+                component_order: JavaHashSet::new(),
             };
             return Ok((gw, Vec::new()));
         };
@@ -330,7 +335,9 @@ impl GatewayState {
             global,
             foreign: Vec::new(),
             foreign_mappings: Vec::new(),
+            component_order: JavaHashSet::new(),
         };
+        gw.component_order = crate::templates::load_component_order(gw.project_mut()?);
         if !commit.cluster_uuid_committed {
             gw.bootstrap_existing()?;
         }
@@ -356,6 +363,34 @@ impl GatewayState {
 
     pub fn cluster_uuid(&self) -> &str {
         &self.cluster_uuid
+    }
+
+    /// The default project of the global metadata (ProjectMetadata as
+    /// stored: id, templates, index-graveyard, customs by type).
+    pub(crate) fn project(&self) -> Option<&SmileValue> {
+        let Some(SmileValue::Array(projects)) = self.global.get("meta-data").and_then(|m| m.get("projects")) else {
+            return None;
+        };
+        projects.iter().find(|p| p.get("id").and_then(SmileValue::as_str) == Some(DEFAULT_PROJECT_ID))
+    }
+
+    pub(crate) fn project_mut(&mut self) -> Result<&mut SmileValue, BoxErr> {
+        let md = meta_data(&mut self.global)?;
+        let Some(SmileValue::Array(projects)) = md.get_mut("projects") else {
+            return Err("global metadata without [projects]".into());
+        };
+        projects
+            .iter_mut()
+            .find(|p| p.get("id").and_then(SmileValue::as_str) == Some(DEFAULT_PROJECT_ID))
+            .ok_or_else(|| "global metadata without the default project".into())
+    }
+
+    /// Replace (or add, after the others) a custom of the default project.
+    /// The customs map of ProjectMetadata is an HPPC map whose iteration
+    /// order is seeded per process, so no position is a contract.
+    pub(crate) fn set_project_custom(&mut self, name: &str, v: SmileValue) -> Result<(), BoxErr> {
+        set_field(self.project_mut()?, name, v);
+        Ok(())
     }
 
     /// The default project's data streams.

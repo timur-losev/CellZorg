@@ -41,6 +41,8 @@ Normalized before comparing:
   "uuid" / "cluster_uuid" / "index.uuid":"<22 chars>" -> <uuid>
   "creation_date" / "index.creation_date":"<millis>"  -> <date>
   "creation_date_string" / "index.creation_date_string":"..." -> <date>
+  "created_date_millis" / "modified_date_millis":<millis> -> <millis>
+  "created_date" / "modified_date":"..."               -> <date>  (templates)
   "build_hash" / "build_date" / "build_type":"..." -> <build>  (GET /: each
                                 build describes itself)
   [name/<22 chars>]             -> [name/<uuid>]
@@ -102,6 +104,8 @@ def norm(body):
     body = re.sub(r'"(index_uuid|uuid|cluster_uuid|index\.uuid)"' + SEP + '"' + UUID + '"', r'"\1"\2"<uuid>"', body)
     body = re.sub(r'"((?:index\.)?creation_date)"' + SEP + r'"\d+"', r'"\1"\2"<date>"', body)
     body = re.sub(r'"((?:index\.)?creation_date_string)"' + SEP + r'"[^"]*"', r'"\1"\2"<date>"', body)
+    body = re.sub(r'"((?:created|modified)_date_millis)"' + SEP + r'\d+', r'"\1"\2"<millis>"', body)
+    body = re.sub(r'"((?:created|modified)_date)"' + SEP + r'"[^"]*"', r'"\1"\2"<date>"', body)
     body = re.sub(r'"(build_hash|build_date|build_type)"' + SEP + r'"[^"]*"', r'"\1"\2"<build>"', body)
     body = re.sub(r"\[([^/\[\]\s\"]+)/" + UUID + r"\]", r"[\1/<uuid>]", body)
     body = re.sub(r'"_id"' + SEP + '"' + AUTO_ID + '"', r'"_id"\g<1>"<auto>"', body)

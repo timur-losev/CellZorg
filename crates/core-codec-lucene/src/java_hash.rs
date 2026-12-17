@@ -163,6 +163,40 @@ impl JavaHashSet {
         }
     }
 
+    /// `new HashMap<>(Map m)` over this map's keys (JDK 19+): an empty
+    /// source leaves the default 16 buckets; otherwise the table is
+    /// pre-sized to tableSizeFor(ceil(n / 0.75)) and filled in this map's
+    /// iteration order.
+    pub fn copy_of_map(&self) -> JavaHashSet {
+        let mut copy = if self.len == 0 {
+            JavaHashSet::new()
+        } else {
+            JavaHashSet::with_capacity((self.len as f64 / 0.75).ceil() as usize)
+        };
+        for k in self.iter() {
+            copy.insert(k);
+        }
+        copy
+    }
+
+    /// HashMap.remove: the others keep their places; the table never
+    /// shrinks.
+    pub fn remove(&mut self, k: &str) -> bool {
+        let b = self.bucket(k);
+        match self.buckets[b].iter().position(|x| x == k) {
+            Some(i) => {
+                self.buckets[b].remove(i);
+                self.len -= 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn contains(&self, k: &str) -> bool {
+        self.buckets[self.bucket(k)].iter().any(|x| x == k)
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -245,5 +279,26 @@ mod tests {
         expect.sort_by_key(|&i| (bucket(keys[i]), i));
         assert_eq!(copy, expect);
         assert!(hash_map_copy_order(&[]).is_empty());
+    }
+
+    #[test]
+    fn map_copies_and_removals() {
+        let names: Vec<String> = (0..13).map(|i| format!("t{i}")).collect();
+        let mut m = JavaHashSet::new();
+        for n in &names {
+            m.insert(n);
+        }
+        assert_eq!(m.capacity, 32);
+        // removing keeps the table; a copy of the 12 left pre-sizes to 16
+        assert!(m.remove("t3") && !m.remove("t3") && !m.contains("t3"));
+        assert_eq!(m.capacity, 32);
+        let c = m.copy_of_map();
+        assert_eq!((c.capacity, c.len()), (16, 12));
+        let mut keys: Vec<&str> = m.iter().collect();
+        let order = hash_map_copy_order(&keys);
+        let expect: Vec<&str> = order.iter().map(|&i| keys[i]).collect();
+        keys = c.iter().collect();
+        assert_eq!(keys, expect);
+        assert_eq!(JavaHashSet::new().copy_of_map().capacity, 16);
     }
 }

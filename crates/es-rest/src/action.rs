@@ -192,6 +192,8 @@ const SERVED_APIS: &[&str] = &[
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
+    "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
+    "cluster.delete_component_template",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -291,6 +293,25 @@ impl Node {
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
         let (api, handler): (&str, H) = match (method.as_str(), s.as_slice()) {
             ("GET" | "HEAD", []) => (if head { "ping" } else { "info" }, Box::new(|r| crate::root::main_action(self, r))),
+            // RestPutComponentTemplateAction, RestGetComponentTemplateAction,
+            // RestDeleteComponentTemplateAction
+            ("PUT" | "POST", ["_component_template", name]) if route.api == "cluster.put_component_template" => {
+                bind(r, &[("name", name)]);
+                ("cluster.put_component_template", Box::new(|r| crate::templates::put_component_template(self, r)))
+            }
+            ("GET", ["_component_template"]) if route.api == "cluster.get_component_template" => {
+                ("cluster.get_component_template", Box::new(|r| crate::templates::get_component_template(self, r, false)))
+            }
+            ("GET" | "HEAD", ["_component_template", name])
+                if matches!(route.api, "cluster.get_component_template" | "cluster.exists_component_template") =>
+            {
+                bind(r, &[("name", name)]);
+                (route.api, Box::new(move |r| crate::templates::get_component_template(self, r, head)))
+            }
+            ("DELETE", ["_component_template", name]) if route.api == "cluster.delete_component_template" => {
+                bind(r, &[("name", name)]);
+                ("cluster.delete_component_template", Box::new(|r| crate::templates::delete_component_template(self, r)))
+            }
             // RestIndicesAliasesAction, RestIndexPutAliasAction,
             // RestIndexDeleteAliasesAction, RestGetAliasesAction
             ("POST", ["_aliases"]) if route.api == "indices.update_aliases" => {

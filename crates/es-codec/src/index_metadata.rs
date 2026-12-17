@@ -72,6 +72,24 @@ pub fn compress(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+/// CompressorFactory.COMPRESSOR.compress(BytesReference), what
+/// CompressedXContent(String) / (byte[]) use: the bytes are written to the
+/// deflater stream and it is closed without a flush, so no sync-flush
+/// marker precedes the final block (compress() is the streamed
+/// CompressedXContent(ToXContent) form, whose builder flushes).
+pub fn compress_unflushed(raw: &[u8]) -> Vec<u8> {
+    use miniz_oxide::deflate::core::{compress_to_output, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush};
+    let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(DEFLATE_LEVEL as i32, -15, 0));
+    let mut out = DEFLATE_HEADER.to_vec();
+    let mut emit = |b: &[u8]| {
+        out.extend_from_slice(b);
+        true
+    };
+    let _ = compress_to_output(&mut c, raw, TDEFLFlush::None, &mut emit);
+    let _ = compress_to_output(&mut c, &[], TDEFLFlush::Finish, &mut emit);
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexState {
     Open,
@@ -123,7 +141,7 @@ impl AliasMetadata {
     }
 
     /// AliasMetadata.Builder.toXContent with binary=true
-    fn to_xcontent(&self, name: &str, g: &mut SmileGenerator) {
+    pub fn to_xcontent(&self, name: &str, g: &mut SmileGenerator) {
         g.field_name(name).start_object();
         if let Some(f) = &self.filter {
             g.field_name("filter").binary(&compress(f));
@@ -146,7 +164,7 @@ impl AliasMetadata {
     /// AliasMetadata.Builder.fromXContent over a decoded alias object: a
     /// binary filter decodes as base64 text and may be compressed; fields it
     /// does not know are skipped, as Elasticsearch skips them.
-    fn from_value(name: &str, v: &Value) -> Result<AliasMetadata, BoxErr> {
+    pub fn from_value(name: &str, v: &Value) -> Result<AliasMetadata, BoxErr> {
         let obj = v.as_object().ok_or_else(|| format!("alias [{name}] must be an object"))?;
         let mut a = AliasMetadata::default();
         for (k, v) in obj {
@@ -473,6 +491,12 @@ mod tests {
     use super::*;
 
     const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/state");
+
+    #[test]
+    fn unflushed_compression_matches_the_one_shot_form() {
+        // {"template":{"mappings":{}}} as Elasticsearch 9.6.0 stored it
+        assert_eq!(compress_unflushed(b"{}"), b"DFL\0\xab\xae\x05\x00".to_vec());
+    }
 
     #[test]
     fn compressed_mapping_round_trips_with_the_es_stream_layout() {

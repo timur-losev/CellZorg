@@ -4,23 +4,19 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java
-//     (toXContent, toXContentFlat, getAsStructuredMap, processSetting, convertMapsToArrays, filter)
+//     (toXContent, toXContentFlat, filter)
 //   server/src/main/java/org/elasticsearch/common/settings/SettingsFilter.java (filterSettings)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java (addHumanReadableSettings)
-//   server/src/main/java/org/elasticsearch/common/util/Maps.java (newMapWithExpectedSize, capacity)
-//   server/src/main/java/org/elasticsearch/common/Numbers.java (isPositiveNumeric)
 //
 // Index settings as responses print them. Settings keep a sorted map of
 // flat keys; `flat_settings=true` prints that map as is. The default
-// layout nests keys at each '.', building every level as a java.util.HashMap
-// created for two entries, so members come out in HashMap iteration order
-// (modelled by JavaHashSet), and a level whose keys are exactly 0..n-1
-// turns into an array.
+// layout nests keys at each '.' (es_codec::settings_tree, which models the
+// HashMap order of each level).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use core_codec_lucene::java_hash::JavaHashSet;
 use es_codec::index_metadata::SettingValue;
+use es_codec::settings_tree::{structured, SettingsNode};
 
 use crate::glob::{glob_match, is_simple_match_pattern, simple_match_any};
 use crate::json::string;
@@ -120,159 +116,42 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// Settings.toXContent: the members of the settings object (without the
 /// braces), flat or nested.
 pub fn to_xcontent(settings: &Settings, flat: bool) -> String {
+    to_xcontent_nullable(settings.iter().map(|(k, v)| (k, Some(v))), flat)
+}
+
+/// Settings.toXContent over settings that may hold null values (template
+/// settings keep them).
+pub fn to_xcontent_nullable<'a>(settings: impl IntoIterator<Item = (&'a String, Option<&'a SettingValue>)>, flat: bool) -> String {
     let mut members = Vec::new();
     if flat {
         for (k, v) in settings {
             members.push(format!("{}:{}", string(k), render_value(v)));
         }
     } else {
-        let structured = structured_map(settings);
-        for k in structured.keys.iter() {
-            members.push(format!("{}:{}", string(k), render(&structured.vals[k])));
+        for (k, n) in structured(settings) {
+            members.push(format!("{}:{}", string(&k), render(&n)));
         }
     }
     members.join(",")
 }
 
-fn render_value(v: &SettingValue) -> String {
+fn render_value(v: Option<&SettingValue>) -> String {
     match v {
-        SettingValue::Str(s) => string(s),
-        SettingValue::List(l) => format!("[{}]", l.iter().map(|s| string(s)).collect::<Vec<_>>().join(",")),
+        None => "null".into(),
+        Some(SettingValue::Str(s)) => string(s),
+        Some(SettingValue::List(l)) => format!("[{}]", l.iter().map(|s| string(s)).collect::<Vec<_>>().join(",")),
     }
 }
 
-/// A value of the structured map.
-#[derive(Clone, Debug)]
-enum Node {
-    Value(SettingValue),
-    Map(JMap),
-    Array(Vec<Node>),
-}
-
-fn render(n: &Node) -> String {
+fn render(n: &SettingsNode) -> String {
     match n {
-        Node::Value(v) => render_value(v),
-        Node::Map(m) => {
-            let members: Vec<String> = m.keys.iter().map(|k| format!("{}:{}", string(k), render(&m.vals[k]))).collect();
+        SettingsNode::Value(v) => render_value(v.as_ref()),
+        SettingsNode::Map(m) => {
+            let members: Vec<String> = m.iter().map(|(k, v)| format!("{}:{}", string(k), render(v))).collect();
             format!("{{{}}}", members.join(","))
         }
-        Node::Array(items) => format!("[{}]", items.iter().map(render).collect::<Vec<_>>().join(",")),
+        SettingsNode::Array(items) => format!("[{}]", items.iter().map(render).collect::<Vec<_>>().join(",")),
     }
-}
-
-/// java.util.HashMap<String, Object>: values by key, iteration order from
-/// the bucket model. Keys are never removed here.
-#[derive(Clone, Debug)]
-struct JMap {
-    keys: JavaHashSet,
-    vals: HashMap<String, Node>,
-}
-
-impl JMap {
-    /// Maps.newMapWithExpectedSize(2): new HashMap<>(capacity(2)).
-    fn new() -> JMap {
-        JMap { keys: JavaHashSet::with_capacity(capacity(2)), vals: HashMap::new() }
-    }
-
-    /// HashMap.put: a new key takes its bucket position; an existing key
-    /// keeps its position and gets the new value.
-    fn put(&mut self, k: String, v: Node) {
-        self.keys.insert(&k);
-        self.vals.insert(k, v);
-    }
-
-    fn ordered_keys(&self) -> Vec<String> {
-        self.keys.iter().map(str::to_string).collect()
-    }
-}
-
-/// Maps.capacity(expectedSize)
-fn capacity(expected: usize) -> usize {
-    if expected < 2 {
-        expected + 1
-    } else {
-        (expected as f64 / 0.75 + 1.0) as usize
-    }
-}
-
-/// Settings.getAsStructuredMap
-fn structured_map(settings: &Settings) -> JMap {
-    let mut map = JMap::new();
-    for (k, v) in settings {
-        process_setting(&mut map, "", k, Node::Value(v.clone()));
-    }
-    for k in map.ordered_keys() {
-        if let Some(Node::Map(_)) = map.vals.get(&k) {
-            let Some(Node::Map(m)) = map.vals.remove(&k) else { unreachable!() };
-            map.vals.insert(k, convert_maps_to_arrays(m));
-        }
-    }
-    map
-}
-
-/// Settings.processSetting
-fn process_setting(map: &mut JMap, prefix: &str, setting: &str, value: Node) {
-    match setting.find('.') {
-        None => {
-            let key = format!("{prefix}{setting}");
-            // a value where a map is stored: the map's entries move to
-            // dotted keys
-            if let Some(Node::Map(inner)) = map.vals.get(&key).cloned() {
-                for k in inner.ordered_keys() {
-                    map.put(format!("{key}.{k}"), inner.vals[&k].clone());
-                }
-            }
-            map.put(key, value);
-        }
-        Some(i) => {
-            let (key, rest) = (&setting[..i], &setting[i + 1..]);
-            let full = format!("{prefix}{key}");
-            match map.vals.get_mut(&full) {
-                None => {
-                    let mut inner = JMap::new();
-                    process_setting(&mut inner, "", rest, value);
-                    map.put(full, Node::Map(inner));
-                }
-                Some(Node::Map(inner)) => process_setting(inner, "", rest, value),
-                // a map where a value is stored: fall back to dotted keys
-                Some(_) => process_setting(map, &format!("{full}."), rest, value),
-            }
-        }
-    }
-}
-
-/// Settings.convertMapsToArrays: a level whose keys are exactly "0".."n-1"
-/// becomes a list; nested levels are converted either way.
-fn convert_maps_to_arrays(mut map: JMap) -> Node {
-    if map.vals.is_empty() {
-        return Node::Map(map);
-    }
-    let mut is_array = true;
-    let mut max_index: i64 = -1;
-    for k in map.ordered_keys() {
-        if is_array {
-            // Numbers.isPositiveNumeric, then Integer.parseInt ("" fails)
-            match (k.bytes().all(|b| b.is_ascii_digit()), k.parse::<i32>()) {
-                (true, Ok(index)) => max_index = max_index.max(index as i64),
-                _ => is_array = false,
-            }
-        }
-        if let Some(Node::Map(_)) = map.vals.get(&k) {
-            let Some(Node::Map(inner)) = map.vals.remove(&k) else { unreachable!() };
-            map.vals.insert(k, convert_maps_to_arrays(inner));
-        }
-    }
-    if is_array && max_index + 1 == map.vals.len() as i64 {
-        let mut items = Vec::new();
-        for i in 0..=max_index {
-            match map.vals.get(&i.to_string()) {
-                Some(v) => items.push(v.clone()),
-                None => return Node::Map(map),
-            }
-        }
-        return Node::Array(items);
-    }
-    Node::Map(map)
 }
 
 #[cfg(test)]

@@ -958,7 +958,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
 // -------------------------------------------------------------- bulk API
 
 /// XContentParser.longValue (coercing)
-fn long_value(v: &JVal) -> Result<i64, EsException> {
+pub(crate) fn long_value(v: &JVal) -> Result<i64, EsException> {
     match v {
         JVal::Num { raw, is_int: true } => {
             raw.parse::<i64>().map_err(|_| EsException::illegal_argument(format!("Numeric value ({raw}) out of range of long")))

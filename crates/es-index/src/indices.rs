@@ -722,7 +722,7 @@ pub struct IndicesService {
     indices: RwLock<BTreeMap<String, Arc<IndexService>>>,
     /// the persisted cluster state; its lock serialises creation and
     /// deletion (the master's cluster-state update thread)
-    gateway: Mutex<GatewayState>,
+    pub(crate) gateway: Mutex<GatewayState>,
     stopped: AtomicBool,
 }
 
@@ -918,7 +918,7 @@ impl IndicesService {
 
     /// The metadata of every index this node serves except `without`, plus
     /// `extra`.
-    fn owned_metadata(&self, extra: Option<&IndexMetadata>, without: &[&str]) -> Vec<IndexMetadata> {
+    pub(crate) fn owned_metadata(&self, extra: Option<&IndexMetadata>, without: &[&str]) -> Vec<IndexMetadata> {
         let mut out: Vec<IndexMetadata> =
             self.all().iter().filter(|s| !without.contains(&s.name())).map(|s| s.metadata()).collect();
         out.extend(extra.cloned());

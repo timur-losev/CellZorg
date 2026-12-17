@@ -148,6 +148,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-17 | multi-shard indices and multi-target search | 202 (7.8%): no regressions; 21 new passes (`indices.get_settings`, `indices.refresh`, `search/20_default_values`, `delete/30_routing`). Most of the 151 tests that stopped at "one shard only" now stop at their next gap |
 | 2026-12-17 | ip, half_float and binary fields (98b62b7) | 211 (8.1%): no regressions; 9 new passes (versioned get, `exists`, ip `ignore_malformed`, the doc_values object-form and multi-value rejections) |
 | 2026-12-17 | put mapping (b59d1f3) | 276 (10.6%): no regressions; 65 new passes, 60 of them `search/160_exists_query` (its setup puts mappings), 3 `indices.put_mapping/10_basic` |
+| 2026-12-17 | close and open (79e8529) | 315 (12.1%): no regressions; 39 new passes (`indices.open`, `indices.get/10_basic`, `indices.get_mapping/50_wildcard_expansion`, `indices.put_mapping/all_path_options`, closed-index cases of `cat.segments` and `indices.get_alias`) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
