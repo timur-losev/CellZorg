@@ -1067,13 +1067,18 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
             pts.sort();
             point_fields.push(crate::points_writer::PointsFieldIn {
                 field_number: f.number,
+                num_dims: 1,
                 bytes_per_dim: 8,
                 points: pts,
             });
         }
         if !point_fields.is_empty() {
-            let (kdm, kdi, kdd) =
-                crate::points_writer::build_points_files(&seg_id, "", &point_fields);
+            let (kdm, kdi, kdd) = crate::points_writer::build_points_files(
+                &seg_id,
+                "",
+                &point_fields,
+                docs.len() as i32,
+            );
             files.push((format!("{seg}.kdm"), kdm));
             files.push((format!("{seg}.kdi"), kdi));
             files.push((format!("{seg}.kdd"), kdd));

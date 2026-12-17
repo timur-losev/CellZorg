@@ -25,6 +25,7 @@ pub mod lz4;
 pub mod norms;
 pub mod points;
 pub mod points_writer;
+mod points_writer_nd;
 pub mod output;
 pub mod positions;
 pub mod postings;
@@ -36,6 +37,7 @@ pub mod stored_fields;
 pub mod string_helper;
 pub mod segment_infos;
 pub mod segment_writer;
+mod sorter;
 pub mod terms;
 pub mod terms_writer;
 

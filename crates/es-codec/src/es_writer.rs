@@ -184,11 +184,11 @@ pub fn write_es96_segment(
         .map(|f| {
             let mut points = f.points.clone();
             points.sort();
-            PointsFieldIn { field_number: f.number, bytes_per_dim: f.point_bytes, points }
+            PointsFieldIn { field_number: f.number, num_dims: 1, bytes_per_dim: f.point_bytes, points }
         })
         .collect();
     if !point_fields.is_empty() {
-        let (kdm, kdi, kdd) = build_points_files(seg_id, "", &point_fields);
+        let (kdm, kdi, kdd) = build_points_files(seg_id, "", &point_fields, max_doc);
         files.push((format!("{seg}.kdm"), kdm));
         files.push((format!("{seg}.kdi"), kdi));
         files.push((format!("{seg}.kdd"), kdd));

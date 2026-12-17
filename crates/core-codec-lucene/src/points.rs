@@ -3,14 +3,15 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90PointsFormat.java
 //   lucene/core/src/java/org/apache/lucene/util/bkd/BKDWriter.java (format spec)
 //   lucene/core/src/java/org/apache/lucene/util/bkd/DocIdsWriter.java
+//   lucene/core/src/java/org/apache/lucene/util/bkd/BKDReader.java (leaf decoding, readNodeData)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
 // Points reading (.kdm/.kdi/.kdd): per-field BKD metadata, recursive packed
-// index (leaf file pointers + split values), leaf blocks (doc ids in several
-// encodings; values as all-equal / low-cardinality / high-cardinality runs).
-// Explicit gaps: BPV_21/BPV_24 doc-id decodings (vectorized lane layouts) are
-// not implemented yet and return errors.
+// index (leaf file pointers, split dims + prefix-coded split values), leaf
+// blocks for any number of dims (doc ids in every DocIdsWriter encoding;
+// per-dim common prefixes; N-dim actual bounds; values as all-equal /
+// low-cardinality / high-cardinality runs).
 
 use crate::codec_util::{self, ID_LENGTH};
 use crate::input::ByteSliceInput;
@@ -177,104 +178,228 @@ fn walk(
     Ok(())
 }
 
+/// One leaf cell of the tree: its block file pointer and the bounds the
+/// index implies for it (root min/max narrowed by the split values on the
+/// path; index dims only).
+#[derive(Debug, Clone)]
+pub struct LeafCell {
+    pub fp: i64,
+    pub min_packed: Vec<u8>,
+    pub max_packed: Vec<u8>,
+}
+
+/// Walk the packed index decoding split dimensions and split values
+/// (BKDReader.readNodeData + pushBoundsLeft/pushBoundsRight), returning the
+/// leaf cells in leaf order.
+pub fn leaf_cells(meta: &PointsFieldMeta) -> Result<Vec<LeafCell>> {
+    let mut input = ByteSliceInput::new(&meta.packed_index);
+    let mut cells = Vec::with_capacity(meta.num_leaves as usize);
+    let split_values = vec![0u8; meta.min_packed.len()];
+    let negative_deltas = vec![false; meta.num_index_dims as usize];
+    walk_cells(
+        &mut input,
+        meta,
+        0,
+        false,
+        meta.num_leaves,
+        &split_values,
+        &negative_deltas,
+        meta.min_packed.clone(),
+        meta.max_packed.clone(),
+        &mut cells,
+    )?;
+    Ok(cells)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_cells(
+    input: &mut ByteSliceInput,
+    meta: &PointsFieldMeta,
+    min_block_fp: i64,
+    is_left: bool,
+    num_leaves: u32,
+    parent_split_values: &[u8],
+    negative_deltas: &[bool],
+    min_packed: Vec<u8>,
+    max_packed: Vec<u8>,
+    cells: &mut Vec<LeafCell>,
+) -> Result<()> {
+    let block_fp = if is_left { min_block_fp } else { min_block_fp + input.read_vlong()? };
+    if num_leaves == 1 {
+        cells.push(LeafCell { fp: block_fp, min_packed, max_packed });
+        return Ok(());
+    }
+    let bpd = meta.bytes_per_dim as usize;
+    let mut code = input.read_vint()? as u32;
+    let split_dim = (code % meta.num_index_dims) as usize;
+    code /= meta.num_index_dims;
+    let prefix = (code % (1 + meta.bytes_per_dim)) as usize;
+    let suffix = bpd - prefix;
+    let mut split_values = parent_split_values.to_vec();
+    if suffix > 0 {
+        let mut first_diff_byte_delta = (code / (1 + meta.bytes_per_dim)) as i32;
+        if negative_deltas[split_dim] {
+            first_diff_byte_delta = -first_diff_byte_delta;
+        }
+        let start = split_dim * bpd + prefix;
+        split_values[start] = (split_values[start] as i32 + first_diff_byte_delta) as u8;
+        let rest = input.read_bytes(suffix - 1)?;
+        split_values[start + 1..start + suffix].copy_from_slice(rest);
+    }
+    let left = num_left_leaves(num_leaves);
+    if left != 1 {
+        input.read_vint()?; // leftNumBytes (contiguous stream: not needed)
+    }
+    let dim = split_dim * bpd..(split_dim + 1) * bpd;
+    let mut child_negative = negative_deltas.to_vec();
+
+    child_negative[split_dim] = true;
+    let mut left_max = max_packed.clone();
+    left_max[dim.clone()].copy_from_slice(&split_values[dim.clone()]);
+    let mut right_min = min_packed.clone();
+    right_min[dim.clone()].copy_from_slice(&split_values[dim]);
+    walk_cells(input, meta, block_fp, true, left, &split_values, &child_negative, min_packed, left_max, cells)?;
+
+    child_negative[split_dim] = false;
+    walk_cells(
+        input,
+        meta,
+        block_fp,
+        false,
+        num_leaves - left,
+        &split_values,
+        &child_negative,
+        right_min,
+        max_packed,
+        cells,
+    )
+}
+
 /// One decoded point: packed value bytes + docID.
 pub struct PointEntry {
     pub value: Vec<u8>,
     pub doc: i32,
 }
 
+/// One decoded leaf block, values in on-disk order.
+#[derive(Debug)]
+pub struct LeafBlock {
+    pub docs: Vec<i32>,
+    pub values: Vec<Vec<u8>>,
+    /// -1 all equal, -2 low cardinality, else the run-length (sorted) dim
+    pub compressed_dim: i8,
+    pub common_prefix_lengths: Vec<usize>,
+    /// actual per-index-dim bounds stored by N-dim leaves (BKD >= 5), as
+    /// full packed index values (common prefix + stored suffix)
+    pub actual_bounds: Option<(Vec<u8>, Vec<u8>)>,
+}
+
 /// Read every point of a field, leaf by leaf, in on-disk leaf order.
 pub fn read_all_points(kdd: &[u8], meta: &PointsFieldMeta) -> Result<Vec<PointEntry>> {
-    let packed_len = (meta.num_dims * meta.bytes_per_dim) as usize;
     let fps = leaf_fps(meta)?;
     let mut out = Vec::with_capacity(meta.point_count as usize);
     for fp in fps {
-        let mut input = ByteSliceInput::new(kdd);
-        input.seek(fp as usize)?;
-        let count = input.read_vint()? as usize;
-        let docs = read_doc_ids(&mut input, count, meta.bkd_version)?;
-        // common prefixes
-        let mut prefixes = Vec::with_capacity(meta.num_dims as usize);
-        let mut prefix_bytes: Vec<Vec<u8>> = Vec::with_capacity(meta.num_dims as usize);
-        for _ in 0..meta.num_dims {
-            let p = input.read_vint()? as usize;
-            prefixes.push(p);
-            prefix_bytes.push(input.read_bytes(p)?.to_vec());
-        }
-        let prefix_sum: usize = prefixes.iter().sum();
-        let encoding = input.read_u8()? as i8;
-        let mut values: Vec<Vec<u8>> = Vec::with_capacity(count);
-        let assemble = |suffix_parts: &[Vec<u8>], prefixes: &[usize], prefix_bytes: &[Vec<u8>]| {
-            let mut v = Vec::with_capacity(packed_len);
-            for d in 0..meta.num_dims as usize {
-                v.extend_from_slice(&prefix_bytes[d]);
-                v.extend_from_slice(&suffix_parts[d]);
-                debug_assert_eq!(
-                    prefixes[d] + suffix_parts[d].len(),
-                    meta.bytes_per_dim as usize
-                );
-            }
-            v
-        };
-        match encoding {
-            -1 => {
-                // all values identical to the common prefix
-                let parts: Vec<Vec<u8>> = (0..meta.num_dims as usize).map(|_| Vec::new()).collect();
-                debug_assert_eq!(prefix_sum, packed_len);
-                let v = assemble(&parts, &prefixes, &prefix_bytes);
-                values.extend(std::iter::repeat_with(|| v.clone()).take(count));
-            }
-            -2 => {
-                // low cardinality: vint cardinality + per-dim suffixes
-                let mut done = 0usize;
-                while done < count {
-                    let card = input.read_vint()? as usize;
-                    let mut parts = Vec::with_capacity(meta.num_dims as usize);
-                    for d in 0..meta.num_dims as usize {
-                        let n = meta.bytes_per_dim as usize - prefixes[d];
-                        parts.push(input.read_bytes(n)?.to_vec());
-                    }
-                    let v = assemble(&parts, &prefixes, &prefix_bytes);
-                    values.extend(std::iter::repeat_with(|| v.clone()).take(card));
-                    done += card;
-                }
-            }
-            sorted_dim if sorted_dim >= 0 => {
-                // high cardinality runs over sortedDim's first non-prefix byte
-                let sd = sorted_dim as usize;
-                let mut eff_prefixes = prefixes.clone();
-                eff_prefixes[sd] += 1;
-                let mut done = 0usize;
-                while done < count {
-                    let run_byte = input.read_u8()?;
-                    let run_len = input.read_u8()? as usize;
-                    for _ in 0..run_len {
-                        let mut parts = Vec::with_capacity(meta.num_dims as usize);
-                        for d in 0..meta.num_dims as usize {
-                            let n = meta.bytes_per_dim as usize - eff_prefixes[d];
-                            parts.push(input.read_bytes(n)?.to_vec());
-                        }
-                        // dim sd: prefix bytes + run byte + suffix
-                        let mut v = Vec::with_capacity(packed_len);
-                        for d in 0..meta.num_dims as usize {
-                            v.extend_from_slice(&prefix_bytes[d]);
-                            if d == sd {
-                                v.push(run_byte);
-                            }
-                            v.extend_from_slice(&parts[d]);
-                        }
-                        values.push(v);
-                    }
-                    done += run_len;
-                }
-            }
-            e => return Err(CorruptIndex::msg(input.position(), format!("bad leaf encoding {e}"))),
-        }
-        for (i, doc) in docs.into_iter().enumerate() {
-            out.push(PointEntry { value: values[i].clone(), doc });
-        }
+        let leaf = read_leaf(kdd, meta, fp)?;
+        out.extend(leaf.docs.into_iter().zip(leaf.values).map(|(doc, value)| PointEntry { value, doc }));
     }
     Ok(out)
+}
+
+/// BKDReader's leaf decoding (readDocIDs + visitDocValuesWithCardinality /
+/// visitDocValuesNoCardinality) for the block at `fp`.
+pub fn read_leaf(kdd: &[u8], meta: &PointsFieldMeta, fp: i64) -> Result<LeafBlock> {
+    let num_dims = meta.num_dims as usize;
+    let num_index_dims = meta.num_index_dims as usize;
+    let bpd = meta.bytes_per_dim as usize;
+    let packed_len = num_dims * bpd;
+    let mut input = ByteSliceInput::new(kdd);
+    input.seek(fp as usize)?;
+    let count = input.read_vint()? as usize;
+    let docs = read_doc_ids(&mut input, count, meta.bkd_version)?;
+    // readCommonPrefixes: the prefix bytes land in the scratch value
+    let mut scratch = vec![0u8; packed_len];
+    let mut prefixes = Vec::with_capacity(num_dims);
+    for d in 0..num_dims {
+        let p = input.read_vint()? as usize;
+        if p > bpd {
+            return Err(CorruptIndex::msg(input.position(), format!("common prefix {p} > bytesPerDim")));
+        }
+        scratch[d * bpd..d * bpd + p].copy_from_slice(input.read_bytes(p)?);
+        prefixes.push(p);
+    }
+    // readMinMax: per index dim, the min then max suffix
+    let read_min_max = |input: &mut ByteSliceInput, scratch: &[u8]| -> Result<(Vec<u8>, Vec<u8>)> {
+        let mut min = scratch[..num_index_dims * bpd].to_vec();
+        let mut max = min.clone();
+        for (d, &p) in prefixes.iter().enumerate().take(num_index_dims) {
+            let r = d * bpd + p..(d + 1) * bpd;
+            min[r.clone()].copy_from_slice(input.read_bytes(bpd - p)?);
+            max[r].copy_from_slice(input.read_bytes(bpd - p)?);
+        }
+        Ok((min, max))
+    };
+    let with_cardinality = meta.bkd_version >= 7; // VERSION_LOW_CARDINALITY_LEAVES
+    let mut actual_bounds = None;
+    if !with_cardinality && num_index_dims != 1 && meta.bkd_version >= 5 {
+        // VERSION_LEAF_STORES_BOUNDS: bounds come before the compressed dim
+        actual_bounds = Some(read_min_max(&mut input, &scratch)?);
+    }
+    let compressed_dim = input.read_u8()? as i8;
+    if compressed_dim < -2 || compressed_dim as i32 >= num_dims as i32 || (!with_cardinality && compressed_dim == -2) {
+        return Err(CorruptIndex::msg(input.position(), format!("bad leaf encoding {compressed_dim}")));
+    }
+    if with_cardinality && compressed_dim != -1 && num_index_dims != 1 {
+        actual_bounds = Some(read_min_max(&mut input, &scratch)?);
+    }
+    let mut values: Vec<Vec<u8>> = Vec::with_capacity(count);
+    let read_suffixes = |input: &mut ByteSliceInput, scratch: &mut [u8], prefixes: &[usize]| -> Result<()> {
+        for (d, &p) in prefixes.iter().enumerate() {
+            scratch[d * bpd + p..(d + 1) * bpd].copy_from_slice(input.read_bytes(bpd - p)?);
+        }
+        Ok(())
+    };
+    match compressed_dim {
+        -1 => {
+            // visitUniqueRawDocValues: every value is the common prefix
+            if prefixes.iter().sum::<usize>() != packed_len {
+                return Err(CorruptIndex::msg(input.position(), "all-equal leaf without full prefixes"));
+            }
+            values.extend(std::iter::repeat_n(scratch.clone(), count));
+        }
+        -2 => {
+            // visitSparseRawDocValues: (vint run, per-dim suffixes) per value
+            while values.len() < count {
+                let length = input.read_vint()? as usize;
+                read_suffixes(&mut input, &mut scratch, &prefixes)?;
+                values.extend(std::iter::repeat_n(scratch.clone(), length));
+            }
+        }
+        sorted_dim => {
+            // visitCompressedDocValues: runs of sortedDim's first suffix byte
+            let sd = sorted_dim as usize;
+            if prefixes[sd] >= bpd {
+                return Err(CorruptIndex::msg(input.position(), "compressed dim without suffix"));
+            }
+            let compressed_byte_offset = sd * bpd + prefixes[sd];
+            let mut eff_prefixes = prefixes.clone();
+            eff_prefixes[sd] += 1;
+            while values.len() < count {
+                scratch[compressed_byte_offset] = input.read_u8()?;
+                let run_len = input.read_u8()? as usize;
+                for _ in 0..run_len {
+                    read_suffixes(&mut input, &mut scratch, &eff_prefixes)?;
+                    values.push(scratch.clone());
+                }
+            }
+        }
+    }
+    if values.len() != count {
+        return Err(CorruptIndex::msg(
+            input.position(),
+            format!("Sub blocks do not add up to the expected count: {count} != {}", values.len()),
+        ));
+    }
+    Ok(LeafBlock { docs, values, compressed_dim, common_prefix_lengths: prefixes, actual_bounds })
 }
 
 /// DocIdsWriter.readInts.

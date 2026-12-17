@@ -211,9 +211,11 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             "",
             &[core_codec_lucene::points_writer::PointsFieldIn {
                 field_number: seq_no_num,
+                num_dims: 1,
                 bytes_per_dim: 8,
                 points: pts,
             }],
+            max_doc,
         );
         files.push((format!("{seg}.kdm"), kdm));
         files.push((format!("{seg}.kdi"), kdi));
