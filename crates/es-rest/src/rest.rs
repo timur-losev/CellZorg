@@ -392,8 +392,18 @@ pub fn number_format(s: &str) -> EsException {
 // ------------------------------------------------------------ rendering
 
 /// ElasticsearchException.innerToXContent fields: type, reason, the
-/// metadata, then the cause unless skipped.
+/// metadata, the cause unless skipped, then the suppressed exceptions.
 pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
+    let mut s = exception_head(e, skip_cause);
+    if !e.suppressed.is_empty() {
+        let all: Vec<String> = e.suppressed.iter().map(|x| format!("{{{}}}", exception_fields(x, false))).collect();
+        s.push_str(&format!(r#","suppressed":[{}]"#, all.join(",")));
+    }
+    s
+}
+
+/// exception_fields without the suppressed exceptions.
+fn exception_head(e: &EsException, skip_cause: bool) -> String {
     let reason = if e.null_reason { "null".to_string() } else { string(&e.reason) };
     let mut s = format!(r#""type":{},"reason":{}"#, string(&e.error_type), reason);
     // ElasticsearchException.headerToXContent
@@ -421,12 +431,15 @@ pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
 }
 
 /// The body of a failed request (ElasticsearchException.generateFailureXContent
-/// plus the status RestResponse adds).
+/// plus the status RestResponse adds). A root cause that is a plain Java
+/// exception is rendered through the ElasticsearchException that
+/// guessRootCauses wraps it in, which suppresses nothing.
 pub fn error_response(e: &EsException) -> Response {
     let root = e.root_cause();
+    let root_json = if root.is_elasticsearch { exception_fields(root, true) } else { exception_head(root, true) };
     let body = format!(
         r#"{{"error":{{"root_cause":[{{{}}}],{}}},"status":{}}}"#,
-        exception_fields(root, true),
+        root_json,
         exception_fields(e, false),
         e.status
     );

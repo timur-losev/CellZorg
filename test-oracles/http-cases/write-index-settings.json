@@ -1,0 +1,1051 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 5,
+     "number_of_routing_shards": 5
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 5,
+     "number_of_routing_shards": 10
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 5,
+     "number_of_routing_shards": 3
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 5,
+     "number_of_routing_shards": 7
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 5,
+     "number_of_routing_shards": "x"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_routing_shards": 0
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_routing_shards": null
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_routing_shards": 12
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_routing_shards": 1
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 2,
+     "number_of_routing_shards": 1
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 4,
+     "number_of_routing_shards": 4.5
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 4,
+     "number_of_routing_shards": "8"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 4,
+     "number_of_routing_shards": [
+      8
+     ]
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_routing_shards": 2147483648
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_routing_shards": 2147483647
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 3,
+     "number_of_routing_shards": 4
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 1024,
+     "number_of_routing_shards": 2048
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": "x",
+     "number_of_routing_shards": 3
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_replicas": "x",
+     "number_of_routing_shards": "y"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": "x",
+     "number_of_replicas": "y"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 0,
+     "refresh_interval": "z"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 3,
+     "number_of_routing_shards": 4,
+     "number_of_replicas": "q"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 3,
+     "number_of_routing_shards": 2,
+     "refresh_interval": "q"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": "x",
+     "number_of_routing_shards": null
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 2000,
+     "number_of_routing_shards": null
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 2000,
+     "number_of_routing_shards": 4000
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": null,
+     "number_of_replicas": "x"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_replicas": "x",
+     "refresh_interval": "z"
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_replicas": -1,
+     "refresh_interval": "-2s",
+     "number_of_shards": 1025
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_settings?flat_settings=true",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-settings/_doc/1?routing=5&refresh=true",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-settings/_doc/1?routing=5",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-settings",
+  "body": null,
+  "compare": false
+ }
+]

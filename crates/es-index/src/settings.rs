@@ -9,14 +9,17 @@
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java
 //     (Builder.loadFromMap flattening, normalizePrefix)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java
-//     (number_of_shards 1..1024, number_of_replicas >= 0)
+//     (number_of_shards 1..1024, number_of_replicas >= 0, number_of_routing_shards
+//     and getRoutingFactor)
+//   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
+//     (validate: every key, the first failure with the others suppressed)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (refresh_interval)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
 // text, and typed reads fail with Elasticsearch's messages. Index creation
-// accepts number_of_shards, number_of_replicas and
+// accepts number_of_shards, number_of_replicas, number_of_routing_shards and
 // refresh_interval; every other index setting is an explicit
 // feature_not_supported error (the x-pack setting registry cannot be read, so
 // an "unknown setting" verdict could be wrong).
@@ -236,15 +239,24 @@ pub struct CreateIndexSettings {
     pub replicas: u32,
     /// None: never scheduled (-1 or 0)
     pub refresh_interval_ms: Option<u64>,
+    /// an explicit index.number_of_routing_shards (not kept in the index
+    /// settings: it becomes the metadata's routing_num_shards)
+    pub routing_shards: Option<u32>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
 pub const INDEX_NUMBER_OF_REPLICAS: &str = "index.number_of_replicas";
 pub const INDEX_REFRESH_INTERVAL: &str = "index.refresh_interval";
+pub const INDEX_NUMBER_OF_ROUTING_SHARDS: &str = "index.number_of_routing_shards";
 /// IndexSettings.DEFAULT_REFRESH_INTERVAL
 pub const DEFAULT_REFRESH_INTERVAL_MS: u64 = 1000;
 
-/// Validate the (normalized) settings of a create-index request.
+/// Validate the (normalized) settings of a create-index request, as
+/// IndexScopedSettings.validate does: every setting is read and checked,
+/// and the first failure is thrown with the others suppressed. ES visits
+/// the keys in the order of a Set.copyOf (salted per JVM start); this
+/// visits them in key order (DIVERGENCES D-0014). A setting outside the
+/// supported set fails first, as feature_not_supported (D-0004).
 pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Result<CreateIndexSettings, EsException> {
     let mut out = CreateIndexSettings {
         number_of_shards: None,
@@ -253,50 +265,113 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         shards: 1,
         replicas: 1,
         refresh_interval_ms: Some(DEFAULT_REFRESH_INTERVAL_MS),
+        routing_shards: None,
     };
-    // MetadataCreateIndexService reads the shard count first; an explicit
-    // null leaves the metadata builder without one (sic: a 500)
-    match settings.get(INDEX_NUMBER_OF_SHARDS) {
-        None => {}
-        Some(SettingRaw::Null) => {
-            return Err(EsException {
-                status: 500,
-                ..EsException::java(
-                    "illegal_state_exception",
-                    "you must set the number of shards before setting/reading primary terms",
-                )
-            })
-        }
-        Some(raw) => {
-            let text = raw.as_text().expect("not null");
-            out.shards = parse_int_setting(&text, 1, MAX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_SHARDS)? as u32;
-            out.number_of_shards = Some(text);
-        }
-    }
     for (key, raw) in settings {
         match key.as_str() {
-            INDEX_NUMBER_OF_SHARDS => {}
+            INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
                 return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
             }
-            INDEX_NUMBER_OF_REPLICAS => {
-                let text = raw.as_text().expect("not null");
-                out.replicas = parse_int_setting(&text, 0, i32::MAX as i64, key)? as u32;
-                out.number_of_replicas = Some(text);
-            }
-            INDEX_REFRESH_INTERVAL => {
-                let text = raw.as_text().expect("not null");
-                let ms = parse_time_value(&text, key)?;
-                // AbstractAsyncTask schedules only positive intervals
-                out.refresh_interval_ms = (ms > 0).then_some(ms as u64);
-                out.refresh_interval = Some(text);
-            }
-            other => {
-                return Err(EsException::not_supported(format!("index setting [{other}] is not supported yet")));
-            }
+            INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL => {}
+            other => return Err(EsException::not_supported(format!("index setting [{other}] is not supported yet"))),
         }
     }
+    // Setting.get: a null value reads as the default (or the fallback
+    // setting's value); number_of_shards' default is 1
+    let shards_text = match settings.get(INDEX_NUMBER_OF_SHARDS) {
+        Some(SettingRaw::Null) | None => None,
+        Some(raw) => raw.as_text(),
+    };
+    let read_shards = || match &shards_text {
+        Some(text) => parse_int_setting(text, 1, MAX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_SHARDS),
+        None => Ok(1),
+    };
+    let mut failures = Vec::new();
+    for (key, raw) in settings {
+        let mut check = || -> Result<(), EsException> {
+            match key.as_str() {
+                INDEX_NUMBER_OF_SHARDS => {
+                    out.shards = read_shards()? as u32;
+                    out.number_of_shards = shards_text.clone();
+                }
+                INDEX_NUMBER_OF_REPLICAS => {
+                    let text = raw.as_text().expect("not null");
+                    out.replicas = parse_int_setting(&text, 0, i32::MAX as i64, key)? as u32;
+                    out.number_of_replicas = Some(text);
+                }
+                INDEX_REFRESH_INTERVAL => {
+                    let text = raw.as_text().expect("not null");
+                    let ms = parse_time_value(&text, key)?;
+                    // AbstractAsyncTask schedules only positive intervals
+                    out.refresh_interval_ms = (ms > 0).then_some(ms as u64);
+                    out.refresh_interval = Some(text);
+                }
+                INDEX_NUMBER_OF_ROUTING_SHARDS => {
+                    // an int setting falling back to number_of_shards (its
+                    // text, parsed under this key), at least 1; its validator
+                    // reads number_of_shards again
+                    let text = match raw {
+                        SettingRaw::Null => shards_text.clone().unwrap_or_else(|| "1".into()),
+                        _ => raw.as_text().expect("not null"),
+                    };
+                    let routing = parse_int_setting(&text, 1, i32::MAX as i64, key)? as i32;
+                    let shards = read_shards()? as i32;
+                    if routing < shards {
+                        return Err(EsException::illegal_argument(format!(
+                            "index.number_of_routing_shards [{routing}] must be >= index.number_of_shards [{shards}]"
+                        )));
+                    }
+                    routing_factor(shards, routing)?;
+                    // MetadataCreateIndexService.getIndexNumberOfRoutingShards:
+                    // only a value given (not null) replaces the computed one
+                    if *raw != SettingRaw::Null {
+                        out.routing_shards = Some(routing as u32);
+                    }
+                }
+                _ => unreachable!("checked above"),
+            }
+            Ok(())
+        };
+        if let Err(e) = check() {
+            failures.push(e);
+        }
+    }
+    if let Some(e) = EsException::first_suppressing_others(failures) {
+        return Err(e);
+    }
+    // an explicit null leaves the metadata builder without a shard count
+    // (sic: a 500, once the settings validated)
+    if settings.get(INDEX_NUMBER_OF_SHARDS) == Some(&SettingRaw::Null) {
+        return Err(EsException {
+            status: 500,
+            ..EsException::java("illegal_state_exception", "you must set the number of shards before setting/reading primary terms")
+        });
+    }
     Ok(out)
+}
+
+/// IndexMetadata.getRoutingFactor
+pub fn routing_factor(source_shards: i32, target_shards: i32) -> Result<i32, EsException> {
+    if source_shards < target_shards {
+        let factor = target_shards / source_shards;
+        if factor * source_shards != target_shards || factor <= 1 {
+            return Err(EsException::illegal_argument(format!(
+                "the number of source shards [{source_shards}] must be a factor of [{target_shards}]"
+            )));
+        }
+        Ok(factor)
+    } else if source_shards > target_shards {
+        let factor = source_shards / target_shards;
+        if factor * target_shards != source_shards || factor <= 1 {
+            return Err(EsException::illegal_argument(format!(
+                "the number of source shards [{source_shards}] must be a multiple of [{target_shards}]"
+            )));
+        }
+        Ok(factor)
+    } else {
+        Ok(1)
+    }
 }
 
 /// ActiveShardCount.parseString of a present value: -1 = ALL ("all" only;
@@ -321,6 +396,42 @@ pub fn parse_active_shard_count(s: &str) -> Result<i32, EsException> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn create_settings_collect_every_failure() {
+        let flat = |pairs: &[(&str, Option<&str>)]| -> BTreeMap<String, SettingRaw> {
+            pairs
+                .iter()
+                .map(|(k, v)| (format!("index.{k}"), v.map(|s| SettingRaw::Str(s.into())).unwrap_or(SettingRaw::Null)))
+                .collect()
+        };
+        let ok = validate_create_settings(&flat(&[("number_of_shards", Some("5")), ("number_of_routing_shards", Some("10"))])).unwrap();
+        assert_eq!((ok.shards, ok.routing_shards), (5, Some(10)));
+        // null: the shard count's value, and no explicit routing shards
+        let ok = validate_create_settings(&flat(&[("number_of_shards", Some("4")), ("number_of_routing_shards", None)])).unwrap();
+        assert_eq!(ok.routing_shards, None);
+        let e = validate_create_settings(&flat(&[("number_of_shards", Some("5")), ("number_of_routing_shards", Some("7"))])).unwrap_err();
+        assert_eq!(e.reason, "the number of source shards [5] must be a factor of [7]");
+        let e = validate_create_settings(&flat(&[("number_of_shards", Some("5")), ("number_of_routing_shards", Some("3"))])).unwrap_err();
+        assert_eq!(e.reason, "index.number_of_routing_shards [3] must be >= index.number_of_shards [5]");
+        // every failure is collected: the first, with the others suppressed
+        let e = validate_create_settings(&flat(&[("number_of_replicas", Some("x")), ("refresh_interval", Some("z"))])).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [x] for setting [index.number_of_replicas]");
+        assert_eq!(e.suppressed.len(), 1);
+        assert_eq!(
+            e.suppressed[0].reason,
+            "failed to parse setting [index.refresh_interval] with value [z] as a time value: unit is missing or unrecognized"
+        );
+        // the routing setting reads the shard count again
+        let e = validate_create_settings(&flat(&[("number_of_shards", Some("x")), ("number_of_routing_shards", None)])).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [x] for setting [index.number_of_routing_shards]");
+        assert_eq!(e.suppressed[0].reason, "Failed to parse value [x] for setting [index.number_of_shards]");
+        // a null shard count fails only once the settings validated
+        let e = validate_create_settings(&flat(&[("number_of_shards", None), ("number_of_replicas", Some("x"))])).unwrap_err();
+        assert_eq!(e.error_type, "illegal_argument_exception");
+        let e = validate_create_settings(&flat(&[("number_of_shards", None)])).unwrap_err();
+        assert_eq!(e.status, 500);
+    }
 
     #[test]
     fn time_values_parse_like_elasticsearch() {

@@ -5,7 +5,8 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/ElasticsearchException.java
 //     (metadata "es." keys, setIndex / setShard / setResources, guessRootCauses)
-//   server/src/main/java/org/elasticsearch/ExceptionsHelper.java (status of plain Java exceptions)
+//   server/src/main/java/org/elasticsearch/ExceptionsHelper.java (status of plain Java exceptions,
+//     rethrowAndSuppress)
 //   server/src/main/java/org/elasticsearch/action/ActionRequestValidationException.java (message)
 //
 // The exceptions the node raises, as data: type name, message, HTTP status,
@@ -36,6 +37,8 @@ pub struct EsException {
     /// a Java exception without a message (getMessage() null): the reason
     /// renders as null
     pub null_reason: bool,
+    /// Throwable.getSuppressed: rendered after the cause
+    pub suppressed: Vec<EsException>,
 }
 
 impl std::fmt::Display for EsException {
@@ -57,7 +60,19 @@ impl EsException {
             is_elasticsearch: true,
             parse_location: None,
             null_reason: false,
+            suppressed: Vec::new(),
         }
+    }
+
+    /// ExceptionsHelper.rethrowAndSuppress: the first failure, carrying the
+    /// others as suppressed; None when there is none.
+    pub fn first_suppressing_others(mut failures: Vec<EsException>) -> Option<EsException> {
+        if failures.is_empty() {
+            return None;
+        }
+        let mut main = failures.remove(0);
+        main.suppressed.extend(failures);
+        Some(main)
     }
 
     /// A plain Java exception; IllegalArgumentException and friends map to

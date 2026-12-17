@@ -957,7 +957,10 @@ impl IndicesService {
             mapping_version: 1,
             settings_version: 1,
             aliases_version: 1,
-            routing_num_shards: calculate_num_routing_shards(number_of_shards as i32, INDEX_VERSION_CURRENT),
+            routing_num_shards: match settings.routing_shards {
+                Some(explicit) => explicit as i32,
+                None => calculate_num_routing_shards(number_of_shards as i32, INDEX_VERSION_CURRENT),
+            },
             state: IndexState::Open,
             settings: index_settings,
             mapping: mapping_bytes,
@@ -1444,6 +1447,30 @@ mod tests {
         let tombstones = &global["meta-data"]["projects"][0]["index-graveyard"]["tombstones"];
         // t2's tombstone, then t1's
         assert_eq!(tombstones[1]["index"], serde_json::json!({"index_name": "t1", "index_uuid": uuid}));
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn explicit_routing_shards_become_routing_num_shards() {
+        let data = std::env::temp_dir().join(format!("cz-routing-shards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "r".into(),
+            settings: BTreeMap::from([
+                ("number_of_shards".into(), SettingRaw::Str("5".into())),
+                ("number_of_routing_shards".into(), SettingRaw::Str("10".into())),
+            ]),
+            ..Default::default()
+        };
+        let idx = svc.create_index(&req, &no_filters).unwrap();
+        let meta = idx.metadata();
+        // MetadataCreateIndexService keeps the value as routing_num_shards,
+        // not as an index setting
+        assert_eq!(meta.routing_num_shards, 10);
+        assert!(!meta.settings.contains_key("index.number_of_routing_shards"));
+        drop(idx);
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

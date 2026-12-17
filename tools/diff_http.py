@@ -18,6 +18,11 @@ A case is an object:
                          on per-JVM identity hashes): the top-level members
                          are compared as a set, each value still byte for
                          byte
+  unordered_suppressed   true when ES collects several failures in an order
+                         salted per JVM start (DIVERGENCES D-0014): the error
+                         and its suppressed exceptions are compared as a
+                         multiset, each exception still member for member
+                         (root_cause, which follows the first, is left out)
 
 A connection closed without any response (ES does this when encoding the
 first chunk of a response fails) is recorded as status 0.
@@ -111,6 +116,32 @@ def sort_top_level(body):
     return "{" + ",".join(json.dumps(k) + ":" + v for k, v in sorted(members)) + "}"
 
 
+def error_multiset(body):
+    """An error body as the sorted list of its exceptions: the top-level
+    error without its suppressed list, then each suppressed exception, each
+    re-encoded compactly in its own member order."""
+    try:
+        doc = json.loads(body, object_pairs_hook=lambda p: p)
+    except ValueError:
+        return body
+    error = dict(doc).get("error") if isinstance(doc, list) else None
+    if not isinstance(error, list):
+        return body
+    suppressed = dict(error).get("suppressed", [])
+    main = [(k, v) for k, v in error if k not in ("root_cause", "suppressed")]
+
+    def encode(pairs):
+        if isinstance(pairs, list) and all(isinstance(p, tuple) for p in pairs):
+            return "{" + ",".join(json.dumps(k) + ":" + encode(v) for k, v in pairs) + "}"
+        if isinstance(pairs, list):
+            return "[" + ",".join(encode(v) for v in pairs) + "]"
+        return json.dumps(pairs, ensure_ascii=False)
+
+    exceptions = sorted([encode(main)] + [encode(s) for s in suppressed])
+    rest = [(k, v) for k, v in doc if k != "error"]
+    return encode(rest) + " " + " ".join(exceptions)
+
+
 def norm_location(loc):
     if loc is None:
         return None
@@ -135,6 +166,8 @@ def run(path):
         es_body, cz_body = norm(es[2]), norm(cz[2])
         if c.get("unordered_keys"):
             es_body, cz_body = sort_top_level(es_body), sort_top_level(cz_body)
+        if c.get("unordered_suppressed"):
+            es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
                 and es_body == cz_body and es[3] == cz[3])
         if same:
