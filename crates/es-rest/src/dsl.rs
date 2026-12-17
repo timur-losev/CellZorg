@@ -6,7 +6,12 @@
 //   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
-//   IdsQueryBuilder}.java
+//   IdsQueryBuilder,ExistsQueryBuilder}.java
+//   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames)
+//   server/src/main/java/org/elasticsearch/index/mapper/{SourceFieldMapper,FieldNamesFieldMapper,IndexFieldMapper,
+//   RoutingFieldMapper,SeqNoFieldMapper,VersionFieldMapper,IgnoredFieldMapper}.java
+//     (the metadata field types' existsQuery)
 //   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java
 //   server/src/main/java/org/elasticsearch/index/mapper/IdFieldMapper.java
 //     (AbstractIdFieldType.termsQuery / termQuery)
@@ -26,7 +31,7 @@
 // Lucene field infos. Text analysis is the standard analyzer restricted to
 // ASCII alphanumeric input (explicit error otherwise).
 
-use core_codec_lucene::field_infos::IndexOptions;
+use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use serde_json::Value;
@@ -139,12 +144,30 @@ pub enum FieldKind {
     Unsupported,
 }
 
+/// How MappedFieldType.existsQuery finds the docs of a field: a
+/// FieldExistsQuery when the field has doc values, or indexed terms with
+/// norms; otherwise a term of the `_field_names` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistsVia {
+    FieldExists,
+    FieldNames,
+}
+
+/// A mapped field (an entry of MappingLookup's field types): its query
+/// kind and how `exists` finds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MappedField {
+    pub kind: FieldKind,
+    pub exists: ExistsVia,
+}
+
+/// Full field path -> mapped field.
+pub type FieldMap = std::collections::BTreeMap<String, MappedField>;
+
 /// Where field types come from.
 pub enum FieldTypes<'a> {
-    /// flattened mapping: full field path -> kind
-    Mapping(&'a std::collections::BTreeMap<String, FieldKind>),
-    /// fallback: infer from Lucene field infos (name=dir serving mode)
-    Inferred(&'a IndexReader),
+    /// flattened mapping (or field infos, name=dir serving mode)
+    Mapping(&'a FieldMap),
 }
 
 impl FieldTypes<'_> {
@@ -156,21 +179,161 @@ impl FieldTypes<'_> {
             return FieldKind::Unsupported;
         }
         match self {
-            FieldTypes::Mapping(m) => m.get(field).copied().unwrap_or(FieldKind::Unmapped),
-            FieldTypes::Inferred(reader) => field_kind(reader, field),
+            FieldTypes::Mapping(m) => m.get(field).map(|f| f.kind).unwrap_or(FieldKind::Unmapped),
         }
+    }
+
+    /// FieldTypeLookup.getMatchingFieldNames: the field itself when the
+    /// pattern has no wildcard, else every field the simple-match pattern
+    /// matches. Metadata fields are field types too; a pattern reaching one
+    /// is refused (their exists queries differ; see `metadata_exists`).
+    fn matching_field_names(&self, pattern: &str) -> Result<Vec<String>, DslError> {
+        let FieldTypes::Mapping(m) = self;
+        if !crate::glob::is_simple_match_pattern(pattern) {
+            let known = METADATA_FIELDS.contains(&pattern) || m.contains_key(pattern);
+            return Ok(if known { vec![pattern.to_string()] } else { Vec::new() });
+        }
+        if let Some(meta) = METADATA_FIELDS.iter().find(|f| crate::glob::glob_match(pattern, f)) {
+            return Err(unsupported(format!(
+                "a field pattern [{pattern}] that matches the metadata field [{meta}] is not supported yet"
+            )));
+        }
+        Ok(m.keys().filter(|f| crate::glob::glob_match(pattern, f)).cloned().collect())
+    }
+
+    /// The `exists` query of one field (MappedFieldType.existsQuery and the
+    /// metadata field types' overrides).
+    fn field_exists(&self, field: &str) -> Result<Query, DslError> {
+        let FieldTypes::Mapping(m) = self;
+        if METADATA_FIELDS.contains(&field) {
+            return metadata_exists(field);
+        }
+        let mapped = m.get(field).expect("a matching field name");
+        Ok(match mapped.exists {
+            ExistsVia::FieldExists => Query::FieldExists { field: field.into() },
+            ExistsVia::FieldNames => Query::Term { field: "_field_names".into(), term: field.as_bytes().to_vec() },
+        })
     }
 }
 
+/// The metadata field types' existsQuery.
+fn metadata_exists(field: &str) -> Result<Query, DslError> {
+    match field {
+        // IdFieldMapper, IndexFieldMapper: every document has them
+        "_id" | "_index" => Ok(Query::MatchAll),
+        // SourceFieldMapper.SourceFieldType
+        "_source" => Err(err("query_shard_exception", "The _source field is not searchable")),
+        // doc values: _seq_no (points + doc values), _version (doc values
+        // only), _ignored (IgnoredFieldType with doc values)
+        "_seq_no" | "_version" | "_ignored" => Ok(Query::FieldExists { field: field.into() }),
+        // FieldNamesFieldType: UnsupportedOperationException, wrapped by
+        // SearchExecutionContext.toQuery
+        "_field_names" => {
+            Err(err("query_shard_exception", "failed to create query: Cannot run exists query on _field_names"))
+        }
+        // RoutingFieldMapper: indexed without norms or doc values
+        "_routing" => Ok(Query::Term { field: "_field_names".into(), term: b"_routing".to_vec() }),
+        other => Err(unsupported(format!("[exists] on the metadata field [{other}] is not supported yet"))),
+    }
+}
+
+/// ExistsQueryBuilder.fromXContent: `field`, `_name` and `boost`.
+fn parse_exists(body: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+    let obj = body
+        .as_object()
+        .ok_or_else(|| err("parsing_exception", "[exists] query malformed, no start_object after query name"))?;
+    let mut field: Option<String> = None;
+    let mut boost = 1.0f32;
+    let mut query_name = None;
+    for (key, v) in obj {
+        let text = match v {
+            Value::Object(_) => {
+                return Err(err("parsing_exception", format!("[exists] unknown token [START_OBJECT] after [{key}]")));
+            }
+            Value::Array(_) => {
+                return Err(err("parsing_exception", format!("[exists] unknown token [START_ARRAY] after [{key}]")));
+            }
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            other => Some(other.to_string()),
+        };
+        match key.as_str() {
+            "field" => field = text,
+            "_name" => query_name = text,
+            "boost" => {
+                boost = match v {
+                    Value::Number(n) => n.as_f64().unwrap_or(1.0) as f32,
+                    other => return Err(unsupported(format!("[exists] a [boost] of [{other}] is not supported yet"))),
+                }
+            }
+            other => {
+                return Err(err("parsing_exception", format!("[exists] query does not support [{other}]")));
+            }
+        }
+    }
+    let Some(field) = field else {
+        return Err(err("parsing_exception", "[exists] must be provided with a [field]"));
+    };
+    if boost != 1.0 {
+        return Err(unsupported("[exists] option [boost] is not supported yet"));
+    }
+    if query_name.is_some() {
+        return Err(unsupported("[exists] option [_name] is not supported yet"));
+    }
+    exists_query(&field, types)
+}
+
+/// ExistsQueryBuilder.newFilter: the mapped fields the pattern names (as
+/// an object path when it names no field); none rewrites to match_none,
+/// one is that field's exists query, more are their disjunction.
+fn exists_query(pattern: &str, types: &FieldTypes) -> Result<Query, DslError> {
+    let mut fields = types.matching_field_names(pattern)?;
+    if fields.is_empty() {
+        fields = types.matching_field_names(&format!("{pattern}.*"))?;
+    }
+    let mut queries = fields.iter().map(|f| types.field_exists(f)).collect::<Result<Vec<_>, _>>()?;
+    Ok(match queries.len() {
+        0 => Query::MatchNone,
+        1 => Query::ConstantScore(Box::new(queries.pop().expect("one"))),
+        _ => Query::ConstantScore(Box::new(Query::Bool {
+            must: vec![],
+            should: queries,
+            must_not: vec![],
+            filter: vec![],
+        })),
+    })
+}
+
 /// Flatten an ES mapping ({"_doc":{"properties":..}} or {"properties":..})
-/// into field path -> kind, including object sub-properties and multi-fields.
-pub fn kinds_from_mapping(mapping: &Value) -> std::collections::BTreeMap<String, FieldKind> {
-    let mut out = std::collections::BTreeMap::new();
+/// into field path -> mapped field, including object sub-properties and
+/// multi-fields.
+pub fn kinds_from_mapping(mapping: &Value) -> FieldMap {
+    let mut out = FieldMap::new();
     let root = mapping.get("_doc").unwrap_or(mapping);
     if let Some(props) = root.get("properties").and_then(Value::as_object) {
         flatten_props("", props, &mut out);
     }
     out
+}
+
+/// How a mapped field answers `exists` (MappedFieldType.existsQuery):
+/// doc values default on except for text and binary; text indexes norms
+/// by default, keyword only with `norms: true`; numbers, dates, ips and
+/// points index no terms, so no norms either.
+fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
+    let flag = |k: &str, default: bool| def.get(k).and_then(Value::as_bool).unwrap_or(default);
+    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary"));
+    let indexed = ty != "binary" && flag("index", true);
+    let norms = match ty {
+        "text" => flag("norms", true),
+        "keyword" => flag("norms", false),
+        _ => false,
+    };
+    if doc_values || (indexed && norms) {
+        ExistsVia::FieldExists
+    } else {
+        ExistsVia::FieldNames
+    }
 }
 
 /// The query kind of a mapped field. Queries read dates with the default
@@ -188,16 +351,13 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     }
 }
 
-fn flatten_props(
-    prefix: &str,
-    props: &serde_json::Map<String, Value>,
-    out: &mut std::collections::BTreeMap<String, FieldKind>,
-) {
+fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, out: &mut FieldMap) {
+    let field = |ty: &str, def: &Value| MappedField { kind: mapped_kind(ty, def), exists: mapped_exists(ty, def) };
     for (name, def) in props {
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
         match def.get("type").and_then(Value::as_str) {
-            Some(ty) if ty != "object" => {
-                out.insert(path.clone(), mapped_kind(ty, def));
+            Some(ty) if ty != "object" && ty != "nested" => {
+                out.insert(path.clone(), field(ty, def));
             }
             _ => {}
         }
@@ -207,19 +367,32 @@ fn flatten_props(
         if let Some(multi) = def.get("fields").and_then(Value::as_object) {
             for (sub, sdef) in multi {
                 if let Some(ty) = sdef.get("type").and_then(Value::as_str) {
-                    out.insert(format!("{path}.{sub}"), mapped_kind(ty, sdef));
+                    out.insert(format!("{path}.{sub}"), field(ty, sdef));
                 }
             }
         }
     }
 }
 
-/// Snapshot inferred kinds of every field (name=dir serving mode).
-pub fn infer_kinds(reader: &IndexReader) -> std::collections::BTreeMap<String, FieldKind> {
-    let mut out = std::collections::BTreeMap::new();
+/// Snapshot inferred fields of every Lucene field (name=dir serving mode):
+/// metadata fields and `_primary_term` (a Lucene field, not a mapped one)
+/// are left out.
+pub fn infer_kinds(reader: &IndexReader) -> FieldMap {
+    let mut out = FieldMap::new();
     for leaf in &reader.leaves {
         for f in &leaf.seg.fields {
-            out.entry(f.name.clone()).or_insert_with(|| field_kind(reader, &f.name));
+            if METADATA_FIELDS.contains(&f.name.as_str()) || f.name == "_primary_term" {
+                continue;
+            }
+            let has_norms = f.index_options != IndexOptions::None && !f.omit_norms;
+            out.entry(f.name.clone()).or_insert_with(|| MappedField {
+                kind: field_kind(reader, &f.name),
+                exists: if f.doc_values != DocValuesType::None || has_norms {
+                    ExistsVia::FieldExists
+                } else {
+                    ExistsVia::FieldNames
+                },
+            });
         }
     }
     out
@@ -348,6 +521,7 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
             Ok(Query::MatchAll)
         }
         "match_none" => Ok(Query::MatchNone),
+        "exists" => parse_exists(body, types),
         "term" => {
             let (field, spec) = single_field("term", body)?;
             let value = match spec {
@@ -629,7 +803,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn parse(q: Value) -> Result<Query, DslError> {
-        let m = BTreeMap::from([("k".to_string(), FieldKind::Keyword)]);
+        let m = BTreeMap::from([(
+            "k".to_string(),
+            MappedField { kind: FieldKind::Keyword, exists: ExistsVia::FieldExists },
+        )]);
         parse_query(&q, &FieldTypes::Mapping(&m))
     }
 
@@ -685,5 +862,65 @@ mod tests {
         assert_eq!((e.kind, e.reason.as_str()), ("unsupported_query_exception", "the [nested] query is not supported yet"));
         let e = failure(json!({"bogus": {}}));
         assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "unknown query [bogus]"));
+    }
+
+    #[test]
+    fn exists_follows_the_mapping() {
+        let mapping = json!({"properties": {
+            "t": {"type": "text", "fields": {"raw": {"type": "keyword"}}},
+            "t_nonorms": {"type": "text", "norms": false},
+            "k_nodv": {"type": "keyword", "doc_values": false},
+            "k_norms": {"type": "keyword", "doc_values": false, "norms": true, "index": false},
+            "b": {"type": "binary"},
+            "b_dv": {"type": "binary", "doc_values": true},
+            "ip": {"type": "ip"},
+            "o": {"properties": {"x": {"type": "long"}, "y": {"type": "long", "doc_values": false}}}
+        }});
+        let m = kinds_from_mapping(&mapping);
+        let types = FieldTypes::Mapping(&m);
+        let q = |f: &str| parse_query(&json!({"exists": {"field": f}}), &types);
+        let exists = |f: &str| Query::ConstantScore(Box::new(Query::FieldExists { field: f.into() }));
+        let names = |f: &str| {
+            Query::Term { field: "_field_names".into(), term: f.as_bytes().to_vec() }
+        };
+        assert_eq!(q("t").unwrap(), exists("t"));
+        assert_eq!(q("t.raw").unwrap(), exists("t.raw"));
+        assert_eq!(q("t_nonorms").unwrap(), Query::ConstantScore(Box::new(names("t_nonorms"))));
+        assert_eq!(q("k_nodv").unwrap(), Query::ConstantScore(Box::new(names("k_nodv"))));
+        // norms count only for an indexed field
+        assert_eq!(q("k_norms").unwrap(), Query::ConstantScore(Box::new(names("k_norms"))));
+        assert_eq!(q("b").unwrap(), Query::ConstantScore(Box::new(names("b"))));
+        assert_eq!(q("b_dv").unwrap(), exists("b_dv"));
+        assert_eq!(q("ip").unwrap(), exists("ip"));
+        // an object path: its sub-fields, in a disjunction
+        let both = Query::ConstantScore(Box::new(Query::Bool {
+            must: vec![],
+            should: vec![Query::FieldExists { field: "o.x".into() }, names("o.y")],
+            must_not: vec![],
+            filter: vec![],
+        }));
+        assert_eq!(q("o").unwrap(), both);
+        assert_eq!(q("o.*").unwrap(), both);
+        assert_eq!(q("missing").unwrap(), Query::MatchNone);
+        assert_eq!(q("_id").unwrap(), Query::ConstantScore(Box::new(Query::MatchAll)));
+        assert_eq!(q("_routing").unwrap(), Query::ConstantScore(Box::new(names("_routing"))));
+        assert_eq!(q("_seq_no").unwrap(), exists("_seq_no"));
+        let e = q("_source").unwrap_err();
+        assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", "The _source field is not searchable"));
+        assert_eq!(q("*").unwrap_err().kind, "unsupported_query_exception");
+    }
+
+    #[test]
+    fn exists_parse_errors() {
+        let e = failure(json!({"exists": {}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "[exists] must be provided with a [field]"));
+        let e = failure(json!({"exists": {"field": "k", "foo": 1}}));
+        assert_eq!(e.reason, "[exists] query does not support [foo]");
+        let e = failure(json!({"exists": {"field": ["k"]}}));
+        assert_eq!(e.reason, "[exists] unknown token [START_ARRAY] after [field]");
+        let e = failure(json!({"exists": {"field": null}}));
+        assert_eq!(e.reason, "[exists] must be provided with a [field]");
+        assert!(parse(json!({"exists": {"field": "k", "boost": 1}})).is_ok());
+        assert_eq!(failure(json!({"exists": {"field": "k", "boost": 2}})).kind, "unsupported_query_exception");
     }
 }

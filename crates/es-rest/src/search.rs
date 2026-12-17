@@ -35,7 +35,7 @@
 // match_none), and a search whose query translates for some indices and
 // not others (Elasticsearch answers partial results with shard failures).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
 use core_codec_lucene::reader::IndexReader;
@@ -47,7 +47,7 @@ use serde_json::Value;
 
 use crate::action::{dsl_exception, Node, Resolved};
 use crate::aggs::{AggSpec, ShardAgg};
-use crate::dsl::{self, DslError, FieldKind};
+use crate::dsl::{self, DslError};
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{java_float, string};
@@ -74,7 +74,7 @@ fn internal(e: impl std::fmt::Display) -> EsException {
     EsException::internal(e.to_string())
 }
 
-type Kinds = BTreeMap<String, FieldKind>;
+type Kinds = dsl::FieldMap;
 
 /// A concrete index a search reaches.
 struct Target<'n> {

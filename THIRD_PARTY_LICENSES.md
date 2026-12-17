@@ -17,5 +17,16 @@ https://www.apache.org/licenses/LICENSE-2.0
 
 Apache Lucene is a trademark of The Apache Software Foundation.
 
+## Guava (via Elasticsearch)
+
+`crates/es-data/src/inet.rs` is derived from Elasticsearch's
+`server/src/main/java/org/elasticsearch/common/network/InetAddresses.java`
+(elastic/elasticsearch v9.6.0), a file adapted from Guava whose own header
+carries the Apache License rather than the license of the files around it.
+
+Copyright (C) 2008 The Guava Authors.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)

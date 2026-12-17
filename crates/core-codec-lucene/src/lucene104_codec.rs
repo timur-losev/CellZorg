@@ -109,6 +109,7 @@ pub fn write_segment(
             match f.dv_kind {
                 DocValuesKind::None => {}
                 DocValuesKind::Numeric => dv_writer::add_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
+                DocValuesKind::Binary => dv_writer::add_binary(dvm, dvd, f.number, max_doc, &f.dv_binary),
                 DocValuesKind::SortedNumeric => dv_writer::add_sorted_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
                 DocValuesKind::Sorted => {
                     let (ords, terms) = f.ordinals();

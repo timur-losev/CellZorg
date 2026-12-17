@@ -5,6 +5,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/FreqProxTermsWriterPerField.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedNumericDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedSetDocValuesWriter.java
+//   lucene/core/src/java/org/apache/lucene/index/BinaryDocValuesWriter.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -62,6 +63,7 @@ impl IndexOptions {
 pub enum DocValuesKind {
     None,
     Numeric,
+    Binary,
     Sorted,
     SortedSet,
     SortedNumeric,
@@ -73,6 +75,7 @@ impl DocValuesKind {
         match self {
             DocValuesKind::None => 0,
             DocValuesKind::Numeric => 1,
+            DocValuesKind::Binary => 2,
             DocValuesKind::Sorted => 3,
             DocValuesKind::SortedSet => 4,
             DocValuesKind::SortedNumeric => 5,
@@ -107,6 +110,8 @@ pub enum InvertValue {
 #[derive(Clone, Debug)]
 pub enum DocValue {
     Numeric(i64),
+    /// BinaryDocValuesField: one value per document
+    Binary(Vec<u8>),
     SortedNumeric(i64),
     Sorted(Vec<u8>),
     SortedSet(Vec<u8>),
@@ -179,6 +184,8 @@ pub struct FieldData {
     pub dv_numbers: DvColumn,
     /// SORTED / SORTED_SET values per doc (sorted, unique for SORTED_SET)
     pub dv_terms: Vec<(i32, Vec<Vec<u8>>)>,
+    /// BINARY values in docID order
+    pub dv_binary: Vec<(i32, Vec<u8>)>,
     pub points: Vec<(Vec<u8>, i32)>,
 }
 
@@ -196,6 +203,7 @@ impl FieldData {
             norms: Vec::new(),
             dv_numbers: DvColumn::new(),
             dv_terms: Vec::new(),
+            dv_binary: Vec::new(),
             points: Vec::new(),
         }
     }
@@ -244,6 +252,7 @@ struct DocFieldState {
     indexed: bool,
     dv_numbers: Vec<i64>,
     dv_terms: Vec<Vec<u8>>,
+    dv_binary: Option<Vec<u8>>,
     dv_seen: bool,
 }
 
@@ -399,6 +408,7 @@ impl IndexingChain {
                 if let Some(dv) = &f.doc_value {
                     let kind = match dv {
                         DocValue::Numeric(_) => DocValuesKind::Numeric,
+                        DocValue::Binary(_) => DocValuesKind::Binary,
                         DocValue::SortedNumeric(_) => DocValuesKind::SortedNumeric,
                         DocValue::Sorted(_) => DocValuesKind::Sorted,
                         DocValue::SortedSet(_) => DocValuesKind::SortedSet,
@@ -411,7 +421,7 @@ impl IndexingChain {
                             f.name, sch.2, kind
                         ));
                     }
-                    let single = matches!(kind, DocValuesKind::Numeric | DocValuesKind::Sorted);
+                    let single = matches!(kind, DocValuesKind::Numeric | DocValuesKind::Binary | DocValuesKind::Sorted);
                     if single && st.dv_seen {
                         return Err(format!(
                             "DocValuesField \"{}\" appears more than once in this document (only one value is allowed per field)",
@@ -421,6 +431,7 @@ impl IndexingChain {
                     st.dv_seen = true;
                     match dv {
                         DocValue::Numeric(v) | DocValue::SortedNumeric(v) => st.dv_numbers.push(*v),
+                        DocValue::Binary(b) => st.dv_binary = Some(b.clone()),
                         DocValue::Sorted(b) | DocValue::SortedSet(b) => {
                             if b.len() > MAX_TERM_LENGTH {
                                 return Err(format!(
@@ -501,6 +512,9 @@ impl IndexingChain {
                 let mut vs = st.dv_numbers;
                 vs.sort_unstable(); // SortedNumericDocValuesWriter sorts each doc's values
                 fd.dv_numbers.push(doc_id, &vs);
+            }
+            if let Some(b) = st.dv_binary {
+                fd.dv_binary.push((doc_id, b));
             }
             if !st.dv_terms.is_empty() {
                 let mut ts = st.dv_terms;

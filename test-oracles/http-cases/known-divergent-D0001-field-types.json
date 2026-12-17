@@ -1,0 +1,138 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-exd",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-exd",
+  "body": {
+   "mappings": {
+    "properties": {
+     "binary": {
+      "type": "binary",
+      "doc_values": true
+     },
+     "k": {
+      "type": "keyword"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-exd/_doc/bad",
+  "body": {
+   "binary": "YWI"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-exd/_doc/bad",
+  "body": {
+   "binary": "YWJjZA="
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-exd/_doc/bad",
+  "body": {
+   "binary": "YW I="
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-exd/_doc/bad",
+  "body": {
+   "binary": "Y\nWI="
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "k",
+     "foo": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": [
+      "k"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": {
+      "a": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": "k"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_source"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-exd/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_field_names"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-exd",
+  "body": null,
+  "compare": false
+ }
+]

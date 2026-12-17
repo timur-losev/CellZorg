@@ -13,6 +13,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java, BinaryFieldMapper.java (getParameters order)
 //
 // The mapping source Elasticsearch keeps in IndexMetadata (compressed) and
 // returns from the mapping APIs: `{"_doc": {...}}` with every object's
@@ -262,6 +263,33 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("ignore_malformed", true.into());
             }
             meta(e, &mut put);
+        }
+        LeafKind::Ip { ignore_malformed, .. } => {
+            if !f.index {
+                put("index", false.into());
+            }
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if *ignore_malformed {
+                put("ignore_malformed", true.into());
+            }
+            if let Some(t) = &e.null_value_text {
+                put("null_value", t.clone().into());
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::Binary => {
+            meta(e, &mut put);
+            if f.store {
+                put("store", true.into());
+            }
+            if f.doc_values {
+                put("doc_values", true.into());
+            }
         }
         LeafKind::Boolean { null_value } => {
             meta(e, &mut put);

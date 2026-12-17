@@ -30,7 +30,7 @@ pub struct IndexEntry {
     /// the Lucene directory of each shard, by shard number
     pub dirs: Vec<PathBuf>,
     /// flattened mapping kinds; None = infer from field infos
-    pub kinds: Option<BTreeMap<String, dsl::FieldKind>>,
+    pub kinds: Option<dsl::FieldMap>,
     pub number_of_shards: u32,
     pub replicas: u32,
     pub hidden: bool,

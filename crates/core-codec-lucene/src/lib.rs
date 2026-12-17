@@ -15,6 +15,7 @@ pub mod dv_writer;
 pub mod field_infos;
 pub mod field_numbers;
 pub mod for_util;
+pub mod half_float;
 pub mod impacts;
 pub mod index_writer;
 pub mod indexing_chain;

@@ -8,6 +8,7 @@
 
 pub mod date;
 pub mod document;
+pub mod inet;
 pub mod java_fmt;
 pub mod json;
 pub mod mapping;

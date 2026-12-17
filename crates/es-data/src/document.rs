@@ -17,6 +17,9 @@
 //   FLOAT and DOUBLE parse and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parseCreateField, indexValue)
+//   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parseCreateField, indexValue)
+//   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parseCreateField, CustomBinaryDocValuesField)
+//   (NumberFieldMapper.java also: HALF_FLOAT parse, validateFiniteValue and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
 //   VersionFieldMapper.java, SeqNoFieldMapper.java, IgnoredFieldMapper.java, FieldNamesFieldMapper.java,
 //   RoutingFieldMapper.java
@@ -133,6 +136,9 @@ struct Ctx<'a> {
     /// DocumentParserContext.ignoredFields, in first-seen order
     ignored: Vec<String>,
     dynamic: DynamicMappers,
+    /// binary doc values: the slot of each field's doc value in `fields`
+    /// and the values gathered for it (CustomBinaryDocValuesField)
+    binary_dv: Vec<(usize, Vec<Vec<u8>>)>,
 }
 
 /// The mappers dynamic mapping creates while parsing one document
@@ -256,6 +262,17 @@ impl Ctx<'_> {
         self.fields.push(f);
     }
 
+    /// BinaryFieldMapper.indexValue: the first value adds the field (its
+    /// place in the document), later values join it.
+    fn add_binary_doc_value(&mut self, name: &str, value: Vec<u8>) {
+        if let Some((_, values)) = self.binary_dv.iter_mut().find(|(slot, _)| self.fields[*slot].name == name) {
+            values.push(value);
+            return;
+        }
+        self.binary_dv.push((self.fields.len(), vec![value]));
+        self.fields.push(DocField::new(name));
+    }
+
     fn document_description(&self) -> String {
         format!("document with id '{}'", self.id)
     }
@@ -292,7 +309,7 @@ pub fn parse_routed_document(
         // MappingLookup.remainingFieldsUntilLimit
         budget: TOTAL_FIELDS_LIMIT - mapping.total_fields_count() as i64,
     };
-    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new(), dynamic };
+    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new(), dynamic, binary_dv: Vec::new() };
 
     // preParse, metadata mappers sorted by name
     let uid = es_codec::uid::encode_id(id);
@@ -317,6 +334,11 @@ pub fn parse_routed_document(
 
     if mapping.root.enabled && !entries.is_empty() {
         parse_object(&mut ctx, &mapping.root, entries, Dynamic::True)?;
+    }
+
+    // CustomBinaryDocValuesField.binaryValue, when the document is indexed
+    for (slot, values) in std::mem::take(&mut ctx.binary_dv) {
+        ctx.fields[slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(values)));
     }
 
     // postParse
@@ -817,7 +839,7 @@ fn java_parses_long(text: &str) -> bool {
 fn floating_from_string(text: &str, coerce: bool, ty: FloatType) -> Result<f64, DocError> {
     if !coerce {
         let class = match ty {
-            FloatType::Float => "Float",
+            FloatType::HalfFloat | FloatType::Float => "Float",
             FloatType::Double => "Double",
         };
         return Err(DocError::iae(format!("{class} value passed as String")));
@@ -829,7 +851,7 @@ fn floating_from_string(text: &str, coerce: bool, ty: FloatType) -> Result<f64, 
         )));
     }
     match ty {
-        FloatType::Float => java_parse_float(text).map(f64::from),
+        FloatType::HalfFloat | FloatType::Float => java_parse_float(text).map(f64::from),
         FloatType::Double => java_parse_double(text),
     }
 }
@@ -838,18 +860,23 @@ fn floating_from_string(text: &str, coerce: bool, ty: FloatType) -> Result<f64, 
 /// one correctly rounded conversion of the token's digits.
 fn floating_from_number(raw: &str, ty: FloatType) -> f64 {
     match ty {
-        FloatType::Float => f64::from(raw.parse::<f32>().expect("a JSON number")),
+        FloatType::HalfFloat | FloatType::Float => f64::from(raw.parse::<f32>().expect("a JSON number")),
         FloatType::Double => raw.parse::<f64>().expect("a JSON number"),
     }
 }
 
-/// NumberType.FLOAT validateFiniteValue / DOUBLE validateParsed
+/// NumberType.HALF_FLOAT / FLOAT validateFiniteValue, DOUBLE validateParsed
+/// (half_float: the value must stay finite once rounded to a half float)
 fn validate_finite(v: f64, ty: FloatType) -> Result<f64, DocError> {
-    if v.is_finite() {
+    let finite = match ty {
+        FloatType::HalfFloat => core_codec_lucene::half_float::round_to_half_float(v as f32).is_finite(),
+        _ => v.is_finite(),
+    };
+    if finite {
         return Ok(v);
     }
     let shown = match ty {
-        FloatType::Float => crate::java_fmt::java_float(v as f32),
+        FloatType::HalfFloat | FloatType::Float => crate::java_fmt::java_float(v as f32),
         FloatType::Double => crate::java_fmt::java_double(v),
     };
     Err(DocError::iae(format!("[{}] supports only finite values, but got [{shown}]", ty.name())))
@@ -1050,6 +1077,105 @@ fn text_of(node: &Node) -> Result<String, DocError> {
     })
 }
 
+/// CustomBinaryDocValuesField.binaryValue: the values sorted (unsigned)
+/// and unique, as vInt count then vInt length + bytes each.
+fn encode_binary_doc_value(mut values: Vec<Vec<u8>>) -> Vec<u8> {
+    values.sort();
+    values.dedup();
+    let mut out = Vec::new();
+    let vint = |out: &mut Vec<u8>, mut v: u32| {
+        while v & !0x7f != 0 {
+            out.push((v & 0x7f) as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    };
+    vint(&mut out, values.len() as u32);
+    for v in &values {
+        vint(&mut out, v.len() as u32);
+        out.extend_from_slice(v);
+    }
+    out
+}
+
+/// Jackson's getBinaryValue on a VALUE_STRING with Base64Variants'
+/// default MIME-NO-LINEFEEDS variant (Jackson is not mirrored here; the
+/// rules were taken from a live 9.6.0 node): the standard alphabet in
+/// 4-character units, padding required, whitespace (any char <= 0x20)
+/// only between units, units after a padded one decoded on.
+fn decode_base64_mime(s: &str) -> Result<Vec<u8>, String> {
+    const PREFIX: &str = "Failed to decode VALUE_STRING as base64 (MIME-NO-LINEFEEDS)";
+    fn value(c: char) -> Option<u32> {
+        Some(match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 26,
+            '0'..='9' => c as u32 - '0' as u32 + 52,
+            '+' => 62,
+            '/' => 63,
+            _ => return None,
+        })
+    }
+    let illegal = |c: char| format!("{PREFIX}: Illegal character '{c}' (code 0x{:x}) in base64 content", c as u32);
+    let end_quote = || illegal('"');
+    let missing_padding = || {
+        "Unexpected end of base64-encoded String: base64 variant 'MIME-NO-LINEFEEDS' expects padding (one or more '=' characters) at the end. This Base64Variant might have been incorrectly configured".to_string()
+    };
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    loop {
+        // the first char of a unit; whitespace between units is skipped
+        let c0 = loop {
+            match chars.next() {
+                None => return Ok(out),
+                Some(c) if c as u32 <= 0x20 => continue,
+                Some(c) => break c,
+            }
+        };
+        let mut bits = value(c0).ok_or_else(|| illegal(c0))?;
+        let unit = |n: u32, chars: &mut std::iter::Peekable<std::str::Chars>| -> Result<Option<char>, String> {
+            match chars.next() {
+                None => Ok(None),
+                Some(c) if c as u32 <= 0x20 => Err(format!(
+                    "{PREFIX}: Illegal white space character (code 0x{:x}) as character #{n} of 4-char base64 unit: can only used between units",
+                    c as u32
+                )),
+                Some(c) => Ok(Some(c)),
+            }
+        };
+        // #2: a base64 char
+        let c1 = unit(2, &mut chars)?.ok_or_else(end_quote)?;
+        if c1 == '=' {
+            return Err(format!("{PREFIX}: Unexpected padding character ('=') as character #2 of 4-char base64 unit: padding only legal as 3rd or 4th character"));
+        }
+        bits = (bits << 6) | value(c1).ok_or_else(|| illegal(c1))?;
+        // #3: a base64 char or padding
+        let Some(c2) = unit(3, &mut chars)? else { return Err(missing_padding()) };
+        if c2 == '=' {
+            // #4 must be padding too
+            match unit(4, &mut chars)? {
+                Some('=') => {
+                    out.push((bits >> 4) as u8);
+                    continue;
+                }
+                Some(c) => return Err(illegal(c)),
+                None => return Err(end_quote()),
+            }
+        }
+        bits = (bits << 6) | value(c2).ok_or_else(|| illegal(c2))?;
+        // #4: a base64 char or padding
+        let Some(c3) = unit(4, &mut chars)? else { return Err(missing_padding()) };
+        if c3 == '=' {
+            out.push((bits >> 10) as u8);
+            out.push((bits >> 2) as u8);
+            continue;
+        }
+        bits = (bits << 6) | value(c3).ok_or_else(|| illegal(c3))?;
+        out.push((bits >> 16) as u8);
+        out.push((bits >> 8) as u8);
+        out.push(bits as u8);
+    }
+}
+
 // ---------------- parseCreateField per type ----------------
 
 fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
@@ -1230,6 +1356,14 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             let Some(v) = value else { return Ok(()) };
             // FloatField / DoubleField: the sortable bits as point and doc value
             let (point, sortable) = match ty {
+                // HalfFloatPoint and the sortable short as doc value
+                FloatType::HalfFloat => {
+                    let h = v as f32;
+                    (
+                        core_codec_lucene::half_float::encode_dimension(h).to_vec(),
+                        i64::from(core_codec_lucene::half_float::half_float_to_sortable_short(h)),
+                    )
+                }
                 FloatType::Float => {
                     let s = float_to_sortable_int(v as f32);
                     (int_to_sortable_bytes(s), i64::from(s))
@@ -1252,7 +1386,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.store {
                 let mut stored = DocField::new(name);
                 stored.stored = Some(match ty {
-                    FloatType::Float => StoredW::Float(v as f32),
+                    FloatType::HalfFloat | FloatType::Float => StoredW::Float(v as f32),
                     FloatType::Double => StoredW::Double(v),
                 });
                 ctx.fields.push(stored);
@@ -1319,6 +1453,86 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.fields.push(stored);
             }
             if !f.doc_values && (f.index || f.store) {
+                ctx.add_to_field_names(name);
+            }
+        }
+        LeafKind::Ip { ignore_malformed, null_value } => {
+            // IpFieldMapper.parseCreateField: only the address itself may be
+            // malformed (a token without text fails whatever ignore_malformed says)
+            let address = match &node.val {
+                JVal::Null => *null_value,
+                _ => {
+                    let text = text_of(node)?;
+                    match crate::inet::encode_as_ipv6(&text) {
+                        Ok(b) => Some(b),
+                        Err(m) => {
+                            if *ignore_malformed {
+                                ctx.add_ignored(name);
+                                return Ok(());
+                            }
+                            return Err(DocError::iae(m));
+                        }
+                    }
+                }
+            };
+            let Some(b) = address else { return Ok(()) };
+            // indexValue: the point, the SortedSet doc value, the stored bytes
+            let mut field = DocField::new(name);
+            if f.index {
+                field.point = Some(b.to_vec());
+            }
+            if f.doc_values {
+                field.doc_value = Some(DocValue::SortedSet(b.to_vec()));
+            }
+            if field.point.is_some() || field.doc_value.is_some() {
+                ctx.fields.push(field);
+            }
+            if !f.doc_values && (f.store || f.index) {
+                ctx.add_to_field_names(name);
+            }
+            if f.store {
+                let mut stored = DocField::new(name);
+                stored.stored = Some(StoredW::Bin(b.to_vec()));
+                ctx.fields.push(stored);
+            }
+        }
+        LeafKind::Binary => {
+            // BinaryFieldMapper.parseCreateField
+            if !f.store && !f.doc_values {
+                return Ok(());
+            }
+            let bytes = match &node.val {
+                JVal::Null => return Ok(()),
+                JVal::Str(s) => decode_base64_mime(s).map_err(|m| {
+                    DocError::new("x_content_parse_exception", format!("[{}] {m}", node.location()))
+                })?,
+                other => {
+                    return Err(DocError::new(
+                        "x_content_parse_exception",
+                        format!(
+                            "[{}] Current token ({}) not VALUE_STRING or VALUE_EMBEDDED_OBJECT, can not access as binary",
+                            node.location(),
+                            match other {
+                                JVal::Bool(true) => "VALUE_TRUE",
+                                JVal::Bool(false) => "VALUE_FALSE",
+                                JVal::Num { is_int: true, .. } => "VALUE_NUMBER_INT",
+                                JVal::Num { .. } => "VALUE_NUMBER_FLOAT",
+                                other => other.token_name(),
+                            }
+                        ),
+                    ))
+                }
+            };
+            if f.store {
+                let mut stored = DocField::new(name);
+                stored.stored = Some(StoredW::Bin(bytes.clone()));
+                ctx.fields.push(stored);
+            }
+            if f.doc_values {
+                // CustomBinaryDocValuesField: one doc value per document
+                // holding all of its values (sorted, unique)
+                ctx.add_binary_doc_value(name, bytes);
+            } else {
                 ctx.add_to_field_names(name);
             }
         }
@@ -1404,6 +1618,57 @@ mod tests {
         assert!(matches!(fields[7].invert, Some((IndexOptions::Docs, true, InvertValue::Term(ref t))) if t == b"F"));
         assert!(matches!(fields[9].doc_value, Some(DocValue::SortedSet(ref t)) if t == b"title.raw"));
         assert!(matches!(fields[11].point, Some(ref p) if p == &long_to_sortable_bytes(7)));
+    }
+
+    #[test]
+    fn base64_like_jackson_mime_no_linefeeds() {
+        assert_eq!(decode_base64_mime("").unwrap(), b"");
+        assert_eq!(decode_base64_mime("YWJjZGUxMjM0").unwrap(), b"abcde1234");
+        assert_eq!(decode_base64_mime(" YWJj\nZGUx\r\nMjM0 ").unwrap(), b"abcde1234");
+        assert_eq!(decode_base64_mime("YWI=").unwrap(), b"ab");
+        assert_eq!(decode_base64_mime("YW==YQ==").unwrap(), b"aa");
+        let e = decode_base64_mime("YWI").unwrap_err();
+        assert!(e.starts_with("Unexpected end of base64-encoded String"), "{e}");
+        let e = decode_base64_mime("YW I=").unwrap_err();
+        assert!(e.ends_with("Illegal white space character (code 0x20) as character #3 of 4-char base64 unit: can only used between units"), "{e}");
+        let e = decode_base64_mime("YWJjZA=").unwrap_err();
+        assert!(e.ends_with("Illegal character '\"' (code 0x22) in base64 content"), "{e}");
+        let e = decode_base64_mime("Y*==").unwrap_err();
+        assert!(e.ends_with("Illegal character '*' (code 0x2a) in base64 content"), "{e}");
+    }
+
+    #[test]
+    fn new_field_types_index_like_es() {
+        let m = mapping(json!({"properties": {
+            "ip": {"type": "ip"},
+            "ip_nodv": {"type": "ip", "doc_values": false, "ignore_malformed": true},
+            "h": {"type": "half_float", "store": true},
+            "b": {"type": "binary", "doc_values": true, "store": true}
+        }}));
+        let src = br#"{"ip": "::ffff:10.0.0.1", "ip_nodv": "nope", "h": 0.1, "b": ["YWI=", "YQ==", "YWI="]}"#;
+        let fields = parse_document(&m, "1", src, &SEQ).unwrap().fields;
+        let by = |n: &str| fields.iter().filter(|f| f.name == n).collect::<Vec<_>>();
+        // ip: the IPv4-mapped address as 16 bytes, in points and doc values
+        let mut v4 = [0u8; 16];
+        v4[10] = 0xff;
+        v4[11] = 0xff;
+        v4[12..].copy_from_slice(&[10, 0, 0, 1]);
+        assert!(by("ip").iter().any(|f| f.point.as_deref() == Some(&v4[..])));
+        assert!(by("ip").iter().any(|f| matches!(f.doc_value, Some(DocValue::SortedSet(ref t)) if t[..] == v4[..])));
+        // a malformed ip is ignored: no field, an _ignored entry
+        assert!(by("ip_nodv").is_empty());
+        assert!(by("_ignored").iter().any(|f| matches!(f.doc_value, Some(DocValue::SortedSet(ref t)) if t == b"ip_nodv")));
+        // half_float: 2-byte point and sortable short of the rounded value,
+        // the stored float keeps the parsed value
+        let half = core_codec_lucene::half_float::half_float_to_sortable_short(0.1);
+        assert!(by("h").iter().any(|f| f.point.as_deref() == Some(&core_codec_lucene::half_float::encode_dimension(0.1)[..])));
+        assert!(by("h").iter().any(|f| matches!(f.doc_value, Some(DocValue::SortedNumeric(v)) if v == half as i64)));
+        assert!(by("h").iter().any(|f| matches!(f.stored, Some(StoredW::Float(v)) if v == 0.1f32)));
+        // binary: one doc value per doc, sorted and deduplicated values
+        let dv: Vec<_> = by("b").iter().filter_map(|f| f.doc_value.clone()).collect();
+        assert_eq!(dv.len(), 1);
+        assert!(matches!(&dv[0], DocValue::Binary(v) if v == &[2, 1, b'a', 2, b'a', b'b']));
+        assert_eq!(by("b").iter().filter(|f| f.stored.is_some()).count(), 3);
     }
 
     #[test]

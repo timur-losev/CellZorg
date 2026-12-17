@@ -3,7 +3,8 @@
 //   lucene/core/src/java/org/apache/lucene/search/similarities/BM25Similarity.java
 //   lucene/core/src/java/org/apache/lucene/util/SmallFloat.java (byte4ToInt)
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
-//   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery}.java
+//   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
+//   FieldExistsQuery,ConstantScoreQuery}.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -12,6 +13,7 @@
 //   (docFreq / docCount / sumTotalTermFreq summed over the kept leaves;
 //   deleted docs still count, exactly like Lucene);
 // - LongRange (PointRangeQuery) as a constant-score (1.0) query;
+// - FieldExists (norms, else doc values) and ConstantScore: score 1.0;
 // - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
 //   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
 //   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
@@ -99,6 +101,7 @@ impl Similarity {
 
 // ---------------- queries ----------------
 
+#[derive(Debug, Clone, PartialEq)]
 pub enum Query {
     Term { field: String, term: Vec<u8> },
     /// PointRangeQuery over 1D longs, inclusive bounds; constant score 1.0
@@ -114,6 +117,11 @@ pub enum Query {
     /// TermInSetQuery: union of exact terms, constant score 1.0
     TermSet { field: String, terms: Vec<Vec<u8>> },
     Bool { must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query>, filter: Vec<Query> },
+    /// FieldExistsQuery: the docs with norms, else doc values, for the field;
+    /// constant score 1.0
+    FieldExists { field: String },
+    /// ConstantScoreQuery: the inner query's matches, each scoring 1.0
+    ConstantScore(Box<Query>),
 }
 
 pub struct Hit {
@@ -203,7 +211,9 @@ fn build_scorers(
         | Query::IntRange { .. }
         | Query::MatchAll
         | Query::MatchNone
-        | Query::TermSet { .. } => {}
+        | Query::TermSet { .. }
+        | Query::FieldExists { .. } => {}
+        Query::ConstantScore(inner) => build_scorers(reader, inner, sim, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
                 build_scorers(reader, sub, sim, out)?;
@@ -326,6 +336,10 @@ fn eval_leaf(
             Ok(out)
         }
         Query::MatchAll => Ok((0..seg.max_doc).map(|d| (d, 1.0f32)).collect()),
+        Query::FieldExists { field } => {
+            Ok(seg.field_exists_docs(field)?.into_iter().flatten().map(|d| (d, 1.0f32)).collect())
+        }
+        Query::ConstantScore(inner) => Ok(eval_leaf(seg, inner, scorers)?.into_keys().map(|d| (d, 1.0f32)).collect()),
         Query::MatchNone => Ok(Matches::new()),
         Query::TermSet { field, terms } => {
             let mut out = Matches::new();

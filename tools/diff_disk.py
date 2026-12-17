@@ -159,6 +159,30 @@ SCENARIOS["shards"] = [
 ]
 SHARDS = {"shards": 3}
 
+# ip, half_float and binary fields: 16-byte ip points with SORTED_SET doc
+# values, 2-byte half-float points with SORTED_NUMERIC doc values (the
+# stored field keeps the parsed float), BINARY doc values (each document's
+# values sorted and deduplicated) next to stored bytes
+SCENARIOS["types"] = [
+    ("index 1..3", "POST", "/_bulk", None,
+     '{"index":{"_id":"1"}}\n{"ip":"192.168.0.1","h":1.0,"b":"YWJj","f":1.5,"d":2.5}\n'
+     '{"index":{"_id":"2"}}\n{"ip":["::1","10.0.0.1"],"ip_s":"fe80::1","h":[0.1,65504],'
+     '"b":["YQ==","YWJj","YQ=="],"b0":"AAEC","f":[-0.0,3e38],"d":1e300}\n'
+     '{"index":{"_id":"3"}}\n{"h":-2.5,"ip":"2001:db8::ff00:42:8329","ip_s":"::ffff:1.2.3.4"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("empty binary", "PUT", "/_doc/4", {"b": "", "ip": "1.2.3.4", "h": 0.0001}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS = {"types": {"properties": {
+    "ip": {"type": "ip"},
+    "ip_s": {"type": "ip", "store": True, "doc_values": False},
+    "h": {"type": "half_float", "store": True},
+    "b": {"type": "binary", "doc_values": True, "store": True},
+    "b0": {"type": "binary", "store": True},
+    "f": {"type": "float"},
+    "d": {"type": "double"},
+}}}
+
 
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
@@ -317,7 +341,7 @@ def main():
         call(base, "DELETE", "/" + a.index)
         before = set(os.listdir(data))
         settings = {"number_of_replicas": 0, "refresh_interval": "-1", "number_of_shards": shards}
-        st, body = call(base, "PUT", "/" + a.index, {"settings": settings, "mappings": MAPPING})
+        st, body = call(base, "PUT", "/" + a.index, {"settings": settings, "mappings": MAPPINGS.get(a.scenario, MAPPING)})
         new = set(os.listdir(data)) - before
         if st != 200 or len(new) != 1:
             sys.exit(f"{node}: create index failed: {st} {body}")

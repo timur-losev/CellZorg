@@ -11,6 +11,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parameters, defaults)
+//   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parameters, defaults, null_value)
+//   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java (lenient values)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (root parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
@@ -122,6 +124,7 @@ impl NumberType {
 /// NumberFieldMapper.NumberType FLOAT and DOUBLE.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatType {
+    HalfFloat,
     Float,
     Double,
 }
@@ -129,6 +132,7 @@ pub enum FloatType {
 impl FloatType {
     pub fn name(self) -> &'static str {
         match self {
+            FloatType::HalfFloat => "half_float",
             FloatType::Float => "float",
             FloatType::Double => "double",
         }
@@ -154,6 +158,10 @@ pub enum LeafKind {
     /// do; neither changes how the numeric patterns parse
     Date { ignore_malformed: bool, null_value: Option<i64>, format: DateFormat, root_locale: bool },
     Boolean { null_value: Option<bool> },
+    /// `null_value` in InetAddressPoint's 16-byte encoding
+    Ip { ignore_malformed: bool, null_value: Option<[u8; 16]> },
+    /// base64 values; never indexed
+    Binary,
 }
 
 impl LeafKind {
@@ -165,6 +173,8 @@ impl LeafKind {
             LeafKind::FloatingPoint { ty, .. } => ty.name(),
             LeafKind::Date { .. } => "date",
             LeafKind::Boolean { .. } => "boolean",
+            LeafKind::Ip { .. } => "ip",
+            LeafKind::Binary => "binary",
         }
     }
 }
@@ -781,8 +791,10 @@ pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, Mapping
 }
 
 /// The field types this port maps.
-const SUPPORTED_LEAF_TYPES: &[&str] =
-    &["text", "keyword", "long", "integer", "short", "byte", "double", "float", "date", "boolean"];
+const SUPPORTED_LEAF_TYPES: &[&str] = &[
+    "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip",
+    "binary",
+];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
 /// cannot be multi-fields.
@@ -881,6 +893,11 @@ const BUILT_IN_ANALYZERS: &[&str] = &[
     "russian", "serbian", "sorani", "spanish", "swedish", "turkish", "thai",
 ];
 
+const IP_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "null_value", "script",
+    "on_script_error", "meta", "time_series_dimension",
+];
+const BINARY_PARAMS: &[&str] = &["meta", "store", "doc_values", "multi_value", "nullability", "on_failure"];
 /// Parameter.acceptsNull
 const NULLABLE_PARAMS: &[&str] = &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric"];
 
@@ -917,17 +934,23 @@ fn parse_leaf(
                 ignore_malformed: false,
                 null_value: None,
             },
-            "double" | "float" => LeafKind::FloatingPoint {
-                ty: if ty == "float" { FloatType::Float } else { FloatType::Double },
+            "double" | "float" | "half_float" => LeafKind::FloatingPoint {
+                ty: match ty {
+                    "float" => FloatType::Float,
+                    "half_float" => FloatType::HalfFloat,
+                    _ => FloatType::Double,
+                },
                 coerce: true,
                 ignore_malformed: false,
             },
             "date" => LeafKind::Date { ignore_malformed: false, null_value: None, format: DateFormat::Default, root_locale: false },
             "boolean" => LeafKind::Boolean { null_value: None },
+            "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
+            "binary" => LeafKind::Binary,
             _ => return unknown_type(ty, name),
         },
-        index: true,
-        doc_values: ty != "text",
+        index: ty != "binary",
+        doc_values: !matches!(ty, "text" | "binary"),
         store: false,
         multi_fields: Vec::new(),
         echo: Echo::default(),
@@ -937,6 +960,8 @@ fn parse_leaf(
         "keyword" => KEYWORD_PARAMS,
         "date" => DATE_PARAMS,
         "boolean" => BOOLEAN_PARAMS,
+        "ip" => IP_PARAMS,
+        "binary" => BINARY_PARAMS,
         _ => NUMBER_PARAMS,
     };
     let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet");
@@ -1147,6 +1172,19 @@ fn parse_leaf(
                     pending.unsupported(unsupported(k));
                 }
             }
+            ("ignore_malformed", LeafKind::Ip { ignore_malformed, .. }) => {
+                *ignore_malformed = bool_param(v, k)?;
+                if *ignore_malformed {
+                    configured.push("ignore_malformed");
+                }
+            }
+            ("null_value", LeafKind::Ip { .. }) => {
+                // Parameter.stringParam: parsed when built
+                if !v.is_null() {
+                    f.echo.null_value_text = Some(java_text(v));
+                    configured.push("null_value");
+                }
+            }
             ("format", LeafKind::Date { format, .. }) => match v.as_str().and_then(DateFormat::from_pattern) {
                 Some(parsed) => *format = parsed,
                 None => {
@@ -1181,7 +1219,8 @@ fn parse_leaf(
         "keyword" => &["null_value"],
         "date" => &["null_value", "ignore_malformed"],
         "boolean" => &["ignore_malformed", "null_value"],
-        "text" => &[],
+        "ip" => &["null_value", "ignore_malformed"],
+        "text" | "binary" => &[],
         _ => &["ignore_malformed", "coerce", "null_value"],
     };
     for &p in params {
@@ -1244,6 +1283,16 @@ fn parse_leaf(
                     ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{name}]: {failed}"))
                 });
             }
+        }
+    }
+    if let (LeafKind::Ip { null_value, .. }, Some(t)) = (&mut f.kind, f.echo.null_value_text.clone()) {
+        // IpFieldMapper.Builder.parseNullValue
+        match crate::inet::for_string(&t) {
+            Ok(addr) => *null_value = Some(addr.encode()),
+            Err(m) => pending.build(MappingError {
+                nested: vec![("illegal_argument_exception", m.clone())],
+                ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{name}]: {m}"))
+            }),
         }
     }
     if matches!(f.kind, LeafKind::Text { .. }) && !f.index && f.echo.fielddata {
@@ -1442,12 +1491,20 @@ fn floating_null_value(v: &Value, ty: FloatType) -> Result<(), MappingError> {
                 return Err(iae(format!("[double] supports only finite values, but got [{}]", crate::java_fmt::java_double(d))));
             }
         }
-        FloatType::Float => {
+        FloatType::Float | FloatType::HalfFloat => {
             let f = match v {
                 Value::Number(n) => n.as_f64().unwrap_or(f64::NAN) as f32,
                 _ => crate::document::java_parse_float(&text).map_err(from_doc_error)?,
             };
-            if !f.is_finite() {
+            if ty == FloatType::HalfFloat {
+                // HALF_FLOAT.validateFiniteValue: finite once rounded
+                if !core_codec_lucene::half_float::round_to_half_float(f).is_finite() {
+                    return Err(iae(format!(
+                        "[half_float] supports only finite values, but got [{}]",
+                        crate::java_fmt::java_float(f)
+                    )));
+                }
+            } else if !f.is_finite() {
                 return Err(iae(format!("[float] supports only finite values, but got [{}]", crate::java_fmt::java_float(f))));
             }
         }
@@ -1499,7 +1556,7 @@ mod tests {
         // a trailing dot is dropped by Java's split; an empty array is an empty map
         let m = Mapping::parse(&json!({"properties": {"a.": {"type": "keyword"}, "e": []}})).unwrap();
         assert!(m.lookup("a").is_some() && m.lookup("e").is_none());
-        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "half_float"}}})).unwrap_err().error_type, "feature_not_supported");
+        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "token_count"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "normalizer": "lowercase"}}})).is_err());

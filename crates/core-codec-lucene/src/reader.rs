@@ -4,6 +4,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
 //   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
 //   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerFieldPostingsFormat.java (FieldsReader)
+//   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else doc values)
 //   (composition over the ported format readers in this crate)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -186,6 +187,74 @@ impl SegmentHandle {
             e.num_values,
         )?;
         Ok(Some(docs.unwrap_or_else(|| (0..self.max_doc).collect())))
+    }
+
+    /// FieldExistsQuery's iterator: the docs with norms when the field
+    /// indexes norms, else with a doc value; None when the segment does not
+    /// have the field.
+    pub fn field_exists_docs(&self, name: &str) -> Result<Option<Vec<i32>>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.index_options != IndexOptions::None && !info.omit_norms {
+            let nvm = self.load(".nvm")?;
+            let nvd = self.load(".nvd")?;
+            norms::check_data_file(&nvd, &self.seg_id)?;
+            let entries = norms::read_meta(&nvm, &self.seg_id)?;
+            return Ok(Some(match entries.get(&info.number) {
+                Some(e) => norms::read_norms(&nvd, e, self.max_doc)?.into_iter().map(|(d, _)| d).collect(),
+                None => Vec::new(),
+            }));
+        }
+        if info.doc_values == DocValuesType::None {
+            return Err(format!(
+                "FieldExistsQuery requires that the field indexes norms or doc values, but field '{name}' doesn't"
+            )
+            .into());
+        }
+        let Some((entry, dvd)) = self.dv_entry(name)? else {
+            return Ok(Some(Vec::new()));
+        };
+        let docs = |off: i64, len: i64, drp: i8, card: u64| doc_values::docs_with_field(&dvd, off, len, drp, card);
+        let found = match &entry {
+            doc_values::DvEntry::Numeric(e) => {
+                docs(e.docs_with_field_offset, e.docs_with_field_length, e.dense_rank_power, e.num_values)?
+            }
+            doc_values::DvEntry::Binary(e) => docs(
+                e.docs_with_field_offset,
+                e.docs_with_field_length,
+                e.dense_rank_power,
+                e.num_docs_with_field as u64,
+            )?,
+            doc_values::DvEntry::Sorted(se) => docs(
+                se.ords.docs_with_field_offset,
+                se.ords.docs_with_field_length,
+                se.ords.dense_rank_power,
+                se.ords.num_values,
+            )?,
+            doc_values::DvEntry::SortedSet(ss) => match (&ss.single, &ss.multi) {
+                (Some(se), _) => docs(
+                    se.ords.docs_with_field_offset,
+                    se.ords.docs_with_field_length,
+                    se.ords.dense_rank_power,
+                    se.ords.num_values,
+                )?,
+                (None, Some((sn, _))) => docs(
+                    sn.numeric.docs_with_field_offset,
+                    sn.numeric.docs_with_field_length,
+                    sn.numeric.dense_rank_power,
+                    sn.num_docs_with_field as u64,
+                )?,
+                _ => return Err("malformed sorted set entry".into()),
+            },
+            doc_values::DvEntry::SortedNumeric(sn) => docs(
+                sn.numeric.docs_with_field_offset,
+                sn.numeric.docs_with_field_length,
+                sn.numeric.dense_rank_power,
+                sn.num_docs_with_field as u64,
+            )?,
+        };
+        Ok(Some(found.unwrap_or_else(|| (0..self.max_doc).collect())))
     }
 
     /// Resolve the Lucene104 postings suffix of a field.

@@ -7,7 +7,7 @@
 // Method: direct-port
 //
 // Doc values writing (Lucene90, format version 2 = VERSION_SKIPPER_MAX_VALUE_COUNT,
-// which always creates the .dvs skip-index file): NUMERIC, SORTED, SORTED_SET and
+// which always creates the .dvs skip-index file): NUMERIC, BINARY, SORTED, SORTED_SET and
 // SORTED_NUMERIC entries, dense or sparse (IndexedDISI), single- or
 // multi-valued (DirectMonotonic addresses). writeValues is ported in full —
 // GCD compression, the <=256-entry value table, and 16384-value blocks when
@@ -350,6 +350,42 @@ pub fn add_numeric(meta: &mut Output, data: &mut Output, field: i32, max_doc: i3
     meta.write_le_i32(field);
     meta.write_u8(NUMERIC);
     write_values(meta, data, max_doc, col, false);
+}
+
+/// addBinaryField: each doc's value in docID order, back to back; the
+/// value addresses as DirectMonotonic when the lengths differ.
+pub fn add_binary(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, values: &[(i32, Vec<u8>)]) {
+    meta.write_le_i32(field);
+    meta.write_u8(BINARY);
+    let start = data.len();
+    meta.write_le_i64(start as i64); // dataOffset
+    let mut min_length = i32::MAX;
+    let mut max_length = 0i32;
+    for (_, v) in values {
+        data.write_bytes(v);
+        min_length = min_length.min(v.len() as i32);
+        max_length = max_length.max(v.len() as i32);
+    }
+    meta.write_le_i64((data.len() - start) as i64); // dataLength
+    let docs: Vec<i32> = values.iter().map(|(d, _)| *d).collect();
+    write_docs_with_field(meta, data, max_doc, &docs);
+    meta.write_le_i32(values.len() as i32);
+    meta.write_le_i32(min_length);
+    meta.write_le_i32(max_length);
+    if max_length > min_length {
+        let start = data.len();
+        meta.write_le_i64(start as i64);
+        meta.write_vint(DIRECT_MONOTONIC_BLOCK_SHIFT);
+        let mut addresses: Vec<i64> = Vec::with_capacity(values.len() + 1);
+        let mut addr = 0i64;
+        addresses.push(addr);
+        for (_, v) in values {
+            addr += v.len() as i64;
+            addresses.push(addr);
+        }
+        output::direct_monotonic_write(meta, data, start as u64, &addresses, DIRECT_MONOTONIC_BLOCK_SHIFT);
+        meta.write_le_i64((data.len() - start) as i64);
+    }
 }
 
 /// doAddSortedNumericField body (after the type byte).
