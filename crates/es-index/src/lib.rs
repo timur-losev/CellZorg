@@ -8,6 +8,7 @@
 // shard around it (state files, retention leases, refresh and flush
 // scheduling), the node's index registry and the exceptions they raise.
 
+pub mod aliases;
 pub mod engine;
 pub mod errors;
 pub mod gateway;

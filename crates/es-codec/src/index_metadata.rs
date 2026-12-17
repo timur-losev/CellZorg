@@ -5,6 +5,9 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java
 //     (Builder.toXContent / fromXContent, FORMAT and its params, KEY_* names)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/AliasMetadata.java
+//     (Builder.toXContent / fromXContent, searchRoutingValues)
+//   server/src/main/java/org/elasticsearch/common/Strings.java (splitStringByCommaToArray)
 //   server/src/main/java/org/elasticsearch/index/shard/IndexLongFieldRange.java (toXContent)
 //   server/src/main/java/org/elasticsearch/common/compress/DeflateCompressor.java (stream layout)
 //   server/src/main/java/org/elasticsearch/env/NodeMetadata.java (FORMAT, toXContent)
@@ -19,7 +22,11 @@
 // The compressed mapping uses the same stream layout as DeflateCompressor
 // ("DFL\0", raw deflate, a sync flush, the final empty block) but a
 // different deflate encoder than the JDK's zlib, so the compressed bytes
-// can differ while the content is identical (DIVERGENCES D-0005).
+// can differ while the content is identical (DIVERGENCES D-0005). Alias
+// filters are compressed the same way.
+//
+// Aliases are an ImmutableOpenMap in Elasticsearch, written in the order of
+// an HPPC hash map with per-JVM hashing; here they are written by name.
 
 use std::collections::BTreeMap;
 
@@ -87,6 +94,95 @@ pub enum SettingValue {
     List(Vec<String>),
 }
 
+/// AliasMetadata: an alias as one index holds it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AliasMetadata {
+    /// the filter's JSON (CompressedXContent, uncompressed)
+    pub filter: Option<Vec<u8>>,
+    pub index_routing: Option<String>,
+    pub search_routing: Option<String>,
+    pub write_index: Option<bool>,
+    pub is_hidden: Option<bool>,
+}
+
+/// Strings.splitStringByCommaToArray: empty tokens dropped
+pub fn split_by_comma(s: &str) -> Vec<String> {
+    s.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+impl AliasMetadata {
+    /// searchRoutingValues: the distinct comma-separated values
+    pub fn search_routing_values(&self) -> Vec<String> {
+        let mut values: Vec<String> = Vec::new();
+        for v in self.search_routing.as_deref().map(split_by_comma).unwrap_or_default() {
+            if !values.contains(&v) {
+                values.push(v);
+            }
+        }
+        values
+    }
+
+    /// AliasMetadata.Builder.toXContent with binary=true
+    fn to_xcontent(&self, name: &str, g: &mut SmileGenerator) {
+        g.field_name(name).start_object();
+        if let Some(f) = &self.filter {
+            g.field_name("filter").binary(&compress(f));
+        }
+        if let Some(r) = &self.index_routing {
+            g.field_string("index_routing", r);
+        }
+        if let Some(r) = &self.search_routing {
+            g.field_string("search_routing", r);
+        }
+        if let Some(w) = self.write_index {
+            g.field_bool("is_write_index", w);
+        }
+        if let Some(h) = self.is_hidden {
+            g.field_bool("is_hidden", h);
+        }
+        g.end_object();
+    }
+
+    /// AliasMetadata.Builder.fromXContent over a decoded alias object: a
+    /// binary filter decodes as base64 text and may be compressed; fields it
+    /// does not know are skipped, as Elasticsearch skips them.
+    fn from_value(name: &str, v: &Value) -> Result<AliasMetadata, BoxErr> {
+        let obj = v.as_object().ok_or_else(|| format!("alias [{name}] must be an object"))?;
+        let mut a = AliasMetadata::default();
+        for (k, v) in obj {
+            match (k.as_str(), v) {
+                ("filter", Value::Object(m)) => {
+                    // Builder.filter(Map): an empty map is no filter
+                    a.filter = (!m.is_empty()).then(|| serde_json::to_vec(v)).transpose()?;
+                }
+                ("filter", Value::String(s)) => {
+                    let blob = base64_std_decode(s)?;
+                    a.filter = Some(if blob.starts_with(DEFLATE_HEADER) { uncompress(&blob)? } else { blob });
+                }
+                ("routing", Value::String(s)) => {
+                    a.index_routing = Some(s.clone());
+                    a.search_routing = Some(s.clone());
+                }
+                ("index_routing" | "indexRouting", Value::String(s)) => a.index_routing = Some(s.clone()),
+                ("search_routing" | "searchRouting", Value::String(s)) => a.search_routing = Some(s.clone()),
+                ("is_write_index", Value::Bool(b)) => a.write_index = Some(*b),
+                ("is_hidden", Value::Bool(b)) => a.is_hidden = Some(*b),
+                _ => {}
+            }
+        }
+        Ok(a)
+    }
+}
+
+/// The `aliases` object of a decoded IndexMetadata document.
+pub fn aliases_from_value(v: &Value) -> Result<BTreeMap<String, AliasMetadata>, BoxErr> {
+    let mut out = BTreeMap::new();
+    for (alias, body) in v.as_object().ok_or("[aliases] must be an object")? {
+        out.insert(alias.clone(), AliasMetadata::from_value(alias, body)?);
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexMetadata {
     pub name: String,
@@ -101,6 +197,8 @@ pub struct IndexMetadata {
     pub settings: BTreeMap<String, SettingValue>,
     /// the uncompressed mapping source (`{"_doc":{...}}` JSON), if any
     pub mapping: Option<Vec<u8>>,
+    /// alias name -> its metadata on this index
+    pub aliases: BTreeMap<String, AliasMetadata>,
     pub primary_terms: Vec<i64>,
     /// shard id -> in-sync allocation ids
     pub in_sync_allocations: BTreeMap<i32, Vec<String>>,
@@ -182,7 +280,11 @@ impl IndexMetadata {
                 }
                 g.end_array();
             }
-            g.field_name("aliases").start_object().end_object();
+            g.field_name("aliases").start_object();
+            for (name, alias) in &self.aliases {
+                alias.to_xcontent(name, g);
+            }
+            g.end_object();
             g.field_name("primary_terms").start_array();
             for t in &self.primary_terms {
                 g.long(*t);
@@ -212,8 +314,8 @@ impl IndexMetadata {
 
     /// IndexMetadata.fromXContent over a decoded state document
     /// (`{"<name>": {...}}`). Content this port cannot carry over unchanged
-    /// (aliases, rollover info, custom metadata, field ranges, stats,
-    /// forecasts, inference fields, resharding) is an error, never dropped.
+    /// (rollover info, custom metadata, field ranges, stats, forecasts,
+    /// inference fields, resharding) is an error, never dropped.
     pub fn from_document(doc: &Value) -> Result<IndexMetadata, BoxErr> {
         Self::from_gateway_document(doc, &BTreeMap::new())
     }
@@ -236,6 +338,7 @@ impl IndexMetadata {
             state: IndexState::Open,
             settings: BTreeMap::new(),
             mapping: None,
+            aliases: BTreeMap::new(),
             primary_terms: Vec::new(),
             in_sync_allocations: BTreeMap::new(),
             mappings_updated_version: INDEX_VERSION_CURRENT,
@@ -288,7 +391,8 @@ impl IndexMetadata {
                     let source = mappings.get(hash).ok_or_else(|| format!("index [{name}] references unknown mapping hash [{hash}]"))?;
                     md.mapping = Some(source.clone());
                 }
-                "aliases" | "rollover_info" => {
+                "aliases" => md.aliases = aliases_from_value(v)?,
+                "rollover_info" => {
                     if v.as_object().is_some_and(|o| !o.is_empty()) {
                         return Err(unsupported(k));
                     }
@@ -399,6 +503,34 @@ mod tests {
         let es1 = std::fs::read(format!("{FIXTURES}/index-state-nomapping.st")).unwrap();
         let md1 = IndexMetadata::from_document(&state_format::decode(&es1).unwrap()).unwrap();
         assert_eq!(md1.to_state_bytes(), es1);
+    }
+
+    #[test]
+    fn aliases_round_trip_with_elasticsearch_state_files() {
+        // written by Elasticsearch 9.6.0 for an index created with six aliases
+        let es = std::fs::read(format!("{FIXTURES}/index-state-aliases.st")).unwrap();
+        let es_doc = state_format::decode(&es).unwrap();
+        let md = IndexMetadata::from_document(&es_doc).unwrap();
+        let names: Vec<&str> = md.aliases.keys().map(String::as_str).collect();
+        assert_eq!(names, ["a_filter", "a_hidden", "a_plain", "a_route", "a_split", "a_write"]);
+        let a = |n: &str| md.aliases[n].clone();
+        // CreateIndexRequest rebuilt the filter from a HashMap: lt before gte
+        assert_eq!(
+            a("a_filter").filter.as_deref(),
+            Some(&br#"{"bool":{"must":[{"term":{"t":"x"}},{"range":{"n":{"lt":10,"gte":1.5}}}]}}"#[..])
+        );
+        assert_eq!(a("a_hidden"), AliasMetadata { write_index: Some(false), is_hidden: Some(true), ..Default::default() });
+        assert_eq!(a("a_plain"), AliasMetadata::default());
+        assert_eq!((a("a_route").index_routing, a("a_route").search_routing), (Some("r1".into()), Some("r1".into())));
+        assert_eq!(a("a_split").search_routing_values(), ["s1", "s2"]);
+        assert_eq!(a("a_write").write_index, Some(true));
+        // re-encoded: the same document (alias order and the deflate bytes aside)
+        let ours = state_format::decode(&md.to_state_bytes()).unwrap();
+        let mut expected = es_doc.clone();
+        expected["probe_alias"]["mappings"] = ours["probe_alias"]["mappings"].clone();
+        expected["probe_alias"]["aliases"]["a_filter"]["filter"] = ours["probe_alias"]["aliases"]["a_filter"]["filter"].clone();
+        assert_eq!(ours, expected);
+        assert_eq!(IndexMetadata::from_document(&ours).unwrap(), md);
     }
 
     #[test]

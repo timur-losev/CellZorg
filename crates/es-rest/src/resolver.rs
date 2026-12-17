@@ -8,11 +8,15 @@
 //     checkForRemoteIndexExpression, notFoundException, shouldTrackConcreteIndex,
 //     addIndex, ensureAliasOrIndexExists, resolveIndicesForDataStreamRelatedAbstraction,
 //     WildcardExpressionResolver, DateMathExpressionResolver (scanner),
-//     SelectorResolver, combineSelector, isNoneExpression)
+//     SelectorResolver, combineSelector, isNoneExpression, concreteIndices,
+//     resolvesToMoreThanOneIndex, resolveWriteIndexAbstraction,
+//     resolveExpressions, indexAliases / filteringAliases, isAllIndices)
 //   transport/RemoteClusterAware.java (isRemoteIndexName, getRemoteIndexExpressions)
 //   action/support/IndexComponentSelector.java
-//   cluster/metadata/ProjectMetadata.java (getConcrete*Indices, findDataStreams)
-//   cluster/metadata/IndexAbstraction.java (isDataStreamRelated)
+//   cluster/metadata/ProjectMetadata.java (getConcrete*Indices, findDataStreams,
+//     hasAlias, resolveWriteIndexRouting, resolveIndexRouting, resolveRouting,
+//     rejectSingleIndexOperation)
+//   cluster/metadata/IndexAbstraction.java (isDataStreamRelated, Alias)
 //
 // Index expressions to concrete index names, against the project view this
 // node holds: the indices it serves (writable and read-only) and the data
@@ -22,13 +26,12 @@
 // whose hash includes an enum's identity hash, the order differs from one
 // JVM to the next; this port takes those matches in name order.
 //
-// Not supported yet, each an explicit error: aliases (no index this node
-// can open has one; an adopted read-only index may), system indices (their
-// access rules), and date math placeholders in `<...>` names.
+// Not supported yet, each an explicit error: data stream aliases, system
+// indices (their access rules), and date math placeholders in `<...>` names.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use es_codec::index_metadata::{IndexState, SettingValue};
+use es_codec::index_metadata::{AliasMetadata, IndexState, SettingValue};
 use es_index::errors::EsException;
 use es_index::gateway::DataStreamInfo;
 use serde_json::Value;
@@ -51,10 +54,26 @@ pub struct IndexMeta {
     pub settings: Settings,
     /// the stored mapping source, `{"_doc": {...}}`
     pub mapping: Option<Value>,
-    /// alias names on the index
-    pub aliases: Vec<String>,
+    /// the aliases of the index
+    pub aliases: BTreeMap<String, AliasMetadata>,
     /// the data stream the index belongs to
     pub data_stream: Option<String>,
+}
+
+/// IndexAbstraction.Alias
+#[derive(Clone, Debug)]
+pub struct AliasInfo {
+    pub name: String,
+    /// the indices it points to, by name
+    pub indices: Vec<String>,
+    /// the index with is_write_index=true, else the only index unless that
+    /// one has is_write_index=false
+    pub write_index: Option<String>,
+    pub hidden: bool,
+    /// all its indices are system indices
+    pub system: bool,
+    /// a data stream alias (its data streams are not tracked here)
+    pub data_stream: bool,
 }
 
 /// ProjectMetadata as far as index expressions need it.
@@ -62,8 +81,8 @@ pub struct IndexMeta {
 pub struct Project {
     pub indices: BTreeMap<String, IndexMeta>,
     pub data_streams: BTreeMap<String, DataStreamInfo>,
-    /// index alias and data stream alias names
-    pub aliases: BTreeSet<String>,
+    /// index aliases and data stream aliases
+    pub aliases: BTreeMap<String, AliasInfo>,
 }
 
 fn setting_is_true(settings: &Settings, key: &str) -> bool {
@@ -95,7 +114,7 @@ impl Project {
                     frozen: setting_is_true(&md.settings, "index.frozen"),
                     settings: md.settings.clone(),
                     mapping,
-                    aliases: Vec::new(),
+                    aliases: md.aliases.clone(),
                     data_stream: None,
                 },
             );
@@ -114,7 +133,6 @@ impl Project {
                     settings.insert(k.clone(), value);
                 }
             }
-            let aliases = f.metadata.get("aliases").and_then(Value::as_object).map(|a| a.keys().cloned().collect()).unwrap_or_default();
             project.indices.insert(
                 name.clone(),
                 IndexMeta {
@@ -126,7 +144,7 @@ impl Project {
                     frozen: setting_is_true(&settings, "index.frozen"),
                     settings,
                     mapping: f.mapping.clone(),
-                    aliases,
+                    aliases: f.aliases.clone(),
                     data_stream: None,
                 },
             );
@@ -140,11 +158,56 @@ impl Project {
             }
             project.data_streams.insert(ds.name.clone(), ds);
         }
-        project.aliases.extend(streams.aliases);
-        for meta in project.indices.values() {
-            project.aliases.extend(meta.aliases.iter().cloned());
-        }
+        project.build_aliases(&streams.aliases);
         Ok(project)
+    }
+
+    /// ProjectMetadata.buildIndicesLookup for aliases: IndexAbstraction.Alias
+    /// of each index alias, and the data stream aliases by name.
+    pub fn build_aliases(&mut self, data_stream_aliases: &[String]) {
+        let mut aliases: BTreeMap<String, AliasInfo> = BTreeMap::new();
+        // indices in name order: each alias lists them sorted
+        for meta in self.indices.values() {
+            for (alias, am) in &meta.aliases {
+                let info = aliases.entry(alias.clone()).or_insert_with(|| AliasInfo {
+                    name: alias.clone(),
+                    indices: Vec::new(),
+                    write_index: None,
+                    hidden: am.is_hidden == Some(true),
+                    system: true,
+                    data_stream: false,
+                });
+                info.indices.push(meta.name.clone());
+                if am.write_index == Some(true) {
+                    info.write_index = Some(meta.name.clone());
+                }
+                info.system &= meta.system;
+            }
+        }
+        for info in aliases.values_mut() {
+            if info.write_index.is_none() && info.indices.len() == 1 {
+                let only = &self.indices[&info.indices[0]];
+                if only.aliases[&info.name].write_index.is_none() {
+                    info.write_index = Some(only.name.clone());
+                }
+            }
+        }
+        for name in data_stream_aliases {
+            aliases.entry(name.clone()).or_insert_with(|| AliasInfo {
+                name: name.clone(),
+                indices: Vec::new(),
+                write_index: None,
+                hidden: false,
+                system: false,
+                data_stream: true,
+            });
+        }
+        self.aliases = aliases;
+    }
+
+    /// ProjectMetadata.hasAlias
+    pub fn has_alias(&self, name: &str) -> bool {
+        self.aliases.contains_key(name)
     }
 
     /// IndexNameExpressionResolver.hasIndexAbstraction (without date math):
@@ -160,14 +223,14 @@ impl Project {
         if let Some(ds) = self.data_streams.get(name) {
             return Some(Abstraction::DataStream(ds));
         }
-        self.aliases.get(name).map(|a| Abstraction::Alias(a))
+        self.aliases.get(name).map(Abstraction::Alias)
     }
 
     /// getIndicesLookup().values(), in name order
     fn abstractions(&self) -> Vec<Abstraction<'_>> {
         let mut names: BTreeSet<&str> = self.indices.keys().map(String::as_str).collect();
         names.extend(self.data_streams.keys().map(String::as_str));
-        names.extend(self.aliases.iter().map(String::as_str));
+        names.extend(self.aliases.keys().map(String::as_str));
         names.into_iter().filter_map(|n| self.lookup(n)).collect()
     }
 }
@@ -177,7 +240,7 @@ impl Project {
 enum Abstraction<'p> {
     Index(&'p IndexMeta),
     DataStream(&'p DataStreamInfo),
-    Alias(&'p str),
+    Alias(&'p AliasInfo),
 }
 
 impl Abstraction<'_> {
@@ -185,7 +248,7 @@ impl Abstraction<'_> {
         match self {
             Abstraction::Index(i) => &i.name,
             Abstraction::DataStream(d) => &d.name,
-            Abstraction::Alias(a) => a,
+            Abstraction::Alias(a) => &a.name,
         }
     }
 
@@ -193,7 +256,7 @@ impl Abstraction<'_> {
         match self {
             Abstraction::Index(i) => i.hidden,
             Abstraction::DataStream(d) => d.hidden,
-            Abstraction::Alias(_) => false,
+            Abstraction::Alias(a) => a.hidden,
         }
     }
 
@@ -201,19 +264,30 @@ impl Abstraction<'_> {
         match self {
             Abstraction::Index(i) => i.system,
             Abstraction::DataStream(d) => d.system,
-            Abstraction::Alias(_) => false,
+            Abstraction::Alias(a) => a.system && !a.data_stream,
         }
     }
 
-    /// IndexAbstraction.isDataStreamRelated: a data stream (and a data
-    /// stream alias); a concrete index never is, backing indices included
+    /// IndexAbstraction.isDataStreamRelated: a data stream and a data
+    /// stream alias; a concrete index never is, backing indices included
     fn is_data_stream_related(&self) -> bool {
-        matches!(self, Abstraction::DataStream(_))
+        match self {
+            Abstraction::DataStream(_) => true,
+            Abstraction::Alias(a) => a.data_stream,
+            Abstraction::Index(_) => false,
+        }
     }
 }
 
-fn aliases_not_supported(name: &str) -> EsException {
-    EsException::not_supported(format!("[{name}] is an alias; aliases are not supported yet"))
+fn data_stream_alias_not_supported(name: &str) -> EsException {
+    EsException::not_supported(format!("[{name}] is a data stream alias; data stream aliases are not supported yet"))
+}
+
+/// The message of resolveWriteIndexAbstraction and concreteIndices
+fn no_write_index(alias: &str) -> EsException {
+    EsException::illegal_argument(format!(
+        "no write index is defined for alias [{alias}]. The write index may be explicitly disabled using is_write_index=false or the alias points to multiple indices without one being designated as a write index"
+    ))
 }
 
 fn system_not_supported(name: &str) -> EsException {
@@ -285,6 +359,8 @@ struct Context<'p> {
     project: &'p Project,
     options: IndicesOptions,
     include_data_streams: bool,
+    /// wildcards keep the aliases they match (resolveExpressions)
+    preserve_aliases: bool,
 }
 
 impl Context<'_> {
@@ -360,7 +436,7 @@ pub fn concrete_index_names(
     include_data_streams: bool,
     expressions: &[String],
 ) -> Result<Vec<String>, EsException> {
-    let ctx = Context { project, options, include_data_streams };
+    let ctx = Context { project, options, include_data_streams, preserve_aliases: false };
     let resources = resolve_expressions_to_resources(&ctx, expressions)?;
     let mut result: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -371,8 +447,45 @@ pub fn concrete_index_names(
     };
     for (resource, selector) in &resources {
         let abstraction = project.lookup(resource).expect("resolved resources exist");
+        // resolvesToMoreThanOneIndex
+        if !options.allow_alias_to_multiple_indices {
+            let indices: Vec<&str> = match abstraction {
+                Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+                Abstraction::Alias(a) => a.indices.iter().map(String::as_str).collect(),
+                Abstraction::DataStream(ds) => {
+                    let mut count = 0;
+                    if ctx.include_regular(*selector) {
+                        count += ds.indices.len();
+                    }
+                    if ctx.include_failures(*selector) {
+                        count += ds.failure_indices.len();
+                    }
+                    if count > 1 {
+                        return Err(EsException::illegal_argument(format!(
+                            "data stream [{resource}] has more than one index associated with it [{}], can't execute a single index op",
+                            ds.indices.join(", ")
+                        )));
+                    }
+                    Vec::new()
+                }
+                Abstraction::Index(_) => Vec::new(),
+            };
+            if indices.len() > 1 {
+                return Err(EsException::illegal_argument(format!(
+                    "alias [{resource}] has more than one index associated with it [{}], can't execute a single index op",
+                    indices.join(", ")
+                )));
+            }
+        }
         match abstraction {
-            Abstraction::Alias(name) => return Err(aliases_not_supported(name)),
+            Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+            Abstraction::Alias(a) => {
+                for i in &a.indices {
+                    if should_track_concrete_index(&ctx, i)? {
+                        add(i, &mut result);
+                    }
+                }
+            }
             Abstraction::DataStream(ds) => {
                 // resolveIndicesForDataStreamRelatedAbstraction
                 if ctx.include_regular(*selector) {
@@ -526,17 +639,15 @@ fn ensure_alias_or_index_exists(ctx: &Context, name: &str, selector: Option<Sele
     let Some(abstraction) = ctx.project.lookup(name) else {
         return if ignore_unavailable { Ok(false) } else { Err(not_found(&[name.to_string()])) };
     };
-    if let Abstraction::Alias(a) = abstraction {
-        // ignoreAliases (delete index): an alias counts as unavailable
-        if ctx.options.ignore_aliases {
-            if ignore_unavailable {
-                return Ok(false);
-            }
-            return Err(EsException::illegal_argument(format!(
-                "The provided expression [{name}] matches an alias, specify the corresponding concrete indices instead."
-            )));
+    // ignoreAliases (delete index, update aliases): an alias counts as
+    // unavailable
+    if matches!(abstraction, Abstraction::Alias(_)) && ctx.options.ignore_aliases {
+        if ignore_unavailable {
+            return Ok(false);
         }
-        return Err(aliases_not_supported(a));
+        return Err(EsException::illegal_argument(format!(
+            "The provided expression [{name}] matches an alias, specify the corresponding concrete indices instead."
+        )));
     }
     if abstraction.is_data_stream_related() && !ctx.include_data_streams {
         if ignore_unavailable {
@@ -579,10 +690,10 @@ fn resolve_all(ctx: &Context, selector: Option<Selector>) -> Result<Vec<Resolved
         if !(o.include_hidden || !a.is_hidden()) {
             continue;
         }
+        // shouldIncludeIfDataStream || shouldIncludeIfAlias
         let candidate = match a {
             Abstraction::DataStream(_) => ctx.include_data_streams,
-            Abstraction::Alias(_) if o.ignore_aliases => false,
-            Abstraction::Alias(name) => return Err(aliases_not_supported(name)),
+            Abstraction::Alias(_) => !o.ignore_aliases,
             Abstraction::Index(_) => false,
         };
         if !candidate {
@@ -639,9 +750,6 @@ fn should_expand_to_index_abstraction(ctx: &Context, pattern: &str, a: Abstracti
             return Ok(false);
         }
     }
-    if let Abstraction::Alias(name) = a {
-        return Err(aliases_not_supported(name));
-    }
     if a.is_system() {
         return Err(system_not_supported(a.name()));
     }
@@ -669,7 +777,16 @@ fn expand_to_open_closed(ctx: &Context, a: Abstraction, selector: Option<Selecto
         Ok(())
     };
     match a {
-        Abstraction::Alias(name) => return Err(aliases_not_supported(name)),
+        Abstraction::Alias(alias) if ctx.preserve_aliases => out.push((alias.name.clone(), selector)),
+        Abstraction::Alias(alias) if alias.data_stream => return Err(data_stream_alias_not_supported(&alias.name)),
+        // an index alias has no failure indices
+        Abstraction::Alias(alias) => {
+            if ctx.include_regular(selector) {
+                for i in &alias.indices {
+                    push(i, &mut out)?;
+                }
+            }
+        }
         Abstraction::Index(meta) => {
             if ctx.include_regular(selector) {
                 push(&meta.name, &mut out)?;
@@ -694,7 +811,7 @@ fn expand_to_open_closed(ctx: &Context, a: Abstraction, selector: Option<Selecto
 /// DateMathExpressionResolver.resolveExpression: `<static\{text\}>` names
 /// resolve here; placeholders (`{now/d}` and the like) are not supported
 /// yet.
-fn resolve_date_math(expression: &str) -> Result<String, EsException> {
+pub(crate) fn resolve_date_math(expression: &str) -> Result<String, EsException> {
     if !(expression.starts_with('<') && expression.ends_with('>')) || expression.len() < 2 {
         return Ok(expression.to_string());
     }
@@ -738,6 +855,140 @@ fn resolve_date_math(expression: &str) -> Result<String, EsException> {
     Ok(before)
 }
 
+/// IndexNameExpressionResolver.resolveExpressions(project, lenientExpandOpen,
+/// false, true, expressions): the names the expressions resolve to, the
+/// aliases that wildcards match kept as aliases (what filteringAliases
+/// looks at).
+pub fn resolve_expressions(project: &Project, expressions: &[String]) -> Result<BTreeSet<String>, EsException> {
+    let ctx = Context { project, options: IndicesOptions::LENIENT_EXPAND_OPEN, include_data_streams: true, preserve_aliases: true };
+    Ok(resolve_expressions_to_resources(&ctx, expressions)?.into_iter().map(|(name, _)| name).collect())
+}
+
+/// IndexNameExpressionResolver.filteringAliases: the aliases whose filters
+/// apply to a search of `index` reached through `resolved`; None when the
+/// index is searched unfiltered (named itself, or reached through an alias
+/// without a filter).
+pub fn filtering_aliases(project: &Project, index: &str, resolved: &BTreeSet<String>) -> Result<Option<Vec<String>>, EsException> {
+    // isAllIndicesExpression
+    if resolved.is_empty() || (resolved.len() == 1 && resolved.contains("_all")) {
+        return Ok(None);
+    }
+    let meta = project.indices.get(index).ok_or_else(|| EsException::index_not_found(index))?;
+    if resolved.contains(index) {
+        return Ok(None);
+    }
+    if let Some(ds) = &meta.data_stream {
+        if resolved.contains(ds) {
+            return Ok(None);
+        }
+        if let Some(alias) = project.aliases.values().find(|a| a.data_stream && resolved.contains(&a.name)) {
+            return Err(data_stream_alias_not_supported(&alias.name));
+        }
+        return Ok(None);
+    }
+    if meta.aliases.is_empty() {
+        return Ok(None);
+    }
+    // the index aliases in name order (Elasticsearch walks a hash map or
+    // a hash set here; the order only orders the clauses of a filter)
+    let mut aliases = Vec::new();
+    for (alias, am) in &meta.aliases {
+        if resolved.contains(alias) {
+            if am.filter.is_none() {
+                return Ok(None);
+            }
+            aliases.push(alias.clone());
+        }
+    }
+    Ok(Some(aliases))
+}
+
+/// IndexNameExpressionResolver.resolveWriteIndexAbstraction for a write
+/// request's index (no wildcards): the index a write to `name` goes to.
+pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: bool) -> Result<String, EsException> {
+    let ctx = Context {
+        project,
+        options: IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED,
+        include_data_streams,
+        preserve_aliases: false,
+    };
+    let resources = resolve_expressions_to_resources(&ctx, &[name.to_string()])?;
+    let [(resource, _)] = resources.as_slice() else {
+        return Err(EsException::illegal_argument(
+            "unable to return a single target as the provided expression and options got resolved to multiple targets",
+        ));
+    };
+    let write_index = match project.lookup(resource).expect("resolved resources exist") {
+        Abstraction::Index(meta) => meta.name.clone(),
+        Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+        Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
+        Abstraction::DataStream(ds) => {
+            return Err(EsException::not_supported(format!("writing to data stream [{}] is not supported yet", ds.name)))
+        }
+    };
+    // SystemResourceAccess.checkSystemIndexAccess
+    if project.indices.get(&write_index).is_some_and(|m| m.system) {
+        return Err(system_not_supported(&write_index));
+    }
+    Ok(write_index)
+}
+
+/// ProjectMetadata.resolveWriteIndexRouting
+pub fn resolve_write_index_routing(project: &Project, routing: Option<String>, alias_or_index: &str) -> Result<Option<String>, EsException> {
+    let Some(alias) = project.aliases.get(alias_or_index) else {
+        return Ok(routing);
+    };
+    let write_index = alias
+        .write_index
+        .as_ref()
+        .ok_or_else(|| EsException::illegal_argument(format!("alias [{alias_or_index}] does not have a write index")))?;
+    match project.indices.get(write_index).and_then(|m| m.aliases.get(&alias.name)) {
+        Some(am) => resolve_routing(routing, alias_or_index, am),
+        None => Ok(routing),
+    }
+}
+
+/// ProjectMetadata.resolveIndexRouting (get by id)
+pub fn resolve_index_routing(project: &Project, routing: Option<String>, alias_or_index: &str) -> Result<Option<String>, EsException> {
+    let Some(alias) = project.aliases.get(alias_or_index) else {
+        return Ok(routing);
+    };
+    if alias.data_stream {
+        return Err(data_stream_alias_not_supported(&alias.name));
+    }
+    if alias.indices.len() > 1 {
+        // rejectSingleIndexOperation: Arrays.toString inside brackets
+        return Err(EsException::illegal_argument(format!(
+            "Alias [{alias_or_index}] has more than one index associated with it [[{}]], can't execute a single index op",
+            alias.indices.join(", ")
+        )));
+    }
+    // AliasMetadata.getFirstAliasMetadata
+    let am = &project.indices[&alias.indices[0]].aliases[&alias.name];
+    resolve_routing(routing, alias_or_index, am)
+}
+
+/// ProjectMetadata.resolveRouting: the alias index routing overrides the
+/// request's, which must equal it when given.
+fn resolve_routing(routing: Option<String>, alias_or_index: &str, am: &AliasMetadata) -> Result<Option<String>, EsException> {
+    let Some(index_routing) = &am.index_routing else {
+        return Ok(routing);
+    };
+    if index_routing.contains(',') {
+        return Err(EsException::illegal_argument(format!(
+            "index/alias [{alias_or_index}] provided with routing value [{index_routing}] that resolved to several routing values, rejecting operation"
+        )));
+    }
+    if let Some(r) = &routing {
+        if r != index_routing {
+            return Err(EsException::illegal_argument(format!(
+                "Alias [{alias_or_index}] has index routing associated with it [{index_routing}], and was provided with routing value [{r}], rejecting operation"
+            )));
+        }
+    }
+    Ok(Some(index_routing.clone()))
+}
+
 /// ProjectMetadata.findDataStreams: index -> its data stream.
 pub fn data_stream_of<'p>(project: &'p Project, index: &str) -> Option<&'p str> {
     project.indices.get(index).and_then(|m| m.data_stream.as_deref())
@@ -757,7 +1008,7 @@ mod tests {
             frozen: false,
             settings: Settings::new(),
             mapping: None,
-            aliases: Vec::new(),
+            aliases: BTreeMap::new(),
             data_stream: None,
         }
     }
@@ -810,7 +1061,8 @@ mod tests {
             ..STRICT
         };
         let mut p = project();
-        p.aliases.insert("al".into());
+        p.indices.get_mut("w1").unwrap().aliases.insert("al".into(), AliasMetadata::default());
+        p.build_aliases(&[]);
         let run = |exprs: &[&str], o: IndicesOptions| {
             let exprs: Vec<String> = exprs.iter().map(|s| s.to_string()).collect();
             concrete_index_names(&p, o, false, &exprs)
@@ -855,5 +1107,72 @@ mod tests {
         assert_eq!(e.metadata[1], ("resource.id".to_string(), vec!["n1".to_string(), "n2".to_string()]));
         let none = IndicesOptions { match_open: false, allow_no_indices: false, ..STRICT };
         assert_eq!(resolve(&["_all"], none).unwrap_err().reason, "no such index [_all] and no indices exist");
+    }
+
+    fn alias_project() -> Project {
+        let mut p = project();
+        let am = |write: Option<bool>, filter: Option<&str>, routing: Option<&str>| AliasMetadata {
+            filter: filter.map(|f| f.as_bytes().to_vec()),
+            index_routing: routing.map(str::to_string),
+            search_routing: routing.map(str::to_string),
+            write_index: write,
+            is_hidden: None,
+        };
+        let w1 = &mut p.indices.get_mut("w1").unwrap().aliases;
+        w1.insert("both".into(), am(None, None, None));
+        w1.insert("filtered".into(), am(None, Some(r#"{"term":{"k":"a"}}"#), None));
+        w1.insert("only1".into(), am(None, None, Some("r1")));
+        let w2 = &mut p.indices.get_mut("w2").unwrap().aliases;
+        w2.insert("both".into(), am(Some(true), None, None));
+        w2.insert("filtered".into(), am(None, Some(r#"{"term":{"k":"b"}}"#), None));
+        w2.insert("nowrite".into(), am(Some(false), None, None));
+        p.build_aliases(&[]);
+        p
+    }
+
+    #[test]
+    fn aliases_resolve_like_elasticsearch() {
+        let p = alias_project();
+        let run = |exprs: &[&str], o: IndicesOptions| {
+            let exprs: Vec<String> = exprs.iter().map(|s| s.to_string()).collect();
+            concrete_index_names(&p, o, true, &exprs)
+        };
+        assert_eq!(run(&["both"], STRICT).unwrap(), ["w1", "w2"]);
+        assert_eq!(run(&["bo*"], STRICT).unwrap(), ["w1", "w2"]);
+        assert_eq!(run(&["only1", "w2"], STRICT).unwrap(), ["w1", "w2"]);
+        let single = IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED;
+        assert_eq!(
+            run(&["both"], single).unwrap_err().reason,
+            "alias [both] has more than one index associated with it [w1, w2], can't execute a single index op"
+        );
+        assert_eq!(p.aliases["both"].write_index.as_deref(), Some("w2"));
+        assert_eq!(p.aliases["only1"].write_index.as_deref(), Some("w1"));
+        assert_eq!(p.aliases["nowrite"].write_index, None);
+        assert_eq!(resolve_write_index(&p, "both", false).unwrap(), "w2");
+        assert!(resolve_write_index(&p, "nowrite", false).unwrap_err().reason.starts_with("no write index is defined for alias [nowrite]."));
+        assert!(resolve_write_index(&p, "filtered", false).unwrap_err().reason.starts_with("no write index is defined for alias [filtered]."));
+        // alias index routing overrides, and must agree with, the request's
+        assert_eq!(resolve_write_index_routing(&p, None, "only1").unwrap().as_deref(), Some("r1"));
+        assert_eq!(
+            resolve_write_index_routing(&p, Some("x".into()), "only1").unwrap_err().reason,
+            "Alias [only1] has index routing associated with it [r1], and was provided with routing value [x], rejecting operation"
+        );
+        assert_eq!(
+            resolve_index_routing(&p, None, "both").unwrap_err().reason,
+            "Alias [both] has more than one index associated with it [[w1, w2]], can't execute a single index op"
+        );
+    }
+
+    #[test]
+    fn filtering_aliases_like_elasticsearch() {
+        let p = alias_project();
+        let names = |exprs: &[&str]| resolve_expressions(&p, &exprs.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        // wildcards keep the aliases they match
+        assert!(names(&["filt*"]).contains("filtered"));
+        assert_eq!(filtering_aliases(&p, "w1", &names(&["filtered"])).unwrap(), Some(vec!["filtered".to_string()]));
+        // the index named itself, or through an alias without a filter
+        assert_eq!(filtering_aliases(&p, "w1", &names(&["filtered", "w1"])).unwrap(), None);
+        assert_eq!(filtering_aliases(&p, "w1", &names(&["filtered", "both"])).unwrap(), None);
+        assert_eq!(filtering_aliases(&p, "w2", &names(&["filtered"])).unwrap(), Some(vec!["filtered".to_string()]));
     }
 }

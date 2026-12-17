@@ -18,6 +18,10 @@
 //   server/src/main/java/org/elasticsearch/action/bulk/TransportShardBulkAction.java (one sync per shard request)
 //   server/src/main/java/org/elasticsearch/ResourceAlreadyExistsException.java,
 //   server/src/main/java/org/elasticsearch/indices/InvalidIndexNameException.java (messages)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
+//     (resolveAndValidateAliases), IndexMetadata.java (Builder.build: alias self-conflict),
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexAliasesService.java
+//     (the cluster state update around applyAliasActions)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
 // the list of indices: at startup each of its indices this node can serve is
@@ -44,17 +48,21 @@ use std::time::{Duration, Instant};
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use core_codec_lucene::segment_infos;
 use es_codec::index_metadata::{
-    IndexMetadata, IndexState, NodeMetadata, SettingValue, INDEX_STATE_PREFIX, INDEX_VERSION_CURRENT,
-    NODE_STATE_PREFIX, NODE_VERSION_CURRENT, TRANSPORT_VERSION,
+    aliases_from_value, AliasMetadata, IndexMetadata, IndexState, NodeMetadata, SettingValue, INDEX_STATE_PREFIX,
+    INDEX_VERSION_CURRENT, NODE_STATE_PREFIX, NODE_VERSION_CURRENT, TRANSPORT_VERSION,
 };
 use es_codec::state_format;
 use es_data::mapping::{DynamicUpdate, Mapping, MappingError};
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
 
+use crate::aliases::{
+    apply_alias_actions, check_new_index_aliases, check_not_system_name, validate_alias, validate_project, AliasAction,
+    AliasHolder, AliasProject,
+};
 use crate::engine::{BoxErr, EngineError, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
-use crate::gateway::{GatewayState, LoadedIndex};
+use crate::gateway::{DataStreams, GatewayState, LoadedIndex};
 use crate::settings::{
     parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
     INDEX_REFRESH_INTERVAL,
@@ -65,7 +73,7 @@ use crate::uuids::random_base64_uuid;
 /// MetadataCreateIndexService.MAX_INDEX_NAME_BYTES
 pub const MAX_INDEX_NAME_BYTES: usize = 255;
 /// Strings.INVALID_FILENAME_CHARS (sorted, as printed)
-const INVALID_FILENAME_CHARS: &str = "[' ','\"','*',',','/','<','>','?','\\','|']";
+pub(crate) const INVALID_FILENAME_CHARS: &str = "[' ','\"','*',',','/','<','>','?','\\','|']";
 /// index.max_refresh_listeners default
 pub const MAX_REFRESH_LISTENERS: usize = 1000;
 /// IndexService.RETENTION_LEASE_SYNC_INTERVAL_SETTING default
@@ -215,7 +223,16 @@ pub struct ForeignIndex {
     /// resolved mapping source
     pub mapping: Option<Value>,
     pub number_of_shards: u32,
+    /// the aliases of the metadata (none when they cannot be decoded)
+    pub aliases: BTreeMap<String, AliasMetadata>,
+    pub system: bool,
+    /// index.version.created
+    pub created: i32,
 }
+
+/// Validates an alias filter against the index it is added to (the query
+/// parser lives in the REST layer).
+pub type FilterValidator<'a> = dyn Fn(&IndexMetadata, &str, &[u8]) -> Result<(), EsException> + 'a;
 
 struct Timers {
     next_refresh: Option<Instant>,
@@ -509,14 +526,28 @@ impl IndexService {
 
 // --------------------------------------------------------- indices service
 
+/// An index to delete: (name, uuid, the service when served here)
+type DeletionTarget = (String, String, Option<Arc<IndexService>>);
+
+/// IndexGraveyard tombstones for deleted indices
+fn tombstones(targets: &[DeletionTarget]) -> Vec<(String, String)> {
+    targets.iter().map(|(n, u, _)| (n.clone(), u.clone())).collect()
+}
+
 /// A parsed create-index request (CreateIndexRequest after the REST layer).
 #[derive(Debug, Clone, Default)]
 pub struct CreateIndexRequest {
+    /// the index name, date math resolved
     pub name: String,
+    /// the name as the request gave it (index.provided_name), when it
+    /// differs from `name`
+    pub provided_name: Option<String>,
     /// flattened request settings (not yet "index."-normalized)
     pub settings: BTreeMap<String, SettingRaw>,
     /// the mapping definition (`{"properties": ...}`), None when absent or empty
     pub mapping: Option<Value>,
+    /// the request's aliases (names resolved), in request order
+    pub aliases: Vec<(String, AliasMetadata)>,
 }
 
 pub struct IndicesService {
@@ -565,12 +596,27 @@ fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
         .and_then(Value::as_str)
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
+    let aliases = match idx.metadata.get("aliases").map(aliases_from_value).transpose() {
+        Ok(a) => a.unwrap_or_default(),
+        Err(e) => {
+            eprintln!("[{}] aliases cannot be decoded, the index is served without them: {e}", idx.name);
+            BTreeMap::new()
+        }
+    };
     ForeignIndex {
         uuid: idx.uuid.clone(),
         path: env.index_path(&idx.uuid),
         metadata: idx.metadata.clone(),
         mapping: idx.mapping_source.as_ref().and_then(|s| serde_json::from_slice(s).ok()),
         number_of_shards,
+        aliases,
+        system: idx.metadata.get("system").and_then(Value::as_bool).unwrap_or(false),
+        created: idx
+            .metadata
+            .pointer("/settings/index.version.created")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
     }
 }
 
@@ -716,9 +762,31 @@ impl IndicesService {
         out
     }
 
+    /// The aliases of every index of the project: `owned` stands for the
+    /// indices this node serves, then the read-only ones.
+    fn alias_holders<'a>(&'a self, owned: &'a [IndexMetadata]) -> Vec<AliasHolder<'a>> {
+        let mut holders: Vec<AliasHolder> = owned.iter().map(AliasHolder::of).collect();
+        for (name, f) in &self.foreign {
+            holders.push(AliasHolder { index: name, uuid: &f.uuid, system: f.system, created: f.created, aliases: &f.aliases });
+        }
+        holders
+    }
+
+    /// ProjectMetadata.hasAlias: an index alias or a data stream alias
+    fn has_alias(&self, name: &str, streams: &DataStreams) -> bool {
+        self.all().iter().any(|s| s.metadata.lock().unwrap().aliases.contains_key(name))
+            || self.foreign.values().any(|f| f.aliases.contains_key(name))
+            || streams.aliases.iter().any(|a| a == name)
+    }
+
+    /// An index or a data stream of that name exists (AliasValidator's lookup).
+    fn name_taken(&self, name: &str, streams: &DataStreams) -> bool {
+        self.get(name).is_some() || self.foreign.contains_key(name) || streams.streams.iter().any(|s| s.name == name)
+    }
+
     /// MetadataCreateIndexService + IndicesService.createIndex for a new
     /// one-shard index whose primary starts on this node.
-    pub fn create_index(&self, req: &CreateIndexRequest) -> Result<Arc<IndexService>, EsException> {
+    pub fn create_index(&self, req: &CreateIndexRequest, validate_filter: &FilterValidator) -> Result<Arc<IndexService>, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         validate_index_name(&req.name)?;
         if let Some(existing) = self.get(&req.name) {
@@ -726,6 +794,10 @@ impl IndicesService {
         }
         if let Some(f) = self.foreign.get(&req.name) {
             return Err(already_exists(&req.name, &f.uuid));
+        }
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        if self.has_alias(&req.name, &streams) {
+            return Err(invalid_index_name(&req.name, "already exists as alias"));
         }
         let settings = validate_create_settings(&crate::settings::normalize_index_prefix(req.settings.clone()))?;
         let (mapping, mapping_bytes) = match &req.mapping {
@@ -747,7 +819,7 @@ impl IndicesService {
         put("index.creation_date", now_millis().to_string());
         put(INDEX_NUMBER_OF_REPLICAS, settings.number_of_replicas.clone().unwrap_or_else(|| "1".into()));
         put(INDEX_NUMBER_OF_SHARDS, settings.number_of_shards.clone().unwrap_or_else(|| "1".into()));
-        put("index.provided_name", req.name.clone());
+        put("index.provided_name", req.provided_name.clone().unwrap_or_else(|| req.name.clone()));
         if let Some(r) = &settings.refresh_interval {
             put(INDEX_REFRESH_INTERVAL, r.clone());
         }
@@ -771,11 +843,28 @@ impl IndicesService {
             state: IndexState::Open,
             settings: index_settings,
             mapping: mapping_bytes,
+            aliases: BTreeMap::new(),
             primary_terms: vec![1],
             in_sync_allocations: BTreeMap::from([(0, Vec::new())]),
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
         };
+        // resolveAndValidateAliases
+        for (alias, alias_meta) in &req.aliases {
+            check_not_system_name(alias)?;
+            validate_alias(alias, &req.name, alias_meta.index_routing.as_deref(), |n| self.name_taken(n, &streams))?;
+            if let Some(filter) = alias_meta.filter.as_deref().filter(|f| !f.is_empty()) {
+                validate_filter(&meta, alias, filter)?;
+            }
+            meta.aliases.insert(alias.clone(), alias_meta.clone());
+        }
+        // IndexMetadata.Builder.build
+        if meta.aliases.contains_key(&req.name) {
+            return Err(EsException::illegal_argument(format!("alias name [{}] self-conflicts with index name", req.name)));
+        }
+        // ProjectMetadata.withAddedIndex
+        check_new_index_aliases(&meta, |n| self.get(n).is_some() || self.foreign.contains_key(n), &streams)?;
+        validate_project(&self.alias_holders(&self.owned_metadata(Some(&meta), &[])), &streams)?;
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // the master publishes the new index (3) before any shard exists
@@ -827,8 +916,25 @@ impl IndicesService {
     /// state (deleted by a concurrent request after resolution) is skipped.
     pub fn delete_indices(&self, names: &[String]) -> Result<(), EsException> {
         let mut gateway = self.gateway.lock().unwrap();
-        // (name, uuid, served here) of the indices still in the state
-        let mut targets: Vec<(String, String, Option<Arc<IndexService>>)> = Vec::new();
+        let targets = self.deletion_targets(&gateway, names)?;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        // the master publishes the deletion with the tombstones, then the
+        // data node removes the indices
+        let without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
+        gateway
+            .publish(&self.owned_metadata(None, &without), &tombstones(&targets))
+            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        self.remove_indices(targets)
+    }
+
+    /// The checks of MetadataDeleteIndexService.deleteIndices: the indices
+    /// still in the state, in the order its HashSet<Index> walks them
+    /// (Index.hashCode: 31 * name + uuid), which decides which write index
+    /// is reported and the order of the tombstones.
+    fn deletion_targets(&self, gateway: &GatewayState, names: &[String]) -> Result<Vec<DeletionTarget>, EsException> {
+        let mut targets: Vec<DeletionTarget> = Vec::new();
         for name in names {
             if targets.iter().any(|t| &t.0 == name) {
                 continue;
@@ -840,11 +946,8 @@ impl IndicesService {
             }
         }
         if targets.is_empty() {
-            return Ok(());
+            return Ok(targets);
         }
-        // the task walks a HashSet<Index> (Index.hashCode: 31 * name + uuid);
-        // its order decides which write index is reported and the order of
-        // the tombstones
         let hashes: Vec<i32> = targets
             .iter()
             .map(|(n, u, _)| string_hash_code(n).wrapping_mul(31).wrapping_add(string_hash_code(u)))
@@ -868,13 +971,12 @@ impl IndicesService {
                 "deleting index [{name}], which this node serves read-only, is not supported yet"
             )));
         }
-        // the master publishes the deletion with the tombstones, then the
-        // data node removes the indices
-        let without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
-        let tombstones: Vec<(String, String)> = targets.iter().map(|(n, u, _)| (n.clone(), u.clone())).collect();
-        gateway
-            .publish(&self.owned_metadata(None, &without), &tombstones)
-            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        Ok(targets)
+    }
+
+    /// IndicesService.removeIndex(DELETED) on the data node, after the
+    /// deletion was published.
+    fn remove_indices(&self, targets: Vec<DeletionTarget>) -> Result<(), EsException> {
         let mut failed = Vec::new();
         for (name, _, svc) in targets {
             let svc = svc.expect("read-only targets were refused");
@@ -902,6 +1004,48 @@ impl IndicesService {
         }
         if !failed.is_empty() {
             return Err(EsException::internal(format!("failed to delete index files {}", failed.join(", "))));
+        }
+        Ok(())
+    }
+
+    /// MetadataIndexAliasesService: one cluster state update for the alias
+    /// actions of a request (indices removed by remove_index actions go with
+    /// it, with their tombstones), then the data node applies the new index
+    /// metadata. A request that changes nothing publishes nothing.
+    pub fn update_aliases(&self, actions: &[AliasAction], validate_filter: &FilterValidator) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        for action in actions {
+            if let AliasAction::Add { alias, .. } = action {
+                check_not_system_name(alias)?;
+            }
+        }
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let project = AliasProject {
+            indices: self.all().iter().map(|s| (s.name().to_string(), s.metadata())).collect(),
+            read_only: self.foreign.keys().cloned().collect(),
+            streams: &streams,
+        };
+        let update = apply_alias_actions(&project, actions, validate_filter)?;
+        if update.is_noop() {
+            return Ok(());
+        }
+        let targets = self.deletion_targets(&gateway, &update.removed)?;
+        let mut without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
+        without.extend(update.changed.iter().map(|m| m.name.as_str()));
+        let mut owned = self.owned_metadata(None, &without);
+        owned.extend(update.changed.iter().cloned());
+        validate_project(&self.alias_holders(&owned), &streams)?;
+        gateway
+            .publish(&owned, &tombstones(&targets))
+            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        self.remove_indices(targets)?;
+        // the data node records the new metadata with each index (dangling
+        // indices info)
+        for meta in update.changed {
+            let svc = self.get(&meta.name).expect("a changed index is served here");
+            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())
+                .map_err(|e| EsException::internal(format!("failed to apply the alias update of [{}]: {e}", meta.name)))?;
+            *svc.metadata.lock().unwrap() = meta;
         }
         Ok(())
     }
@@ -1001,6 +1145,10 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_filters(_: &IndexMetadata, _: &str, _: &[u8]) -> Result<(), EsException> {
+        unreachable!("no alias filters here")
+    }
     use es_codec::translog_ops::UNSET_AUTO_GENERATED_TIMESTAMP;
 
     use crate::engine::{IndexOp, OpType};
@@ -1063,11 +1211,13 @@ mod tests {
         assert!(indices.is_empty());
         let req = CreateIndexRequest {
             name: "t1".into(),
+            provided_name: None,
             settings: BTreeMap::from([("refresh_interval".into(), SettingRaw::Str("-1".into()))]),
             mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
+            aliases: Vec::new(),
         };
-        let idx = svc.create_index(&req).unwrap();
-        let e = svc.create_index(&req).unwrap_err();
+        let idx = svc.create_index(&req, &no_filters).unwrap();
+        let e = svc.create_index(&req, &no_filters).unwrap_err();
         assert_eq!(e.reason, format!("index [t1/{}] already exists", idx.uuid()));
         let meta = idx.metadata();
         assert_eq!((meta.version, meta.primary_terms.clone()), (4, vec![1]));
@@ -1120,10 +1270,12 @@ mod tests {
         // a mapping that can keep unmapped fields records it at creation
         let req = CreateIndexRequest {
             name: "t2".into(),
+            provided_name: None,
             settings: BTreeMap::new(),
             mapping: Some(serde_json::json!({"properties": {"o": {"type": "object", "enabled": false}}})),
+            aliases: Vec::new(),
         };
-        let t2 = svc.create_index(&req).unwrap();
+        let t2 = svc.create_index(&req, &no_filters).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
         drop(t2);
         svc.delete_index("t2").unwrap();
@@ -1164,10 +1316,12 @@ mod tests {
         let svc = IndicesService::open(&data).unwrap();
         let req = CreateIndexRequest {
             name: "two".into(),
+            provided_name: None,
             settings: BTreeMap::new(),
             mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
+            aliases: Vec::new(),
         };
-        let uuid = svc.create_index(&req).unwrap().uuid().to_string();
+        let uuid = svc.create_index(&req, &no_filters).unwrap().uuid().to_string();
         drop(svc);
         // turn it into a two-shard index in the persisted state only
         let state = cluster_state::load(&data.join("_state")).unwrap().unwrap();
@@ -1189,7 +1343,7 @@ mod tests {
         let svc = IndicesService::open(&data).unwrap();
         assert!(svc.get("two").is_none());
         assert_eq!(svc.foreign()["two"].number_of_shards, 2);
-        let e = svc.create_index(&req).unwrap_err();
+        let e = svc.create_index(&req, &no_filters).unwrap_err();
         assert_eq!(e.reason, format!("index [two/{uuid}] already exists"));
         assert_eq!(svc.delete_index("two").unwrap_err().status, 400);
         let (commit2, _, indices, mappings) = persisted(&data);

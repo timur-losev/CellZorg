@@ -29,6 +29,8 @@ use es_index::indices::{IndexService, IndicesService};
 use serde_json::Value;
 
 use crate::documents::IndexHandler;
+use crate::indices_options::{split_string_by_comma, IndicesOptions};
+use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, Project};
 use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
 use crate::json::{java_float, string};
@@ -173,7 +175,8 @@ impl Node {
 const SERVED_APIS: &[&str] = &[
     "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.create", "indices.delete",
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
-    "indices.get", "indices.exists",
+    "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
+    "indices.get_alias", "indices.exists_alias",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -195,7 +198,7 @@ fn route_not_supported(route: &SpecRoute) -> EsException {
 const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
 const SHARDS_OK: &str = r#""_shards":{"total":1,"successful":1,"skipped":0,"failed":0}"#;
 
-fn dsl_exception(e: DslError) -> EsException {
+pub(crate) fn dsl_exception(e: DslError) -> EsException {
     let mut out = EsException::new(e.kind, e.reason, 400);
     out.is_elasticsearch = !es_index::errors::is_java_exception(e.kind);
     out
@@ -261,6 +264,45 @@ impl Node {
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
         let (api, handler): (&str, H) = match (method.as_str(), s.as_slice()) {
             ("GET" | "HEAD", []) => (if head { "ping" } else { "info" }, Box::new(|r| crate::root::main_action(self, r))),
+            // RestIndicesAliasesAction, RestIndexPutAliasAction,
+            // RestIndexDeleteAliasesAction, RestGetAliasesAction
+            ("POST", ["_aliases"]) if route.api == "indices.update_aliases" => {
+                ("indices.update_aliases", Box::new(|r| crate::aliases::update_aliases(self, r)))
+            }
+            ("PUT" | "POST", [index, "_alias" | "_aliases", name]) if route.api == "indices.put_alias" => {
+                bind(r, &[("index", index), ("name", name)]);
+                ("indices.put_alias", Box::new(|r| crate::aliases::put_alias(self, r)))
+            }
+            ("PUT" | "POST", ["_alias" | "_aliases", name]) if route.api == "indices.put_alias" => {
+                bind(r, &[("name", name)]);
+                ("indices.put_alias", Box::new(|r| crate::aliases::put_alias(self, r)))
+            }
+            ("PUT", [index, "_alias" | "_aliases"]) if route.api == "indices.put_alias" => {
+                bind(r, &[("index", index)]);
+                ("indices.put_alias", Box::new(|r| crate::aliases::put_alias(self, r)))
+            }
+            ("PUT", ["_alias"]) if route.api == "indices.put_alias" => {
+                ("indices.put_alias", Box::new(|r| crate::aliases::put_alias(self, r)))
+            }
+            ("DELETE", [index, "_alias" | "_aliases", name]) if route.api == "indices.delete_alias" => {
+                bind(r, &[("index", index), ("name", name)]);
+                ("indices.delete_alias", Box::new(|r| crate::aliases::delete_alias(self, r)))
+            }
+            ("GET" | "HEAD", ["_alias" | "_aliases"]) if route.api.ends_with("_alias") => {
+                (route.api, Box::new(move |r| crate::aliases::get_alias(self, r, head)))
+            }
+            ("GET" | "HEAD", ["_alias", name]) if route.api.ends_with("_alias") => {
+                bind(r, &[("name", name)]);
+                (route.api, Box::new(move |r| crate::aliases::get_alias(self, r, head)))
+            }
+            ("GET" | "HEAD", [index, "_alias"]) if route.api.ends_with("_alias") => {
+                bind(r, &[("index", index)]);
+                (route.api, Box::new(move |r| crate::aliases::get_alias(self, r, head)))
+            }
+            ("GET" | "HEAD", [index, "_alias", name]) if route.api.ends_with("_alias") => {
+                bind(r, &[("index", index), ("name", name)]);
+                (route.api, Box::new(move |r| crate::aliases::get_alias(self, r, head)))
+            }
             ("GET", ["_cluster", "health"]) => ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r))),
             ("GET", ["_cluster", "health", index]) => {
                 bind(r, &[("index", index)]);
@@ -378,7 +420,11 @@ impl Node {
         req.finish_prepare()?;
         params.check_supported(if is_search { "_search" } else { "_count" })?;
         let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, .. } = params;
-        let target = self.resolve(&index).ok_or_else(|| EsException::index_not_found(&index))?;
+        let (target, filtering) = self.search_target(&index)?;
+        let index = match &target {
+            Resolved::Managed(svc) => svc.name().to_string(),
+            Resolved::Static(_) => filtering.as_ref().map_or(index, |(name, _, _)| name.clone()),
+        };
         let (mut reader, kinds) = match &target {
             Resolved::Static(e) if e.number_of_shards != 1 => {
                 return Err(EsException::not_supported(format!(
@@ -405,17 +451,70 @@ impl Node {
             }
         };
         let types = dsl::FieldTypes::Mapping(&kinds);
+        // the filters of the aliases the expression reached the index by
+        let alias_filter = match &filtering {
+            Some((name, project, aliases)) => crate::aliases::alias_filter(project, name, aliases, &types)?,
+            None => None,
+        };
         if is_search {
             let total_hits = TotalHitsOptions {
                 up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
                 as_int: total_hits_as_int,
             };
-            search(&mut reader, &types, &index, q, size, from, total_hits, &body)
+            search(&mut reader, &types, &index, q, size, from, total_hits, &body, alias_filter)
         } else {
             let (query, _, _) = parse_request(q, None, None, &body, &types, &["query"]).map_err(dsl_exception)?;
+            let query = with_alias_filter(query, alias_filter);
             let n = count(&mut reader, &query).map_err(internal)?;
             Ok(Response::json(200, format!(r#"{{"count":{n},{SHARDS_OK}}}"#)))
         }
+    }
+}
+
+impl Node {
+    /// TransportSearchAction's resolution for the one index this port
+    /// searches: the concrete indices of the expression (search's default
+    /// indices options), and for an index reached through aliases the
+    /// aliases whose filters apply (IndicesService.buildAliasFilter).
+    #[allow(clippy::type_complexity)]
+    fn search_target(&self, index: &str) -> Result<(Resolved<'_>, Option<(String, Project, Vec<String>)>), EsException> {
+        if let Some(target) = self.resolve(index) {
+            return Ok((target, None));
+        }
+        if self.indices.is_none() {
+            return Err(EsException::index_not_found(index));
+        }
+        let project = Project::from_node(self)?;
+        let expressions = split_string_by_comma(index);
+        let concrete = concrete_index_names(
+            &project,
+            IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED,
+            true,
+            &expressions,
+        )?;
+        let name = match concrete.as_slice() {
+            [one] => one.clone(),
+            [] => return Err(EsException::not_supported(format!("a search of [{index}], which resolves to no index, is not supported yet"))),
+            many => {
+                return Err(EsException::not_supported(format!(
+                    "a search of [{index}], which resolves to {} indices, is not supported yet; only a single index is",
+                    many.len()
+                )))
+            }
+        };
+        let resolved = resolve_expressions(&project, &expressions)?;
+        let aliases = filtering_aliases(&project, &name, &resolved)?;
+        let target = self.resolve(&name).ok_or_else(|| EsException::index_not_found(&name))?;
+        Ok((target, aliases.filter(|a| !a.is_empty()).map(|a| (name, project, a))))
+    }
+}
+
+/// DefaultSearchContext.buildFilteredQuery: the alias filter as a FILTER
+/// clause beside the query as MUST.
+fn with_alias_filter(query: Query, alias_filter: Option<Query>) -> Query {
+    match alias_filter {
+        Some(f) => Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: vec![f] },
+        None => query,
     }
 }
 
@@ -458,10 +557,12 @@ fn search(
     from_param: Option<i32>,
     total_hits: TotalHitsOptions,
     body: &[u8],
+    alias_filter: Option<Query>,
 ) -> Result<Response, EsException> {
     let started = Instant::now();
     let allowed = ["query", "size", "from", "aggs", "aggregations"];
     let (query, size, from) = parse_request(q, size_param, from_param, body, types, &allowed).map_err(dsl_exception)?;
+    let query = with_alias_filter(query, alias_filter);
     let total = count(reader, &query).map_err(internal)?;
     // aggregations over the live matching docs
     let agg_request = body_aggs(body).map_err(dsl_exception)?;

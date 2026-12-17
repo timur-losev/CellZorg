@@ -1,0 +1,323 @@
+[
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": "1"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "10"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": 12
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": "3"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "_id": [
+      "1",
+      "2",
+      "nope",
+      "2"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "_id": []
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "5",
+      "6",
+      "6",
+      "x"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": []
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "ids": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      7,
+      "8"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "match": {
+     "_id": "9"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "filter": [
+      {
+       "ids": {
+        "values": [
+         "11",
+         "13"
+        ]
+       }
+      }
+     ],
+     "must": [
+      {
+       "match": {
+        "title": "alpha"
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must_not": [
+      {
+       "ids": {
+        "values": [
+         "1"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/spike6/_count",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1",
+      "2",
+      "3"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/spike6/_search?q=_id:14",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ids-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/ids-a",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ids-a/_doc/d1?refresh=false",
+  "body": {
+   "k": "v1"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ids-a/_doc/d2?refresh=false",
+  "body": {
+   "k": "v2"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ids-a/_doc/d3?refresh=false",
+  "body": {
+   "k": "v3"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ids-a/_doc/d4?refresh=false",
+  "body": {
+   "k": "v4"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ids-a/_doc/d5?refresh=true",
+  "body": {
+   "k": "v5"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "ids-a",
+      "alias": "ids-al",
+      "filter": {
+       "ids": {
+        "values": [
+         "d1",
+         "d3"
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ids-al/_search",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ids-al/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ids-al/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": "d2"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ids-a/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "_id": [
+      "d2",
+      "d4"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/ids-a",
+  "body": null,
+  "compare": false
+ }
+]

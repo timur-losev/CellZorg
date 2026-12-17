@@ -166,10 +166,13 @@ pub fn get_index(node: &Node, req: &RestRequest) -> Result<Response, EsException
     let mut out = Vec::new();
     for name in &names {
         let meta = &project.indices[name];
-        if aliases && !meta.aliases.is_empty() {
-            return Err(EsException::not_supported(format!("index [{name}] has aliases; aliases are not supported yet")));
-        }
-        let mut body = format!(r#"{}:{{"aliases":{{}}"#, string(name));
+        // ProjectMetadata.findAllAliases: by alias name
+        let alias_fields: Vec<String> = if aliases {
+            meta.aliases.iter().map(|(a, am)| crate::aliases::alias_xcontent(a, am)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut body = format!(r#"{}:{{"aliases":{{{}}}"#, string(name), alias_fields.join(","));
         body.push_str(r#","mappings":"#);
         body.push_str(&if mappings { mapping_as_map(meta) } else { "{}".into() });
         body.push_str(r#","settings":{"#);

@@ -25,6 +25,10 @@
 //   server/src/main/java/org/elasticsearch/index/SliceIndexing.java (parseRoutingOrSliceWithProvenance)
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java (parseFromRestRequest)
 //   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java (require_alias message)
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkOperation.java (groupRequestsByShards,
+//     addFailureIfRequiresAliasAndAliasIsMissing, ConcreteIndices.resolveIfAbsent)
+//   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java,
+//     action/get/TransportGetAction.java (resolveRequest: alias routing)
 //
 // Document write and read APIs: index / create / auto-id, delete, get,
 // bulk. A single-document index or delete request runs as a one-item bulk,
@@ -53,7 +57,8 @@ use crate::action::{Node, Resolved};
 use crate::admin::body_parse_error;
 use crate::http::Response;
 use crate::json::string;
-use crate::resolver::Project;
+use crate::indices_options::IndicesOptions;
+use crate::resolver::{concrete_index_names, resolve_index_routing, resolve_write_index, resolve_write_index_routing, Project};
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
 
 /// Versions.MATCH_ANY / MATCH_DELETED
@@ -284,6 +289,10 @@ pub struct ItemOutcome {
     op: &'static str,
     index: String,
     id: Option<String>,
+    /// the routing the shard request carried: the request's own, or the one
+    /// an alias set (BulkOperation mutates the request; the index API's
+    /// Location header reads it back)
+    routing: Option<String>,
     result: Result<(WriteResult, u32), EsException>,
     forced_refresh: bool,
 }
@@ -445,7 +454,7 @@ fn auto_create_missing(node: &Node, items: &[Result<WriteItem, Rejected>]) -> Ve
             }
             // AutoCreateIndex.shouldAutoCreate
             node.settings.auto_create_index.check(name)?;
-            match indices.create_index(&CreateIndexRequest { name: name.clone(), ..Default::default() }) {
+            match indices.create_index(&CreateIndexRequest { name: name.clone(), ..Default::default() }, &crate::aliases::validate_alias_filter) {
                 // created meanwhile by another request
                 Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
                 r => r.map(|_| ()),
@@ -470,12 +479,6 @@ fn missing_write_target(node: &Node, item: &WriteItem) -> EsException {
             item.index
         ));
     }
-    if Project::from_node(node).is_ok_and(|p| p.has_abstraction(&item.index)) {
-        return EsException::not_supported(format!(
-            "writing to alias or data stream [{}] is not supported yet",
-            item.index
-        ));
-    }
     // deleted again before the item ran
     EsException::index_not_found(&item.index)
 }
@@ -490,6 +493,10 @@ pub fn execute_writes(
     wait_for_active_shards: Option<i32>,
 ) -> Vec<ItemOutcome> {
     let creation_failures = auto_create_missing(node, &items);
+    // the cluster state the items resolve against, once created indices
+    // are in it (read when an item needs aliases or data streams)
+    let mut project: Option<Option<Project>> = None;
+    let mut project = move || -> Option<Project> { project.get_or_insert_with(|| Project::from_node(node).ok()).clone() };
     let mut outcomes: Vec<Option<ItemOutcome>> = Vec::new();
     // index name -> (service, [(item position, item, generated timestamp)])
     let mut groups: Vec<(Arc<IndexService>, Vec<(usize, WriteItem, i64)>)> = Vec::new();
@@ -498,7 +505,7 @@ pub fn execute_writes(
         let item = match item {
             Ok(i) => i,
             Err(Rejected { op, index, id, error }) => {
-                outcomes.push(Some(ItemOutcome { op, index, id, result: Err(error), forced_refresh: false }));
+                outcomes.push(Some(ItemOutcome { op, index, id, routing: None, result: Err(error), forced_refresh: false }));
                 continue;
             }
         };
@@ -506,33 +513,61 @@ pub fn execute_writes(
             op: item.op_name(),
             index: item.index.clone(),
             id: item.id.clone(),
+            routing: item.routing.clone(),
             result: Err(e),
             forced_refresh: false,
         };
-        let target = match node.resolve(&item.index) {
-            // DeleteRequest.isRequireAlias() is false
-            _ if item.require_alias && !item.delete => Err(index_not_found_because(
-                &item.index,
-                &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
-            )),
-            _ if is_date_math(&item.index) => Err(EsException::not_supported(format!(
-                "date math index name [{}] in a write request is not supported yet",
-                item.index
-            ))),
-            Some(Resolved::Managed(svc)) => Ok(svc),
-            Some(Resolved::Static(_)) => Err(EsException::not_supported(format!(
-                "writing to index [{}], which this node serves read-only, is not supported yet",
-                item.index
-            ))),
+        let read_only = |name: &str| {
+            EsException::not_supported(format!("writing to index [{name}], which this node serves read-only, is not supported yet"))
+        };
+        let target = (|| -> Result<(Arc<IndexService>, Option<String>), EsException> {
+            // BulkOperation.addFailureIfRequiresAliasAndAliasIsMissing
+            // (DeleteRequest.isRequireAlias() is false)
+            if item.require_alias && !item.delete && !project().is_some_and(|p| p.has_alias(&item.index)) {
+                return Err(index_not_found_because(
+                    &item.index,
+                    &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
+                ));
+            }
+            if is_date_math(&item.index) {
+                return Err(EsException::not_supported(format!(
+                    "date math index name [{}] in a write request is not supported yet",
+                    item.index
+                )));
+            }
+            match node.resolve(&item.index) {
+                Some(Resolved::Managed(svc)) => return Ok((svc, item.routing.clone())),
+                Some(Resolved::Static(_)) => return Err(read_only(&item.index)),
+                None => {}
+            }
+            // an alias or a data stream: ConcreteIndices.resolveIfAbsent,
+            // resolveWriteIndexRouting, getConcreteWriteIndex
+            if let Some(p) = project().filter(|p| p.has_abstraction(&item.index)) {
+                let write_index = resolve_write_index(&p, &item.index, item.create).map_err(|e| {
+                    if e.metadata.iter().any(|(k, _)| k == "excluded_ds") {
+                        EsException::illegal_argument("only write ops with an op_type of create are allowed in data streams").with_cause(e)
+                    } else {
+                        e
+                    }
+                })?;
+                let routing = resolve_write_index_routing(&p, item.routing.clone(), &item.index)?;
+                return match node.resolve(&write_index) {
+                    Some(Resolved::Managed(svc)) => Ok((svc, routing)),
+                    Some(Resolved::Static(_)) => Err(read_only(&write_index)),
+                    None => Err(EsException::index_not_found(&write_index)),
+                };
+            }
             // deletes never auto-create their index
-            None if item.delete => Err(EsException::index_not_found(&item.index)),
-            None => match creation_failures.iter().find(|(n, _)| n == &item.index) {
+            if item.delete {
+                return Err(EsException::index_not_found(&item.index));
+            }
+            match creation_failures.iter().find(|(n, _)| n == &item.index) {
                 Some((_, e)) => Err(e.clone()),
                 None => Err(missing_write_target(node, &item)),
-            },
-        };
-        let svc = match target {
-            Ok(svc) => svc,
+            }
+        })();
+        let (svc, routing) = match target {
+            Ok(t) => t,
             Err(e) => {
                 outcomes.push(Some(fail(&item, e)));
                 continue;
@@ -556,6 +591,10 @@ pub fn execute_writes(
         outcomes.push(None);
         // IndexRequest.autoGenerateId
         let mut item = item;
+        // the shard request answers for the concrete index, with the
+        // routing an alias may have set
+        item.index = svc.name().to_string();
+        item.routing = routing;
         let mut timestamp = UNSET_AUTO_GENERATED_TIMESTAMP;
         if item.id.is_none() && !item.delete {
             timestamp = now_millis().max(0);
@@ -616,6 +655,7 @@ pub fn execute_writes(
                 op: item.op_name(),
                 index: item.index,
                 id: item.id,
+                routing: item.routing,
                 result,
                 forced_refresh: forced,
             });
@@ -693,7 +733,6 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     if !include_source_on_error {
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
-    let routing = item.routing.clone();
     let mut outcome = execute_writes(node, vec![Ok(item)], refresh, wait_for);
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
@@ -707,7 +746,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
                     url_encode(&outcome.index),
                     url_encode(outcome.id.as_deref().unwrap_or(""))
                 );
-                if let Some(r) = routing {
+                if let Some(r) = &outcome.routing {
                     location.push_str(&format!("?routing={}", url_encode(&r)));
                 }
                 resp.headers.push(("Location".into(), location));
@@ -757,7 +796,7 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
 
 /// RestGetAction.prepareRequest + TransportGetAction on the shard.
 pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Response, EsException> {
-    let _routing = parse_routing(req)?;
+    let routing = parse_routing(req)?;
     let index = req.param("index").unwrap_or_default();
     let id = req.param("id").unwrap_or_default();
     let refresh = req.param_as_bool("refresh", false)?;
@@ -805,15 +844,38 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     if let Some(msg) = unsupported {
         return Err(EsException::not_supported(msg));
     }
+    let read_only = |name: &str| {
+        EsException::not_supported(format!("get by id on index [{name}], which this node serves read-only, is not supported yet"))
+    };
     let svc = match node.resolve(&index) {
         Some(Resolved::Managed(svc)) => svc,
-        Some(Resolved::Static(_)) => {
-            return Err(EsException::not_supported(format!(
-                "get by id on index [{index}], which this node serves read-only, is not supported yet"
-            )))
+        Some(Resolved::Static(_)) => return Err(read_only(&index)),
+        None => {
+            // TransportSingleShardAction: concreteSingleIndex, then
+            // TransportGetAction.resolveRequest's resolveIndexRouting
+            let Ok(project) = Project::from_node(node) else {
+                return Err(EsException::index_not_found(&index));
+            };
+            let concrete = concrete_index_names(
+                &project,
+                IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED,
+                false,
+                std::slice::from_ref(&index),
+            )?;
+            let [name] = concrete.as_slice() else {
+                return Err(EsException::illegal_argument(
+                    "unable to return a single index as the index and options provided got resolved to multiple indices",
+                ));
+            };
+            resolve_index_routing(&project, routing.clone(), &index)?;
+            match node.resolve(name) {
+                Some(Resolved::Managed(svc)) => svc,
+                Some(Resolved::Static(_)) => return Err(read_only(name)),
+                None => return Err(EsException::index_not_found(name)),
+            }
         }
-        None => return Err(EsException::index_not_found(&index)),
     };
+    let index = svc.name().to_string();
     if refresh && !realtime {
         svc.refresh()?;
     }

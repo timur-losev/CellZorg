@@ -7,7 +7,8 @@
 //     getValidHandlerMethodSet, handleUnsupportedHttpMethod, handleOptionsRequest)
 //   rest/MethodHandlers.java, rest/RestRequest.java (Method)
 //   rest/action/admin/indices/RestDeleteIndexAction.java,
-//     RestGetMappingAction.java, RestGetSettingsAction.java (routes())
+//     RestGetMappingAction.java, RestGetSettingsAction.java, RestGetAliasesAction.java,
+//     RestIndexPutAliasAction.java (routes())
 //
 // Which Elasticsearch API a request reaches. Every route of the REST API
 // specification (rest_api_routes.rs, generated) and the routes cz serves
@@ -42,6 +43,15 @@ const EXTRA_ROUTES: &[SpecRoute] = &[
     SpecRoute { path: "/{index}/_mappings", methods: &["GET"], api: "indices.get_mapping" },
     // RestGetSettingsAction
     SpecRoute { path: "/{index}/_setting/{name}", methods: &["GET"], api: "indices.get_settings" },
+    // RestGetAliasesAction
+    SpecRoute { path: "/_aliases", methods: &["GET"], api: "indices.get_alias" },
+    SpecRoute { path: "/{index}/_alias", methods: &["HEAD"], api: "indices.exists_alias" },
+    // RestIndexPutAliasAction
+    SpecRoute { path: "/_alias/{name}", methods: &["POST", "PUT"], api: "indices.put_alias" },
+    SpecRoute { path: "/_aliases/{name}", methods: &["POST", "PUT"], api: "indices.put_alias" },
+    SpecRoute { path: "/{index}/_alias", methods: &["PUT"], api: "indices.put_alias" },
+    SpecRoute { path: "/{index}/_aliases", methods: &["PUT"], api: "indices.put_alias" },
+    SpecRoute { path: "/_alias", methods: &["PUT"], api: "indices.put_alias" },
 ];
 
 /// RestRequest.Method, in declaration order (EnumSet order)

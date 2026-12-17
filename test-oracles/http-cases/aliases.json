@@ -1,0 +1,1200 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/al-w",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-r",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-s",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-only",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-f2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-both",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-b",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-c",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-d",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-e",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/al-a",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   },
+   "aliases": {
+    "al-r": {
+     "routing": "r1"
+    },
+    "al-f": {
+     "filter": {
+      "range": {
+       "n": {
+        "gte": 2,
+        "lt": 10
+       }
+      }
+     }
+    },
+    "al-w": {
+     "is_write_index": true
+    },
+    "al-s": {
+     "index_routing": "i1",
+     "search_routing": "s1,s2"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   },
+   "aliases": {
+    "al-both": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "al-both"
+     }
+    },
+    {
+     "add": {
+      "index": "al-b",
+      "alias": "al-f2",
+      "filter": {
+       "term": {
+        "k": "x"
+       }
+      }
+     }
+    },
+    {
+     "add": {
+      "index": "al-b",
+      "aliases": [
+       "al-only",
+       "al-only2"
+      ],
+      "index_routing": "ia",
+      "search_routing": 7
+     }
+    },
+    {
+     "add": {
+      "indices": [
+       "al-a"
+      ],
+      "alias": "al-h",
+      "is_hidden": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-b/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a,al-b/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-*/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-both",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-both,al-nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-nope,al-nope2,al-x*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias/al-*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-*,-al-f",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-f,-al-f",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias/_all",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias/*",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-both/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-b/_alias/al-nope",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-nope/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias?expand_wildcards=open",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a?features=aliases",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias/al-h",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/_alias/al-both",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/_alias/al-nope",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/al-a/_alias",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/al-a/_alias/al-w",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/al-b/_alias/al-w",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/al-w/_doc/1",
+  "body": {
+   "k": "x",
+   "n": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-r/_doc/2",
+  "body": {
+   "k": "y",
+   "n": 20
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-r/_doc/3?routing=zz",
+  "body": {
+   "k": "y"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-r/_doc/3?routing=r1",
+  "body": {
+   "k": "y",
+   "n": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-s/_doc/4",
+  "body": {
+   "k": "z",
+   "n": 3
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-both/_doc/5",
+  "body": {
+   "k": "y"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-a/_doc/6?require_alias=true",
+  "body": {
+   "k": "y"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-w/_doc/7?require_alias=true",
+  "body": {
+   "k": "q",
+   "n": 7
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/al-w/_doc/7/",
+  "body": {
+   "k": "q",
+   "n": 7
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/al-only/_doc/8",
+  "body": {
+   "k": "x",
+   "n": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"al-w\", \"_id\": \"b1\"}}\n{\"k\": \"x\", \"n\": 9}\n{\"index\": {\"_index\": \"al-both\", \"_id\": \"b2\"}}\n{\"k\": \"x\"}\n{\"create\": {\"_index\": \"al-r\", \"_id\": \"b3\", \"routing\": \"no\"}}\n{\"k\": \"x\"}\n{\"index\": {\"_index\": \"al-b\", \"_id\": \"b4\", \"require_alias\": true}}\n{\"k\": \"x\"}\n{\"index\": {\"_index\": \"al-f2\", \"_id\": \"b5\"}}\n{\"k\": \"x\", \"n\": 4}\n{\"delete\": {\"_index\": \"al-w\", \"_id\": \"7\"}}\n{\"delete\": {\"_index\": \"al-both\", \"_id\": \"1\"}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/al-a,al-b/_refresh",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/al-w/_doc/1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-r/_doc/2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-r/_doc/3?routing=zz",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-both/_doc/1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-only/_doc/8",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-s/_doc/4",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-f2/_doc/b5",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-f/_search",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-f/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-w/_search?q=k:x",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-f2/_search",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-r/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-h/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-f,al-w/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a,al-f/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/al-f/_search",
+  "body": {
+   "query": {
+    "term": {
+     "k": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/al-f/_count",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "a"
+     },
+     "remove": {
+      "index": "al-a",
+      "alias": "a"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "a",
+      "bogus": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "a",
+      "indexx": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "indices": [
+       "y"
+      ],
+      "alias": "a"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": []
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {}
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove": {
+      "index": "al-a",
+      "alias": "a",
+      "filter": {}
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "a",
+      "is_write_index": "maybe"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "bogus": {}
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "",
+      "alias": "a"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "a",
+      "routing": null
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {}
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove_index": {
+      "index": "al-a",
+      "alias": "a"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "a",
+      "filter": "x"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actiosn": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "_x"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "al-b"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "UP"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "x",
+      "index_routing": "a,b"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-b",
+      "alias": "al-h"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-nope",
+      "alias": "x"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-nope*",
+      "alias": "x"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-both",
+      "alias": "x"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove": {
+      "index": "al-a",
+      "alias": "al-nope"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove": {
+      "index": "al-a",
+      "alias": "al-nope",
+      "must_exist": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "al-tmp"
+     }
+    },
+    {
+     "remove": {
+      "index": "al-a",
+      "alias": "al-nope",
+      "must_exist": false
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove": {
+      "index": "al-a",
+      "alias": "al-tmp"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": "x",
+    "a2": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": {
+     "routing": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": {
+     "indexRouting": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": []
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "al-c": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "al-a": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "_bad": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "x": {
+     "index_routing": "a,b"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-both",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "aliases": {
+    "al-c1": {
+     "routing": {},
+     "is_hidden": true
+    },
+    "al-c2": {
+     "filter": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/al-c/_alias",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias/al-p1",
+  "body": {
+   "routing": "x",
+   "filter": {
+    "term": {
+     "k": "y"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/al-b/_aliases/al-p2",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/_alias/al-p3",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias",
+  "body": {
+   "alias": "al-p4"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_alias",
+  "body": {
+   "index": "al-b",
+   "alias": "al-p5",
+   "is_write_index": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias",
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias/al-p6",
+  "body": {
+   "foo": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias/al-p6",
+  "body": {
+   "index": [
+    "x"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias/al-p6",
+  "body": {
+   "routing": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias/al-p6",
+  "body": {
+   "x": {
+    "index": "al-nope"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-b/_alias/al-p7",
+  "body": {
+   "search_routing": "1,2",
+   "indexRouting": "3"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/al-b/_alias",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-b/_alias/al-p*",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-b/_alias/al-nope",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-b/_alias/al-nope,al-p7",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-b/_alias",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove_index": {
+      "index": "al-c"
+     }
+    },
+    {
+     "add": {
+      "index": "al-a",
+      "alias": "al-c"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/al-c/_alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/al-c",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-a,al-b/_alias/al-both",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/al-a,al-b/_alias",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "remove": {
+      "index": "al-a",
+      "alias": "*"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/al-a/_alias",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-b",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-c",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-d",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-e",
+  "body": null,
+  "compare": false
+ }
+]

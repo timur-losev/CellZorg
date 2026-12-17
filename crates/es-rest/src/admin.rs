@@ -121,11 +121,7 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
             match key.as_str() {
                 "settings" => create.settings = flatten_settings(&map)?,
                 "mappings" => create.mapping = (!map.is_empty()).then_some(Value::Object(map)),
-                "aliases" => {
-                    if !map.is_empty() {
-                        return Err(EsException::not_supported("aliases are not supported yet"));
-                    }
-                }
+                "aliases" => create.aliases = crate::aliases::create_index_aliases(&Value::Object(map))?,
                 _ => return Err(EsException::new("parse_exception", format!("unknown key [{key}] for create index"), 400)),
             }
         }
@@ -149,11 +145,22 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
             "waiting for more than one active shard copy is not supported yet (replicas stay unassigned)",
         ));
     }
+    // TransportCreateIndexAction.masterOperation: the index is created
+    // under the date math resolution of the requested name, which stays
+    // the provided_name setting
+    let resolved = crate::resolver::resolve_date_math(&name)?;
+    if resolved != name {
+        create.provided_name = Some(std::mem::replace(&mut create.name, resolved));
+    }
+    // resolveAndValidateAliases resolves date math in alias names
+    for (alias, _) in create.aliases.iter_mut() {
+        *alias = crate::resolver::resolve_date_math(alias)?;
+    }
     let indices = node.indices_service()?;
-    indices.create_index(&create)?;
+    indices.create_index(&create, &crate::aliases::validate_alias_filter)?;
     Ok(Response::json(
         200,
-        format!(r#"{{"acknowledged":true,"shards_acknowledged":true,"index":{}}}"#, string(&name)),
+        format!(r#"{{"acknowledged":true,"shards_acknowledged":true,"index":{}}}"#, string(&create.name)),
     ))
 }
 

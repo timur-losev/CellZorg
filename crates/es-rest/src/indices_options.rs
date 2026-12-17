@@ -5,6 +5,8 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/action/support/IndicesOptions.java
 //     (ConcreteTargetOptions, WildcardOptions, GatekeeperOptions, STRICT_EXPAND_OPEN,
+//     LENIENT_EXPAND_OPEN, STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED,
+//     STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED,
 //     fromRequest, fromParameters)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
 //     (nodeBooleanValue, nodeStringArrayValue)
@@ -52,6 +54,36 @@ impl IndicesOptions {
         allow_alias_to_multiple_indices: true,
         allow_closed_indices: true,
         allow_selectors: true,
+        include_failure_indices: false,
+        ignore_throttled: false,
+        ignore_aliases: false,
+    };
+
+    /// IndicesOptions.LENIENT_EXPAND_OPEN (lenientExpandOpen()).
+    pub const LENIENT_EXPAND_OPEN: IndicesOptions = IndicesOptions {
+        ignore_unavailable: true,
+        ..IndicesOptions::STRICT_EXPAND_OPEN
+    };
+
+    /// IndicesOptions.STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED
+    /// (SearchRequest.DEFAULT_INDICES_OPTIONS).
+    pub const STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED: IndicesOptions = IndicesOptions {
+        allow_closed_indices: false,
+        ignore_throttled: true,
+        ..IndicesOptions::STRICT_EXPAND_OPEN
+    };
+
+    /// IndicesOptions.STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED (single
+    /// document requests).
+    pub const STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED: IndicesOptions = IndicesOptions {
+        ignore_unavailable: false,
+        match_open: false,
+        match_closed: false,
+        include_hidden: false,
+        allow_no_indices: true,
+        allow_alias_to_multiple_indices: false,
+        allow_closed_indices: false,
+        allow_selectors: false,
         include_failure_indices: false,
         ignore_throttled: false,
         ignore_aliases: false,

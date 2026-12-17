@@ -31,6 +31,8 @@ pub struct EsException {
     pub caused_by: Option<Box<EsException>>,
     /// an ElasticsearchException (as opposed to a plain Java exception)
     pub is_elasticsearch: bool,
+    /// ParsingException's line and column, rendered after the metadata
+    pub parse_location: Option<(usize, usize)>,
 }
 
 impl std::fmt::Display for EsException {
@@ -50,6 +52,7 @@ impl EsException {
             metadata: Vec::new(),
             caused_by: None,
             is_elasticsearch: true,
+            parse_location: None,
         }
     }
 
@@ -111,6 +114,11 @@ impl EsException {
             .with_index(name, "_na_")
     }
 
+    /// ParsingException(location, msg)
+    pub fn parsing(line: usize, column: usize, reason: impl Into<String>) -> Self {
+        EsException { parse_location: Some((line, column)), ..EsException::new("parsing_exception", reason, 400) }
+    }
+
     pub fn with_cause(mut self, cause: EsException) -> Self {
         self.caused_by = Some(Box::new(cause));
         self
@@ -151,16 +159,23 @@ impl EsException {
     /// ElasticsearchException of the cause chain; a plain exception at the
     /// top stands for itself.
     pub fn root_cause(&self) -> &EsException {
-        let mut root = self;
+        // ElasticsearchException.guessRootCauses: an ElasticsearchException
+        // descends into ElasticsearchException causes; an
+        // XContentParseException also into XContentParseException causes
         let mut cur = self;
         while let Some(c) = &cur.caused_by {
-            if !c.is_elasticsearch {
+            let descend = if cur.is_elasticsearch {
+                c.is_elasticsearch
+            } else {
+                cur.error_type == "x_content_parse_exception"
+                    && (c.is_elasticsearch || c.error_type == "x_content_parse_exception")
+            };
+            if !descend {
                 break;
             }
-            root = c;
             cur = c;
         }
-        root
+        cur
     }
 }
 

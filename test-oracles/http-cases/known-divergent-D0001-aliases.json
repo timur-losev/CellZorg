@@ -1,0 +1,61 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/al-k",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/al-k",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "al-k",
+      "alias": "x",
+      "filter": {
+       "bogus": {}
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-c",
+  "body": {
+   "aliases": {
+    "a1": {
+     "filter": {
+      "bogus": {}
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/al-k/_alias/al-p6",
+  "body": {
+   "is_write_index": 1
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/al-k",
+  "body": null,
+  "compare": false
+ }
+]

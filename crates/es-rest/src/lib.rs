@@ -10,6 +10,7 @@
 pub mod action;
 pub mod admin;
 pub mod aggs;
+pub mod aliases;
 pub mod auto_create;
 pub mod documents;
 pub mod dsl;

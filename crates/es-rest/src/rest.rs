@@ -338,6 +338,17 @@ impl RestRequest {
     }
 }
 
+/// The candidates more similar than 0.5 to an unknown name (Lucene
+/// LevenshteinDistance), most similar first, then by name.
+pub fn suggestions<'c>(unknown: &str, candidates: impl Iterator<Item = &'c str>) -> Vec<(f32, &'c str)> {
+    let mut scored: Vec<(f32, &str)> =
+        candidates.map(|c| (levenshtein_similarity(unknown, c), c)).filter(|(d, _)| *d > 0.5).collect();
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.encode_utf16().cmp(b.1.encode_utf16()))
+    });
+    scored
+}
+
 /// BaseRestHandler.unrecognized
 fn unrecognized(path: &str, invalids: &BTreeSet<&String>, candidates: &BTreeSet<&str>) -> String {
     let mut message = format!(
@@ -347,14 +358,7 @@ fn unrecognized(path: &str, invalids: &BTreeSet<&String>, candidates: &BTreeSet<
     let parts: Vec<String> = invalids
         .iter()
         .map(|invalid| {
-            let mut scored: Vec<(f32, &str)> = candidates
-                .iter()
-                .map(|c| (levenshtein_similarity(invalid, c), *c))
-                .filter(|(d, _)| *d > 0.5)
-                .collect();
-            scored.sort_by(|a, b| {
-                b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.encode_utf16().cmp(b.1.encode_utf16()))
-            });
+            let scored = suggestions(invalid, candidates.iter().copied());
             let mut s = format!("[{invalid}]");
             if !scored.is_empty() {
                 s.push_str(" -> did you mean ");
@@ -402,6 +406,10 @@ pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
                 many.iter().map(|x| string(x)).collect::<Vec<_>>().join(",")
             )),
         }
+    }
+    // ParsingException.metadataToXContent
+    if let Some((line, col)) = e.parse_location {
+        s.push_str(&format!(r#","line":{line},"col":{col}"#));
     }
     if !skip_cause {
         if let Some(c) = &e.caused_by {

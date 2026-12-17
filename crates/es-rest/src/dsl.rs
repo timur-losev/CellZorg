@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0
-//   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
-//   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
-//   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder}.java
-//   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
+//   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
+//   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
+//   IdsQueryBuilder}.java
+//   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java
+//   server/src/main/java/org/elasticsearch/index/mapper/IdFieldMapper.java
+//     (AbstractIdFieldType.termsQuery / termQuery)
+//   server/src/main/java/org/elasticsearch/indices/IndicesModule.java
+//     (initBuiltInMetadataMappers: the metadata field names)
+//   server/src/main/java/org/elasticsearch/search/SearchModule.java,
+//   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
+//     query names
 //
 // Query DSL subset -> Lucene query tree, building exactly what ES builds:
 // empty bool -> MatchAllDocs; purely negative bool -> + MatchAllDocs FILTER
@@ -22,8 +31,103 @@ use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use serde_json::Value;
 
+/// IndicesModule.initBuiltInMetadataMappers: every metadata field a 9.6.0
+/// index has. `_id` is queryable here; a query on any other one is refused
+/// explicitly (they are not in the mapping's properties, and treating them
+/// as unmapped would silently match nothing).
+const METADATA_FIELDS: &[&str] = &[
+    "_ignored",
+    "_id",
+    "_routing",
+    "_tsid",
+    "_ts_routing_hash",
+    "_slice_key",
+    "_index",
+    "_index_mode",
+    "_source",
+    "_ignored_source",
+    "_nested_path",
+    "_version",
+    "_seq_no",
+    "_doc_count",
+    "_data_stream_timestamp",
+    "_unmapped",
+    "_field_names",
+];
+
+/// The query names SearchModule and the bundled modules register: a name
+/// among them that the translator does not implement is refused as not
+/// supported, not as unknown. (Names registered only by x-pack plugins
+/// cannot be listed from this repository's sources; they answer as
+/// unknown.)
+const REGISTERED_QUERIES: &[&str] = &[
+    "bitmap_terms",
+    "bool",
+    "boosting",
+    "combined_fields",
+    "constant_score",
+    "dense_vector",
+    "dis_max",
+    "distance_feature",
+    "exact_knn",
+    "exists",
+    "field_masking_span",
+    "function_score",
+    "fuzzy",
+    "geo_bounding_box",
+    "geo_distance",
+    "geo_shape",
+    "has_child",
+    "has_parent",
+    "ids",
+    "intervals",
+    "knn",
+    "knn_score_doc",
+    "match",
+    "match_all",
+    "match_bool_prefix",
+    "match_none",
+    "match_phrase",
+    "match_phrase_prefix",
+    "more_like_this",
+    "multi_match",
+    "nested",
+    "parent_id",
+    "percolate",
+    "prefix",
+    "query_string",
+    "random_sampling",
+    "range",
+    "rank_feature",
+    "regexp",
+    "script",
+    "script_score",
+    "simple_query_string",
+    "span_containing",
+    "span_field_masking",
+    "span_first",
+    "span_gap",
+    "span_multi",
+    "span_near",
+    "span_not",
+    "span_or",
+    "span_term",
+    "span_within",
+    "term",
+    "terms",
+    "terms_set",
+    "wildcard",
+    "wrapper",
+];
+
+/// IndexSettings.MAX_RESULT_WINDOW_SETTING default (the only value an index
+/// served here can have)
+const MAX_RESULT_WINDOW: usize = 10_000;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldKind {
+    /// the `_id` metadata field: terms are Uid.encodeId bytes
+    Id,
     Text,
     Keyword,
     Long,
@@ -45,6 +149,12 @@ pub enum FieldTypes<'a> {
 
 impl FieldTypes<'_> {
     pub fn kind(&self, field: &str) -> FieldKind {
+        if field == "_id" {
+            return FieldKind::Id;
+        }
+        if METADATA_FIELDS.contains(&field) {
+            return FieldKind::Unsupported;
+        }
         match self {
             FieldTypes::Mapping(m) => m.get(field).copied().unwrap_or(FieldKind::Unmapped),
             FieldTypes::Inferred(reader) => field_kind(reader, field),
@@ -136,6 +246,7 @@ pub fn field_kind(reader: &IndexReader, field: &str) -> FieldKind {
     FieldKind::Unmapped
 }
 
+#[derive(Debug)]
 pub struct DslError {
     pub kind: &'static str,
     pub reason: String,
@@ -261,6 +372,7 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
                         .map(|v| value_to_string(v).map(String::into_bytes))
                         .collect::<Result<_, _>>()?,
                 }),
+                FieldKind::Id => id_terms(arr),
                 FieldKind::Unmapped => Ok(Query::MatchNone),
                 k => Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             }
@@ -352,6 +464,35 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
                 _ => Query::IntRange { field: field.into(), lo: lo as i32, hi: hi as i32 },
             })
         }
+        "ids" => {
+            // IdsQueryBuilder: a set of ids; none rewrites to match_none
+            // (so does an index without mappings, which holds no documents
+            // either); toQuery is the _id field type's termsQuery
+            let o = body.as_object().ok_or_else(|| err("parsing_exception", "[ids] malformed"))?;
+            check_keys("ids", o, &["values"])?;
+            let values = match o.get("values") {
+                None => return Ok(Query::MatchNone),
+                Some(Value::Array(a)) => a,
+                Some(_) => return Err(err("parsing_exception", "[ids] values must be an array")),
+            };
+            let mut ids: Vec<String> = Vec::new();
+            for v in values {
+                let id = value_to_string(v)?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            if ids.is_empty() {
+                return Ok(Query::MatchNone);
+            }
+            if ids.len() > MAX_RESULT_WINDOW {
+                return Err(err(
+                    "illegal_argument_exception",
+                    format!("Too many ids specified, allowed max result window is [{MAX_RESULT_WINDOW}]"),
+                ));
+            }
+            encoded_ids(&ids)
+        }
         "bool" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[bool] malformed"))?;
             check_keys("bool", o, &["must", "should", "must_not", "filter"])?;
@@ -380,6 +521,7 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
             }
             Ok(Query::Bool { must, should, must_not, filter })
         }
+        other if REGISTERED_QUERIES.contains(&other) => Err(unsupported(format!("the [{other}] query is not supported yet"))),
         other => Err(err(
             "parsing_exception",
             format!("unknown query [{other}]"),
@@ -387,8 +529,25 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
     }
 }
 
+/// AbstractIdFieldType.termsQuery: a TermInSetQuery over the encoded ids.
+fn id_terms(values: &[Value]) -> Result<Query, DslError> {
+    let ids: Vec<String> = values.iter().map(value_to_string).collect::<Result<_, _>>()?;
+    encoded_ids(&ids)
+}
+
+/// Uid.encodeId of each id. An empty one fails query creation (ES reports
+/// it as a shard failure; the bare cause here, DIVERGENCES D-0001).
+fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
+    if ids.iter().any(String::is_empty) {
+        return Err(err("illegal_argument_exception", "Ids can't be empty"));
+    }
+    Ok(Query::TermSet { field: "_id".into(), terms: ids.iter().map(|i| es_codec::uid::encode_id(i)).collect() })
+}
+
 fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
     match types.kind(field) {
+        // termQuery is termsQuery of the one value
+        FieldKind::Id => id_terms(std::slice::from_ref(value)),
         FieldKind::Keyword | FieldKind::Text => Ok(Query::Term {
             field: field.into(),
             term: value_to_string(value)?.into_bytes(),
@@ -461,4 +620,70 @@ fn date_range(field: &str, o: &serde_json::Map<String, Value>) -> Result<Query, 
         return Ok(Query::MatchNone);
     }
     Ok(Query::LongRange { field: field.into(), lo, hi })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn parse(q: Value) -> Result<Query, DslError> {
+        let m = BTreeMap::from([("k".to_string(), FieldKind::Keyword)]);
+        parse_query(&q, &FieldTypes::Mapping(&m))
+    }
+
+    fn failure(q: Value) -> DslError {
+        match parse(q) {
+            Err(e) => e,
+            Ok(_) => panic!("expected an error"),
+        }
+    }
+
+    /// the (encoded) terms of a TermInSet on _id
+    fn id_set(q: Value) -> Vec<Vec<u8>> {
+        match parse(q).unwrap() {
+            Query::TermSet { field, terms } if field == "_id" => terms,
+            _ => panic!("expected a TermInSet on _id"),
+        }
+    }
+
+    fn encoded(ids: &[&str]) -> Vec<Vec<u8>> {
+        ids.iter().map(|i| es_codec::uid::encode_id(i)).collect()
+    }
+
+    fn matches_none(q: Value) -> bool {
+        matches!(parse(q).unwrap(), Query::MatchNone)
+    }
+
+    #[test]
+    fn id_queries_are_term_in_set_over_encoded_ids() {
+        // "1" is numeric, "x" base64-like: two different Uid encodings
+        assert_eq!(id_set(json!({"term": {"_id": "1"}})), encoded(&["1"]));
+        assert_eq!(id_set(json!({"term": {"_id": {"value": 12}}})), encoded(&["12"]));
+        assert_eq!(id_set(json!({"match": {"_id": "9"}})), encoded(&["9"]));
+        assert_eq!(id_set(json!({"terms": {"_id": ["1", "x"]}})), encoded(&["1", "x"]));
+        assert_eq!(id_set(json!({"ids": {"values": ["5", "5", 6]}})), encoded(&["5", "6"]));
+        assert!(matches_none(json!({"ids": {"values": []}})));
+        assert!(matches_none(json!({"ids": {}})));
+        let e = failure(json!({"ids": {"values": ["1", ""]}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", "Ids can't be empty"));
+        assert_eq!(failure(json!({"term": {"_id": ""}})).reason, "Ids can't be empty");
+        let many: Vec<String> = (0..=MAX_RESULT_WINDOW).map(|i| i.to_string()).collect();
+        let e = failure(json!({"ids": {"values": many}}));
+        assert_eq!(e.reason, "Too many ids specified, allowed max result window is [10000]");
+    }
+
+    #[test]
+    fn metadata_fields_and_registered_queries_are_refused_explicitly() {
+        // a metadata field is not unmapped: matching nothing would be wrong
+        assert_eq!(failure(json!({"term": {"_routing": "r"}})).kind, "unsupported_query_exception");
+        assert_eq!(failure(json!({"terms": {"_index": ["i"]}})).kind, "unsupported_query_exception");
+        // a field that is merely unmapped still matches nothing
+        assert!(matches_none(json!({"term": {"_other": "v"}})));
+        let e = failure(json!({"nested": {"path": "p", "query": {"match_all": {}}}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("unsupported_query_exception", "the [nested] query is not supported yet"));
+        let e = failure(json!({"bogus": {}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "unknown query [bogus]"));
+    }
 }

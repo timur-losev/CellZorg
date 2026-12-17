@@ -402,5 +402,41 @@
   "method": "DELETE",
   "path": "/dw-d?timeout=30s&master_timeout=30s",
   "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/cdm-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/%3Ccdm-a%3E",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/cdm-a/_settings/index.provided_name",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/%3Ccdm-a%3E",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/%3Ccdm-%5C%7Bx%5C%7D%3E",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/cdm-a",
+  "body": null,
+  "compare": false
  }
 ]

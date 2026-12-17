@@ -136,6 +136,25 @@ The synthetic-source suites (`range/20_synthetic_source`,
 `tsdb/25_id_generation` and others) fail on a basic license and pass with
 the trial license, which confirms the license gap described above.
 
+cz-node progress, against the same reference (prerequisites evaluated on
+it, `--relax D-0003`, a fresh data path and `path.repo` per run; same 2,595
+tests run, 60 skipped, 1 file unparsed):
+
+| Date | cz-node at | Passed |
+|---|---|---|
+| 2026-12-17 | c3140b8 (before the REST router) | 79 (3.0%) |
+| 2026-12-17 | the aliases slice | 166 (6.4%): no test that passed before fails; the 87 new passes are mostly the `indices.*_alias*` suites |
+
+Both runs are depressed by the same cz bug: at test 1,375
+(`search/160_exists_query`) a refresh panics (`removal index (is 0)
+should be < len (is 0)`), the locks it held stay poisoned, and the 1,259
+failing tests after it answer 500. Of the 2,429 failures in the second
+run, 1,255 start at a step cz answers with an explicit
+`feature_not_supported` or `unsupported_query_exception` (top causes:
+`index.mapping.source.mode`, nodes info, synonyms, cluster state, `ip`
+fields, `index.mode`, close index), 1,112 at another error (1,101 of them
+that 500), and 62 at a failed assertion.
+
 
 ## 4. L2 — differential harness
 
