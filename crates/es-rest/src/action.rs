@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
-//   server/src/main/java/org/elasticsearch/rest/RestController.java (route dispatch)
+//   server/src/main/java/org/elasticsearch/rest/RestController.java (route dispatch,
+//     dispatchBadRequest, the Content-Type check of dispatchRequest)
+//   server/src/main/java/org/elasticsearch/http/AbstractHttpServerTransport.java
+//     (handleIncomingRequest: bad requests before routing)
+//   server/src/main/java/org/elasticsearch/rest/RestHandler.java (mediaTypesValid),
+//   RestBulkAction.mediaTypesValid (same release)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -22,6 +27,7 @@ use serde_json::Value;
 use crate::documents::IndexHandler;
 use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
+use crate::media_type::XContentType;
 use crate::rest::{error_response, no_handler, RestRequest};
 use crate::router::{Routed, SpecRoute};
 
@@ -166,6 +172,20 @@ impl Node {
 /// rest-api-spec 9.6.0: the APIs served at a single literal path segment
 /// (GET or HEAD), other than those routed above.
 
+/// RestController.SAFELISTED_MEDIA_TYPES: the media types a browser sends
+/// cross-origin without a CORS preflight
+const SAFELISTED_MEDIA_TYPES: &[&str] = &["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
+
+/// RestController.sendContentTypeErrorMessage (getAllHeaderValues gives an
+/// empty list for a missing header, so the 'is missing' wording is not
+/// reached: black-box, ES answers `Content-Type header [] is not supported`)
+fn content_type_not_supported(r: &RestRequest) -> Response {
+    let values: Vec<&str> =
+        r.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str()).collect();
+    let message = format!("Content-Type header [{}] is not supported", values.join(","));
+    Response::json(406, format!(r#"{{"error":{},"status":406}}"#, crate::json::string(&message)))
+}
+
 /// APIs cz serves at one route at least
 const SERVED_APIS: &[&str] = &[
     "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.create", "indices.delete",
@@ -200,17 +220,37 @@ impl Node {
             Ok(r) => r,
             Err(e) => return error_response(&e),
         };
+        if r.close_connection {
+            return Response::close_without_reply();
+        }
+        // AbstractRestChannel.newBuilder picks the response format; this
+        // node renders JSON only
+        let (response_type, by_format, content_type) = r.response_media_type();
+        if response_type.canonical() != XContentType::Json {
+            let what = match by_format {
+                true => format!("format={}", r.peek_param("format").unwrap_or_default()),
+                false => response_type.media_type_without_parameters().to_string(),
+            };
+            return error_response(&EsException::not_supported(format!("[{what}] responses are not supported yet")));
+        }
         // a panic is a bug of this node: answer it as Elasticsearch answers
         // an unexpected exception (500) instead of dropping the connection.
         // Locks it held stay poisoned: requests needing them fail the same
         // way until restart, which keeps a half-done change from being
         // built on.
         let raw_path = raw_uri.split_once('?').map_or(raw_uri.as_str(), |(p, _)| p);
-        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match crate::router::route(&method, raw_path) {
-            Routed::Api(route) => self.dispatch(&mut r, route).unwrap_or_else(|e| error_response(&e)),
-            Routed::NotAllowed(valid) => crate::router::method_not_allowed(&raw_uri, &method, &valid),
-            Routed::Options(valid) => crate::router::options(&valid),
-            Routed::NoHandler => no_handler(&raw_uri, &method),
+        // RestController.dispatchBadRequest answers a request whose headers
+        // failed before any route is looked up
+        let bad_request = r.bad_request.take();
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match bad_request {
+            Some(bad) => error_response(&bad),
+            None => match crate::router::route(&method, raw_path) {
+                Routed::Api(route) => self.dispatch(&mut r, route).unwrap_or_else(|e| error_response(&e)),
+                Routed::NotAllowed(valid) => crate::router::method_not_allowed(&raw_uri, &method, &valid),
+                Routed::Options(valid) => crate::router::options(&valid),
+                Routed::NoHandler => no_handler(&raw_uri, &method),
+                Routed::BadPath(message, valid) => crate::router::bad_path(&message, &valid),
+            },
         }));
         let mut resp = match dispatched {
             Ok(resp) => resp,
@@ -228,6 +268,9 @@ impl Node {
         // nothing to lay out
         if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() {
             resp.body = crate::json::pretty(&resp.body);
+        }
+        if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+            resp.headers.push(("content-type".to_string(), content_type));
         }
         resp
     }
@@ -410,8 +453,32 @@ impl Node {
         };
         // the router decides which API the request reaches; a handler of
         // cz's for another API at a look-alike path does not run
-        let handler: H = if api == route.api { handler } else { Box::new(|_| Err(route_not_supported(route))) };
+        if api != route.api {
+            return Err(route_not_supported(route));
+        }
         let r: &RestRequest = r;
+        // RestController.dispatchRequest: a body needs a Content-Type the
+        // handler takes (RestHandler.mediaTypesValid: an XContent type;
+        // RestBulkAction: one with a bulk separator); browser-safelisted
+        // types are refused as a CSRF safeguard (no handler cz serves opts
+        // in to form-encoded bodies)
+        if r.has_content() {
+            let safelisted = r
+                .media
+                .content_type
+                .as_ref()
+                .is_some_and(|p| SAFELISTED_MEDIA_TYPES.contains(&p.media_type_without_parameters().as_str()));
+            let valid = r.media.xcontent_type.is_some_and(|t| api != "bulk" || t.supports_delimited_bulk_requests());
+            if safelisted || !valid {
+                return Ok(content_type_not_supported(r));
+            }
+            if let Some(t) = r.media.xcontent_type.filter(|t| t.canonical() != XContentType::Json) {
+                return Err(EsException::not_supported(format!("{} request bodies are not supported yet", t.name())));
+            }
+        }
+        if r.media.rest_api_version.is_some_and(|v| v < crate::media_type::CURRENT_REST_API_VERSION) {
+            return Err(EsException::not_supported("REST API compatibility with version 8 is not supported yet"));
+        }
         r.read_channel_params().and_then(|_| handler(r))
     }
 }

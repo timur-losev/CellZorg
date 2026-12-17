@@ -2,7 +2,8 @@
 # Method: original.
 """HTTP differential (TESTING.md L2): send each request to real ES (:9200) and
 cz-node (:9201), normalize the values that legitimately differ between two
-nodes, compare status, the Location and Allow headers and body bytes exactly.
+nodes, compare status, the Location, Allow and Content-Type headers and body
+bytes exactly.
 
 Usage: python -I diff_http.py <cases.json> [<cases.json> ...]
 
@@ -11,7 +12,10 @@ A case is an object:
   body                   JSON value, sent as application/json (or null)
   raw                    a string body sent as-is (application/x-ndjson for
                          paths containing _bulk, else application/json)
-  headers                extra request headers
+  headers                extra request headers: an object (a null value
+                         leaves that header out, e.g. a body without
+                         Content-Type) or a list of [name, value] pairs
+                         (sent in order, repeats included)
   compare                false for setup / teardown steps (default true)
   unordered_keys         true when ES itself does not fix the order of the
                          top-level keys (maps whose iteration order depends
@@ -55,32 +59,39 @@ import json
 import os
 import re
 import sys
-import urllib.error
-import urllib.request
 
 UUID = r"[A-Za-z0-9_-]{22}"
 AUTO_ID = r"[A-Za-z0-9_-]{20}"
 
 
 def call(port, case):
-    headers = dict(case.get("headers", {}))
+    given = case.get("headers", {})
+    pairs = list(given.items()) if isinstance(given, dict) else [tuple(h) for h in given]
+    names = {k.lower() for k, _ in pairs}
     data = None
     if case.get("raw") is not None:
         data = case["raw"].encode()
-        headers.setdefault("Content-Type",
-                           "application/x-ndjson" if "_bulk" in case["path"] else "application/json")
+        if "content-type" not in names:
+            pairs.append(("Content-Type", "application/x-ndjson" if "_bulk" in case["path"] else "application/json"))
     elif case.get("body") is not None:
         data = json.dumps(case["body"], separators=(",", ":")).encode()
-        headers.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{case['path']}", data=data,
-                                 method=case["method"], headers=headers)
+        if "content-type" not in names:
+            pairs.append(("Content-Type", "application/json"))
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status, r.headers.get("Location"), r.read().decode(), r.headers.get("Allow")
-    except urllib.error.HTTPError as e:
-        return e.code, e.headers.get("Location"), e.read().decode(), e.headers.get("Allow")
+        conn.putrequest(case["method"], case["path"], skip_accept_encoding=True)
+        for k, v in pairs:
+            if v is not None:
+                conn.putheader(k, v)
+        if data is not None or case["method"] in ("POST", "PUT", "PATCH"):
+            conn.putheader("Content-Length", str(len(data or b"")))
+        conn.endheaders(data)
+        r = conn.getresponse()
+        return r.status, r.getheader("Location"), r.read().decode(errors="replace"), r.getheader("Allow"), r.getheader("Content-Type")
     except (http.client.RemoteDisconnected, ConnectionResetError):
-        return 0, None, "<connection closed without a response>", None
+        return 0, None, "<connection closed without a response>", None, None
+    finally:
+        conn.close()
 
 
 SEP = r"(\s*:\s*)"
@@ -192,14 +203,14 @@ def run(path):
         if c.get("unordered_suppressed"):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
-                and es_body == cz_body and es[3] == cz[3])
+                and es_body == cz_body and es[3] == cz[3] and es[4] == cz[4])
         if same:
             ok += 1
             print(f"MATCH {es[0]} {label(c)}")
         else:
             print(f"DIFF  {label(c)}")
             for name, r in (("es", es), ("cz", cz)):
-                loc = (f" Location: {r[1]}" if r[1] else "") + (f" Allow: {r[3]}" if r[3] else "")
+                loc = (f" Location: {r[1]}" if r[1] else "") + (f" Allow: {r[3]}" if r[3] else "") + f" Content-Type: {r[4]}"
                 print(f"   {name}[{r[0]}]{loc}: {norm(r[2])[:600]}")
     print(f"{path}: {ok}/{compared} byte-identical")
     return ok == 0 if expect_diff else ok == compared

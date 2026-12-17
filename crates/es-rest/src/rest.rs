@@ -4,12 +4,16 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/rest/RestRequest.java
-//     (param consumption, paramAsBoolean/Long/Time, requiredContent, path)
+//     (param consumption, paramAsBoolean/Long/Time, requiredContent, path,
+//     request/requestWithoutParameters, BadParameterException)
+//   server/src/main/java/org/elasticsearch/http/AbstractHttpServerTransport.java
+//     (handleIncomingRequest, requestWithoutFailedHeader)
 //   server/src/main/java/org/elasticsearch/rest/RestUtils.java (decodeQueryString, decodeComponent)
 //   server/src/main/java/org/elasticsearch/rest/RequestParams.java (last value wins)
 //   server/src/main/java/org/elasticsearch/rest/BaseRestHandler.java
 //     (unconsumed parameters, unrecognized(), body-not-consumed check)
-//   server/src/main/java/org/elasticsearch/rest/AbstractRestChannel.java (format, filter_path, pretty, human)
+//   server/src/main/java/org/elasticsearch/rest/AbstractRestChannel.java (format, filter_path, pretty,
+//     human, newBuilder's response type)
 //   server/src/main/java/org/elasticsearch/rest/RestController.java (error_trace, no handler found)
 //   server/src/main/java/org/elasticsearch/ElasticsearchException.java
 //     (generateFailureXContent, generateThrowableXContent, innerToXContent)
@@ -29,6 +33,7 @@ use es_index::settings::{java_parses_as_double, parse_time_value, TimeMillis};
 
 use crate::http::{Request, Response};
 use crate::json::string;
+use crate::media_type::{parse_request_media_types, HeaderFailure, RequestMediaTypes, XContentType};
 
 /// RestUtils.decodeComponent
 pub fn decode_component(s: &str, plus_as_space: bool) -> Result<String, EsException> {
@@ -139,31 +144,104 @@ pub struct RestRequest {
     pub segments: Vec<String>,
     params: BTreeMap<String, String>,
     consumed: RefCell<BTreeSet<String>>,
+    /// the headers, less any whose media type failed to parse
     pub headers: Vec<(String, String)>,
     body: Vec<u8>,
     content_consumed: Cell<bool>,
+    /// the Accept and Content-Type media types and the REST API version
+    pub media: RequestMediaTypes,
+    /// why the request is a bad request (MediaTypeHeaderException), to be
+    /// answered before any routing (AbstractHttpServerTransport)
+    pub bad_request: Option<EsException>,
+    /// the headers failed in a way that escapes the HTTP layer: the
+    /// connection is closed without a response
+    pub close_connection: bool,
+}
+
+/// AbstractHttpServerTransport.handleIncomingRequest's retries: a header
+/// whose media type fails is removed and the request built again, each
+/// failure a MediaTypeHeaderException, the first carrying the others as
+/// suppressed (ExceptionsHelper.useOrSuppress). None: a failure escaped.
+fn parse_headers(headers: &mut Vec<(String, String)>, has_content: bool) -> Option<(RequestMediaTypes, Option<EsException>)> {
+    let mut bad: Option<EsException> = None;
+    loop {
+        match parse_request_media_types(headers, has_content) {
+            Ok(media) => return Some((media, bad)),
+            Err(HeaderFailure::NumberFormat) => return None,
+            Err(HeaderFailure::MediaType(names, cause)) => {
+                let e = EsException::java(
+                    "media_type_header_exception",
+                    format!("Invalid media-type value on headers [{}]", names.join(", ")),
+                )
+                .with_cause(cause);
+                match &mut bad {
+                    None => bad = Some(e),
+                    Some(first) => first.suppressed.push(e),
+                }
+                headers.retain(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n)));
+            }
+        }
+    }
 }
 
 impl RestRequest {
     pub fn from_http(req: Request) -> Result<RestRequest, EsException> {
         let (raw_path, query) = req.raw_uri.split_once('?').unwrap_or((req.raw_uri.as_str(), ""));
-        let params = decode_query_string(query)?;
-        let path = decode_component(raw_path, false)?;
-        let segments = raw_path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(|s| decode_component(s, false))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut headers = req.headers;
+        let has_content = !req.body.is_empty();
+        let (params, params_failed) = match decode_query_string(query) {
+            Ok(params) => (params, false),
+            // RestRequest.requestWithoutParameters builds the request again
+            // without parameters, its header parse outside the retries: a
+            // header failure there escapes the HTTP layer
+            // (RestRequest.BadParameterException wraps the cause, its
+            // message the cause's toString)
+            Err(e) if parse_request_media_types(&headers, has_content).is_ok() => {
+                let reason = format!("java.lang.IllegalArgumentException: {}", e.reason);
+                return Err(EsException::java("bad_parameter_exception", reason).with_cause(e));
+            }
+            Err(_) => (BTreeMap::new(), true),
+        };
+        // a path that does not decode fails in routing (router::route),
+        // before any handler can see it
+        let decoded = |s: &str| decode_component(s, false).unwrap_or_else(|_| s.to_string());
+        let path = decoded(raw_path);
+        let segments = raw_path.split('/').filter(|s| !s.is_empty()).map(decoded).collect();
+        let parsed = parse_headers(&mut headers, has_content);
+        let close_connection = params_failed || parsed.is_none();
+        let (media, bad_request) = parsed.unwrap_or_default();
         Ok(RestRequest {
             method: req.method,
             path,
             segments,
             params,
             consumed: RefCell::new(BTreeSet::new()),
-            headers: req.headers,
+            headers,
             body: req.body,
             content_consumed: Cell::new(false),
+            media,
+            bad_request,
+            close_connection,
         })
+    }
+
+    /// AbstractRestChannel.newBuilder: the response's XContent type (the
+    /// format parameter, else the Accept header, else the request's
+    /// Content-Type, else JSON), whether the format parameter chose it,
+    /// and its Content-Type header (the type's media type with the Accept
+    /// header's parameters).
+    pub fn response_media_type(&self) -> (XContentType, bool, String) {
+        let from_format =
+            self.params.get("format").filter(|f| has_text(f)).and_then(|f| XContentType::from_format(f));
+        let chosen = from_format
+            .or_else(|| self.media.accept.as_ref().and_then(XContentType::from_parsed))
+            .or(self.media.xcontent_type)
+            .unwrap_or(XContentType::Json);
+        let mut header = chosen.media_type_without_parameters().to_string();
+        for (k, v) in self.media.accept.iter().flat_map(|a| &a.params) {
+            header.push_str(&format!(";{k}={v}"));
+        }
+        (chosen, from_format.is_some(), header)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -179,6 +257,11 @@ impl RestRequest {
     /// RestRequest.param: reading a parameter consumes it.
     pub fn param(&self, key: &str) -> Option<String> {
         self.consumed.borrow_mut().insert(key.to_string());
+        self.params.get(key).cloned()
+    }
+
+    /// A parameter's value, without consuming it.
+    pub fn peek_param(&self, key: &str) -> Option<String> {
         self.params.get(key).cloned()
     }
 
@@ -285,11 +368,9 @@ impl RestRequest {
     /// rendered; the other non-default values change the response format
     /// in ways this node cannot render yet.
     pub fn read_channel_params(&self) -> Result<(), EsException> {
-        if let Some(f) = self.param("format") {
-            if f != "json" {
-                return Err(EsException::not_supported(format!("[format={f}] responses are not supported yet")));
-            }
-        }
+        // the response type it picks is checked before dispatch
+        // (response_media_type)
+        self.param("format");
         if self.param("filter_path").is_some() {
             return Err(EsException::not_supported("[filter_path] is not supported yet"));
         }

@@ -21,7 +21,7 @@
 // "no handler found" answer instead of naming its API.
 
 use crate::http::Response;
-use crate::path_trie::PathTrie;
+use crate::path_trie::{PathTrie, ALL_MODES};
 use crate::rest_api_routes::SPEC_ROUTES;
 use std::sync::OnceLock;
 
@@ -114,6 +114,10 @@ pub enum Routed {
     Options(Vec<&'static str>),
     /// 400 "no handler found"
     NoHandler,
+    /// 405: a path token bound to a wildcard does not decode (the
+    /// IllegalArgumentException's message), with the methods the path
+    /// allows
+    BadPath(String, Vec<&'static str>),
 }
 
 /// getValidHandlerMethodSet: every method any matching mode allows
@@ -132,7 +136,12 @@ fn valid_methods(raw_path: &str) -> Vec<&'static str> {
 /// mode allows the method, the answer is OPTIONS or 405 at once.
 pub fn route(method: &str, raw_path: &str) -> Routed {
     let ordinal = method_ordinal(method);
-    for handlers in trie().retrieve_all(raw_path) {
+    let mut decode = |token: &str| crate::rest::decode_component(token, false).map(|_| ()).map_err(|e| e.reason);
+    for mode in ALL_MODES {
+        let handlers = match trie().retrieve_with(raw_path, mode, &mut decode) {
+            Ok(handlers) => handlers,
+            Err(message) => return Routed::BadPath(message, valid_methods(raw_path)),
+        };
         if let Some(route) = handlers.and_then(|h| ordinal.and_then(|o| h.by_method[o])) {
             return Routed::Api(route);
         }
@@ -151,6 +160,20 @@ pub fn route(method: &str, raw_path: &str) -> Routed {
 }
 
 /// handleUnsupportedHttpMethod (RestResponse.createSimpleErrorResponse)
+/// handleUnsupportedHttpMethod with the exception of a path that does not
+/// decode: its message, the allowed methods when there are any
+pub fn bad_path(message: &str, valid: &[&str]) -> Response {
+    let mut msg = message.to_string();
+    if !valid.is_empty() {
+        msg.push_str(&format!(", allowed: [{}]", valid.join(", ")));
+    }
+    let mut r = Response::json(405, format!(r#"{{"error":{},"status":405}}"#, crate::json::string(&msg)));
+    if !valid.is_empty() {
+        r.headers.push(("Allow".into(), valid.join(",")));
+    }
+    r
+}
+
 pub fn method_not_allowed(uri: &str, method: &str, valid: &[&str]) -> Response {
     let msg = format!("Incorrect HTTP method for uri [{uri}] and method [{method}], allowed: [{}]", valid.join(", "));
     let mut r = Response::json(405, format!(r#"{{"error":{},"status":405}}"#, crate::json::string(&msg)));
@@ -213,5 +236,26 @@ mod tests {
         assert_eq!(r.status, 405);
         assert_eq!(r.body, r#"{"error":"Incorrect HTTP method for uri [/x?pretty] and method [PATCH], allowed: [GET, HEAD]","status":405}"#);
         assert!(r.headers.contains(&("Allow".to_string(), "GET,HEAD".to_string())));
+    }
+
+    #[test]
+    fn tokens_a_wildcard_stands_for_must_decode() {
+        let bad = |method: &str, path: &str| match route(method, path) {
+            Routed::BadPath(message, valid) => (message, valid),
+            other => panic!("{method} {path}: {other:?}"),
+        };
+        let (message, valid) = bad("GET", "/i%/_search");
+        assert_eq!(message, "unterminated escape sequence at end of string: i%");
+        assert_eq!(valid, ["GET", "POST"]);
+        assert_eq!(bad("GET", "/i%zz/_search").0, "invalid escape sequence `%zz' at index 1 of: i%zz");
+        // the explicit-only walk decodes nothing, and a method the path does
+        // not allow is answered there
+        assert_eq!(route("PATCH", "/i%zz/_search"), Routed::NotAllowed(vec!["GET", "POST"]));
+        // a token no wildcard stands for is never decoded
+        assert_eq!(route("GET", "/a/b/c/d/e/f%"), Routed::NoHandler);
+        assert_eq!(api("GET", "/i%25/_search"), "search");
+        let r = bad_path("m", &[]);
+        assert_eq!((r.status, r.body.as_str()), (405, r#"{"error":"m","status":405}"#));
+        assert!(r.headers.is_empty());
     }
 }

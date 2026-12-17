@@ -10,8 +10,7 @@
 //   SliceIndexing.parseSearchRoutingOrSliceWithProvenance,
 //   IndicesOptions.fromRequest, SearchParamsParser.parseCcsMinimizeRoundtrips,
 //   SearchType.fromString, Operator.fromString (server/, same release),
-//   RestRequest.contentOrSourceParam and parseContentType,
-//   libs/x-content/.../ParsedMediaType.parseMediaType, XContentType (media type registry)
+//   RestRequest.contentOrSourceParam, RestActions.getQueryContent
 //
 // The URL parameters of _search and _count, read in the handlers' order.
 // The order is a contract twice over: the first invalid value is the error
@@ -24,6 +23,7 @@
 
 use es_index::errors::EsException;
 
+use crate::media_type::XContentType;
 use crate::rest::RestRequest;
 
 /// The URL parameters a search or count request carries.
@@ -134,78 +134,6 @@ fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
     Ok(routing)
 }
 
-/// The XContent types (XContentType's media type registry, the
-/// vnd.elasticsearch+ variants folded into their base type).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum XContentKind {
-    Json,
-    Smile,
-    Yaml,
-    Cbor,
-}
-
-/// ParsedMediaType's token characters (RFC 7230 tchar)
-fn is_tchars(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
-}
-
-/// Java String.split: the pieces, trailing empty ones dropped.
-fn java_split<'a>(s: &'a str, pieces: Vec<&'a str>) -> Vec<&'a str> {
-    let mut v = pieces;
-    if s.is_empty() {
-        return vec![""];
-    }
-    while v.len() > 1 && v.last() == Some(&"") {
-        v.pop();
-    }
-    if v.len() == 1 && v[0].is_empty() {
-        v.clear();
-    }
-    v
-}
-
-/// RestRequest.parseContentType for one header value: None when no XContent
-/// type is registered for it (or it is a media range).
-pub fn parse_content_type(raw: &str) -> Result<Option<XContentKind>, EsException> {
-    let invalid = || EsException::illegal_argument(format!("invalid Content-Type header [{raw}]"));
-    // split("[ \t]*;")
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for (i, c) in raw.char_indices() {
-        if c == ';' {
-            parts.push(raw[start..i].trim_end_matches([' ', '\t']));
-            start = i + 1;
-        }
-    }
-    parts.push(&raw[start..]);
-    let elements = java_split(raw, parts);
-    let Some(first) = elements.first() else {
-        return Err(EsException::illegal_argument("empty Content-Type header"));
-    };
-    let split = java_split(first, first.split('/').collect());
-    if !(split.len() == 2 && is_tchars(split[0]) && is_tchars(split[1].trim())) {
-        return Err(invalid());
-    }
-    // XContentType.fromMediaType(elements[0]): ParsedMediaType.parseMediaType
-    // (its media-range test cannot fire here: a ',' already failed above)
-    if *first == "*/*" {
-        return Ok(None);
-    }
-    let lower = first.to_lowercase();
-    let typ: Vec<&str> = lower.split('/').collect();
-    let (t, sub) = (typ[0].trim(), typ[1].trim());
-    if !(is_tchars(t) && is_tchars(sub)) {
-        return Err(EsException::illegal_argument(format!("invalid media-type [{first}]")));
-    }
-    Ok(match (t, sub) {
-        ("application", "json" | "x-ndjson" | "*" | "vnd.elasticsearch+json" | "vnd.elasticsearch+x-ndjson") => Some(XContentKind::Json),
-        ("application", "smile" | "vnd.elasticsearch+smile") => Some(XContentKind::Smile),
-        ("application", "yaml" | "vnd.elasticsearch+yaml") => Some(XContentKind::Yaml),
-        ("application", "cbor" | "vnd.elasticsearch+cbor") => Some(XContentKind::Cbor),
-        _ => None,
-    })
-}
-
 /// RestRequest.contentOrSourceParam, for handlers that read it: the body,
 /// else the `source` parameter as the XContent type `source_content_type`
 /// names (both required). With a body, `source` is not read, so it is then
@@ -222,17 +150,9 @@ pub fn content_or_source_param(req: &RestRequest) -> Result<Vec<u8>, EsException
     let (Some(source), Some(type_param)) = (source, type_param) else {
         return Err(EsException::validation_base(&["source and source_content_type parameters are required".to_string()]));
     };
-    match parse_content_type(&type_param)? {
-        Some(XContentKind::Json) => Ok(source.into_bytes()),
-        Some(kind) => {
-            let name = match kind {
-                XContentKind::Smile => "smile",
-                XContentKind::Yaml => "yaml",
-                XContentKind::Cbor => "cbor",
-                XContentKind::Json => unreachable!("handled above"),
-            };
-            Err(EsException::not_supported(format!("{name} request bodies are not supported yet")))
-        }
+    match crate::media_type::parse_content_type(&type_param)? {
+        Some(t) if t.canonical() == XContentType::Json => Ok(source.into_bytes()),
+        Some(t) => Err(EsException::not_supported(format!("{} request bodies are not supported yet", t.name()))),
         None => Err(EsException::validation_base(&[format!("Unknown value for source_content_type [{type_param}]")])),
     }
 }
@@ -534,25 +454,6 @@ mod tests {
             r.finish_prepare().unwrap_err().reason,
             "request [/i/_count] contains unrecognized parameter: [q]"
         );
-    }
-
-    #[test]
-    fn content_types_follow_parsed_media_type() {
-        use XContentKind::*;
-        let kind = |raw: &str| parse_content_type(raw).map_err(|e| e.reason);
-        assert_eq!(kind("application/json"), Ok(Some(Json)));
-        assert_eq!(kind("Application/JSON; charset=UTF-8"), Ok(Some(Json)));
-        assert_eq!(kind("application/vnd.elasticsearch+json;compatible-with=9"), Ok(Some(Json)));
-        assert_eq!(kind("application/*"), Ok(Some(Json)));
-        assert_eq!(kind("application/yaml"), Ok(Some(Yaml)));
-        assert_eq!(kind("*/*"), Ok(None));
-        assert_eq!(kind("text/plain"), Ok(None));
-        assert_eq!(kind("application/json,text/plain"), Err("invalid Content-Type header [application/json,text/plain]".to_string()));
-        // Java's split keeps a lone empty piece but drops trailing ones
-        assert_eq!(kind(""), Err("invalid Content-Type header []".to_string()));
-        assert_eq!(kind(" ;"), Err("empty Content-Type header".to_string()));
-        assert_eq!(kind("application/"), Err("invalid Content-Type header [application/]".to_string()));
-        assert_eq!(kind("a/b/c"), Err("invalid Content-Type header [a/b/c]".to_string()));
     }
 
     #[test]

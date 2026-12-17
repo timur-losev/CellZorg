@@ -10,7 +10,9 @@
 // lookup runs in one of four matching modes that decide where a wildcard
 // may stand in for an explicit token. Path parameters are not recorded
 // here: the router binds them from the matched route's own pattern (see
-// router.rs). JVM artifacts not carried over: the copy-on-write children
+// router.rs); a lookup only hands each token a wildcard stands for to the
+// caller, which decodes it as recordWildcardParam does (a failure ends the
+// lookup). JVM artifacts not carried over: the copy-on-write children
 // maps and synchronized inserts (the trie is built once, then read only).
 
 use std::collections::HashMap;
@@ -99,10 +101,18 @@ impl<T> TrieNode<T> {
         node.insert_or_update(path, index + 1, value, updater)
     }
 
-    fn retrieve(&self, path: &[&str], index: usize, mode: TrieMatchingMode) -> Option<&T> {
+    /// `wildcard` sees each token bound to a wildcard on the way
+    /// (recordWildcardParam, whose decoding may fail and end the lookup).
+    fn retrieve<E>(
+        &self,
+        path: &[&str],
+        index: usize,
+        mode: TrieMatchingMode,
+        wildcard: &mut dyn FnMut(&str) -> Result<(), E>,
+    ) -> Result<Option<&T>, E> {
         use TrieMatchingMode::*;
         if index >= path.len() {
-            return None;
+            return Ok(None);
         }
         let token = path[index];
         let used_wildcard;
@@ -117,10 +127,13 @@ impl<T> TrieNode<T> {
                     ExplicitNodesOnly => false,
                 };
                 if !allowed {
-                    return None;
+                    return Ok(None);
                 }
                 used_wildcard = true;
-                self.children.get(WILDCARD)?
+                match self.children.get(WILDCARD) {
+                    Some(w) => w,
+                    None => return Ok(None),
+                }
             }
             Some(explicit) => {
                 let wildcard = self.children.get(WILDCARD);
@@ -143,16 +156,22 @@ impl<T> TrieNode<T> {
                 }
             }
         };
-        if index == path.len() - 1 {
-            return node.value.as_ref();
+        // recordWildcardParam: every wildcard of RestController's trie is
+        // named (here the names are not kept: see router.rs)
+        if self.children.get(WILDCARD).is_some_and(|w| std::ptr::eq(w, node)) {
+            wildcard(token)?;
         }
-        let mut found = node.retrieve(path, index + 1, mode);
+        if index == path.len() - 1 {
+            return Ok(node.value.as_ref());
+        }
+        let mut found = node.retrieve(path, index + 1, mode, wildcard)?;
         if found.is_none() && !used_wildcard && mode != ExplicitNodesOnly {
             if let Some(w) = self.children.get(WILDCARD) {
-                found = w.retrieve(path, index + 1, mode);
+                wildcard(token)?;
+                found = w.retrieve(path, index + 1, mode, wildcard)?;
             }
         }
-        found
+        Ok(found)
     }
 }
 
@@ -185,15 +204,28 @@ impl<T> PathTrie<T> {
     }
 
     pub fn retrieve(&self, path: &str, mode: TrieMatchingMode) -> Option<&T> {
+        let ok: Result<_, ()> = self.retrieve_with(path, mode, &mut |_| Ok(()));
+        ok.ok().flatten()
+    }
+
+    /// PathTrie.retrieve with a parameter map: each token a wildcard
+    /// stands for passes through `wildcard` (RestController decodes it, and
+    /// a failure ends the lookup).
+    pub fn retrieve_with<E>(
+        &self,
+        path: &str,
+        mode: TrieMatchingMode,
+        wildcard: &mut dyn FnMut(&str) -> Result<(), E>,
+    ) -> Result<Option<&T>, E> {
         if path.is_empty() {
-            return self.root_value.as_ref();
+            return Ok(self.root_value.as_ref());
         }
         let tokens = java_split(path);
         if tokens.is_empty() {
-            return self.root_value.as_ref();
+            return Ok(self.root_value.as_ref());
         }
         let index = usize::from(tokens[0].is_empty());
-        self.root.retrieve(&tokens, index, mode)
+        self.root.retrieve(&tokens, index, mode, wildcard)
     }
 
     /// PathTrie.retrieveAll: one lookup per matching mode, in order
