@@ -27,5 +27,6 @@ pub mod rest;
 mod rest_api_routes;
 pub mod root;
 pub mod router;
+pub mod search;
 pub mod search_params;
 pub mod settings_xcontent;

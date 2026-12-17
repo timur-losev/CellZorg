@@ -16,7 +16,7 @@
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
 // text, and typed reads fail with Elasticsearch's messages. Index creation
-// accepts number_of_shards (1 only), number_of_replicas and
+// accepts number_of_shards, number_of_replicas and
 // refresh_interval; every other index setting is an explicit
 // feature_not_supported error (the x-pack setting registry cannot be read, so
 // an "unknown setting" verdict could be wrong).
@@ -232,6 +232,7 @@ pub struct CreateIndexSettings {
     pub number_of_shards: Option<String>,
     pub number_of_replicas: Option<String>,
     pub refresh_interval: Option<String>,
+    pub shards: u32,
     pub replicas: u32,
     /// None: never scheduled (-1 or 0)
     pub refresh_interval_ms: Option<u64>,
@@ -249,6 +250,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         number_of_shards: None,
         number_of_replicas: None,
         refresh_interval: None,
+        shards: 1,
         replicas: 1,
         refresh_interval_ms: Some(DEFAULT_REFRESH_INTERVAL_MS),
     };
@@ -267,12 +269,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         }
         Some(raw) => {
             let text = raw.as_text().expect("not null");
-            let n = parse_int_setting(&text, 1, MAX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_SHARDS)?;
-            if n != 1 {
-                return Err(EsException::not_supported(format!(
-                    "[{INDEX_NUMBER_OF_SHARDS}] = [{n}]: only single-shard indices are supported yet"
-                )));
-            }
+            out.shards = parse_int_setting(&text, 1, MAX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_SHARDS)? as u32;
             out.number_of_shards = Some(text);
         }
     }
@@ -355,7 +352,9 @@ mod tests {
         assert_eq!(e.reason, "Failed to parse value [99999999999] for setting [index.number_of_shards] must be <= 1024");
         let e = validate_create_settings(&flat(json!({"index.number_of_shards": [1, 2]}))).unwrap_err();
         assert_eq!(e.reason, "Failed to parse value [[1, 2]] for setting [index.number_of_shards]");
-        assert_eq!(validate_create_settings(&flat(json!({"number_of_shards": 2}))).unwrap_err().error_type, "feature_not_supported");
+        assert_eq!(validate_create_settings(&flat(json!({"number_of_shards": 2}))).unwrap().number_of_shards.as_deref(), Some("2"));
+        let e = validate_create_settings(&flat(json!({"number_of_shards": 0}))).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [0] for setting [index.number_of_shards] must be >= 1");
         assert_eq!(validate_create_settings(&flat(json!({"number_of_shards": null}))).unwrap_err().status, 500);
         assert_eq!(validate_create_settings(&flat(json!({"index": {"foo": 1}}))).unwrap_err().error_type, "feature_not_supported");
         assert_eq!(parse_active_shard_count("x").unwrap_err().reason, "cannot parse ActiveShardCount[x]");

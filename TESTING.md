@@ -145,6 +145,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-17 | c3140b8 (before the REST router) | 79 (3.0%) |
 | 2026-12-17 | the aliases slice | 166 (6.4%): no test that passed before fails; the 87 new passes are mostly the `indices.*_alias*` suites |
 | 2026-12-17 | fields without terms | 181 (7.0%): no regressions; no 500 answers left |
+| 2026-12-17 | multi-shard indices and multi-target search | 202 (7.8%): no regressions; 21 new passes (`indices.get_settings`, `indices.refresh`, `search/20_default_values`, `delete/30_routing`). Most of the 151 tests that stopped at "one shard only" now stop at their next gap |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
@@ -159,6 +160,18 @@ unsupported field types (685; `dense_vector` 395, `ip` 82, `nested` 56,
 repositories, index templates, custom date `format`s in mappings,
 multi-index `_search`, put mapping. 28 fail an assertion and 12 at another
 error.
+
+After the multi-shard slice the first failures are: unsupported field
+types (704; `dense_vector` 399, `ip` 82, `nested` 69, `completion` 46,
+`match_only_text` 20, `geo_point` 18), APIs not served (686; nodes info 63,
+synonyms 61, cluster state 59, close index 51, snapshot repositories 45,
+index templates 41, put mapping 31, index stats 30), and index settings
+(556; `index.mode` 226, `index.mapping.source.mode` 164,
+`index.mapping.synthetic_id` 36, `index.number_of_routing_shards` 27,
+`index.auto_expand_replicas` 17). Run with
+`-Eaction.destructive_requires_name=false` on the cz node, as the suite's
+test cluster sets it: without it every wipe of all indices is refused and
+each test meets the indices of the one before.
 
 
 ## 4. L2 — differential harness

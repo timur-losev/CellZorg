@@ -84,6 +84,13 @@ impl EsException {
         Self::new("action_request_validation_exception", reason, 400)
     }
 
+    /// org.elasticsearch.common.ValidationException (the base class:
+    /// `validation_exception`, same message layout), e.g. from the shard
+    /// limit check.
+    pub fn validation_base(errors: &[String]) -> Self {
+        Self { error_type: "validation_exception".into(), ..Self::validation(errors) }
+    }
+
     /// IndexNotFoundException for a name that resolves to nothing.
     pub fn index_not_found(index: &str) -> Self {
         Self::new("index_not_found_exception", format!("no such index [{index}]"), 404)

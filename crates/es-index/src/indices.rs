@@ -63,6 +63,7 @@ use crate::aliases::{
 use crate::engine::{BoxErr, EngineError, EngineSettings, WriteOp, WriteResult};
 use crate::errors::EsException;
 use crate::gateway::{DataStreams, GatewayState, LoadedIndex};
+use crate::routing::{calculate_num_routing_shards, IndexRouting};
 use crate::settings::{
     parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
     INDEX_REFRESH_INTERVAL,
@@ -82,8 +83,13 @@ const RETENTION_LEASE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 const SHARD_INACTIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// index.translog.retention.check_interval default
 const TRANSLOG_RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(600);
-/// MetadataCreateIndexService.calculateNumRoutingShards for one shard
-const ROUTING_NUM_SHARDS_FOR_ONE: i32 = 1024;
+/// ShardLimitValidator.SETTING_CLUSTER_MAX_SHARDS_PER_NODE default (a
+/// dynamic cluster setting in Elasticsearch; the cluster settings API is
+/// not served here)
+const MAX_SHARDS_PER_NODE: i64 = 1000;
+/// ReferenceDocs.MAX_SHARDS_PER_NODE as a 9.6 release renders it
+const MAX_SHARDS_PER_NODE_DOCS: &str =
+    "https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards?version=9.6#troubleshooting-max-shards-open";
 /// IndexSettings.RETAINS_UNMAPPED_FIELDS_SETTING
 const RETAINS_UNMAPPED_FIELDS: &str = "index.mapping.retains_unmapped_fields";
 /// IndexVersions.TRACKS_UNMAPPED_FIELD_RETENTION
@@ -228,6 +234,9 @@ pub struct ForeignIndex {
     pub system: bool,
     /// index.version.created
     pub created: i32,
+    /// how its documents are spread over its shards (search routing picks
+    /// shards with it); the reason when that routing is not supported
+    pub routing: Result<IndexRouting, String>,
 }
 
 /// Validates an alias filter against the index it is added to (the query
@@ -241,7 +250,22 @@ struct Timers {
     next_trim: Instant,
 }
 
-/// One index held by this node: its metadata and its single shard.
+/// One shard of an index on this node (its primary; None once closed) and
+/// the refresh=wait_for listeners waiting on it.
+struct ShardCell {
+    shard: Mutex<Option<IndexShard>>,
+    refreshed: Condvar,
+    waiters: AtomicUsize,
+}
+
+impl ShardCell {
+    fn new(shard: IndexShard) -> ShardCell {
+        ShardCell { shard: Mutex::new(Some(shard)), refreshed: Condvar::new(), waiters: AtomicUsize::new(0) }
+    }
+}
+
+/// One index held by this node: its metadata and its shards, all primaries
+/// here.
 pub struct IndexService {
     name: String,
     uuid: String,
@@ -249,13 +273,13 @@ pub struct IndexService {
     replicas: u32,
     refresh_interval: Option<Duration>,
     explicit_refresh: bool,
+    routing: IndexRouting,
     /// the mapping and its source (`{"_doc":{...}}`, None when the index
     /// has none); replaced by dynamic mapping updates
     mapping: RwLock<(Arc<Mapping>, Option<Value>)>,
     metadata: Mutex<IndexMetadata>,
-    shard: Mutex<Option<IndexShard>>,
-    refreshed: Condvar,
-    waiters: AtomicUsize,
+    /// by shard id
+    shards: Vec<ShardCell>,
     timers: Mutex<Timers>,
 }
 
@@ -265,10 +289,10 @@ impl std::fmt::Debug for IndexService {
     }
 }
 
-/// The locked shard of an index; waking refresh waiters on release.
+/// A locked shard of an index; waking its refresh waiters on release.
 pub struct ShardGuard<'a> {
     guard: MutexGuard<'a, Option<IndexShard>>,
-    svc: &'a IndexService,
+    cell: &'a ShardCell,
 }
 
 impl std::ops::Deref for ShardGuard<'_> {
@@ -286,8 +310,8 @@ impl std::ops::DerefMut for ShardGuard<'_> {
 
 impl Drop for ShardGuard<'_> {
     fn drop(&mut self) {
-        if self.svc.waiters.load(Ordering::SeqCst) > 0 {
-            self.svc.refreshed.notify_all();
+        if self.cell.waiters.load(Ordering::SeqCst) > 0 {
+            self.cell.refreshed.notify_all();
         }
     }
 }
@@ -297,8 +321,10 @@ impl IndexService {
         metadata: IndexMetadata,
         path: PathBuf,
         mapping: Arc<Mapping>,
-        shard: IndexShard,
+        shards: Vec<IndexShard>,
     ) -> Result<IndexService, BoxErr> {
+        assert_eq!(shards.len(), metadata.number_of_shards() as usize, "one shard per shard id");
+        let routing = IndexRouting::from_metadata(&metadata)?;
         let refresh = metadata.setting(INDEX_REFRESH_INTERVAL).map(str::to_string);
         let refresh_ms = match &refresh {
             Some(text) => parse_time_value(text, INDEX_REFRESH_INTERVAL).map_err(|e| e.reason)?,
@@ -317,11 +343,10 @@ impl IndexService {
             replicas: metadata.number_of_replicas(),
             refresh_interval,
             explicit_refresh: refresh.is_some(),
+            routing,
             mapping: RwLock::new((mapping, mapping_source)),
             metadata: Mutex::new(metadata),
-            shard: Mutex::new(Some(shard)),
-            refreshed: Condvar::new(),
-            waiters: AtomicUsize::new(0),
+            shards: shards.into_iter().map(ShardCell::new).collect(),
             timers: Mutex::new(Timers {
                 next_refresh: refresh_interval.map(|d| now + d),
                 next_lease_sync: now + RETENTION_LEASE_SYNC_INTERVAL,
@@ -356,32 +381,49 @@ impl IndexService {
         self.metadata.lock().unwrap().clone()
     }
 
-    /// Lock the shard; an index removed meanwhile is not found.
-    pub fn shard(&self) -> Result<ShardGuard<'_>, EsException> {
-        let guard = self.shard.lock().unwrap();
+    pub fn number_of_shards(&self) -> u32 {
+        self.shards.len() as u32
+    }
+
+    /// The shard of a document with this id and routing (IndexRouting).
+    pub fn shard_for(&self, id: &str, routing: Option<&str>) -> u32 {
+        self.routing.shard_id(id, routing)
+    }
+
+    /// The routing of this index, for search routing values.
+    pub fn routing(&self) -> IndexRouting {
+        self.routing
+    }
+
+    /// Lock one shard; an index removed meanwhile is not found.
+    pub fn shard(&self, id: u32) -> Result<ShardGuard<'_>, EsException> {
+        let cell = &self.shards[id as usize];
+        let guard = cell.shard.lock().unwrap();
         if guard.is_none() {
             return Err(EsException::index_not_found(&self.name));
         }
-        Ok(ShardGuard { guard, svc: self })
+        Ok(ShardGuard { guard, cell })
     }
 
     fn engine_error(&self, e: crate::engine::EngineError) -> EsException {
         EsException::from_engine(e, &self.name, &self.uuid)
     }
 
-    /// TransportShardBulkAction on the primary: every operation of the
-    /// request in order, then one translog fsync (durability=request) and
-    /// the after-write flush/roll check. An operation that introduces
-    /// fields has `update_mapping` merge and publish its mapping update
-    /// (MappingUpdatedAction, waiting for the master) and runs again; the
-    /// shard is released meanwhile, as the update takes the cluster state
-    /// lock, which is never taken while holding a shard.
+    /// TransportShardBulkAction on the primary of one shard: every
+    /// operation of the shard request in order, then one translog fsync
+    /// (durability=request) and the after-write flush/roll check. An
+    /// operation that introduces fields has `update_mapping` merge and
+    /// publish its mapping update (MappingUpdatedAction, waiting for the
+    /// master) and runs again; the shard is released meanwhile, as the
+    /// update takes the cluster state lock, which is never taken while
+    /// holding a shard.
     fn write(
         &self,
+        shard_id: u32,
         ops: &[WriteOp],
         update_mapping: &dyn Fn(&IndexService, &DynamicUpdate) -> Result<(), EsException>,
     ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
-        let mut shard = self.shard()?;
+        let mut shard = self.shard(shard_id)?;
         let mut results = Vec::with_capacity(ops.len());
         for op in ops {
             let mut updates = 0;
@@ -391,7 +433,7 @@ impl IndexService {
                         updates += 1;
                         drop(shard);
                         let applied = update_mapping(self, &update);
-                        shard = self.shard()?;
+                        shard = self.shard(shard_id)?;
                         if let Err(e) = applied {
                             break Err(e);
                         }
@@ -415,31 +457,46 @@ impl IndexService {
         let mapping = Arc::new(mapping);
         *self.mapping.write().unwrap() = (mapping.clone(), source);
         *self.metadata.lock().unwrap() = metadata;
-        if let Ok(mut shard) = self.shard() {
-            shard.engine.set_mapping(mapping);
+        for id in 0..self.number_of_shards() {
+            if let Ok(mut shard) = self.shard(id) {
+                shard.engine.set_mapping(mapping.clone());
+            }
         }
         Ok(())
     }
 
-    /// refresh=true / the refresh API.
+    /// The refresh API: every shard (TransportShardRefreshAction per shard).
     pub fn refresh(&self) -> Result<(), EsException> {
-        let mut shard = self.shard()?;
+        for id in 0..self.number_of_shards() {
+            self.refresh_shard(id)?;
+        }
+        Ok(())
+    }
+
+    /// refresh=true after a write: the shard the shard request wrote to
+    /// (PostWriteRefresh), not the index's other shards.
+    pub fn refresh_shard(&self, id: u32) -> Result<(), EsException> {
+        let mut shard = self.shard(id)?;
         shard.refresh().map_err(|e| self.engine_error(e))?;
         Ok(())
     }
 
-    /// The flush API (force=false, wait_if_ongoing=true).
-    pub fn flush(&self) -> Result<(), EsException> {
-        let mut shard = self.shard()?;
-        shard.engine.flush(false).map_err(|e| self.engine_error(e))?;
+    /// The flush API on every shard (wait_if_ongoing=true).
+    pub fn flush(&self, force: bool) -> Result<(), EsException> {
+        for id in 0..self.number_of_shards() {
+            let mut shard = self.shard(id)?;
+            shard.engine.flush(force).map_err(|e| self.engine_error(e))?;
+        }
         Ok(())
     }
 
-    /// refresh=wait_for (RefreshListeners.addOrNotify): block until the
-    /// operation at `seq_no` is searchable. Returns forced_refresh: true
-    /// when too many listeners wait and the request refreshed itself.
-    pub fn wait_for_refresh(&self, seq_no: i64) -> Result<bool, EsException> {
-        let mut guard = self.shard.lock().unwrap();
+    /// refresh=wait_for (RefreshListeners.addOrNotify) on one shard: block
+    /// until the operation at `seq_no` is searchable. Returns
+    /// forced_refresh: true when too many listeners wait and the request
+    /// refreshed itself.
+    pub fn wait_for_refresh(&self, shard_id: u32, seq_no: i64) -> Result<bool, EsException> {
+        let cell = &self.shards[shard_id as usize];
+        let mut guard = cell.shard.lock().unwrap();
         {
             let Some(shard) = guard.as_mut() else {
                 return Ok(false); // closed: listeners are released unforced
@@ -447,26 +504,27 @@ impl IndexService {
             if shard.engine.external_refreshed_checkpoint() >= seq_no {
                 return Ok(false);
             }
-            if self.waiters.load(Ordering::SeqCst) >= MAX_REFRESH_LISTENERS {
+            if cell.waiters.load(Ordering::SeqCst) >= MAX_REFRESH_LISTENERS {
                 shard.refresh().map_err(|e| self.engine_error(e))?;
-                self.refreshed.notify_all();
+                cell.refreshed.notify_all();
                 return Ok(true);
             }
         }
-        self.waiters.fetch_add(1, Ordering::SeqCst);
+        cell.waiters.fetch_add(1, Ordering::SeqCst);
         loop {
-            guard = self.refreshed.wait(guard).unwrap();
+            guard = cell.refreshed.wait(guard).unwrap();
             match guard.as_ref() {
                 None => break,
                 Some(s) if s.engine.external_refreshed_checkpoint() >= seq_no => break,
                 Some(_) => {}
             }
         }
-        self.waiters.fetch_sub(1, Ordering::SeqCst);
+        cell.waiters.fetch_sub(1, Ordering::SeqCst);
         Ok(false)
     }
 
-    /// One scheduler pass: the index's periodic tasks that are due.
+    /// One scheduler pass: the index's periodic tasks that are due, each
+    /// over every shard (the IndexService tasks iterate its shards).
     fn tick(&self, now: Instant) {
         let mut timers = self.timers.lock().unwrap();
         let due = |t: &mut Instant, every: Duration| {
@@ -488,39 +546,43 @@ impl IndexService {
         if !(refresh_due || lease_due || idle_due || trim_due) {
             return;
         }
-        let Ok(mut shard) = self.shard() else {
-            return;
-        };
-        let report = |task: &str, e: &dyn std::fmt::Display| eprintln!("[{}][0] failed to execute {task}: {e}", self.name);
-        if refresh_due {
-            let listeners = self.waiters.load(Ordering::SeqCst) > 0;
-            if let Err(e) = shard.scheduled_refresh(self.explicit_refresh, listeners) {
-                report("refresh", &e);
+        for id in 0..self.number_of_shards() {
+            let Ok(mut shard) = self.shard(id) else {
+                return;
+            };
+            let report = |task: &str, e: &dyn std::fmt::Display| eprintln!("[{}][{id}] failed to execute {task}: {e}", self.name);
+            if refresh_due {
+                let listeners = self.shards[id as usize].waiters.load(Ordering::SeqCst) > 0;
+                if let Err(e) = shard.scheduled_refresh(self.explicit_refresh, listeners) {
+                    report("refresh", &e);
+                }
             }
-        }
-        if lease_due {
-            if let Err(e) = shard.sync_retention_leases() {
-                report("retention lease sync", &e);
+            if lease_due {
+                if let Err(e) = shard.sync_retention_leases() {
+                    report("retention lease sync", &e);
+                }
             }
-        }
-        if idle_due {
-            if let Err(e) = shard.flush_on_idle(SHARD_INACTIVE_TIME) {
-                report("flush on idle", &e);
+            if idle_due {
+                if let Err(e) = shard.flush_on_idle(SHARD_INACTIVE_TIME) {
+                    report("flush on idle", &e);
+                }
             }
-        }
-        if trim_due {
-            if let Err(e) = shard.engine.trim_unreferenced_translog_files() {
-                report("trim translog", &e);
+            if trim_due {
+                if let Err(e) = shard.engine.trim_unreferenced_translog_files() {
+                    report("trim translog", &e);
+                }
             }
         }
     }
 
-    /// Close the shard (releasing its files) and wake every waiter.
+    /// Close every shard (releasing its files) and wake every waiter.
     fn close(&self) {
-        let mut guard = self.shard.lock().unwrap();
-        *guard = None;
-        drop(guard);
-        self.refreshed.notify_all();
+        for cell in &self.shards {
+            let mut guard = cell.shard.lock().unwrap();
+            *guard = None;
+            drop(guard);
+            cell.refreshed.notify_all();
+        }
     }
 }
 
@@ -562,13 +624,10 @@ pub struct IndicesService {
 
 /// Why an index of the cluster state is not reopened as a writable primary
 /// here (it is then served read-only).
-fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, String, Mapping), String> {
+fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, Vec<String>, Mapping), String> {
     let meta = idx.parse().map_err(|e| e.to_string())?;
     if meta.state != IndexState::Open {
         return Err("closed indices are not supported yet".into());
-    }
-    if meta.number_of_shards() != 1 {
-        return Err(format!("indices with [{}] shards are not supported yet", meta.number_of_shards()));
     }
     // the index.mapping.* settings change how documents are parsed and
     // mapped (limits, coerce, ignore_malformed, dynamic strings); only the
@@ -576,17 +635,27 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
     if let Some(key) = meta.settings.keys().find(|k| k.starts_with("index.mapping.") && k.as_str() != RETAINS_UNMAPPED_FIELDS) {
         return Err(format!("index setting [{key}] is not supported yet"));
     }
-    let allocation_id = meta
-        .in_sync_allocations
-        .get(&0)
-        .and_then(|ids| ids.first())
-        .cloned()
-        .ok_or("no in-sync copy of shard 0")?;
-    if !env.index_path(&idx.uuid).join("0").is_dir() {
-        return Err("shard 0 is not on this node".into());
+    IndexRouting::from_metadata(&meta)?;
+    let shards = meta.number_of_shards();
+    if meta.primary_terms.len() != shards as usize {
+        return Err(format!("{} primary terms for {shards} shards", meta.primary_terms.len()));
+    }
+    // every shard's in-sync copy must be here: this node is the only one
+    let mut allocation_ids = Vec::with_capacity(shards as usize);
+    for shard in 0..shards {
+        let id = meta
+            .in_sync_allocations
+            .get(&(shard as i32))
+            .and_then(|ids| ids.first())
+            .cloned()
+            .ok_or_else(|| format!("no in-sync copy of shard {shard}"))?;
+        if !env.index_path(&idx.uuid).join(shard.to_string()).is_dir() {
+            return Err(format!("shard {shard} is not on this node"));
+        }
+        allocation_ids.push(id);
     }
     let mapping = load_mapping(&meta).map_err(|e| e.to_string())?;
-    Ok((meta, allocation_id, mapping))
+    Ok((meta, allocation_ids, mapping))
 }
 
 fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
@@ -617,6 +686,7 @@ fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
             .and_then(Value::as_str)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
+        routing: idx.parse().map_err(|e| e.to_string()).and_then(|meta| IndexRouting::from_metadata(&meta)),
     }
 }
 
@@ -633,11 +703,13 @@ impl IndicesService {
         let mut candidates = Vec::new();
         for idx in loaded {
             match servable(&idx, &env) {
-                Ok((mut meta, allocation_id, mapping)) => {
-                    // the restarted primary: new primary term, metadata version + 1
-                    meta.primary_terms[0] += 1;
+                Ok((mut meta, allocation_ids, mapping)) => {
+                    // the restarted primaries: new primary terms, metadata version + 1
+                    for term in &mut meta.primary_terms {
+                        *term += 1;
+                    }
                     meta.version += 1;
-                    candidates.push((meta, allocation_id, mapping, idx));
+                    candidates.push((meta, allocation_ids, mapping, idx));
                 }
                 Err(reason) => {
                     eprintln!("[{}] served read-only: {reason}", idx.name);
@@ -652,21 +724,24 @@ impl IndicesService {
         // the data node applies the state: dangling info, then the shard
         let mut map = BTreeMap::new();
         let mut failed = false;
-        for (meta, allocation_id, mapping, idx) in candidates {
+        for (meta, allocation_ids, mapping, idx) in candidates {
             let path = env.index_path(&idx.uuid);
             let opened = (|| -> Result<IndexService, BoxErr> {
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
                 let mapping = Arc::new(mapping);
-                let shard = IndexShard::open(
-                    &path.join("0"),
-                    &idx.uuid,
-                    &env.node_id,
-                    &allocation_id,
-                    meta.primary_terms[0],
-                    mapping.clone(),
-                    EngineSettings::default(),
-                )?;
-                IndexService::new(meta.clone(), path.clone(), mapping, shard)
+                let mut shards = Vec::with_capacity(allocation_ids.len());
+                for (shard, allocation_id) in allocation_ids.iter().enumerate() {
+                    shards.push(IndexShard::open(
+                        &path.join(shard.to_string()),
+                        &idx.uuid,
+                        &env.node_id,
+                        allocation_id,
+                        meta.primary_terms[shard],
+                        mapping.clone(),
+                        EngineSettings::default(),
+                    )?);
+                }
+                IndexService::new(meta.clone(), path.clone(), mapping, shards)
             })();
             match opened {
                 Ok(svc) => {
@@ -784,8 +859,46 @@ impl IndicesService {
         self.get(name).is_some() || self.foreign.contains_key(name) || streams.streams.iter().any(|s| s.name == name)
     }
 
+    /// The shard copies of the open indices of the cluster state
+    /// (Metadata.getTotalOpenIndexShards: primaries and replicas, assigned
+    /// or not); read-only indices count too.
+    fn total_open_shards(&self) -> i64 {
+        let mut total = 0i64;
+        for svc in self.all() {
+            total += svc.number_of_shards() as i64 * (1 + svc.number_of_replicas() as i64);
+        }
+        for f in self.foreign.values() {
+            if f.metadata.get("state").and_then(Value::as_str).is_none_or(|s| s == "open") {
+                let replicas = f
+                    .metadata
+                    .pointer("/settings/index.number_of_replicas")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(1);
+                total += f.number_of_shards as i64 * (1 + replicas);
+            }
+        }
+        total
+    }
+
+    /// ShardLimitValidator.validateShardLimit for a new index: the normal
+    /// group's cluster.max_shards_per_node (1000) times the one data node.
+    /// The frozen group has no frozen node here, so it never limits.
+    fn validate_shard_limit(&self, shards: u32, replicas: u32) -> Result<(), EsException> {
+        let new_shards = shards as i64 * (1 + replicas as i64);
+        let max_shards_in_cluster = MAX_SHARDS_PER_NODE;
+        let current = self.total_open_shards();
+        if current + new_shards > max_shards_in_cluster {
+            return Err(EsException::validation_base(&[format!(
+                "this action would add [{new_shards}] shards, but this cluster currently has [{current}]/[{max_shards_in_cluster}] \
+                 maximum normal shards open; for more information, see {MAX_SHARDS_PER_NODE_DOCS}"
+            )]));
+        }
+        Ok(())
+    }
+
     /// MetadataCreateIndexService + IndicesService.createIndex for a new
-    /// one-shard index whose primary starts on this node.
+    /// index whose primaries all start on this node.
     pub fn create_index(&self, req: &CreateIndexRequest, validate_filter: &FilterValidator) -> Result<Arc<IndexService>, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         validate_index_name(&req.name)?;
@@ -800,6 +913,9 @@ impl IndicesService {
             return Err(invalid_index_name(&req.name, "already exists as alias"));
         }
         let settings = validate_create_settings(&crate::settings::normalize_index_prefix(req.settings.clone()))?;
+        let number_of_shards = settings.shards;
+        // aggregateIndexSettings: the shard limit, before the mapping is parsed
+        self.validate_shard_limit(number_of_shards, settings.replicas)?;
         let (mapping, mapping_bytes) = match &req.mapping {
             Some(def) => {
                 let m = Mapping::parse(def).map_err(mapping_exception)?;
@@ -811,7 +927,6 @@ impl IndicesService {
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
-        let allocation_id = random_base64_uuid();
         let mut index_settings: BTreeMap<String, SettingValue> = BTreeMap::new();
         let mut put = |k: &str, v: String| {
             index_settings.insert(k.to_string(), SettingValue::Str(v));
@@ -831,7 +946,7 @@ impl IndicesService {
         put("index.uuid", uuid.clone());
         put("index.version.created", INDEX_VERSION_CURRENT.to_string());
         // the version the data node first sees: created (1), put into the
-        // project (2), primary assigned with term 1 (3)
+        // project (2), primaries assigned with term 1 (3)
         let mut meta = IndexMetadata {
             name: req.name.clone(),
             version: 3,
@@ -839,13 +954,13 @@ impl IndicesService {
             mapping_version: 1,
             settings_version: 1,
             aliases_version: 1,
-            routing_num_shards: ROUTING_NUM_SHARDS_FOR_ONE,
+            routing_num_shards: calculate_num_routing_shards(number_of_shards as i32, INDEX_VERSION_CURRENT),
             state: IndexState::Open,
             settings: index_settings,
             mapping: mapping_bytes,
             aliases: BTreeMap::new(),
-            primary_terms: vec![1],
-            in_sync_allocations: BTreeMap::from([(0, Vec::new())]),
+            primary_terms: vec![1; number_of_shards as usize],
+            in_sync_allocations: (0..number_of_shards as i32).map(|s| (s, Vec::new())).collect(),
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
         };
@@ -871,20 +986,36 @@ impl IndicesService {
         gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[]).map_err(publish_failed)?;
         let created = (|| -> Result<IndexService, BoxErr> {
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
-            let shard = IndexShard::create(
-                &path.join("0"),
-                &uuid,
-                &self.env.node_id,
-                &allocation_id,
-                mapping.clone(),
-                EngineSettings::default(),
-            )?;
-            // the started shard joins the in-sync set (4)
-            meta.version += 1;
-            meta.in_sync_allocations.insert(0, vec![allocation_id.clone()]);
-            gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[])?;
-            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
-            IndexService::new(meta.clone(), path.clone(), mapping.clone(), shard)
+            let mut shards = Vec::with_capacity(number_of_shards as usize);
+            let mut allocation_ids = Vec::with_capacity(number_of_shards as usize);
+            for shard in 0..number_of_shards {
+                let allocation_id = random_base64_uuid();
+                shards.push(IndexShard::create(
+                    &path.join(shard.to_string()),
+                    &uuid,
+                    &self.env.node_id,
+                    &allocation_id,
+                    mapping.clone(),
+                    EngineSettings::default(),
+                )?);
+                allocation_ids.push(allocation_id);
+            }
+            // started shards join the in-sync sets as the master processes
+            // their shard-started tasks, one metadata version per
+            // publication: ES batches the tasks by timing; this node
+            // publishes shard 0 alone (4), then the others together (5),
+            // what ES does for indices of two to four shards
+            let batches: Vec<std::ops::Range<u32>> =
+                if number_of_shards == 1 { vec![0..1] } else { vec![0..1, 1..number_of_shards] };
+            for batch in batches {
+                meta.version += 1;
+                for shard in batch {
+                    meta.in_sync_allocations.insert(shard as i32, vec![allocation_ids[shard as usize].clone()]);
+                }
+                gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[])?;
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
+            }
+            IndexService::new(meta.clone(), path.clone(), mapping.clone(), shards)
         })();
         match created {
             Ok(svc) => {
@@ -1050,11 +1181,16 @@ impl IndicesService {
         Ok(())
     }
 
-    /// The write operations of a request for one index, each in order
-    /// (TransportShardBulkAction), with dynamic mapping updates published
-    /// as the operations need them.
-    pub fn write(&self, svc: &IndexService, ops: &[WriteOp]) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
-        svc.write(ops, &|svc, update| self.update_mapping(svc, update))
+    /// The write operations of a shard request (one shard of one index),
+    /// each in order (TransportShardBulkAction), with dynamic mapping
+    /// updates published as the operations need them.
+    pub fn write(
+        &self,
+        svc: &IndexService,
+        shard_id: u32,
+        ops: &[WriteOp],
+    ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+        svc.write(shard_id, ops, &|svc, update| self.update_mapping(svc, update))
     }
 
     /// MetadataMappingService for a dynamic mapping update (the master's
@@ -1237,12 +1373,12 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
         };
-        let r = svc.write(&idx, &[WriteOp::Index(op)]).unwrap();
+        let r = svc.write(&idx, 0, &[WriteOp::Index(op)]).unwrap();
         assert_eq!(r[0].as_ref().unwrap().seq_no, 0);
         // refresh_interval -1: nothing refreshes until asked
-        assert_eq!(idx.shard().unwrap().engine.external_refreshed_checkpoint(), -1);
+        assert_eq!(idx.shard(0).unwrap().engine.external_refreshed_checkpoint(), -1);
         idx.refresh().unwrap();
-        assert!(!idx.wait_for_refresh(0).unwrap());
+        assert!(!idx.wait_for_refresh(0, 0).unwrap());
         // a new field: the mapping update is published before the document
         // is indexed, once per update
         let dynamic = |id: &'static str, source: &'static [u8]| {
@@ -1255,7 +1391,7 @@ mod tests {
                 auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
             })
         };
-        let r = svc.write(&idx, &[dynamic("2", br#"{"k":"v","n":5}"#), dynamic("3", br#"{"n":6}"#)]).unwrap();
+        let r = svc.write(&idx, 0, &[dynamic("2", br#"{"k":"v","n":5}"#), dynamic("3", br#"{"n":6}"#)]).unwrap();
         assert_eq!(r.iter().map(|r| r.as_ref().unwrap().seq_no).collect::<Vec<_>>(), [1, 2]);
         let meta = idx.metadata();
         assert_eq!((meta.version, meta.mapping_version), (5, 2));
@@ -1290,7 +1426,7 @@ mod tests {
         let meta = idx.metadata();
         assert_eq!((meta.version, meta.primary_terms.clone()), (6, vec![2]));
         assert!(path.join("_state").join("state-3.st").exists() && !path.join("_state").join("state-2.st").exists());
-        assert_eq!(idx.shard().unwrap().engine.max_seq_no(), 2);
+        assert_eq!(idx.shard(0).unwrap().engine.max_seq_no(), 2);
         // the next term, published with the reopened primary
         let (commit, global, indices, _) = persisted(&data);
         assert_eq!((commit.current_term, commit.last_accepted_version), (2, 8));
@@ -1305,6 +1441,85 @@ mod tests {
         let tombstones = &global["meta-data"]["projects"][0]["index-graveyard"]["tombstones"];
         // t2's tombstone, then t1's
         assert_eq!(tombstones[1]["index"], serde_json::json!({"index_name": "t1", "index_uuid": uuid}));
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn multi_shard_indices_route_persist_and_reopen() {
+        let data = std::env::temp_dir().join(format!("cz-shards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "s3".into(),
+            settings: BTreeMap::from([
+                ("number_of_shards".into(), SettingRaw::Str("3".into())),
+                ("number_of_replicas".into(), SettingRaw::Str("0".into())),
+            ]),
+            ..Default::default()
+        };
+        let idx = svc.create_index(&req, &no_filters).unwrap();
+        assert_eq!(idx.number_of_shards(), 3);
+        let meta = idx.metadata();
+        // created (3), shard 0 in sync (4), shards 1 and 2 in sync (5), as
+        // ES 9.6.0 publishes a three-shard index
+        assert_eq!((meta.version, meta.routing_num_shards, meta.primary_terms.clone()), (5, 768, vec![1, 1, 1]));
+        assert_eq!(meta.in_sync_allocations.len(), 3);
+        assert!(meta.in_sync_allocations.values().all(|ids| ids.len() == 1));
+        let path = data.join("indices").join(idx.uuid());
+        assert!(path.join("_state").join("state-2.st").exists());
+        for shard in ["0", "1", "2"] {
+            assert!(path.join(shard).join("_state").join("state-0.st").exists());
+            assert!(path.join(shard).join("index").is_dir() && path.join(shard).join("translog").is_dir());
+        }
+        // GET /{index}/_search_shards?routing=v on ES: "1" -> 2, "8" -> 1, "abc" -> 0
+        assert_eq!((idx.shard_for("1", None), idx.shard_for("x", Some("8")), idx.shard_for("abc", None)), (2, 1, 0));
+        let op = |id: &'static str| {
+            WriteOp::Index(IndexOp {
+                id,
+                source: br#"{}"#,
+                routing: None,
+                op_type: OpType::Create,
+                if_seq_no: None,
+                auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            })
+        };
+        // each shard numbers its own operations
+        assert_eq!(svc.write(&idx, 2, &[op("1")]).unwrap()[0].as_ref().unwrap().seq_no, 0);
+        assert_eq!(svc.write(&idx, 0, &[op("abc")]).unwrap()[0].as_ref().unwrap().seq_no, 0);
+        assert_eq!(svc.write(&idx, 2, &[op("4")]).unwrap()[0].as_ref().unwrap().seq_no, 1);
+        idx.refresh_shard(2).unwrap();
+        assert_eq!(idx.shard(2).unwrap().engine.external_refreshed_checkpoint(), 1);
+        assert_eq!(idx.shard(0).unwrap().engine.external_refreshed_checkpoint(), -1);
+        idx.flush(false).unwrap();
+        let uuid = idx.uuid().to_string();
+        drop(idx);
+        drop(svc);
+
+        let svc = IndicesService::open(&data).unwrap();
+        let idx = svc.get("s3").unwrap();
+        assert_eq!(idx.uuid(), uuid);
+        let meta = idx.metadata();
+        assert_eq!((meta.version, meta.primary_terms.clone()), (6, vec![2, 2, 2]));
+        assert_eq!(idx.shard(2).unwrap().engine.max_seq_no(), 1);
+        assert_eq!(idx.shard(1).unwrap().engine.max_seq_no(), -1);
+        drop(idx);
+        // ShardLimitValidator: 600 primaries with one replica each
+        let e = svc
+            .create_index(
+                &CreateIndexRequest {
+                    name: "big".into(),
+                    settings: BTreeMap::from([("number_of_shards".into(), SettingRaw::Str("600".into()))]),
+                    ..Default::default()
+                },
+                &no_filters,
+            )
+            .unwrap_err();
+        assert_eq!(e.error_type, "validation_exception");
+        assert!(e.reason.starts_with(
+            "Validation Failed: 1: this action would add [1200] shards, but this cluster currently has [3]/[1000] maximum normal shards open;"
+        ));
+        svc.delete_index("s3").unwrap();
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

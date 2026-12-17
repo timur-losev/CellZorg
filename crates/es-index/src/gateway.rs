@@ -171,7 +171,7 @@ fn string_list(v: Option<&SmileValue>) -> Vec<String> {
 
 /// A data stream of the default project, as far as index expressions need
 /// it (DataStream.toXContent fields: name, indices, failure_indices,
-/// hidden, system).
+/// hidden, system, allow_custom_routing).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataStreamInfo {
     pub name: String,
@@ -181,6 +181,8 @@ pub struct DataStreamInfo {
     pub indices: Vec<String>,
     /// failure-store index names, oldest first
     pub failure_indices: Vec<String>,
+    /// allow_custom_routing (what search routing honours)
+    pub allow_custom_routing: bool,
 }
 
 /// The data streams and data stream alias names of the default project.
@@ -540,6 +542,7 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                 system: ds.get("system").and_then(Value::as_bool).unwrap_or(false),
                 indices: names(ds.get("indices"), "indices")?,
                 failure_indices: names(ds.get("failure_indices"), "failure_indices")?,
+                allow_custom_routing: ds.get("allow_custom_routing").and_then(Value::as_bool).unwrap_or(false),
             });
         }
     }

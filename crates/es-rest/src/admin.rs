@@ -12,12 +12,15 @@
 //   server/src/main/java/org/elasticsearch/action/admin/indices/delete/{DeleteIndexRequest,TransportDeleteIndexAction}.java
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/{RestRefreshAction,RestFlushAction}.java
 //   server/src/main/java/org/elasticsearch/action/support/IndicesOptions.java (fromRequest parameters)
-//   server/src/main/java/org/elasticsearch/action/support/broadcast/BaseBroadcastResponse.java (_shards)
+//   server/src/main/java/org/elasticsearch/action/support/broadcast/{BaseBroadcastResponse,BroadcastRequest}.java
+//     (_shards, default indices options)
+//   server/src/main/java/org/elasticsearch/action/support/replication/TransportBroadcastReplicationAction.java
+//     (concrete indices)
 //
-// Index administration: create, delete, refresh, flush. Delete resolves
-// index expressions (wildcards, exclusions, indices options) like
-// Elasticsearch; refresh and flush take concrete names only, their
-// wildcards and indices options are explicit feature_not_supported errors.
+// Index administration: create, delete, refresh, flush. Delete, refresh and
+// flush resolve index expressions (wildcards, exclusions) like
+// Elasticsearch; the indices options parameters of refresh and flush are
+// explicit feature_not_supported errors.
 
 use core_codec_lucene::java_hash::hash_map_order;
 use es_data::json::{parse as parse_json, JVal, Node as JNode};
@@ -63,9 +66,16 @@ pub(crate) fn reject_indices_options(req: &RestRequest) -> Result<(), EsExceptio
     Ok(())
 }
 
-/// Resolve a comma-separated expression of concrete names (all open
-/// indices for none or `_all`).
+/// TransportBroadcastReplicationAction's concrete indices (the request's
+/// default options, data streams included); indices given as name=dir are
+/// named exactly (all of them for none or `_all`).
 fn resolve_names<'n>(node: &'n Node, expr: Option<&str>) -> Result<Vec<Resolved<'n>>, EsException> {
+    if node.indices.is_some() {
+        let project = Project::from_node(node)?;
+        let expressions = split_string_by_comma(expr.unwrap_or(""));
+        let names = concrete_index_names(&project, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED, true, &expressions)?;
+        return names.iter().map(|n| node.resolve(n).ok_or_else(|| EsException::index_not_found(n))).collect();
+    }
     let names: Vec<&str> = match expr {
         None | Some("_all") | Some("") => return Ok(node.all_visible()),
         Some(e) => e.split(',').map(str::trim).filter(|s| !s.is_empty()).collect(),
@@ -224,8 +234,8 @@ fn shards_body(total: u32, successful: u32) -> String {
     format!(r#"{{"_shards":{{"total":{total},"successful":{successful},"failed":0}}}}"#)
 }
 
-/// RestRefreshAction / RestFlushAction: one primary per index, replicas
-/// counted in the total but unassigned.
+/// RestRefreshAction / RestFlushAction: every primary of each index,
+/// replicas counted in the total but unassigned.
 pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<Response, EsException> {
     let expr = req.param("index");
     reject_indices_options(req)?;
@@ -238,13 +248,12 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
         match t {
             Resolved::Managed(svc) => {
                 if flush {
-                    let mut shard = svc.shard()?;
-                    shard.engine.flush(force).map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
+                    svc.flush(force)?;
                 } else {
                     svc.refresh()?;
                 }
-                total += 1 + svc.number_of_replicas();
-                successful += 1;
+                total += svc.number_of_shards() * (1 + svc.number_of_replicas());
+                successful += svc.number_of_shards();
             }
             // read-only copies: nothing buffered to refresh or commit
             Resolved::Static(entry) => {

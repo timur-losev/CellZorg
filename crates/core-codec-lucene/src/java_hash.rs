@@ -129,6 +129,28 @@ impl JavaHashSet {
         }
     }
 
+    /// `HashMap.computeIfAbsent` with this key: the table first grows when
+    /// the size already exceeds the threshold (so a call for a present key
+    /// can grow it), then an absent key goes to the head of its bucket,
+    /// where put appends it to the tail.
+    pub fn compute_if_absent(&mut self, k: &str) {
+        if self.len > self.capacity * 3 / 4 {
+            self.resize();
+        }
+        let b = self.bucket(k);
+        if self.buckets[b].iter().any(|x| x == k) {
+            return;
+        }
+        self.buckets[b].insert(0, k.to_string());
+        self.len += 1;
+        if self.buckets[b].len() >= 8 {
+            // treeifyBin (binCount >= TREEIFY_THRESHOLD - 1): resizes small
+            // tables instead of treeifying
+            assert!(self.capacity < 64, "treeified HashMap bin: iteration order not modelled");
+            self.resize();
+        }
+    }
+
     fn resize(&mut self) {
         let items = self.iter_owned();
         self.capacity *= 2;

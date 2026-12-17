@@ -484,8 +484,10 @@ fn missing_write_target(node: &Node, item: &WriteItem) -> EsException {
 }
 
 /// TransportBulkAction for index / create / delete items: create missing
-/// indices, resolve each target index, run each index's items as one shard
-/// request, apply the refresh policy per shard. Items keep their order.
+/// indices, resolve each target index, route each item to its shard
+/// (BulkOperation.groupRequestsByShards: IndexRouting over the id, or the
+/// routing), run each shard's items as one shard request, apply the
+/// refresh policy to the shards written. Items keep their order.
 pub fn execute_writes(
     node: &Node,
     items: Vec<Result<WriteItem, Rejected>>,
@@ -498,8 +500,8 @@ pub fn execute_writes(
     let mut project: Option<Option<Project>> = None;
     let mut project = move || -> Option<Project> { project.get_or_insert_with(|| Project::from_node(node).ok()).clone() };
     let mut outcomes: Vec<Option<ItemOutcome>> = Vec::new();
-    // index name -> (service, [(item position, item, generated timestamp)])
-    let mut groups: Vec<(Arc<IndexService>, Vec<(usize, WriteItem, i64)>)> = Vec::new();
+    // shard requests: (service, shard id, [(item position, item, generated timestamp)])
+    let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64)>)> = Vec::new();
     for item in items {
         let pos = outcomes.len();
         let item = match item {
@@ -600,13 +602,16 @@ pub fn execute_writes(
             timestamp = now_millis().max(0);
             item.id = Some(base64_uuid());
         }
-        match groups.iter_mut().find(|(s, _)| Arc::ptr_eq(s, &svc)) {
-            Some((_, list)) => list.push((pos, item, timestamp)),
-            None => groups.push((svc, vec![(pos, item, timestamp)])),
+        let shard = svc.shard_for(item.id.as_deref().expect("assigned"), item.routing.as_deref());
+        match groups.iter_mut().find(|(s, id, _)| Arc::ptr_eq(s, &svc) && *id == shard) {
+            Some((_, _, list)) => list.push((pos, item, timestamp)),
+            None => groups.push((svc, shard, vec![(pos, item, timestamp)])),
         }
     }
 
-    for (svc, list) in groups {
+    // Elasticsearch runs the shard requests concurrently; here they run
+    // one after the other, in the order their first item came
+    for (svc, shard, list) in groups {
         let ops: Vec<WriteOp> = list
             .iter()
             .map(|(_, item, ts)| {
@@ -628,17 +633,17 @@ pub fn execute_writes(
             .collect();
         let total = 1 + svc.number_of_replicas();
         let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
-        let results = match indices.write(&svc, &ops) {
+        let results = match indices.write(&svc, shard, &ops) {
             Ok(r) => r,
             Err(e) => ops.iter().map(|_| Err(e.clone())).collect(),
         };
         let max_seq_no = results.iter().filter_map(|r| r.as_ref().ok()).map(|r| r.seq_no).max();
-        // PostWriteRefresh
+        // PostWriteRefresh, on the shard of this shard request
         let forced = match refresh {
             RefreshPolicy::None => Ok(false),
-            RefreshPolicy::Immediate => svc.refresh().map(|_| true),
+            RefreshPolicy::Immediate => svc.refresh_shard(shard).map(|_| true),
             RefreshPolicy::WaitUntil => match max_seq_no {
-                Some(s) => svc.wait_for_refresh(s),
+                Some(s) => svc.wait_for_refresh(shard, s),
                 None => Ok(false),
             },
         };
@@ -847,8 +852,8 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let read_only = |name: &str| {
         EsException::not_supported(format!("get by id on index [{name}], which this node serves read-only, is not supported yet"))
     };
-    let svc = match node.resolve(&index) {
-        Some(Resolved::Managed(svc)) => svc,
+    let (svc, routing) = match node.resolve(&index) {
+        Some(Resolved::Managed(svc)) => (svc, routing),
         Some(Resolved::Static(_)) => return Err(read_only(&index)),
         None => {
             // TransportSingleShardAction: concreteSingleIndex, then
@@ -867,20 +872,22 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
                     "unable to return a single index as the index and options provided got resolved to multiple indices",
                 ));
             };
-            resolve_index_routing(&project, routing.clone(), &index)?;
+            let routing = resolve_index_routing(&project, routing.clone(), &index)?;
             match node.resolve(name) {
-                Some(Resolved::Managed(svc)) => svc,
+                Some(Resolved::Managed(svc)) => (svc, routing),
                 Some(Resolved::Static(_)) => return Err(read_only(name)),
                 None => return Err(EsException::index_not_found(name)),
             }
         }
     };
     let index = svc.name().to_string();
+    // TransportGetAction.shards: IndexRouting.getShard(id, routing)
+    let shard_id = svc.shard_for(&id, routing.as_deref());
     if refresh && !realtime {
-        svc.refresh()?;
+        svc.refresh_shard(shard_id)?;
     }
     let found = {
-        let mut shard = svc.shard()?;
+        let mut shard = svc.shard(shard_id)?;
         let r = if realtime { shard.engine.get(&id) } else { shard.engine.get_from_searcher(&id) };
         r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?
     };

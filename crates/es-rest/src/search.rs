@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   rest/action/search/{RestSearchAction,RestCountAction}.java
+//   action/search/TransportSearchAction.java (executeSearch, buildIndexAliasFilter,
+//     shouldPreFilterSearchShards)
+//   action/search/AbstractSearchAsyncAction.java (shard order, empty response)
+//   action/search/SearchShardIterator.java, index/shard/ShardId.java (compareTo)
+//   cluster/routing/OperationRouting.java (searchShards, computeTargetedShards)
+//   action/search/SearchPhaseController.java (sortDocs / mergeTopDocs,
+//     TopDocsStats.getTotalHits, reducedQueryPhase, newSearchPhaseResults)
+//   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
+//   search/SearchService.java (canRewriteToMatchNone)
+//   search/internal/DefaultSearchContext.java (buildFilteredQuery)
+//   search/{SearchHit,SearchHits}.java (toXContent shape)
+//
+// _search and _count as the coordinating node runs them: the request's
+// index expressions resolve to concrete indices, each with the aliases
+// whose filters apply and the routing values that narrow its shards; the
+// shards are searched in ShardId order (shard number, then index name),
+// each returning its top from+size hits, its hit count and its partial
+// aggregations; the coordinator merges the hits by score, then shard, then
+// doc (the order of Lucene's TopDocs.merge), sums the counts, reduces the
+// aggregations and fetches the returned window from the shards that hold
+// it. Indices this node manages are searched through each shard's external
+// reader (the last refresh); read-only indices from each shard's latest
+// commit. Response bytes follow ES key order and float formatting; took
+// naturally differs. Shards run one after another on this node; ES runs
+// them concurrently, which changes no response byte.
+//
+// Not served, each an explicit error: the can_match pre-filter (more than
+// 128 shards, or a write-blocked index, under a query that can rewrite to
+// match_none), and a search whose query translates for some indices and
+// not others (Elasticsearch answers partial results with shard failures).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Instant;
+
+use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::search::{count, matching_docs, search_with, Hit, Query, Similarity};
+use core_codec_lucene::stored_fields::{StoredField, StoredValue};
+use es_index::errors::EsException;
+use es_index::routing::IndexRouting;
+use serde_json::Value;
+
+use crate::action::{dsl_exception, Node, Resolved};
+use crate::aggs::{AggSpec, ShardAgg};
+use crate::dsl::{self, DslError, FieldKind};
+use crate::http::Response;
+use crate::indices_options::{split_string_by_comma, IndicesOptions};
+use crate::json::{java_float, string};
+use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
+use crate::rest::RestRequest;
+use crate::search_params::{
+    read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
+    TRACK_TOTAL_HITS_DISABLED,
+};
+
+/// Elasticsearch's default "BM25" similarity is LegacyBM25Similarity, which
+/// scores with BM25Similarity.scorer(boost * (1 + k1), ...) — k1 = 1.2f.
+/// (server/src/main/java/org/elasticsearch/lucene/similarity/
+/// LegacyBM25Similarity.java, Apache-2.0 header.)
+const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
+
+/// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
+const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
+
+const SEARCH_BODY_KEYS: &[&str] = &["query", "size", "from", "aggs", "aggregations"];
+const COUNT_BODY_KEYS: &[&str] = &["query"];
+
+fn internal(e: impl std::fmt::Display) -> EsException {
+    EsException::internal(e.to_string())
+}
+
+type Kinds = BTreeMap<String, FieldKind>;
+
+/// A concrete index a search reaches.
+struct Target<'n> {
+    name: String,
+    source: Resolved<'n>,
+    /// the aliases whose filters apply; None: searched unfiltered
+    filtering: Option<Vec<String>>,
+    /// the routing values that pick its shards; None: all of them
+    routing: Option<BTreeSet<String>>,
+}
+
+impl Target<'_> {
+    fn number_of_shards(&self) -> u32 {
+        match &self.source {
+            Resolved::Managed(svc) => svc.number_of_shards(),
+            Resolved::Static(e) => e.number_of_shards,
+        }
+    }
+
+    fn index_routing(&self) -> Result<IndexRouting, EsException> {
+        match &self.source {
+            Resolved::Managed(svc) => Ok(svc.routing()),
+            Resolved::Static(e) => e.routing.clone().map_err(|reason| {
+                EsException::not_supported(format!("search routing on index [{}]: {reason}", self.name))
+            }),
+        }
+    }
+
+    /// OperationRouting.computeTargetedShards for this index: the shards
+    /// its routing values pick, else all of them.
+    fn shards(&self) -> Result<Vec<u32>, EsException> {
+        match &self.routing {
+            None => Ok((0..self.number_of_shards()).collect()),
+            Some(values) => {
+                let routing = self.index_routing()?;
+                let ids: BTreeSet<u32> = values.iter().map(|v| routing.search_shard(v)).collect();
+                Ok(ids.into_iter().collect())
+            }
+        }
+    }
+
+    /// The index carries a write block (hasReadOnlyIndices).
+    fn write_blocked(&self) -> bool {
+        match &self.source {
+            Resolved::Managed(_) => false,
+            Resolved::Static(e) => e.write_blocked,
+        }
+    }
+
+    /// A searcher over one shard: the last refresh of a managed shard, the
+    /// latest commit of a read-only one.
+    fn open_reader(&self, shard: u32) -> Result<IndexReader, EsException> {
+        match &self.source {
+            Resolved::Managed(svc) => {
+                let mut guard = svc.shard(shard)?;
+                guard.ensure_search_active().map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
+                guard.engine.open_reader(es_index::engine::Scope::External).map_err(internal)
+            }
+            Resolved::Static(e) => {
+                let dir = &e.dirs[shard as usize];
+                if !dir.is_dir() {
+                    // Elasticsearch reports an unassigned shard as a shard failure
+                    return Err(EsException::not_supported(format!(
+                        "shard [{}][{shard}] is not on this node; a search with unavailable shards is not supported yet",
+                        self.name
+                    )));
+                }
+                IndexReader::open(dir, Some("__soft_deletes")).map_err(internal)
+            }
+        }
+    }
+
+    /// The field types the queries and aggregations over this index see.
+    fn kinds(&self) -> Result<Kinds, EsException> {
+        match &self.source {
+            Resolved::Managed(svc) => Ok(svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default()),
+            Resolved::Static(e) => match &e.kinds {
+                Some(k) => Ok(k.clone()),
+                // an index given as name=dir: the field infos of its shard
+                None => Ok(dsl::infer_kinds(&self.open_reader(0)?)),
+            },
+        }
+    }
+}
+
+/// What one index runs: its query, the field types it was built against,
+/// and the window (the same for every index).
+struct Translated {
+    query: Query,
+    kinds: Kinds,
+    size: usize,
+    from: usize,
+}
+
+/// The request as each shard runs it.
+struct ShardRequest {
+    q: Option<String>,
+    size: Option<i32>,
+    from: Option<i32>,
+    body: Vec<u8>,
+    is_search: bool,
+}
+
+impl ShardRequest {
+    fn body_keys(&self) -> &'static [&'static str] {
+        if self.is_search {
+            SEARCH_BODY_KEYS
+        } else {
+            COUNT_BODY_KEYS
+        }
+    }
+
+    /// The query, size and from as the body and URL give them, the query
+    /// built against `types`.
+    fn parse(&self, types: &dsl::FieldTypes) -> Result<(Query, usize, usize), EsException> {
+        let (size, from) = if self.is_search { (self.size, self.from) } else { (None, None) };
+        parse_request(self.q.clone(), size, from, &self.body, types, self.body_keys()).map_err(dsl_exception)
+    }
+
+    /// The query one index runs: built against its mapping, with the
+    /// filters of the aliases it was reached through.
+    fn translate(&self, project: Option<&Project>, target: &Target) -> Result<Translated, EsException> {
+        let kinds = target.kinds()?;
+        let types = dsl::FieldTypes::Mapping(&kinds);
+        let (query, size, from) = self.parse(&types)?;
+        let alias_filter = match (project, &target.filtering) {
+            (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
+            _ => None,
+        };
+        Ok(Translated { query: with_alias_filter(query, alias_filter), kinds, size, from })
+    }
+
+    /// SearchService.canRewriteToMatchNone for the aggregations served
+    /// here (none of them must visit all docs): a query is given and it is
+    /// not match_all.
+    fn can_rewrite_to_match_none(&self) -> bool {
+        if self.q.is_some() {
+            return true;
+        }
+        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&self.body) else {
+            return false;
+        };
+        match body.get("query") {
+            Some(Value::Object(q)) => !(q.len() == 1 && q.contains_key("match_all")),
+            Some(_) => true,
+            None => false,
+        }
+    }
+}
+
+/// One shard's query phase result.
+struct ShardResult {
+    total: usize,
+    hits: Vec<Hit>,
+    aggs: Option<Vec<ShardAgg>>,
+    reader: IndexReader,
+}
+
+impl Node {
+    /// RestSearchAction / RestCountAction, then TransportSearchAction.
+    pub(crate) fn search_or_count(&self, req: &RestRequest, is_search: bool) -> Result<Response, EsException> {
+        let started = Instant::now();
+        let index = req.param("index");
+        let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
+        let body = if req.has_content() { req.content().to_vec() } else { Vec::new() };
+        req.finish_prepare()?;
+        params.check_supported(if is_search { "_search" } else { "_count" })?;
+        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, .. } = params;
+        let request = ShardRequest { q, size, from, body, is_search };
+        let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
+
+        // the shards, in ShardId order: shard number, then index name
+        let mut shards: Vec<(u32, usize)> = Vec::new();
+        for (t, target) in targets.iter().enumerate() {
+            shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
+        }
+        shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
+
+        // each targeted index builds the query against its own mapping
+        let mut translated: Vec<Option<Result<Translated, EsException>>> = (0..targets.len()).map(|_| None).collect();
+        for &(_, t) in &shards {
+            if translated[t].is_none() {
+                translated[t] = Some(request.translate(project.as_ref(), &targets[t]));
+            }
+        }
+        let failures: Vec<&EsException> =
+            shards.iter().filter_map(|&(_, t)| translated[t].as_ref().and_then(|r| r.as_ref().err())).collect();
+        if let Some(first) = failures.first() {
+            if failures.len() == shards.len() {
+                // every shard failed: the innermost cause (DIVERGENCES D-0001)
+                return Err((*first).clone());
+            }
+            return Err(EsException::not_supported(format!(
+                "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
+                failures.len(),
+                shards.len(),
+                first.reason
+            )));
+        }
+        let (size, from) = match shards.first() {
+            Some(&(_, t)) => {
+                let first = translated[t].as_ref().expect("translated").as_ref().expect("no failure");
+                (first.size, first.from)
+            }
+            // with no shard to run the query, only its parse can fail
+            None => {
+                let (_, size, from) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
+                (size, from)
+            }
+        };
+
+        // shouldPreFilterSearchShards: a can_match round would skip shards
+        let pre_filter_size = if targets.iter().any(Target::write_blocked) { 1 } else { DEFAULT_PRE_FILTER_SHARD_SIZE };
+        if pre_filter_size < shards.len() && request.can_rewrite_to_match_none() {
+            return Err(EsException::not_supported(format!(
+                "a search of {} shards that pre-filters them (can_match) is not supported yet",
+                shards.len()
+            )));
+        }
+
+        let agg_request = if is_search { body_aggs(&request.body).map_err(dsl_exception)? } else { None };
+        let aggs_requested = agg_request.is_some();
+        let specs: Vec<AggSpec> = agg_request.unwrap_or_default();
+
+        // the query phase, shard by shard
+        let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
+        for &(shard, t) in &shards {
+            let Translated { query, kinds, .. } = translated[t].as_ref().expect("translated").as_ref().expect("no failure");
+            let mut reader = targets[t].open_reader(shard)?;
+            let total = count(&mut reader, query).map_err(internal)?;
+            let aggs = if specs.is_empty() {
+                None
+            } else {
+                let matching = matching_docs(&mut reader, query).map_err(internal)?;
+                let types = dsl::FieldTypes::Mapping(kinds);
+                Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
+            };
+            let hits = if is_search && from + size > 0 {
+                search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?
+            } else {
+                Vec::new()
+            };
+            results.push(ShardResult { total, hits, aggs, reader });
+        }
+
+        let shards_json = format!(
+            r#""_shards":{{"total":{n},"successful":{n},"skipped":0,"failed":0}}"#,
+            n = shards.len()
+        );
+        // TopDocsStats: the shard counts add up
+        let total: usize = results.iter().map(|r| r.total).sum();
+        if !is_search {
+            return Ok(Response::json(200, format!(r#"{{"count":{total},{shards_json}}}"#)));
+        }
+
+        // mergeTopDocs: score desc, then shard index, then doc
+        let mut merged: Vec<(f32, usize, i32)> =
+            results.iter().enumerate().flat_map(|(i, r)| r.hits.iter().map(move |h| (h.score, i, h.doc))).collect();
+        merged.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+        });
+        // AbstractSearchAsyncAction answers a search of no shard with
+        // SearchHits.EMPTY_WITH_TOTAL_HITS (max_score 0); otherwise the
+        // best shard score, none when no hit is collected
+        let max_score = if shards.is_empty() {
+            Some(0.0)
+        } else if size == 0 {
+            None
+        } else {
+            merged.first().map(|m| m.0)
+        };
+
+        // the fetch phase: the window's stored _id / _routing / _source
+        let mut stored: HashMap<(usize, usize), Vec<Vec<StoredField>>> = HashMap::new();
+        let mut hit_json = Vec::new();
+        for &(score, i, doc) in merged.iter().skip(from).take(size) {
+            let index = &targets[shards[i].1].name;
+            hit_json.push(fetch_hit(&results[i].reader, &mut stored, i, doc, score, index)?);
+        }
+
+        let total_hits = TotalHitsOptions {
+            up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
+            as_int: total_hits_as_int,
+        };
+        let total_json = total_hits.render(total);
+        // SearchPhaseController.newSearchPhaseResults: a request that only
+        // wants an accurate count (size 0, no aggregations; suggest, rank,
+        // knn and profile are not served here) is reduced by
+        // CountOnlyQueryPhaseResultConsumer, whose terminatedEarly is always
+        // set; a search of no shard has no consumer
+        let terminated_early =
+            if !shards.is_empty() && size == 0 && !aggs_requested && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE {
+                r#""terminated_early":false,"#
+            } else {
+                ""
+            };
+        let aggs_json = if specs.is_empty() || results.is_empty() {
+            None
+        } else {
+            let shard_aggs: Vec<Vec<ShardAgg>> = results.into_iter().map(|r| r.aggs.expect("collected")).collect();
+            Some(crate::aggs::reduce(&specs, &shard_aggs).map_err(dsl_exception)?)
+        };
+        let took = started.elapsed().as_millis();
+        Ok(Response::json(
+            200,
+            format!(
+                r#"{{"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}}}"#,
+                max_score.map(java_float).unwrap_or_else(|| "null".into()),
+                hit_json.join(","),
+                aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
+            ),
+        ))
+    }
+
+    /// TransportSearchAction's resolution: the concrete indices of the
+    /// expressions (search's default indices options; none = all), with
+    /// the aliases whose filters apply (buildIndexAliasFilter) and the
+    /// routing values of each (resolveSearchRouting).
+    fn search_targets(&self, index: Option<&str>, routing: Option<&str>) -> Result<(Option<Project>, Vec<Target<'_>>), EsException> {
+        let expressions = split_string_by_comma(index.unwrap_or(""));
+        if self.indices.is_none() {
+            // indices given as name=dir: exact names, no aliases
+            let names: Vec<String> = if expressions.is_empty() || expressions == ["_all"] {
+                self.statics.iter().filter(|(_, e)| !e.hidden).map(|(n, _)| n.clone()).collect()
+            } else {
+                expressions
+            };
+            let mut targets: Vec<Target> = Vec::new();
+            for name in names {
+                let entry = self.statics.get(&name).ok_or_else(|| EsException::index_not_found(&name))?;
+                if targets.iter().any(|t| t.name == name) {
+                    continue;
+                }
+                let routing = routing.map(|r| split_string_by_comma(r).into_iter().collect());
+                targets.push(Target { name, source: Resolved::Static(entry), filtering: None, routing });
+            }
+            return Ok((None, targets));
+        }
+        let project = Project::from_node(self)?;
+        let concrete = concrete_index_names(
+            &project,
+            IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED,
+            true,
+            &expressions,
+        )?;
+        let resolved = resolve_expressions(&project, &expressions)?;
+        let routings = resolve_search_routing(&project, routing, &expressions)?;
+        let mut targets = Vec::with_capacity(concrete.len());
+        for name in concrete {
+            let source = self.resolve(&name).ok_or_else(|| EsException::index_not_found(&name))?;
+            let filtering = filtering_aliases(&project, &name, &resolved)?.filter(|a| !a.is_empty());
+            let routing = routings.as_ref().and_then(|m| m.get(&name).cloned());
+            targets.push(Target { name, source, filtering, routing });
+        }
+        Ok((Some(project), targets))
+    }
+}
+
+/// One hit of the returned window, as SearchHit renders it.
+fn fetch_hit(
+    reader: &IndexReader,
+    stored: &mut HashMap<(usize, usize), Vec<Vec<StoredField>>>,
+    shard: usize,
+    doc: i32,
+    score: f32,
+    index: &str,
+) -> Result<String, EsException> {
+    let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
+    let leaf = &reader.leaves[leaf_idx];
+    if !stored.contains_key(&(shard, leaf_idx)) {
+        stored.insert((shard, leaf_idx), leaf.seg.stored_documents().map_err(internal)?);
+    }
+    let fields = &leaf.seg.fields;
+    let doc = &stored[&(shard, leaf_idx)][(doc - leaf.doc_base) as usize];
+    let mut id = String::new();
+    let mut routing: Option<String> = None;
+    let mut source: Option<String> = None;
+    for sf in doc {
+        let name = fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
+        match (name, &sf.value) {
+            (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
+            (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
+            (Some("_source"), StoredValue::Binary(b)) => source = Some(String::from_utf8_lossy(b).into_owned()),
+            _ => {}
+        }
+    }
+    let mut one = format!(r#"{{"_index":{},"_id":{},"_score":{}"#, string(index), string(&id), java_float(score));
+    if let Some(r) = routing {
+        one.push_str(&format!(r#","_routing":{}"#, string(&r)));
+    }
+    if let Some(src) = source {
+        one.push_str(r#","_source":"#);
+        one.push_str(&src); // raw copy, like ES's rawField path
+    }
+    one.push('}');
+    Ok(one)
+}
+
+/// DefaultSearchContext.buildFilteredQuery: the alias filter as a FILTER
+/// clause beside the query as MUST.
+fn with_alias_filter(query: Query, alias_filter: Option<Query>) -> Query {
+    match alias_filter {
+        Some(f) => Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: vec![f] },
+        None => query,
+    }
+}
+
+/// How hits.total is counted and rendered.
+#[derive(Clone, Copy)]
+struct TotalHitsOptions {
+    /// trackTotalHitsUpTo (SearchContext constants)
+    up_to: i32,
+    /// rest_total_hits_as_int
+    as_int: bool,
+}
+
+impl TotalHitsOptions {
+    /// SearchPhaseController.TopDocsStats.getTotalHits, then SearchHits'
+    /// rendering: `"total":N` as a number (-1 when not tracked), else an
+    /// object, absent when not tracked. Shards count up to the limit and
+    /// the sum is capped to it, which equals capping the exact sum.
+    fn render(self, total: usize) -> String {
+        let tracked = match self.up_to {
+            TRACK_TOTAL_HITS_DISABLED => None,
+            TRACK_TOTAL_HITS_ACCURATE => Some((total, "eq")),
+            n if total <= n as usize => Some((total, "eq")),
+            n => Some((n as usize, "gte")),
+        };
+        match (self.as_int, tracked) {
+            (true, Some((value, _))) => format!(r#""total":{value},"#),
+            (true, None) => r#""total":-1,"#.to_string(),
+            (false, Some((value, relation))) => format!(r#""total":{{"value":{value},"relation":"{relation}"}},"#),
+            (false, None) => String::new(),
+        }
+    }
+}
+
+/// Parse the body (allowed keys only), then apply the URL parameters on
+/// top of it as parseSearchSource does: `q` replaces the body's query,
+/// `size` / `from` (already validated non-negative) replace the body's.
+fn parse_request(
+    q: Option<String>,
+    size_param: Option<i32>,
+    from_param: Option<i32>,
+    body: &[u8],
+    types: &dsl::FieldTypes,
+    allowed_body: &[&str],
+) -> Result<(Query, usize, usize), DslError> {
+    let mut size = size_param.map_or(10, |n| n as usize);
+    let mut from = from_param.map_or(0, |n| n as usize);
+    let mut query: Option<Query> = None;
+    if !body.is_empty() {
+        let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
+            kind: "x_content_parse_exception",
+            reason: e.to_string(),
+        })?;
+        let obj = body.as_object().ok_or_else(|| DslError {
+            kind: "parsing_exception",
+            reason: "request body must be an object".into(),
+        })?;
+        for (k, v) in obj {
+            if !allowed_body.contains(&k.as_str()) {
+                return Err(DslError {
+                    kind: "unsupported_query_exception",
+                    reason: format!("request body key [{k}] is not supported yet"),
+                });
+            }
+            match k.as_str() {
+                "query" => query = Some(dsl::parse_query(v, types)?),
+                "size" | "from" => {
+                    let n = crate::aggs::coerce_int(v).ok_or_else(|| DslError {
+                        kind: "x_content_parse_exception",
+                        reason: format!("[{k}] failed to parse: {v}"),
+                    })?;
+                    if n < 0 {
+                        // SearchSourceBuilder.from / size word this differently
+                        let reason = if k == "from" {
+                            format!("[from] parameter cannot be negative but was [{n}]")
+                        } else {
+                            format!("[size] parameter cannot be negative, found [{n}]")
+                        };
+                        return Err(DslError { kind: "illegal_argument_exception", reason });
+                    }
+                    // URL parameters take precedence over the body
+                    if k == "size" && size_param.is_none() {
+                        size = n as usize
+                    } else if k == "from" && from_param.is_none() {
+                        from = n as usize
+                    }
+                }
+                _ => {} // aggs parsed separately by body_aggs
+            }
+        }
+    }
+    if let Some(v) = q {
+        query = Some(dsl::parse_uri_query(&v, types)?);
+    }
+    Ok((query.unwrap_or(Query::MatchAll), size, from))
+}
+
+/// The body's aggregations; None when it has no aggs / aggregations key.
+fn body_aggs(body: &[u8]) -> Result<Option<Vec<AggSpec>>, DslError> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
+        kind: "x_content_parse_exception",
+        reason: e.to_string(),
+    })?;
+    body.get("aggs").or_else(|| body.get("aggregations")).map(crate::aggs::parse_aggs).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn total_hits_render_like_search_hits() {
+        let t = |up_to, as_int| TotalHitsOptions { up_to, as_int };
+        assert_eq!(t(DEFAULT_TRACK_TOTAL_HITS_UP_TO, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
+        assert_eq!(t(3, false).render(5), r#""total":{"value":3,"relation":"gte"},"#);
+        assert_eq!(t(5, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
+        assert_eq!(t(TRACK_TOTAL_HITS_DISABLED, false).render(5), "");
+        assert_eq!(t(TRACK_TOTAL_HITS_ACCURATE, true).render(20_000), r#""total":20000,"#);
+        assert_eq!(t(TRACK_TOTAL_HITS_DISABLED, true).render(5), r#""total":-1,"#);
+    }
+
+    #[test]
+    fn match_all_cannot_rewrite_to_match_none() {
+        let r = |q: Option<&str>, body: &str| ShardRequest {
+            q: q.map(str::to_string),
+            size: None,
+            from: None,
+            body: body.as_bytes().to_vec(),
+            is_search: true,
+        };
+        assert!(!r(None, "").can_rewrite_to_match_none());
+        assert!(!r(None, r#"{"size":3}"#).can_rewrite_to_match_none());
+        assert!(!r(None, r#"{"query":{"match_all":{"boost":2}}}"#).can_rewrite_to_match_none());
+        assert!(r(None, r#"{"query":{"term":{"f":"x"}}}"#).can_rewrite_to_match_none());
+        assert!(r(Some("f:x"), "").can_rewrite_to_match_none());
+    }
+}

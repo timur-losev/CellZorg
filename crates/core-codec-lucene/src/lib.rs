@@ -33,6 +33,7 @@ pub mod reader;
 pub mod search;
 pub mod segment_info;
 pub mod stored_fields;
+pub mod string_helper;
 pub mod segment_infos;
 pub mod segment_writer;
 pub mod terms;

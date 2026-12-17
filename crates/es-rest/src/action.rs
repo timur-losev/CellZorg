@@ -1,55 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
-//   server/src/main/java/org/elasticsearch/rest/action/search/{RestSearchAction,RestCountAction}.java
-//   server/src/main/java/org/elasticsearch/search/{SearchHit,SearchHits}.java (toXContent shape)
 //   server/src/main/java/org/elasticsearch/rest/RestController.java (route dispatch)
-//   server/src/main/java/org/elasticsearch/action/search/{SearchPhaseController,CountOnlyQueryPhaseResultConsumer}.java
-//     (newSearchPhaseResults, TopDocsStats.getTotalHits)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// The node's REST surface: route dispatch to the document and index APIs,
-// and _search / _count over one-shard indices. Indices this node manages
-// are searched through their shard's external reader (as Elasticsearch
-// searches the last refresh); indices of an existing persisted cluster
-// state, or given as name=dir, are read from their latest commit.
-// Response bytes follow ES key order and float formatting; volatile fields
-// (took) naturally differ. Unknown parameters are rejected, never ignored.
+// The node's REST surface: route dispatch to the document, index and
+// search APIs (search.rs). Indices this node manages are writable;
+// indices of an existing persisted cluster state it cannot serve, or
+// given as name=dir, are read from their latest commit. Unknown
+// parameters are rejected, never ignored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
-use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{count, search_with, Query, Similarity};
-use core_codec_lucene::stored_fields::StoredValue;
 use es_index::errors::EsException;
 use es_index::indices::{IndexService, IndicesService};
+use es_index::routing::IndexRouting;
 use serde_json::Value;
 
 use crate::documents::IndexHandler;
-use crate::indices_options::{split_string_by_comma, IndicesOptions};
-use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, Project};
 use crate::dsl::{self, DslError};
 use crate::http::{Request, Response};
-use crate::json::{java_float, string};
 use crate::rest::{error_response, no_handler, RestRequest};
 use crate::router::{Routed, SpecRoute};
-use crate::search_params::{
-    read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
-    TRACK_TOTAL_HITS_DISABLED,
-};
 
-/// A read-only index: a shard directory served from its latest commit.
+/// A read-only index: its shards served from their latest commits.
 pub struct IndexEntry {
-    /// shard 0 Lucene directory
-    pub dir: PathBuf,
+    /// the Lucene directory of each shard, by shard number
+    pub dirs: Vec<PathBuf>,
     /// flattened mapping kinds; None = infer from field infos
     pub kinds: Option<BTreeMap<String, dsl::FieldKind>>,
     pub number_of_shards: u32,
     pub replicas: u32,
     pub hidden: bool,
+    /// how its documents are spread over its shards (search routing);
+    /// the reason when that routing is not supported
+    pub routing: Result<IndexRouting, String>,
+    /// a write block (index.blocks.write, read_only or
+    /// read_only_allow_delete), which makes searches pre-filter shards
+    pub write_blocked: bool,
 }
 
 pub struct Node {
@@ -130,14 +120,19 @@ impl Node {
         for (name, f) in indices.foreign() {
             let setting = |k: &str| f.metadata.pointer(&format!("/settings/{k}")).and_then(Value::as_str).map(str::to_string);
             let kinds = f.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+            let blocked = |k: &str| setting(k).as_deref() == Some("true");
             statics.insert(
                 name.clone(),
                 IndexEntry {
-                    dir: f.path.join("0").join("index"),
+                    dirs: (0..f.number_of_shards).map(|i| f.path.join(i.to_string()).join("index")).collect(),
                     kinds: Some(kinds),
                     number_of_shards: f.number_of_shards,
                     replicas: setting("index.number_of_replicas").and_then(|s| s.parse().ok()).unwrap_or(1),
                     hidden: setting("index.hidden").as_deref() == Some("true"),
+                    routing: f.routing.clone(),
+                    write_blocked: blocked("index.blocks.write")
+                        || blocked("index.blocks.read_only")
+                        || blocked("index.blocks.read_only_allow_delete"),
                 },
             );
         }
@@ -191,21 +186,10 @@ fn route_not_supported(route: &SpecRoute) -> EsException {
 }
 
 
-/// Elasticsearch's default "BM25" similarity is LegacyBM25Similarity, which
-/// scores with BM25Similarity.scorer(boost * (1 + k1), ...) — k1 = 1.2f.
-/// (server/src/main/java/org/elasticsearch/lucene/similarity/
-/// LegacyBM25Similarity.java, Apache-2.0 header.)
-const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
-const SHARDS_OK: &str = r#""_shards":{"total":1,"successful":1,"skipped":0,"failed":0}"#;
-
 pub(crate) fn dsl_exception(e: DslError) -> EsException {
     let mut out = EsException::new(e.kind, e.reason, 400);
     out.is_elasticsearch = !es_index::errors::is_java_exception(e.kind);
     out
-}
-
-fn internal(e: impl std::fmt::Display) -> EsException {
-    EsException::internal(e.to_string())
 }
 
 impl Node {
@@ -372,10 +356,12 @@ impl Node {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
                 ("delete", Box::new(|r| crate::documents::delete_document(self, r)))
             }
+            ("GET" | "POST", ["_search"]) => ("search", Box::new(|r| self.search_or_count(r, true))),
             ("GET" | "POST", [index, "_search"]) => {
                 bind(r, &[("index", index)]);
                 ("search", Box::new(|r| self.search_or_count(r, true)))
             }
+            ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {
                 bind(r, &[("index", index)]);
                 ("count", Box::new(|r| self.search_or_count(r, false)))
@@ -411,317 +397,5 @@ impl Node {
         let handler: H = if api == route.api { handler } else { Box::new(|_| Err(route_not_supported(route))) };
         let r: &RestRequest = r;
         r.read_channel_params().and_then(|_| handler(r))
-    }
-
-    fn search_or_count(&self, req: &RestRequest, is_search: bool) -> Result<Response, EsException> {
-        let index = req.param("index").unwrap_or_default();
-        let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
-        let body = if req.has_content() { req.content().to_vec() } else { Vec::new() };
-        req.finish_prepare()?;
-        params.check_supported(if is_search { "_search" } else { "_count" })?;
-        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, .. } = params;
-        let (target, filtering) = self.search_target(&index)?;
-        let index = match &target {
-            Resolved::Managed(svc) => svc.name().to_string(),
-            Resolved::Static(_) => filtering.as_ref().map_or(index, |(name, _, _)| name.clone()),
-        };
-        let (mut reader, kinds) = match &target {
-            Resolved::Static(e) if e.number_of_shards != 1 => {
-                return Err(EsException::not_supported(format!(
-                    "index [{index}] has {} shards; only single-shard indices are supported yet",
-                    e.number_of_shards
-                )))
-            }
-            Resolved::Static(e) => {
-                let reader = IndexReader::open(&e.dir, Some("__soft_deletes")).map_err(internal)?;
-                let kinds = match &e.kinds {
-                    Some(k) => k.clone(),
-                    None => dsl::infer_kinds(&reader),
-                };
-                (reader, kinds)
-            }
-            Resolved::Managed(svc) => {
-                let reader = {
-                    let mut shard = svc.shard()?;
-                    shard.ensure_search_active().map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid()))?;
-                    shard.engine.open_reader(es_index::engine::Scope::External).map_err(internal)?
-                };
-                let kinds = svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
-                (reader, kinds)
-            }
-        };
-        let types = dsl::FieldTypes::Mapping(&kinds);
-        // the filters of the aliases the expression reached the index by
-        let alias_filter = match &filtering {
-            Some((name, project, aliases)) => crate::aliases::alias_filter(project, name, aliases, &types)?,
-            None => None,
-        };
-        if is_search {
-            let total_hits = TotalHitsOptions {
-                up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
-                as_int: total_hits_as_int,
-            };
-            search(&mut reader, &types, &index, q, size, from, total_hits, &body, alias_filter)
-        } else {
-            let (query, _, _) = parse_request(q, None, None, &body, &types, &["query"]).map_err(dsl_exception)?;
-            let query = with_alias_filter(query, alias_filter);
-            let n = count(&mut reader, &query).map_err(internal)?;
-            Ok(Response::json(200, format!(r#"{{"count":{n},{SHARDS_OK}}}"#)))
-        }
-    }
-}
-
-impl Node {
-    /// TransportSearchAction's resolution for the one index this port
-    /// searches: the concrete indices of the expression (search's default
-    /// indices options), and for an index reached through aliases the
-    /// aliases whose filters apply (IndicesService.buildAliasFilter).
-    #[allow(clippy::type_complexity)]
-    fn search_target(&self, index: &str) -> Result<(Resolved<'_>, Option<(String, Project, Vec<String>)>), EsException> {
-        if let Some(target) = self.resolve(index) {
-            return Ok((target, None));
-        }
-        if self.indices.is_none() {
-            return Err(EsException::index_not_found(index));
-        }
-        let project = Project::from_node(self)?;
-        let expressions = split_string_by_comma(index);
-        let concrete = concrete_index_names(
-            &project,
-            IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED,
-            true,
-            &expressions,
-        )?;
-        let name = match concrete.as_slice() {
-            [one] => one.clone(),
-            [] => return Err(EsException::not_supported(format!("a search of [{index}], which resolves to no index, is not supported yet"))),
-            many => {
-                return Err(EsException::not_supported(format!(
-                    "a search of [{index}], which resolves to {} indices, is not supported yet; only a single index is",
-                    many.len()
-                )))
-            }
-        };
-        let resolved = resolve_expressions(&project, &expressions)?;
-        let aliases = filtering_aliases(&project, &name, &resolved)?;
-        let target = self.resolve(&name).ok_or_else(|| EsException::index_not_found(&name))?;
-        Ok((target, aliases.filter(|a| !a.is_empty()).map(|a| (name, project, a))))
-    }
-}
-
-/// DefaultSearchContext.buildFilteredQuery: the alias filter as a FILTER
-/// clause beside the query as MUST.
-fn with_alias_filter(query: Query, alias_filter: Option<Query>) -> Query {
-    match alias_filter {
-        Some(f) => Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: vec![f] },
-        None => query,
-    }
-}
-
-/// How hits.total is counted and rendered.
-#[derive(Clone, Copy)]
-struct TotalHitsOptions {
-    /// trackTotalHitsUpTo (SearchContext constants)
-    up_to: i32,
-    /// rest_total_hits_as_int
-    as_int: bool,
-}
-
-impl TotalHitsOptions {
-    /// SearchPhaseController.TopDocsStats.getTotalHits, then SearchHits'
-    /// rendering: `"total":N` as a number (-1 when not tracked), else an
-    /// object, absent when not tracked.
-    fn render(self, total: usize) -> String {
-        let tracked = match self.up_to {
-            TRACK_TOTAL_HITS_DISABLED => None,
-            TRACK_TOTAL_HITS_ACCURATE => Some((total, "eq")),
-            n if total <= n as usize => Some((total, "eq")),
-            n => Some((n as usize, "gte")),
-        };
-        match (self.as_int, tracked) {
-            (true, Some((value, _))) => format!(r#""total":{value},"#),
-            (true, None) => r#""total":-1,"#.to_string(),
-            (false, Some((value, relation))) => format!(r#""total":{{"value":{value},"relation":"{relation}"}},"#),
-            (false, None) => String::new(),
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn search(
-    reader: &mut IndexReader,
-    types: &dsl::FieldTypes,
-    index: &str,
-    q: Option<String>,
-    size_param: Option<i32>,
-    from_param: Option<i32>,
-    total_hits: TotalHitsOptions,
-    body: &[u8],
-    alias_filter: Option<Query>,
-) -> Result<Response, EsException> {
-    let started = Instant::now();
-    let allowed = ["query", "size", "from", "aggs", "aggregations"];
-    let (query, size, from) = parse_request(q, size_param, from_param, body, types, &allowed).map_err(dsl_exception)?;
-    let query = with_alias_filter(query, alias_filter);
-    let total = count(reader, &query).map_err(internal)?;
-    // aggregations over the live matching docs
-    let agg_request = body_aggs(body).map_err(dsl_exception)?;
-    let aggs_requested = agg_request.is_some();
-    let agg_specs = agg_request.unwrap_or_default();
-    let aggs_json = if agg_specs.is_empty() {
-        None
-    } else {
-        let matching = core_codec_lucene::search::matching_docs(reader, &query).map_err(internal)?;
-        Some(crate::aggs::compute(reader, &matching, &agg_specs, types).map_err(dsl_exception)?)
-    };
-    let hits = search_with(reader, &query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?;
-    let max_score = if size == 0 { None } else { hits.first().map(|h| h.score) };
-
-    // resolve stored _id / _routing / _source of the returned window
-    let mut docs_by_leaf: BTreeMap<usize, Vec<Vec<core_codec_lucene::stored_fields::StoredField>>> = BTreeMap::new();
-    let mut hit_json = Vec::new();
-    for h in hits.iter().skip(from).take(size) {
-        let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= h.doc).expect("doc within a leaf");
-        let leaf = &reader.leaves[leaf_idx];
-        if !docs_by_leaf.contains_key(&leaf_idx) {
-            docs_by_leaf.insert(leaf_idx, leaf.seg.stored_documents().map_err(internal)?);
-        }
-        let fields = &leaf.seg.fields;
-        let doc = &docs_by_leaf[&leaf_idx][(h.doc - leaf.doc_base) as usize];
-        let mut id = String::new();
-        let mut routing: Option<String> = None;
-        let mut source: Option<String> = None;
-        for sf in doc {
-            let name = fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
-            match (name, &sf.value) {
-                (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
-                (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
-                (Some("_source"), StoredValue::Binary(b)) => source = Some(String::from_utf8_lossy(b).into_owned()),
-                _ => {}
-            }
-        }
-        let mut one =
-            format!(r#"{{"_index":{},"_id":{},"_score":{}"#, string(index), string(&id), java_float(h.score));
-        if let Some(r) = routing {
-            one.push_str(&format!(r#","_routing":{}"#, string(&r)));
-        }
-        if let Some(src) = source {
-            one.push_str(r#","_source":"#);
-            one.push_str(&src); // raw copy, like ES's rawField path
-        }
-        one.push('}');
-        hit_json.push(one);
-    }
-    let total_json = total_hits.render(total);
-    // SearchPhaseController.newSearchPhaseResults: a request that only wants
-    // an accurate count (size 0, no aggregations; suggest, rank, knn and
-    // profile are not served here) is reduced by CountOnlyQueryPhaseResultConsumer,
-    // whose terminatedEarly is always set, so the response carries it
-    let terminated_early = if size == 0 && !aggs_requested && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE {
-        r#""terminated_early":false,"#
-    } else {
-        ""
-    };
-    let took = started.elapsed().as_millis();
-    Ok(Response::json(
-        200,
-        format!(
-            r#"{{"took":{took},"timed_out":false,{terminated_early}{SHARDS_OK},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}}}"#,
-            max_score.map(java_float).unwrap_or_else(|| "null".into()),
-            hit_json.join(","),
-            aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
-        ),
-    ))
-}
-
-/// Parse the body (allowed keys only), then apply the URL parameters on
-/// top of it as parseSearchSource does: `q` replaces the body's query,
-/// `size` / `from` (already validated non-negative) replace the body's.
-fn parse_request(
-    q: Option<String>,
-    size_param: Option<i32>,
-    from_param: Option<i32>,
-    body: &[u8],
-    types: &dsl::FieldTypes,
-    allowed_body: &[&str],
-) -> Result<(Query, usize, usize), DslError> {
-    let mut size = size_param.map_or(10, |n| n as usize);
-    let mut from = from_param.map_or(0, |n| n as usize);
-    let mut query: Option<Query> = None;
-    if !body.is_empty() {
-        let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
-            kind: "x_content_parse_exception",
-            reason: e.to_string(),
-        })?;
-        let obj = body.as_object().ok_or_else(|| DslError {
-            kind: "parsing_exception",
-            reason: "request body must be an object".into(),
-        })?;
-        for (k, v) in obj {
-            if !allowed_body.contains(&k.as_str()) {
-                return Err(DslError {
-                    kind: "unsupported_query_exception",
-                    reason: format!("request body key [{k}] is not supported yet"),
-                });
-            }
-            match k.as_str() {
-                "query" => query = Some(dsl::parse_query(v, types)?),
-                "size" | "from" => {
-                    let n = crate::aggs::coerce_int(v).ok_or_else(|| DslError {
-                        kind: "x_content_parse_exception",
-                        reason: format!("[{k}] failed to parse: {v}"),
-                    })?;
-                    if n < 0 {
-                        // SearchSourceBuilder.from / size word this differently
-                        let reason = if k == "from" {
-                            format!("[from] parameter cannot be negative but was [{n}]")
-                        } else {
-                            format!("[size] parameter cannot be negative, found [{n}]")
-                        };
-                        return Err(DslError { kind: "illegal_argument_exception", reason });
-                    }
-                    // URL parameters take precedence over the body
-                    if k == "size" && size_param.is_none() {
-                        size = n as usize
-                    } else if k == "from" && from_param.is_none() {
-                        from = n as usize
-                    }
-                }
-                _ => {} // aggs parsed separately by body_aggs
-            }
-        }
-    }
-    if let Some(v) = q {
-        query = Some(dsl::parse_uri_query(&v, types)?);
-    }
-    Ok((query.unwrap_or(Query::MatchAll), size, from))
-}
-
-/// The "aggs"/"aggregations" section of a search body, if any.
-/// The body's aggregations; None when it has no aggs / aggregations key.
-fn body_aggs(body: &[u8]) -> Result<Option<Vec<crate::aggs::AggSpec>>, DslError> {
-    if body.is_empty() {
-        return Ok(None);
-    }
-    let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
-        kind: "x_content_parse_exception",
-        reason: e.to_string(),
-    })?;
-    body.get("aggs").or_else(|| body.get("aggregations")).map(crate::aggs::parse_aggs).transpose()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn total_hits_render_like_search_hits() {
-        let t = |up_to, as_int| TotalHitsOptions { up_to, as_int };
-        assert_eq!(t(DEFAULT_TRACK_TOTAL_HITS_UP_TO, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
-        assert_eq!(t(3, false).render(5), r#""total":{"value":3,"relation":"gte"},"#);
-        assert_eq!(t(5, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
-        assert_eq!(t(TRACK_TOTAL_HITS_DISABLED, false).render(5), "");
-        assert_eq!(t(TRACK_TOTAL_HITS_ACCURATE, true).render(20_000), r#""total":20000,"#);
-        assert_eq!(t(TRACK_TOTAL_HITS_DISABLED, true).render(5), r#""total":-1,"#);
     }
 }

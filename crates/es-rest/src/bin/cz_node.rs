@@ -48,7 +48,7 @@ fn main() {
             }
         }
         for (name, e) in &node.statics {
-            eprintln!("  index {name} -> {} ({} mapped fields, read-only)", e.dir.display(),
+            eprintln!("  index {name} -> {} ({} shards, {} mapped fields, read-only)", e.dirs[0].display(), e.dirs.len(),
                 e.kinds.as_ref().map(|k| k.len()).unwrap_or(0));
         }
         node
@@ -58,7 +58,16 @@ fn main() {
             let (name, dir) = spec.split_once('=').expect("index spec must be name=dir");
             indices.insert(
                 name.to_string(),
-                IndexEntry { dir: PathBuf::from(dir), kinds: None, number_of_shards: 1, replicas: 0, hidden: false },
+                IndexEntry {
+                    dirs: vec![PathBuf::from(dir)],
+                    kinds: None,
+                    number_of_shards: 1,
+                    replicas: 0,
+                    hidden: false,
+                    // one shard: every routing value picks it
+                    routing: Ok(es_index::routing::IndexRouting::for_new_index(1)),
+                    write_blocked: false,
+                },
             );
         }
         Node { indices: None, statics: indices, settings }

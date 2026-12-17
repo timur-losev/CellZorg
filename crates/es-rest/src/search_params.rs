@@ -35,6 +35,8 @@ pub struct SearchParams {
     pub track_total_hits_up_to: Option<i32>,
     /// rest_total_hits_as_int: hits.total rendered as a number
     pub total_hits_as_int: bool,
+    /// the routing values (comma-separated) that pick the shards searched
+    pub routing: Option<String>,
     /// accepted by ES, not run here yet (first one is reported)
     pub not_yet: Vec<&'static str>,
 }
@@ -117,17 +119,15 @@ fn indices_options(req: &RestRequest, not_yet: &mut Vec<&'static str>) {
     }
 }
 
-/// SliceIndexing.parseSearchRoutingOrSliceWithProvenance(request, true).
-/// Search routing only picks the shards to ask; on the single-shard
-/// indices served here every routing value picks shard 0, so the value is
-/// honoured exactly by searching that shard.
-fn search_routing(req: &RestRequest) -> Result<(), EsException> {
-    req.param("routing");
+/// SliceIndexing.parseSearchRoutingOrSliceWithProvenance(request, true):
+/// the routing values, which pick the shards searched.
+fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
+    let routing = req.param("routing");
     if req.has_param("_slice") {
         // the slice feature flag is off in release builds
         return Err(EsException::illegal_argument("request does not support [_slice]"));
     }
-    Ok(())
+    Ok(routing)
 }
 
 /// RestRequest.hasContentOrSourceParam / contentOrSourceParam: a body given
@@ -266,7 +266,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         req.param_as_time("scroll")?;
         nv.push("scroll");
     }
-    search_routing(req)?;
+    p.routing = search_routing(req)?;
+    let nv = &mut p.not_yet;
     mark(nv, "preference", req.param("preference").is_some());
     indices_options(req, nv);
     // validateSearchRequest: checkRestTotalHits
@@ -307,7 +308,7 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     if !req.has_content() && !from_source_param {
         p.q = url_query(req, &mut p.not_yet)?;
     }
-    search_routing(req)?;
+    p.routing = search_routing(req)?;
     let nv = &mut p.not_yet;
     mark(nv, "min_score", req.param_as_float("min_score")?.is_some_and(|s| s != -1.0));
     mark(nv, "preference", req.param("preference").is_some());
@@ -413,7 +414,7 @@ mod tests {
         let r = req("GET", "/i/_search?q=a&size=3&from=1&routing=r&ccs_minimize_roundtrips=false", b"");
         let p = read_search_params(&r).unwrap();
         r.finish_prepare().unwrap();
-        assert_eq!((p.q.as_deref(), p.size, p.from), (Some("a"), Some(3), Some(1)));
+        assert_eq!((p.q.as_deref(), p.size, p.from, p.routing.as_deref()), (Some("a"), Some(3), Some(1), Some("r")));
         p.check_supported("_search").unwrap();
 
         let r = req("GET", "/i/_search?sort=a&explain=true", b"");

@@ -6,7 +6,8 @@ live ES 9.6.0 (:9200) and cz-node (:9201) and compare what lands on disk.
 Usage: python -I diff_disk.py --cz-data <cz indices dir> [--es-data <dir>]
                               <index-name> <scenario>
 
-Three checks:
+Three checks, for every shard of the index (one, unless the scenario
+names a shard count in SHARDS):
   1. after every step, the shard's index directory holds the same file
      names (segments, gen'd doc-values updates, commit points);
   2. at the end, lucene-dump of both directories is identical once segment
@@ -135,6 +136,28 @@ SCENARIOS = {
     ],
 }
 RANDOM_IDS = {"autoid"}
+
+# a three-shard index: documents reach the shard their id or routing
+# hashes to (Murmur3 over UTF-16, modulo the shard count), and each shard
+# keeps its own segments, sequence numbers and commits
+SCENARIOS["shards"] = [
+    ("index 1..9", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n{"n":%d,"t":"v%d"}\n' % (i, i, i % 4) for i in range(1, 10))),
+    ("index routed", "POST", "/_bulk", None,
+     '{"index":{"_id":"r1","routing":"abc"}}\n{"n":20}\n{"index":{"_id":"r2","routing":"abc"}}\n{"n":21}\n'
+     '{"index":{"_id":"u","routing":"\u00fcn\u00efc\u00f8d\u00e9"}}\n{"n":22,"s":"routed text"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("overwrite 4", "PUT", "/_doc/4", {"n": 40, "t": "w"}, None),
+    ("delete 8", "DELETE", "/_doc/8", None, None),
+    ("delete r1 routed", "DELETE", "/_doc/r1?routing=abc", None, None),
+    ("delete r2 unrouted (other shard)", "DELETE", "/_doc/r2", None, None),
+    ("get u routed", "GET", "/_doc/u?routing=%C3%BCn%C3%AFc%C3%B8d%C3%A9", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("index 10", "PUT", "/_doc/10", {"n": 10}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+SHARDS = {"shards": 3}
 
 
 def call(base, method, path, body=None, raw=None):
@@ -288,53 +311,57 @@ def main():
     a = ap.parse_args()
     nodes = {"es": (a.es, a.es_data), "cz": (a.cz, a.cz_data)}
 
+    shards = SHARDS.get(a.scenario, 1)
     dirs = {}
     for node, (base, data) in nodes.items():
         call(base, "DELETE", "/" + a.index)
         before = set(os.listdir(data))
-        st, body = call(base, "PUT", "/" + a.index,
-                        {"settings": {"number_of_replicas": 0, "refresh_interval": "-1"}, "mappings": MAPPING})
+        settings = {"number_of_replicas": 0, "refresh_interval": "-1", "number_of_shards": shards}
+        st, body = call(base, "PUT", "/" + a.index, {"settings": settings, "mappings": MAPPING})
         new = set(os.listdir(data)) - before
         if st != 200 or len(new) != 1:
             sys.exit(f"{node}: create index failed: {st} {body}")
-        dirs[node] = os.path.join(data, new.pop(), "0", "index")
+        uuid = new.pop()
+        dirs[node] = [os.path.join(data, uuid, str(i), "index") for i in range(shards)]
 
     ok = True
     for label, method, path, body, raw in SCENARIOS[a.scenario]:
         out = {}
         for node, (base, _) in nodes.items():
             st, _ = call(base, method, f"/{a.index}{path}", body, raw)
-            out[node] = (st, listing(dirs[node]))
+            out[node] = (st, [listing(d) for d in dirs[node]])
         same = out["es"] == out["cz"]
         ok &= same
         print(f"{'SAME' if same else 'DIFF'} {label}: {out['es'][0]}")
-        print("   es:", " ".join(out["es"][1]))
-        if not same:
-            print("   cz:", " ".join(out["cz"][1]), out["cz"][0])
+        for i in range(shards):
+            print(f"   es[{i}]:", " ".join(out["es"][1][i]))
+            if not same:
+                print(f"   cz[{i}]:", " ".join(out["cz"][1][i]), out["cz"][0])
 
-    dumps = {}
-    for node in nodes:
-        text = subprocess.run([a.dump, dirs[node]], capture_output=True, text=True).stdout
-        text = re.sub(r"\b[0-9a-f]{32}\b", "<id>", text)
-        text = re.sub(r"(history_uuid|translog_uuid) = \S+", r"\1 = <uuid>", text)
+    for shard in range(shards):
+        dumps = {}
+        for node in nodes:
+            text = subprocess.run([a.dump, dirs[node][shard]], capture_output=True, text=True).stdout
+            text = re.sub(r"\b[0-9a-f]{32}\b", "<id>", text)
+            text = re.sub(r"(history_uuid|translog_uuid) = \S+", r"\1 = <uuid>", text)
+            if a.scenario in RANDOM_IDS:
+                text = re.sub(r"0x[0-9a-f]{30}\b", "<auto-id>", text)
+            dumps[node] = text.splitlines()
+        diff = [(i, x, y) for i, (x, y) in enumerate(zip(dumps["es"], dumps["cz"])) if x != y]
+        if len(dumps["es"]) != len(dumps["cz"]):
+            print(f"shard {shard}: dump lengths differ", len(dumps["es"]), len(dumps["cz"]))
+            ok = False
+        for i, x, y in diff[:40]:
+            print(f"dump line {i}: es: {x}\n             cz: {y}")
+        ok &= not diff
+        print(f"shard {shard} final dump:", "IDENTICAL (modulo ids)" if not diff else f"{len(diff)} lines differ",
+              f"({len(dumps['es'])} lines)")
+
+        same_bytes = compare_bytes(dirs["es"][shard], dirs["cz"][shard])
         if a.scenario in RANDOM_IDS:
-            text = re.sub(r"0x[0-9a-f]{30}\b", "<auto-id>", text)
-        dumps[node] = text.splitlines()
-    diff = [(i, x, y) for i, (x, y) in enumerate(zip(dumps["es"], dumps["cz"])) if x != y]
-    if len(dumps["es"]) != len(dumps["cz"]):
-        print("dump lengths differ", len(dumps["es"]), len(dumps["cz"]))
-        ok = False
-    for i, x, y in diff[:40]:
-        print(f"dump line {i}: es: {x}\n             cz: {y}")
-    ok &= not diff
-    print("final dump:", "IDENTICAL (modulo ids)" if not diff else f"{len(diff)} lines differ",
-          f"({len(dumps['es'])} lines)")
-
-    same_bytes = compare_bytes(dirs["es"], dirs["cz"])
-    if a.scenario in RANDOM_IDS:
-        print("bytes: informational (auto-generated ids differ)")
-    else:
-        ok &= same_bytes
+            print("bytes: informational (auto-generated ids differ)")
+        else:
+            ok &= same_bytes
     print("RESULT:", "MATCH" if ok else "MISMATCH")
     sys.exit(0 if ok else 1)
 

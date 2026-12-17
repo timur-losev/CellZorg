@@ -1,0 +1,710 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/ms-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-0",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-one",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/ms-a",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "k2": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "d": {
+      "type": "date"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ms-0",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "k2": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/ms-one",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_bulk?refresh=true",
+  "body": null,
+  "raw": "{\"index\": {\"_id\": \"1\"}}\n{\"k\": \"y\", \"k2\": \"v7\", \"n\": 3, \"d\": \"2024-01-02T00:00:00Z\", \"t\": \"brown fox\"}\n{\"index\": {\"_id\": \"2\"}}\n{\"k\": \"z\", \"k2\": \"v14\", \"n\": 6, \"d\": \"2024-01-03T00:00:00Z\", \"t\": \"fox dog over\"}\n{\"index\": {\"_id\": \"3\"}}\n{\"k\": \"x\", \"k2\": \"v6\", \"n\": 9, \"d\": \"2024-01-04T00:00:00Z\", \"t\": \"lazy over cat fox\"}\n{\"index\": {\"_id\": \"4\"}}\n{\"k\": \"y\", \"k2\": \"v13\", \"n\": 12, \"d\": \"2024-01-05T00:00:00Z\", \"t\": \"dog red fox over quick\"}\n{\"index\": {\"_id\": \"5\", \"routing\": \"r2\"}}\n{\"k\": \"z\", \"k2\": \"v5\", \"n\": 15, \"d\": \"2024-01-06T00:00:00Z\", \"t\": \"jumps\"}\n{\"index\": {\"_id\": \"6\"}}\n{\"k\": \"x\", \"k2\": \"v12\", \"n\": 1, \"d\": \"2024-01-07T00:00:00Z\", \"t\": \"over fox\"}\n{\"index\": {\"_id\": \"7\"}}\n{\"k\": \"y\", \"k2\": \"v4\", \"n\": 4, \"d\": \"2024-01-08T00:00:00Z\", \"t\": \"the dog brown\"}\n{\"index\": {\"_id\": \"8\"}}\n{\"k\": \"z\", \"k2\": \"v11\", \"n\": 7, \"d\": \"2024-01-09T00:00:00Z\", \"t\": \"red over dog fox\"}\n{\"index\": {\"_id\": \"9\"}}\n{\"k\": \"x\", \"k2\": \"v3\", \"n\": 10, \"d\": \"2024-01-10T00:00:00Z\", \"t\": \"cat red the over jumps\"}\n{\"index\": {\"_id\": \"10\", \"routing\": \"r1\"}}\n{\"k\": \"y\", \"k2\": \"v10\", \"n\": 13, \"d\": \"2024-01-11T00:00:00Z\", \"t\": \"quick\"}\n{\"index\": {\"_id\": \"11\"}}\n{\"k\": \"z\", \"k2\": \"v2\", \"n\": 16, \"d\": \"2024-01-12T00:00:00Z\", \"t\": \"brown fox\"}\n{\"index\": {\"_id\": \"12\"}}\n{\"k\": \"x\", \"k2\": \"v9\", \"n\": 2, \"d\": \"2024-01-13T00:00:00Z\", \"t\": \"fox dog over\"}\n{\"index\": {\"_id\": \"13\"}}\n{\"k\": \"y\", \"k2\": \"v1\", \"n\": 5, \"d\": \"2024-01-14T00:00:00Z\", \"t\": \"lazy over cat fox\"}\n{\"index\": {\"_id\": \"14\"}}\n{\"k\": \"z\", \"k2\": \"v8\", \"n\": 8, \"d\": \"2024-01-15T00:00:00Z\", \"t\": \"dog red fox over quick\"}\n{\"index\": {\"_id\": \"15\", \"routing\": \"r2\"}}\n{\"k\": \"x\", \"k2\": \"v0\", \"n\": 11, \"d\": \"2024-01-16T00:00:00Z\", \"t\": \"jumps\"}\n{\"index\": {\"_id\": \"16\"}}\n{\"k\": \"y\", \"k2\": \"v7\", \"n\": 14, \"d\": \"2024-01-17T00:00:00Z\", \"t\": \"over fox\"}\n{\"index\": {\"_id\": \"17\"}}\n{\"k\": \"z\", \"k2\": \"v14\", \"n\": 0, \"d\": \"2024-01-18T00:00:00Z\", \"t\": \"the dog brown\"}\n{\"index\": {\"_id\": \"18\"}}\n{\"k\": \"x\", \"k2\": \"v6\", \"n\": 3, \"d\": \"2024-01-19T00:00:00Z\", \"t\": \"red over dog fox\"}\n{\"index\": {\"_id\": \"19\"}}\n{\"k\": \"y\", \"k2\": \"v13\", \"n\": 6, \"d\": \"2024-01-20T00:00:00Z\", \"t\": \"cat red the over jumps\"}\n{\"index\": {\"_id\": \"20\", \"routing\": \"r1\"}}\n{\"k\": \"z\", \"k2\": \"v5\", \"n\": 9, \"d\": \"2024-01-21T00:00:00Z\", \"t\": \"quick\"}\n{\"index\": {\"_id\": \"21\"}}\n{\"k\": \"x\", \"k2\": \"v12\", \"n\": 12, \"d\": \"2024-01-22T00:00:00Z\", \"t\": \"brown fox\"}\n{\"index\": {\"_id\": \"22\"}}\n{\"k\": \"y\", \"k2\": \"v4\", \"n\": 15, \"d\": \"2024-01-23T00:00:00Z\", \"t\": \"fox dog over\"}\n{\"index\": {\"_id\": \"23\"}}\n{\"k\": \"z\", \"k2\": \"v11\", \"n\": 1, \"d\": \"2024-01-24T00:00:00Z\", \"t\": \"lazy over cat fox\"}\n{\"index\": {\"_id\": \"24\"}}\n{\"k\": \"x\", \"k2\": \"v3\", \"n\": 4, \"d\": \"2024-01-25T00:00:00Z\", \"t\": \"dog red fox over quick\"}\n{\"index\": {\"_id\": \"25\", \"routing\": \"r2\"}}\n{\"k\": \"y\", \"k2\": \"v10\", \"n\": 7, \"d\": \"2024-01-26T00:00:00Z\", \"t\": \"jumps\"}\n{\"index\": {\"_id\": \"26\"}}\n{\"k\": \"z\", \"k2\": \"v2\", \"n\": 10, \"d\": \"2024-01-27T00:00:00Z\", \"t\": \"over fox\"}\n{\"index\": {\"_id\": \"27\"}}\n{\"k\": \"x\", \"k2\": \"v9\", \"n\": 13, \"d\": \"2024-01-28T00:00:00Z\", \"t\": \"the dog brown\"}\n{\"index\": {\"_id\": \"28\"}}\n{\"k\": \"y\", \"k2\": \"v1\", \"n\": 16, \"d\": \"2024-01-01T00:00:00Z\", \"t\": \"red over dog fox\"}\n{\"index\": {\"_id\": \"29\"}}\n{\"k\": \"z\", \"k2\": \"v8\", \"n\": 2, \"d\": \"2024-01-02T00:00:00Z\", \"t\": \"cat red the over jumps\"}\n{\"index\": {\"_id\": \"30\", \"routing\": \"r1\"}}\n{\"k\": \"x\", \"k2\": \"v0\", \"n\": 5, \"d\": \"2024-01-03T00:00:00Z\", \"t\": \"quick\"}\n{\"index\": {\"_id\": \"31\"}}\n{\"k\": \"y\", \"k2\": \"v7\", \"n\": 8, \"d\": \"2024-01-04T00:00:00Z\", \"t\": \"brown fox\"}\n{\"index\": {\"_id\": \"32\"}}\n{\"k\": \"z\", \"k2\": \"v14\", \"n\": 11, \"d\": \"2024-01-05T00:00:00Z\", \"t\": \"fox dog over\"}\n{\"index\": {\"_id\": \"33\"}}\n{\"k\": \"x\", \"k2\": \"v6\", \"n\": 14, \"d\": \"2024-01-06T00:00:00Z\", \"t\": \"lazy over cat fox\"}\n{\"index\": {\"_id\": \"34\"}}\n{\"k\": \"y\", \"k2\": \"v13\", \"n\": 0, \"d\": \"2024-01-07T00:00:00Z\", \"t\": \"dog red fox over quick\"}\n{\"index\": {\"_id\": \"35\", \"routing\": \"r2\"}}\n{\"k\": \"z\", \"k2\": \"v5\", \"n\": 3, \"d\": \"2024-01-08T00:00:00Z\", \"t\": \"jumps\"}\n{\"index\": {\"_id\": \"36\"}}\n{\"k\": \"x\", \"k2\": \"v12\", \"n\": 6, \"d\": \"2024-01-09T00:00:00Z\", \"t\": \"over fox\"}\n{\"index\": {\"_id\": \"37\"}}\n{\"k\": \"y\", \"k2\": \"v4\", \"n\": 9, \"d\": \"2024-01-10T00:00:00Z\", \"t\": \"the dog brown\"}\n{\"index\": {\"_id\": \"38\"}}\n{\"k\": \"z\", \"k2\": \"v11\", \"n\": 12, \"d\": \"2024-01-11T00:00:00Z\", \"t\": \"red over dog fox\"}\n{\"index\": {\"_id\": \"39\"}}\n{\"k\": \"x\", \"k2\": \"v3\", \"n\": 15, \"d\": \"2024-01-12T00:00:00Z\", \"t\": \"cat red the over jumps\"}\n{\"index\": {\"_id\": \"40\", \"routing\": \"r1\"}}\n{\"k\": \"y\", \"k2\": \"v10\", \"n\": 1, \"d\": \"2024-01-13T00:00:00Z\", \"t\": \"quick\"}\n{\"index\": {\"_id\": \"41\"}}\n{\"k\": \"z\", \"k2\": \"v2\", \"n\": 4, \"d\": \"2024-01-14T00:00:00Z\", \"t\": \"brown fox\"}\n{\"index\": {\"_id\": \"42\"}}\n{\"k\": \"x\", \"k2\": \"v9\", \"n\": 7, \"d\": \"2024-01-15T00:00:00Z\", \"t\": \"fox dog over\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/ms-0/_bulk?refresh=true",
+  "body": null,
+  "raw": "{\"index\": {\"_id\": \"b1\"}}\n{\"k\": \"w\", \"k2\": \"v1\", \"n\": 5, \"t\": \"quick fox 1\"}\n{\"index\": {\"_id\": \"b2\"}}\n{\"k\": \"x\", \"k2\": \"v2\", \"n\": 10, \"t\": \"quick fox 2\"}\n{\"index\": {\"_id\": \"b3\"}}\n{\"k\": \"w\", \"k2\": \"v3\", \"n\": 15, \"t\": \"quick fox 3\"}\n{\"index\": {\"_id\": \"b4\"}}\n{\"k\": \"x\", \"k2\": \"v0\", \"n\": 20, \"t\": \"quick fox 4\"}\n{\"index\": {\"_id\": \"b5\"}}\n{\"k\": \"w\", \"k2\": \"v1\", \"n\": 25, \"t\": \"quick fox 5\"}\n{\"index\": {\"_id\": \"b6\"}}\n{\"k\": \"x\", \"k2\": \"v2\", \"n\": 30, \"t\": \"quick fox 6\"}\n{\"index\": {\"_id\": \"b7\"}}\n{\"k\": \"w\", \"k2\": \"v3\", \"n\": 35, \"t\": \"quick fox 7\"}\n{\"index\": {\"_id\": \"b8\"}}\n{\"k\": \"x\", \"k2\": \"v0\", \"n\": 40, \"t\": \"quick fox 8\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/ms-one/_bulk?refresh=true",
+  "body": null,
+  "raw": "{\"index\": {\"_id\": \"o1\"}}\n{\"k\": \"x\", \"n\": 1}\n{\"index\": {\"_id\": \"o2\", \"routing\": \"zz\"}}\n{\"k\": \"y\", \"n\": 2}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_doc/8",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_doc/10?routing=r1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_doc/10",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_doc/15?routing=r2",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/ms-a/_doc/1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/ms-a,ms-0",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_refresh",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ms-*/_refresh",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a,ms-0/_flush",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?size=50",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?from=5&size=7",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?from=40&size=7",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": "quick fox"
+    }
+   },
+   "size": 15
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a,ms-0/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": "quick"
+    }
+   },
+   "size": 60
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a,ms-0/_search?size=60",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-*/_search?size=3",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-*/_search?size=0",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?size=0&track_total_hits=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a,ms-0/_search?track_total_hits=3&size=2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?rest_total_hits_as_int=true&size=1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a,ms-0/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-*/_count?q=k:x",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ms-*/_count",
+  "body": {
+   "query": {
+    "term": {
+     "k": "y"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?q=t:dog&size=20",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-nomatch*/_search",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-nomatch*/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-nomatch*/_search?track_total_hits=false",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?routing=r1&size=50",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?routing=r1,r2&size=50",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_count?routing=r2",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a,ms-0/_count?routing=r1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a,ms-0/_search?routing=abc&size=50",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_count?routing=",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_search?routing=&size=0",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "ms-a",
+      "alias": "ms-ar",
+      "search_routing": "r1,r2"
+     }
+    },
+    {
+     "add": {
+      "index": "ms-a",
+      "alias": "ms-af",
+      "filter": {
+       "term": {
+        "k": "x"
+       }
+      }
+     }
+    },
+    {
+     "add": {
+      "index": "ms-0",
+      "alias": "ms-af",
+      "filter": {
+       "term": {
+        "k": "w"
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ms-ar/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-ar*/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-ar,ms-a/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a,ms-ar/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-ar/_search?routing=r1&size=50",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-ar/_count?routing=r9",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-ar,ms-a/_count?routing=r9",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-af/_search?size=50",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-af/_count",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a*/_count?routing=r1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "m": {
+     "terms": {
+      "field": "k"
+     }
+    },
+    "b": {
+     "terms": {
+      "field": "k2",
+      "size": 1
+     }
+    },
+    "zz": {
+     "min": {
+      "field": "d"
+     }
+    },
+    "sum_n": {
+     "sum": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search?routing=r1",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "m": {
+     "terms": {
+      "field": "k"
+     }
+    },
+    "b": {
+     "terms": {
+      "field": "k2",
+      "size": 1
+     }
+    },
+    "zz": {
+     "min": {
+      "field": "d"
+     }
+    },
+    "sum_n": {
+     "sum": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-one/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "m": {
+     "terms": {
+      "field": "k"
+     }
+    },
+    "b": {
+     "terms": {
+      "field": "k2",
+      "size": 1
+     }
+    },
+    "zz": {
+     "min": {
+      "field": "d"
+     }
+    },
+    "sum_n": {
+     "sum": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "k2": {
+     "terms": {
+      "field": "k2",
+      "size": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "k2": {
+     "terms": {
+      "field": "k2",
+      "size": 20
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "n": {
+     "terms": {
+      "field": "n",
+      "size": 4
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "s": {
+     "stats": {
+      "field": "n"
+     }
+    },
+    "a": {
+     "avg": {
+      "field": "n"
+     }
+    },
+    "c": {
+     "value_count": {
+      "field": "n"
+     }
+    },
+    "mx": {
+     "max": {
+      "field": "d"
+     }
+    },
+    "ds": {
+     "stats": {
+      "field": "d"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a,ms-0/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "min_d": {
+     "min": {
+      "field": "d"
+     }
+    },
+    "max_d": {
+     "max": {
+      "field": "d"
+     }
+    },
+    "sum_d": {
+     "sum": {
+      "field": "d"
+     }
+    },
+    "avg_d": {
+     "avg": {
+      "field": "d"
+     }
+    },
+    "stats_d": {
+     "stats": {
+      "field": "d"
+     }
+    },
+    "terms_d": {
+     "terms": {
+      "field": "d",
+      "size": 2
+     }
+    },
+    "k": {
+     "terms": {
+      "field": "k"
+     }
+    },
+    "none": {
+     "min": {
+      "field": "missing"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-*/_search",
+  "body": {
+   "size": 2,
+   "query": {
+    "match": {
+     "t": "fox"
+    }
+   },
+   "aggs": {
+    "k": {
+     "terms": {
+      "field": "k"
+     }
+    },
+    "n": {
+     "sum": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ms-a/_search",
+  "body": {
+   "size": 0,
+   "query": {
+    "term": {
+     "k": "nothing"
+    }
+   },
+   "aggs": {
+    "k": {
+     "terms": {
+      "field": "k"
+     }
+    },
+    "m": {
+     "min": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-a/_doc/7?refresh=true",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-a/_doc/20?refresh=true",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-a/_doc/20?routing=r1&refresh=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/ms-a/_count",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-a",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-0",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/ms-one",
+  "body": null,
+  "compare": false
+ }
+]

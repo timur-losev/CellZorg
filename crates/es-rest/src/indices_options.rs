@@ -65,6 +65,13 @@ impl IndicesOptions {
         ..IndicesOptions::STRICT_EXPAND_OPEN
     };
 
+    /// IndicesOptions.STRICT_EXPAND_OPEN_FORBID_CLOSED
+    /// (BroadcastRequest.DEFAULT_INDICES_OPTIONS).
+    pub const STRICT_EXPAND_OPEN_FORBID_CLOSED: IndicesOptions = IndicesOptions {
+        allow_closed_indices: false,
+        ..IndicesOptions::STRICT_EXPAND_OPEN
+    };
+
     /// IndicesOptions.STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED
     /// (SearchRequest.DEFAULT_INDICES_OPTIONS).
     pub const STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED: IndicesOptions = IndicesOptions {

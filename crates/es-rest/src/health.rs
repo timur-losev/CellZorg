@@ -213,7 +213,7 @@ fn all_indices(node: &Node) -> Vec<IndexShards> {
     let mut out: Vec<IndexShards> = Vec::new();
     if let Some(indices) = &node.indices {
         for svc in indices.all() {
-            out.push(IndexShards { name: svc.name().to_string(), shards: 1, replicas: svc.number_of_replicas() });
+            out.push(IndexShards { name: svc.name().to_string(), shards: svc.number_of_shards(), replicas: svc.number_of_replicas() });
         }
     }
     for (name, e) in &node.statics {

@@ -10,7 +10,8 @@
 //     WildcardExpressionResolver, DateMathExpressionResolver (scanner),
 //     SelectorResolver, combineSelector, isNoneExpression, concreteIndices,
 //     resolvesToMoreThanOneIndex, resolveWriteIndexAbstraction,
-//     resolveExpressions, indexAliases / filteringAliases, isAllIndices)
+//     resolveExpressions, indexAliases / filteringAliases, isAllIndices,
+//     resolveSearchRouting, collectRoutings)
 //   transport/RemoteClusterAware.java (isRemoteIndexName, getRemoteIndexExpressions)
 //   action/support/IndexComponentSelector.java
 //   cluster/metadata/ProjectMetadata.java (getConcrete*Indices, findDataStreams,
@@ -38,7 +39,7 @@ use serde_json::Value;
 
 use crate::action::Node;
 use crate::glob::{glob_match, is_match_all_pattern, is_simple_match_pattern, is_suffix_match_pattern};
-use crate::indices_options::IndicesOptions;
+use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::settings_xcontent::Settings;
 
 /// The index metadata the index APIs read.
@@ -903,6 +904,92 @@ pub fn filtering_aliases(project: &Project, index: &str, resolved: &BTreeSet<Str
     Ok(Some(aliases))
 }
 
+/// IndexNameExpressionResolver.resolveSearchRouting: the routing values of
+/// each concrete index a search names, where routing narrows the shards
+/// searched; None when no index is routed. An alias's search_routing
+/// applies to its indices, intersected with the request's routing; an
+/// index (or a non-routing alias, or a data stream that allows custom
+/// routing) takes the request's routing. Two Elasticsearch quirks are
+/// kept: an empty intersection drops the index from the map, so all its
+/// shards are searched, and an index first reached unrouted stays
+/// unrouted (`norouting`) whatever later expressions say.
+pub fn resolve_search_routing(
+    project: &Project,
+    routing: Option<&str>,
+    expressions: &[String],
+) -> Result<Option<BTreeMap<String, BTreeSet<String>>>, EsException> {
+    let ctx = Context { project, options: IndicesOptions::LENIENT_EXPAND_OPEN, include_data_streams: true, preserve_aliases: false };
+    let resolved = resolve_expressions_to_resources(&ctx, expressions)?;
+    let param: Option<BTreeSet<String>> = routing.map(|r| split_string_by_comma(r).into_iter().collect());
+    let mut routings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut norouting: BTreeSet<String> = BTreeSet::new();
+    // collectRoutings
+    let collect = |routings: &mut BTreeMap<String, BTreeSet<String>>, norouting: &mut BTreeSet<String>, index: &str| {
+        if norouting.insert(index.to_string()) {
+            match &param {
+                Some(p) => {
+                    routings.insert(index.to_string(), p.clone());
+                }
+                None => {
+                    routings.remove(index);
+                }
+            }
+        }
+    };
+    for (resource, selector) in &resolved {
+        match project.lookup(resource) {
+            Some(Abstraction::Alias(alias)) => {
+                if alias.data_stream {
+                    return Err(data_stream_alias_not_supported(&alias.name));
+                }
+                // an index alias has no failure indices
+                let indices: &[String] = if ctx.include_regular(*selector) { &alias.indices } else { &[] };
+                for index in indices {
+                    if norouting.contains(index) {
+                        continue;
+                    }
+                    let values = project
+                        .indices
+                        .get(index)
+                        .and_then(|m| m.aliases.get(&alias.name))
+                        .and_then(|am| am.search_routing.as_deref())
+                        .map(split_string_by_comma)
+                        .unwrap_or_default();
+                    if values.is_empty() {
+                        collect(&mut routings, &mut norouting, index);
+                        continue;
+                    }
+                    let r = routings.entry(index.clone()).or_default();
+                    r.extend(values);
+                    if let Some(p) = &param {
+                        r.retain(|v| p.contains(v));
+                    }
+                    if r.is_empty() {
+                        routings.remove(index);
+                    }
+                }
+            }
+            Some(Abstraction::DataStream(ds)) => {
+                if !ds.allow_custom_routing {
+                    continue;
+                }
+                if ctx.include_regular(*selector) {
+                    for index in &ds.indices {
+                        collect(&mut routings, &mut norouting, index);
+                    }
+                }
+                if ctx.include_failures(*selector) {
+                    for index in &ds.failure_indices {
+                        collect(&mut routings, &mut norouting, index);
+                    }
+                }
+            }
+            _ => collect(&mut routings, &mut norouting, resource),
+        }
+    }
+    Ok((!routings.is_empty()).then_some(routings))
+}
+
 /// IndexNameExpressionResolver.resolveWriteIndexAbstraction for a write
 /// request's index (no wildcards): the index a write to `name` goes to.
 pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: bool) -> Result<String, EsException> {
@@ -1021,7 +1108,7 @@ mod tests {
         p.indices.get_mut(".ds-ilm-1").unwrap().data_stream = Some("ilm".into());
         p.data_streams.insert(
             "ilm".into(),
-            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![] },
+            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false },
         );
         p
     }
@@ -1161,6 +1248,35 @@ mod tests {
             resolve_index_routing(&p, None, "both").unwrap_err().reason,
             "Alias [both] has more than one index associated with it [[w1, w2]], can't execute a single index op"
         );
+    }
+
+    #[test]
+    fn search_routing_like_elasticsearch() {
+        let mut p = alias_project();
+        let am = AliasMetadata { search_routing: Some("a,b".into()), ..Default::default() };
+        p.indices.get_mut("w2").unwrap().aliases.insert("sr".into(), am);
+        p.build_aliases(&[]);
+        let run = |routing: Option<&str>, exprs: &[&str]| {
+            resolve_search_routing(&p, routing, &exprs.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+        };
+        let one = |index: &str, values: &[&str]| {
+            Some(BTreeMap::from([(index.to_string(), values.iter().map(|v| v.to_string()).collect::<BTreeSet<_>>())]))
+        };
+        assert_eq!(run(None, &["w1", "w2"]), None);
+        // the request's routing applies to every index it names
+        assert_eq!(run(Some("x,y"), &["w1"]), one("w1", &["x", "y"]));
+        // an alias's search routing, intersected with the request's
+        assert_eq!(run(None, &["only1"]), one("w1", &["r1"]));
+        assert_eq!(run(Some("b,c"), &["sr"]), one("w2", &["b"]));
+        // an empty intersection drops the index: all its shards are searched
+        assert_eq!(run(Some("c"), &["sr"]), None);
+        // an index reached unrouted stays unrouted, before or after the alias
+        assert_eq!(run(None, &["w1", "only1"]), None);
+        assert_eq!(run(None, &["only1", "w1"]), None);
+        // a wildcard expands the alias to its indices: its routing is lost
+        assert_eq!(run(None, &["only*"]), None);
+        // an empty routing parameter routes to no value at all
+        assert_eq!(run(Some(""), &["w1"]), one("w1", &[]));
     }
 
     #[test]
