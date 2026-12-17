@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Method: original (a JSON reader written for this project; the behaviours it
 // reproduces — raw number text, duplicate-key rejection, depth and number
-// length limits — are those of the Jackson configuration ES 9.6.0 parses
-// documents with, observed through the public API)
+// length limits, comments — are those of the Jackson configuration ES 9.6.0
+// parses documents with, observed through the public API)
 //
 // Reads a JSON document into an order-preserving tree. Unlike serde_json it
 // keeps the exact text of every number (ES indexes `1.50` into a keyword as
@@ -92,6 +92,8 @@ pub struct JsonError {
     /// 1-based line and column of the offending byte
     pub line: usize,
     pub column: usize,
+    /// the input ended where more was expected (Jackson's JsonEOFException)
+    pub at_end: bool,
 }
 
 struct Reader<'a> {
@@ -112,9 +114,10 @@ impl<'a> Reader<'a> {
 /// is allowed).
 pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
     let mut r = Reader::new(bytes);
-    r.ws();
+    r.skip_bom();
+    r.ws()?;
     let v = r.node()?;
-    r.ws();
+    r.ws()?;
     if r.i != r.b.len() {
         return Err(r.err("found extra data after the root value"));
     }
@@ -126,12 +129,35 @@ pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
 /// caller (a streaming parser stops at the end of the root value).
 pub fn parse_prefix(bytes: &[u8]) -> Result<(Node, usize), JsonError> {
     let mut r = Reader::new(bytes);
-    r.ws();
+    r.skip_bom();
+    r.ws()?;
     let v = r.node()?;
     Ok((v, r.i))
 }
 
+/// The offset of the first byte at or after `from` that is neither
+/// whitespace nor inside a comment (the length when none is left): where a
+/// streaming parser would read its next token. A malformed or unterminated
+/// comment is an error.
+pub fn skip_insignificant(bytes: &[u8], from: usize) -> Result<usize, JsonError> {
+    let mut r = Reader::new(bytes);
+    if from == 0 {
+        r.skip_bom();
+    }
+    r.i = r.i.max(from);
+    r.ws()?;
+    Ok(r.i)
+}
+
 impl<'a> Reader<'a> {
+    /// A UTF-8 byte order mark before the first token, which Jackson's
+    /// byte-source bootstrapping skips.
+    fn skip_bom(&mut self) {
+        if self.b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            self.i = 3;
+        }
+    }
+
     /// The 1-based line and column of offset `i`, counted on from the last
     /// offset asked for (offsets mostly only grow).
     fn line_col_at(&self, i: usize) -> (usize, usize) {
@@ -156,7 +182,7 @@ impl<'a> Reader<'a> {
 
     fn err(&self, msg: &str) -> JsonError {
         let (line, column) = self.line_col();
-        JsonError { message: msg.to_string(), line, column }
+        JsonError { message: msg.to_string(), line, column, at_end: self.i >= self.b.len() }
     }
 
     fn node(&mut self) -> Result<Node, JsonError> {
@@ -171,9 +197,46 @@ impl<'a> Reader<'a> {
         Ok(Node { val, line, column, end, key: None })
     }
 
-    fn ws(&mut self) {
-        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
-            self.i += 1;
+    /// Whitespace and, as ES's JSON factory allows them, `/* ... */` and
+    /// `// ...` comments (a line comment ends at a CR or LF); `#` is no
+    /// comment.
+    fn ws(&mut self) -> Result<(), JsonError> {
+        const EOF_IN_COMMENT: &str = "Unexpected end-of-input in a comment";
+        loop {
+            match self.peek() {
+                Some(b' ' | b'\t' | b'\n' | b'\r') => self.i += 1,
+                Some(b'/') => {
+                    self.i += 1;
+                    match self.peek() {
+                        None => return Err(self.err(EOF_IN_COMMENT)),
+                        Some(b'*') => {
+                            self.i += 1;
+                            loop {
+                                match self.peek() {
+                                    None => return Err(self.err(EOF_IN_COMMENT)),
+                                    Some(b'*') if self.b.get(self.i + 1) == Some(&b'/') => {
+                                        self.i += 2;
+                                        break;
+                                    }
+                                    Some(_) => self.i += 1,
+                                }
+                            }
+                        }
+                        Some(b'/') => {
+                            while self.peek().is_some_and(|c| c != b'\n' && c != b'\r') {
+                                self.i += 1;
+                            }
+                        }
+                        Some(c) => {
+                            return Err(self.err(&format!(
+                                "Unexpected character ('{}' (code {c})): was expecting either '*' or '/' for a comment",
+                                c as char
+                            )))
+                        }
+                    }
+                }
+                _ => return Ok(()),
+            }
         }
     }
 
@@ -217,14 +280,14 @@ impl<'a> Reader<'a> {
         self.i += 1;
         let mut entries: Vec<(String, Node)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        self.ws();
+        self.ws()?;
         if self.peek() == Some(b'}') {
             self.i += 1;
             self.depth -= 1;
             return Ok(JVal::Obj(entries));
         }
         loop {
-            self.ws();
+            self.ws()?;
             if self.peek() != Some(b'"') {
                 return Err(self.err("was expecting double-quote to start field name"));
             }
@@ -235,16 +298,16 @@ impl<'a> Reader<'a> {
                 // just after its closing quote
                 return Err(self.err(&format!("Duplicate field '{key}'")));
             }
-            self.ws();
+            self.ws()?;
             if self.peek() != Some(b':') {
                 return Err(self.err("was expecting a colon to separate field name and value"));
             }
             self.i += 1;
-            self.ws();
+            self.ws()?;
             let mut v = self.node()?;
             v.key = Some(key_location);
             entries.push((key, v));
-            self.ws();
+            self.ws()?;
             match self.peek() {
                 Some(b',') => self.i += 1,
                 Some(b'}') => {
@@ -262,16 +325,16 @@ impl<'a> Reader<'a> {
         self.enter()?;
         self.i += 1;
         let mut items = Vec::new();
-        self.ws();
+        self.ws()?;
         if self.peek() == Some(b']') {
             self.i += 1;
             self.depth -= 1;
             return Ok(JVal::Arr(items));
         }
         loop {
-            self.ws();
+            self.ws()?;
             items.push(self.node()?);
-            self.ws();
+            self.ws()?;
             match self.peek() {
                 Some(b',') => self.i += 1,
                 Some(b']') => {
@@ -431,6 +494,23 @@ mod tests {
         assert_eq!(a[1].val, JVal::Num { raw: "-0".into(), is_int: true });
         assert_eq!(a[2].val, JVal::Num { raw: "2e3".into(), is_int: false });
         assert_eq!(a[3].val, JVal::Str("xé😀".into()));
+    }
+
+    #[test]
+    fn skips_comments_and_a_bom() {
+        let n = parse(b"\xEF\xBB\xBF/* a */ {\"k\": // b\n 1 /* ** / */, \"s\": \"/* no */\"} // c").unwrap();
+        let JVal::Obj(e) = &n.val else { panic!() };
+        assert_eq!(e[0].1.val, JVal::Num { raw: "1".into(), is_int: true });
+        assert_eq!(e[1].1.val, JVal::Str("/* no */".into()));
+        assert!(parse(b"{\"k\":\r\n// c\r\n1}").is_ok());
+        let e = parse(br#"{"k": 1 /* open"#).unwrap_err();
+        assert!(e.at_end && e.message.contains("in a comment"));
+        assert_eq!((e.line, e.column), (1, 16));
+        let e = parse(br#"{"k": 1 /x }"#).unwrap_err();
+        assert!(!e.at_end && e.message.contains("for a comment"));
+        assert_eq!((e.line, e.column), (1, 10));
+        assert!(parse(br#"{"k": 1} /"#).unwrap_err().at_end);
+        assert!(parse(b"{\"k\": 1 # no\n}").is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //     (of, fromXContent, parseStringArray, parseFromRestRequest, filter, hasFilter)
 //   server/src/main/java/org/elasticsearch/search/lookup/SourceFilter.java (excludesAll too)
 //   server/src/main/java/org/elasticsearch/search/lookup/Source.java (filter, empty)
+//   libs/x-content/src/main/java/org/elasticsearch/xcontent/XContentFactory.java (xContentType)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
 //     (filter, compileAutomaton, makeMatchDotsInFieldNames)
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (simpleMatchToNonDeterminizedAutomaton)
@@ -87,7 +88,7 @@ impl FetchSourceContext {
     /// this port does not map yet, so it never changes a source here.
     pub fn from_xcontent(node: &Node) -> Result<FetchSourceContext, EsException> {
         let unknown_key = |token: &Node, field: &str| {
-            EsException::parsing(token.line, token.column, format!("Unknown key for a {} in [{field}].", token_name(&token.val)))
+            EsException::parsing(token.line, token.column, format!("Unknown key for a {} in [{field}].", token.val.token_name()))
         };
         let mut ctx = FetchSourceContext::of(true, Vec::new(), Vec::new());
         match &node.val {
@@ -137,7 +138,7 @@ impl FetchSourceContext {
                     node.column,
                     format!(
                         "Expected one of [VALUE_BOOLEAN, VALUE_STRING, START_ARRAY, START_OBJECT] but found [{}]",
-                        token_name(other)
+                        other.token_name()
                     ),
                 ))
             }
@@ -157,18 +158,6 @@ impl FetchSourceContext {
     }
 }
 
-/// XContentParser.Token's name for the first token of a value.
-pub(crate) fn token_name(v: &JVal) -> &'static str {
-    match v {
-        JVal::Null => "VALUE_NULL",
-        JVal::Bool(_) => "VALUE_BOOLEAN",
-        JVal::Num { .. } => "VALUE_NUMBER",
-        JVal::Str(_) => "VALUE_STRING",
-        JVal::Arr(_) => "START_ARRAY",
-        JVal::Obj(_) => "START_OBJECT",
-    }
-}
-
 /// XContentParser.text: a scalar's text (a number as written, a boolean
 /// as true / false); anything else is refused.
 fn text(node: &Node) -> Result<String, EsException> {
@@ -179,19 +168,52 @@ fn text(node: &Node) -> Result<String, EsException> {
         other => Err(EsException::illegal_argument(format!(
             "Expected text at {} but found {}",
             node.location(),
-            token_name(other)
+            other.token_name()
         ))),
     }
 }
 
 /// The source a get returns (ShardGetService.innerGetFetch): None when it
-/// is not fetched, else the stored source through the context's filter.
+/// is not fetched, else the stored source through the context's filter. A
+/// source led by a comment is refused (see detected_as_json).
 pub fn fetched_source(source: &[u8], fetch: Option<&FetchSourceContext>) -> Result<Option<Vec<u8>>, EsException> {
     match fetch {
-        None => Ok(Some(source.to_vec())),
         Some(f) if !f.fetch => Ok(None),
+        _ if !detected_as_json(source) => Err(undetected_source()),
+        None => Ok(Some(source.to_vec())),
         Some(f) => f.filter().filter_bytes(source).map(Some),
     }
+}
+
+/// XContentFactory.xContentType on a stored JSON source (no other content
+/// type is stored here): `{` first, or, as the last chance for JSON, an
+/// optional UTF-8 BOM, bytes Character.isWhitespace accepts, then `{`. A
+/// document led by a comment is indexed and stored as sent, but its source
+/// is not detected as any content type, and ES fails wherever it renders or
+/// filters it.
+pub fn detected_as_json(source: &[u8]) -> bool {
+    let body = source.strip_prefix(b"\xEF\xBB\xBF".as_slice()).filter(|_| source.len() > 3).unwrap_or(source);
+    let java_whitespace = |b: u8| matches!(b, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | 0x1C..=0x1F | b' ');
+    source.first() == Some(&b'{') || body.iter().find(|&&b| !java_whitespace(b)) == Some(&b'{')
+}
+
+/// What ES's raw rendering of an undetected source fails with
+/// (XContentHelper.writeRawField, via CompressorFactory.compressor), status
+/// 500.
+pub fn not_x_content() -> EsException {
+    let mut e = EsException::java(
+        "not_x_content_exception",
+        "Compressor detection can only be called on some xcontent bytes or compressed xcontent bytes",
+    );
+    e.status = 500;
+    e
+}
+
+/// The other paths over an undetected source (filtering it, get_source,
+/// mget), where ES fails with a NullPointerException or by closing the
+/// connection: refused explicitly here.
+pub fn undetected_source() -> EsException {
+    EsException::not_supported("returning or filtering a _source that does not start with an object (a leading comment) is not supported yet")
 }
 
 /// SourceFilter

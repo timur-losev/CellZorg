@@ -28,7 +28,7 @@ use es_index::errors::EsException;
 use crate::admin::body_parse_error;
 use crate::media_type::XContentType;
 use crate::rest::RestRequest;
-use crate::source_filter::{token_name, FetchSourceContext};
+use crate::source_filter::FetchSourceContext;
 
 /// The URL parameters a search or count request carries.
 #[derive(Debug, Default)]
@@ -171,7 +171,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     // withContentOrSourceParamParserOrNull, then parseSearchRequest, which
     // parses the body first: a `source` holding no token fails there
     p.body = content_or_source_param(req)?;
-    if !req.has_content() && req.has_param("source") && p.body.iter().all(u8::is_ascii_whitespace) {
+    if (req.has_content() || req.has_param("source")) && body_is_blank(&p.body)? {
         return Err(EsException::parsing(1, 0, "Expected [START_OBJECT] but found [null]"));
     }
     p.fetch_source = body_fetch_source(&p.body)?;
@@ -324,17 +324,22 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     Ok(p)
 }
 
+/// The body holds no token: only whitespace and comments.
+fn body_is_blank(body: &[u8]) -> Result<bool, EsException> {
+    Ok(es_data::json::skip_insignificant(body, 0).map_err(body_parse_error)? == body.len())
+}
+
 /// The body read as JSON: None when it holds no token; a syntax error is
 /// an x_content_parse_exception, a root that is not an object the
 /// ParsingException of SearchSourceBuilder.parseXContent and
 /// RestActions.getQueryContent (both word it alike).
 fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
-    if body.iter().all(u8::is_ascii_whitespace) {
+    if body_is_blank(body)? {
         return Ok(None);
     }
     let root = es_data::json::parse(body).map_err(body_parse_error)?;
     if !matches!(root.val, JVal::Obj(_)) {
-        let reason = format!("Expected [START_OBJECT] but found [{}]", token_name(&root.val));
+        let reason = format!("Expected [START_OBJECT] but found [{}]", root.val.token_name());
         return Err(EsException::parsing(root.line, root.column, reason));
     }
     Ok(Some(root))
@@ -366,7 +371,7 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     // RestActions.getQueryContent: a body holding no token is no query;
     // an object of the query alone (project_routing goes on to the
     // translator, which refuses it as not supported)
-    if p.body.iter().all(u8::is_ascii_whitespace) {
+    if body_is_blank(&p.body)? {
         p.body.clear();
     }
     if let Some(JVal::Obj(entries)) = body_root(&p.body)?.map(|n| n.val) {

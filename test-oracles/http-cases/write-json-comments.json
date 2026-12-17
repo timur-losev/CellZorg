@@ -1,0 +1,214 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-jc-a",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a",
+  "raw": "{\"settings\": /* c */ {\"number_of_shards\": 1, \"number_of_replicas\": 0}, // x\n \"mappings\": {\"properties\": {\"k\": {\"type\": \"keyword\"}, \"n\": {\"type\": \"long\"}}}}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/1",
+  "raw": "{ /* a */ \"k\": \"x\", // b\n \"n\": 1 }"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/2",
+  "raw": "/* lead */ {\"k\": \"y\"} // tail"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/3",
+  "raw": "{\"k\": \"z\"}/**/"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/9",
+  "raw": "{\"k\": \"v\", \"n\": /**/1/**/}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/11",
+  "raw": "{\"k\": \"v\"} //"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/12",
+  "raw": "{\"k\":\r\n// c\r\n\"v\"}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/13",
+  "raw": "{\"k\": \"/* not */ // a comment\"}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/14",
+  "raw": "{\"k\": \"v\" /* ** / */ }"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/30",
+  "raw": "\ufeff{\"k\": \"bom\"}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_doc/32",
+  "raw": "\ufeff /* c */ {\"k\": \"bomc\"}"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"zz-jc-a\",\"_id\":\"20\"}} // c\n{\"k\": \"b\" /* c */}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"zz-jc-a\",\"_id\":\"21\"}} /* c */ \n{\"k\": \"c\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/3"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/9"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/12"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/13"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/14"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/20"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/21"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/30"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/32"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-jc-a/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/2?_source=false"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "2"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_doc/1?_source_includes=k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_source/1?_source_excludes=n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_search",
+  "raw": "{ /* c */ \"query\": {\"term\": {\"k\": \"x\"}} // q\n}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_search",
+  "raw": "{\"size\": /* */ 1, \"_source\": /* */ \"k\"}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_search?size=1",
+  "raw": "/* just a comment */"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_search?size=1",
+  "raw": "  \n "
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_count",
+  "raw": "{\"query\": /* */ {\"match_all\": {}}}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-a/_count",
+  "raw": "// nothing\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "raw": "{\"docs\": [ /* c */ {\"_index\": \"zz-jc-a\", \"_id\": \"1\"}]}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-jc-a/_mapping",
+  "raw": "{\"properties\": /* c */ {\"m\": {\"type\": \"keyword\"}}}"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_mapping"
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases",
+  "raw": "{\"actions\": [ // c\n {\"add\": {\"index\": \"zz-jc-a\", \"alias\": \"zz-jc-al\", \"filter\": {\"term\": /* c */ {\"k\": \"x\"}}}}]}"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-jc-a/_alias/zz-jc-al"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-jc-al/_search",
+  "raw": "{\"_source\": false}"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-jc-a",
+  "compare": false
+ }
+]

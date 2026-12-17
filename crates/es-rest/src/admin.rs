@@ -54,6 +54,11 @@ pub fn to_value(n: &JNode) -> Value {
 
 /// A request body that failed to parse as JSON.
 pub fn body_parse_error(e: es_data::json::JsonError) -> EsException {
+    if e.at_end {
+        // JsonXContentParser.handleParserException: a JsonEOFException
+        let reason = format!("[{}:{}] Unexpected end of file", e.line, e.column);
+        return EsException::java("x_content_e_o_f_exception", reason).with_cause(EsException::java("json_e_o_f_exception", e.message));
+    }
     let reason = format!("[{}:{}] {}", e.line, e.column, e.message);
     EsException::java("x_content_parse_exception", reason.clone()).with_cause(EsException::java("json_parse_exception", e.message))
 }

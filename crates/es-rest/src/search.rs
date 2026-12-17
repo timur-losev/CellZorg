@@ -55,7 +55,7 @@ use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{java_float, string};
 use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
 use crate::rest::RestRequest;
-use crate::source_filter::{FetchSourceContext, SourceFilter};
+use crate::source_filter::{detected_as_json, not_x_content, undetected_source, FetchSourceContext, SourceFilter};
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -217,7 +217,7 @@ impl ShardRequest {
         if self.q.is_some() {
             return true;
         }
-        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&self.body) else {
+        let Ok(Value::Object(body)) = body_value(&self.body) else {
             return false;
         };
         match body.get("query") {
@@ -485,6 +485,11 @@ impl SourcePhase {
     /// The hit's _source as rendered; the filter's error is a failure of
     /// the hit's shard.
     fn render(&self, source: &[u8]) -> Result<Option<String>, EsException> {
+        if !matches!(self, SourcePhase::Skip) && !detected_as_json(source) {
+            // a source led by a comment: SearchHit's writeRawField fails
+            // on it; ES fails filtered ones with a NullPointerException
+            return Err(if matches!(self, SourcePhase::Raw) { not_x_content() } else { undetected_source() });
+        }
         Ok(match self {
             SourcePhase::Skip => None,
             // a raw copy, like ES's rawField path
@@ -602,10 +607,7 @@ fn parse_request(
     let mut from = from_param.map_or(0, |n| n as usize);
     let mut query: Option<Query> = None;
     if !body.is_empty() {
-        let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
-            kind: "x_content_parse_exception",
-            reason: e.to_string(),
-        })?;
+        let body = body_value(body)?;
         let obj = body.as_object().ok_or_else(|| DslError {
             kind: "parsing_exception",
             reason: "request body must be an object".into(),
@@ -650,15 +652,20 @@ fn parse_request(
     Ok((query.unwrap_or(Query::MatchAll), size, from))
 }
 
+/// The body read as JSON the way ES reads it (comments allowed; syntax
+/// errors were reported by search_params' read of the same body).
+fn body_value(body: &[u8]) -> Result<Value, DslError> {
+    es_data::json::parse(body)
+        .map(|root| crate::admin::to_value(&root))
+        .map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message })
+}
+
 /// The body's aggregations; None when it has no aggs / aggregations key.
 fn body_aggs(body: &[u8]) -> Result<Option<Vec<AggSpec>>, DslError> {
     if body.is_empty() {
         return Ok(None);
     }
-    let body: Value = serde_json::from_slice(body).map_err(|e| DslError {
-        kind: "x_content_parse_exception",
-        reason: e.to_string(),
-    })?;
+    let body = body_value(body)?;
     body.get("aggs").or_else(|| body.get("aggregations")).map(crate::aggs::parse_aggs).transpose()
 }
 

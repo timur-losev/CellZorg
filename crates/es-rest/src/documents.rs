@@ -69,7 +69,7 @@ use crate::json::string;
 use crate::indices_options::IndicesOptions;
 use crate::resolver::{concrete_index_names, resolve_index_routing, resolve_write_index, resolve_write_index_routing, Project};
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
-use crate::source_filter::{fetched_source, FetchSourceContext};
+use crate::source_filter::{detected_as_json, fetched_source, not_x_content, FetchSourceContext};
 
 /// Versions.MATCH_ANY / MATCH_DELETED
 pub const MATCH_ANY: i64 = -3;
@@ -894,7 +894,20 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let index = svc.name().to_string();
     let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, version, version_type)?;
     let source = match &found {
-        Some(g) => fetched_source(&g.source, fetch.as_ref())?,
+        Some(g) => {
+            let raw = fetch.as_ref().is_none_or(|f| f.fetch && !f.has_filter());
+            if raw && !detected_as_json(&g.source) {
+                // GetResult.toXContent's writeRawField fails with the
+                // response object open
+                let mut e = not_x_content();
+                e.suppressed.push(
+                    EsException::java("illegal_state_exception", "Failed to close the XContentBuilder")
+                        .with_cause(EsException::java("i_o_exception", "Unclosed object or array found")),
+                );
+                return Err(e);
+            }
+            fetched_source(&g.source, fetch.as_ref())?
+        }
         None => None,
     };
     let status = if found.is_some() { 200 } else { 404 };
@@ -1173,7 +1186,8 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
     if fields.len() > 1 {
         return Err(malformed(line, "expected END_OBJECT but found [FIELD_NAME]".into()));
     }
-    if bytes[end..].iter().any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+    // parser.nextToken() != null: comments are skipped, a broken one fails
+    if es_data::json::skip_insignificant(bytes, end).map_err(body_parse_error)? < bytes.len() {
         return Err(malformed(line, "unexpected data after the closing brace".into()));
     }
     Ok(Some(match op {
