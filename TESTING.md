@@ -144,16 +144,21 @@ tests run, 60 skipped, 1 file unparsed):
 |---|---|---|
 | 2026-12-17 | c3140b8 (before the REST router) | 79 (3.0%) |
 | 2026-12-17 | the aliases slice | 166 (6.4%): no test that passed before fails; the 87 new passes are mostly the `indices.*_alias*` suites |
+| 2026-12-17 | fields without terms | 181 (7.0%): no regressions; no 500 answers left |
 
-Both runs are depressed by the same cz bug: at test 1,375
-(`search/160_exists_query`) a refresh panics (`removal index (is 0)
-should be < len (is 0)`), the locks it held stay poisoned, and the 1,259
-failing tests after it answer 500. Of the 2,429 failures in the second
-run, 1,255 start at a step cz answers with an explicit
-`feature_not_supported` or `unsupported_query_exception` (top causes:
-`index.mapping.source.mode`, nodes info, synonyms, cluster state, `ip`
-fields, `index.mode`, close index), 1,112 at another error (1,101 of them
-that 500), and 62 at a failed assertion.
+The first two runs were depressed by a cz bug: at test 1,375
+(`search/160_exists_query`) a refresh panicked on a text field holding
+only an empty string, the locks it held stayed poisoned, and the 1,259
+failing tests after it answered 500. In the third run, 2,374 of the 2,414
+failures start at a step cz answers with an explicit
+`feature_not_supported` or `unsupported_query_exception`. Top causes:
+unsupported field types (685; `dense_vector` 395, `ip` 82, `nested` 56,
+`completion` 45, ...),
+`index.mode` (176), `index.mapping.source.mode` (164), more than one shard
+(144+), nodes info, synonyms, cluster state, close index, snapshot
+repositories, index templates, custom date `format`s in mappings,
+multi-index `_search`, put mapping. 28 fail an assertion and 12 at another
+error.
 
 
 ## 4. L2 — differential harness

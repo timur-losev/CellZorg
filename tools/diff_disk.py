@@ -41,7 +41,7 @@ HEADER_MAGIC = 0x3FD76C17
 FOOTER_LEN = 16
 
 BULK = '{"index":{"_id":"1"}}\n{"n":1,"t":"a"}\n{"index":{"_id":"2"}}\n{"n":2,"t":"b"}\n'
-MAPPING = {"properties": {"n": {"type": "long"}, "t": {"type": "keyword"}, "x": {"type": "long"}}}
+MAPPING = {"properties": {"n": {"type": "long"}, "t": {"type": "keyword"}, "x": {"type": "long"}, "s": {"type": "text"}}}
 
 # (label, method, path under the index, JSON body, raw NDJSON body)
 SCENARIOS = {
@@ -118,6 +118,19 @@ SCENARIOS = {
         ("auto 8", "POST", "/_doc", {"n": 9}, None),
         ("get missing", "GET", "/_doc/zz", None, None),
         ("bulk auto+x", "POST", "/_bulk", None, '{"index":{}}\n{"n":10}\n{"index":{"_id":"x"}}\n{"n":11}\n'),
+        ("flush", "POST", "/_flush", None, None),
+    ],
+    # values that index no tokens: an empty text string is in the field
+    # infos and the norms (norm 0) but not in the terms dictionary, and its
+    # field gets no postings-format attributes while no document has terms;
+    # an empty keyword is the empty term
+    "empty": [
+        ("empty text", "PUT", "/_doc/1", {"n": 1, "s": ""}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("text and empty keyword", "PUT", "/_doc/2", {"s": "alpha beta", "t": ""}, None),
+        ("empty text again", "PUT", "/_doc/3", {"s": ""}, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("keyword only", "PUT", "/_doc/4", {"t": "a"}, None),
         ("flush", "POST", "/_flush", None, None),
     ],
 }

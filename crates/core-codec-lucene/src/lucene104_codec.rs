@@ -72,10 +72,11 @@ pub fn write_segment(
     let by_number: HashMap<i32, &FieldData> = fields.iter().map(|f| (f.number, f)).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
 
-    // ---- postings: one PerFieldPostingsFormat group, fields by name
+    // ---- postings: one PerFieldPostingsFormat group, fields by name; only
+    // fields with terms reach it (FreqProxTermsWriter.flush)
     let mut group: Vec<(i32, FieldPostingsIn)> = fields
         .iter()
-        .filter(|f| f.index_options != IndexOptions::None)
+        .filter(|f| f.index_options != IndexOptions::None && !f.postings.is_empty())
         .map(|f| (f.number, FieldPostingsIn { opts: opts(f.index_options), terms: f.postings.clone() }))
         .collect();
     sort_by_field_name(&mut group, |n| by_number[&n].name.clone());
@@ -170,7 +171,7 @@ pub fn write_segment(
                 attrs.push(("PerFieldDocValuesFormat.format".into(), "Lucene90".into()));
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
-            if f.index_options != IndexOptions::None {
+            if f.index_options != IndexOptions::None && !f.postings.is_empty() {
                 attrs.push(("PerFieldPostingsFormat.format".into(), "Lucene104".into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
             }

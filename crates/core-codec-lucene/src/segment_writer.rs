@@ -4,7 +4,8 @@
 //   Lucene94FieldInfosFormat, Lucene104PostingsWriter,
 //   Lucene90CompressingStoredFieldsWriter, FieldsIndexWriter,
 //   LZ4WithPresetDictCompressionMode; DocumentsWriterPerThread
-//   .sealFlushedSegment, IndexWriter.createCompoundFile, SegmentInfo files)
+//   .sealFlushedSegment, IndexWriter.createCompoundFile, SegmentInfo files,
+//   FreqProxTermsWriter.flush, Lucene103BlockTreeTermsWriter.TermsWriter.finish)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -123,12 +124,17 @@ pub fn build_postings_group(
         term: Vec<u8>,
         state: crate::postings::IntBlockTermState,
     }
-    let mut field_terms: Vec<(i32, Vec<TermMeta>)> = Vec::new();
+    let mut field_terms: Vec<(i32, &FieldPostingsIn, Vec<TermMeta>)> = Vec::new();
     let mut max_num_impacts = 0i32;
     let mut max_impact_bytes = 0i32;
     let mut max_num_impacts_l1 = 0i32;
     let mut max_impact_bytes_l1 = 0i32;
-    for (field, input) in fields {
+    // FreqProxTermsWriter.flush hands the postings format only the fields
+    // with at least one term (a field whose values produced no tokens, e.g.
+    // an empty string, is in FieldInfos and norms but not in the terms
+    // dictionary); BlockTreeTermsWriter.TermsWriter.finish likewise writes
+    // nothing for numTerms == 0
+    for (field, input) in fields.iter().filter(|(_, input)| !input.terms.is_empty()) {
         let mut metas = Vec::new();
         {
             let mut pw = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), input.opts);
@@ -141,7 +147,7 @@ pub fn build_postings_group(
             max_num_impacts_l1 = max_num_impacts_l1.max(pw.max_num_impacts_l1);
             max_impact_bytes_l1 = max_impact_bytes_l1.max(pw.max_impact_bytes_l1);
         }
-        field_terms.push((*field, metas));
+        field_terms.push((*field, input, metas));
     }
     doc_out.write_footer();
     let doc_len = doc_out.len();
@@ -168,8 +174,7 @@ pub fn build_postings_group(
     tip.write_index_header("BlockTreeTermsIndex", 0, seg_id, suffix);
     let mut tmd_fields = Output::new();
 
-    for (idx, (field, metas)) in field_terms.iter().enumerate() {
-        let input = &fields[idx].1;
+    for (field, input, metas) in &field_terms {
         let mut tw = terms_writer::TermsWriter::new(&mut tim, input.opts);
         for m in metas {
             tw.write_term(m.term.clone(), m.state.clone());
@@ -1186,4 +1191,36 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         names.push(name.clone());
     }
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::postings_writer::{IndexOpts, Posting};
+
+    fn field(terms: &[&str]) -> FieldPostingsIn {
+        FieldPostingsIn {
+            opts: IndexOpts::Positions,
+            terms: terms
+                .iter()
+                .map(|t| (t.as_bytes().to_vec(), vec![Posting { doc: 0, freq: 1, positions: vec![0], norm: 1 }]))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_field_without_terms_is_left_out_of_the_terms_dictionary() {
+        // FreqProxTermsWriter.flush drops a field with no terms (e.g. only
+        // an empty string was indexed): the group is written as if the
+        // field were not there, and nothing panics
+        let id = [7u8; ID_LENGTH];
+        let with = build_postings_group(&id, "Lucene104_0", &[(1, field(&[])), (2, field(&["a", "b"])), (3, field(&[]))], true);
+        let without = build_postings_group(&id, "Lucene104_0", &[(2, field(&["a", "b"]))], true);
+        assert_eq!((with.doc, with.pos, with.psm), (without.doc, without.pos, without.psm));
+        assert_eq!((with.tim, with.tip, with.tmd), (without.tim, without.tip, without.tmd));
+        // a group of empty fields alone still has the headers and footers
+        // and a zero field count, no panic
+        let empty = build_postings_group(&id, "Lucene104_0", &[(1, field(&[]))], true);
+        assert!(!empty.tmd.is_empty());
+    }
 }

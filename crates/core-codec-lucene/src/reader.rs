@@ -3,6 +3,7 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90LiveDocsFormat.java
 //   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
 //   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
+//   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerFieldPostingsFormat.java (FieldsReader)
 //   (composition over the ported format readers in this crate)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -222,6 +223,12 @@ impl SegmentHandle {
             return Ok(None);
         };
         if info.index_options == IndexOptions::None {
+            return Ok(None);
+        }
+        // PerFieldPostingsFormat.FieldsReader skips an indexed field without
+        // a format attribute: it had no terms when the segment was written
+        // (e.g. only empty strings), so it has no postings here
+        if !info.attributes.contains_key("PerFieldPostingsFormat.format") {
             return Ok(None);
         }
         let suffix = self.postings_suffix(&info)?;

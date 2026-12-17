@@ -47,6 +47,12 @@ fn opts(o: IndexOptions) -> IndexOpts {
     }
 }
 
+/// Whether the field reaches the postings format in this segment: indexed
+/// and with at least one term.
+fn has_terms(f: &FieldData) -> bool {
+    f.index_options != IndexOptions::None && !f.postings.is_empty()
+}
+
 fn postings_input(f: &FieldData) -> FieldPostingsIn {
     FieldPostingsIn { opts: opts(f.index_options), terms: f.postings.clone() }
 }
@@ -86,10 +92,14 @@ pub fn write_es96_segment(
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
 
-    // ---- postings: _id through the bloom filter, the rest plain Lucene104
+    // ---- postings: _id through the bloom filter, the rest plain Lucene104.
+    // Only fields with terms reach PerFieldPostingsFormat (FreqProxTermsWriter
+    // drops the others): a field whose values produced no tokens gets no
+    // group, no format attributes, and no files when it is alone (as 9.6.0
+    // writes it: tools/diff_disk.py scenario `empty`)
     let mut id_group: Vec<(i32, FieldPostingsIn)> = Vec::new();
     let mut group: Vec<(i32, FieldPostingsIn)> = Vec::new();
-    for f in fields.iter().filter(|f| f.index_options != IndexOptions::None) {
+    for f in fields.iter().filter(|f| has_terms(f)) {
         if f.name == ID_FIELD {
             id_group.push((f.number, postings_input(f)));
         } else {
@@ -193,7 +203,7 @@ pub fn write_es96_segment(
                 attrs.push(("PerFieldDocValuesFormat.format".into(), "Lucene90".into()));
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
-            if f.index_options != IndexOptions::None {
+            if has_terms(f) {
                 let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { "Lucene104" };
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
