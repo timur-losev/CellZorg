@@ -117,6 +117,11 @@ impl EsException {
             .with_index(index, "_na_")
     }
 
+    /// IndexClosedException: "closed", with the index metadata.
+    pub fn index_closed(index: &str, uuid: &str) -> Self {
+        Self::new("index_closed_exception", "closed", 400).with_index(index, uuid)
+    }
+
     /// IndexNotFoundException(String customMessage, String index):
     /// "no such index [index] and customMessage".
     pub fn index_not_found_because(index: &str, message: &str) -> Self {

@@ -22,16 +22,22 @@
 //     (resolveAndValidateAliases), IndexMetadata.java (Builder.build: alias self-conflict),
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexAliasesService.java
 //     (the cluster state update around applyAliasActions)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexStateService.java
+//     (addIndexClosedBlocks, closeRoutingTable, openIndices, VERIFIED_BEFORE_CLOSE_SETTING,
+//      isIndexVerifiedBeforeClosed)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/close/TransportVerifyShardBeforeCloseAction.java
+//   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (validateShardLimit for opening)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
 // the list of indices: at startup each of its indices this node can serve is
 // reopened as a restarted primary (primary term and metadata version + 1,
-// published with the next term); the others (other shard counts, closed,
-// mappings or metadata this port cannot carry) are served read-only from
-// their latest commit and written back to the state unchanged. Creating
-// and deleting an index publishes a new cluster state first, as the master
-// does, then the data-node side follows: `indices/<uuid>/_state/state-N.st`
-// (the dangling indices info) and the shard.
+// published with the next term), a closed one on a NoOpEngine; the others
+// (other shard counts, closed without verification, mappings or metadata
+// this port cannot carry) are served read-only from their latest commit and
+// written back to the state unchanged. Creating, deleting, closing and
+// opening an index publishes new cluster states first, as the master does,
+// then the data-node side follows: `indices/<uuid>/_state/state-N.st` (the
+// dangling indices info) and the shards.
 //
 // The node lock, metadata versions and file layout follow Elasticsearch; the
 // periodic tasks (refresh, retention lease sync, idle flush, translog trim)
@@ -69,7 +75,7 @@ use crate::settings::{
     parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
     INDEX_REFRESH_INTERVAL,
 };
-use crate::shard::{now_millis, IndexShard, SHARD_INACTIVE_TIME};
+use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::uuids::random_base64_uuid;
 
 /// MetadataCreateIndexService.MAX_INDEX_NAME_BYTES
@@ -78,6 +84,8 @@ pub const MAX_INDEX_NAME_BYTES: usize = 255;
 pub(crate) const INVALID_FILENAME_CHARS: &str = "[' ','\"','*',',','/','<','>','?','\\','|']";
 /// index.max_refresh_listeners default
 pub const MAX_REFRESH_LISTENERS: usize = 1000;
+/// MetadataIndexStateService.VERIFIED_BEFORE_CLOSE_SETTING
+pub const VERIFIED_BEFORE_CLOSE: &str = "index.verified_before_close";
 /// IndexService.RETENTION_LEASE_SYNC_INTERVAL_SETTING default
 const RETENTION_LEASE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// IndexingMemoryController.SHARD_INACTIVE_INTERVAL_TIME_SETTING default
@@ -296,6 +304,10 @@ impl ShardCell {
     fn new(shard: IndexShard) -> ShardCell {
         ShardCell { shard: Mutex::new(Some(shard)), refreshed: Condvar::new(), waiters: AtomicUsize::new(0) }
     }
+
+    fn empty() -> ShardCell {
+        ShardCell { shard: Mutex::new(None), refreshed: Condvar::new(), waiters: AtomicUsize::new(0) }
+    }
 }
 
 /// One index held by this node: its metadata and its shards, all primaries
@@ -312,8 +324,12 @@ pub struct IndexService {
     /// has none); replaced by dynamic mapping updates
     mapping: RwLock<(Arc<Mapping>, Option<Value>)>,
     metadata: Mutex<IndexMetadata>,
-    /// by shard id
+    /// by shard id; every cell empty when the index is closed
     shards: Vec<ShardCell>,
+    /// the index was closed: its shards answer index_closed_exception
+    closed: AtomicBool,
+    /// the copies of a closed index (NoOpEngine), by shard id
+    closed_shards: Mutex<Vec<ClosedShard>>,
     timers: Mutex<Timers>,
 }
 
@@ -358,6 +374,30 @@ impl IndexService {
         shards: Vec<IndexShard>,
     ) -> Result<IndexService, BoxErr> {
         assert_eq!(shards.len(), metadata.number_of_shards() as usize, "one shard per shard id");
+        Self::build(metadata, path, mapping, shards.into_iter().map(ShardCell::new).collect(), Vec::new())
+    }
+
+    /// A closed index whose copies are assigned here (replicated closed
+    /// indices: every copy of an index closed by a verified close is
+    /// allocated, on a NoOpEngine).
+    fn new_closed(
+        metadata: IndexMetadata,
+        path: PathBuf,
+        mapping: Arc<Mapping>,
+        closed_shards: Vec<ClosedShard>,
+    ) -> Result<IndexService, BoxErr> {
+        assert_eq!(closed_shards.len(), metadata.number_of_shards() as usize, "one copy per shard id");
+        let cells = closed_shards.iter().map(|_| ShardCell::empty()).collect();
+        Self::build(metadata, path, mapping, cells, closed_shards)
+    }
+
+    fn build(
+        metadata: IndexMetadata,
+        path: PathBuf,
+        mapping: Arc<Mapping>,
+        shards: Vec<ShardCell>,
+        closed_shards: Vec<ClosedShard>,
+    ) -> Result<IndexService, BoxErr> {
         let routing = IndexRouting::from_metadata(&metadata)?;
         let refresh = metadata.setting(INDEX_REFRESH_INTERVAL).map(str::to_string);
         let refresh_ms = match &refresh {
@@ -380,7 +420,9 @@ impl IndexService {
             routing,
             mapping: RwLock::new((mapping, mapping_source)),
             metadata: Mutex::new(metadata),
-            shards: shards.into_iter().map(ShardCell::new).collect(),
+            shards,
+            closed: AtomicBool::new(!closed_shards.is_empty()),
+            closed_shards: Mutex::new(closed_shards),
             timers: Mutex::new(Timers {
                 next_refresh: refresh_interval.map(|d| now + d),
                 next_lease_sync: now + RETENTION_LEASE_SYNC_INTERVAL,
@@ -388,6 +430,11 @@ impl IndexService {
                 next_trim: now + TRANSLOG_RETENTION_CHECK_INTERVAL,
             }),
         })
+    }
+
+    /// The index is closed (IndexMetadata.State.CLOSE).
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     pub fn name(&self) -> &str {
@@ -434,6 +481,9 @@ impl IndexService {
         let cell = &self.shards[id as usize];
         let guard = cell.shard.lock().unwrap();
         if guard.is_none() {
+            if self.is_closed() {
+                return Err(EsException::index_closed(&self.name, &self.uuid));
+            }
             return Err(EsException::index_not_found(&self.name));
         }
         Ok(ShardGuard { guard, cell })
@@ -580,6 +630,25 @@ impl IndexService {
         if !(refresh_due || lease_due || idle_due || trim_due) {
             return;
         }
+        if self.is_closed() {
+            // a NoOpEngine neither refreshes nor flushes; the lease sync
+            // and translog trim tasks still run over it
+            let mut copies = self.closed_shards.lock().unwrap();
+            for (id, copy) in copies.iter_mut().enumerate() {
+                let report = |task: &str, e: &dyn std::fmt::Display| eprintln!("[{}][{id}] failed to execute {task}: {e}", self.name);
+                if lease_due {
+                    if let Err(e) = copy.sync_retention_leases() {
+                        report("retention lease sync", &e);
+                    }
+                }
+                if trim_due {
+                    if let Err(e) = copy.trim_unreferenced_translog_files() {
+                        report("trim translog", &e);
+                    }
+                }
+            }
+            return;
+        }
         for id in 0..self.number_of_shards() {
             let Ok(mut shard) = self.shard(id) else {
                 return;
@@ -617,6 +686,7 @@ impl IndexService {
             drop(guard);
             cell.refreshed.notify_all();
         }
+        self.closed_shards.lock().unwrap().clear();
     }
 }
 
@@ -658,10 +728,12 @@ pub struct IndicesService {
 
 /// Why an index of the cluster state is not reopened as a writable primary
 /// here (it is then served read-only).
-fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, Vec<String>, Mapping), String> {
+fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, Mapping), String> {
     let meta = idx.parse().map_err(|e| e.to_string())?;
-    if meta.state != IndexState::Open {
-        return Err("closed indices are not supported yet".into());
+    // a closed index has its copies assigned only when a verified close
+    // closed it (MetadataIndexStateService.isIndexVerifiedBeforeClosed)
+    if meta.state != IndexState::Open && meta.setting(VERIFIED_BEFORE_CLOSE) != Some("true") {
+        return Err("closed indices not verified before closing are not supported yet".into());
     }
     // the index.mapping.* settings change how documents are parsed and
     // mapped (limits, coerce, ignore_malformed, dynamic strings); only the
@@ -675,21 +747,16 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
         return Err(format!("{} primary terms for {shards} shards", meta.primary_terms.len()));
     }
     // every shard's in-sync copy must be here: this node is the only one
-    let mut allocation_ids = Vec::with_capacity(shards as usize);
     for shard in 0..shards {
-        let id = meta
-            .in_sync_allocations
-            .get(&(shard as i32))
-            .and_then(|ids| ids.first())
-            .cloned()
-            .ok_or_else(|| format!("no in-sync copy of shard {shard}"))?;
+        if meta.in_sync_allocations.get(&(shard as i32)).and_then(|ids| ids.first()).is_none() {
+            return Err(format!("no in-sync copy of shard {shard}"));
+        }
         if !env.index_path(&idx.uuid).join(shard.to_string()).is_dir() {
             return Err(format!("shard {shard} is not on this node"));
         }
-        allocation_ids.push(id);
     }
     let mapping = load_mapping(&meta).map_err(|e| e.to_string())?;
-    Ok((meta, allocation_ids, mapping))
+    Ok((meta, mapping))
 }
 
 fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
@@ -737,13 +804,13 @@ impl IndicesService {
         let mut candidates = Vec::new();
         for idx in loaded {
             match servable(&idx, &env) {
-                Ok((mut meta, allocation_ids, mapping)) => {
+                Ok((mut meta, mapping)) => {
                     // the restarted primaries: new primary terms, metadata version + 1
                     for term in &mut meta.primary_terms {
                         *term += 1;
                     }
                     meta.version += 1;
-                    candidates.push((meta, allocation_ids, mapping, idx));
+                    candidates.push((meta, mapping, idx));
                 }
                 Err(reason) => {
                     eprintln!("[{}] served read-only: {reason}", idx.name);
@@ -758,24 +825,11 @@ impl IndicesService {
         // the data node applies the state: dangling info, then the shard
         let mut map = BTreeMap::new();
         let mut failed = false;
-        for (meta, allocation_ids, mapping, idx) in candidates {
+        for (meta, mapping, idx) in candidates {
             let path = env.index_path(&idx.uuid);
             let opened = (|| -> Result<IndexService, BoxErr> {
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
-                let mapping = Arc::new(mapping);
-                let mut shards = Vec::with_capacity(allocation_ids.len());
-                for (shard, allocation_id) in allocation_ids.iter().enumerate() {
-                    shards.push(IndexShard::open(
-                        &path.join(shard.to_string()),
-                        &idx.uuid,
-                        &env.node_id,
-                        allocation_id,
-                        meta.primary_terms[shard],
-                        mapping.clone(),
-                        EngineSettings::default(),
-                    )?);
-                }
-                IndexService::new(meta.clone(), path.clone(), mapping, shards)
+                open_copies(&env.node_id, meta.clone(), path.clone(), Arc::new(mapping))
             })();
             match opened {
                 Ok(svc) => {
@@ -898,7 +952,7 @@ impl IndicesService {
     /// or not); read-only indices count too.
     fn total_open_shards(&self) -> i64 {
         let mut total = 0i64;
-        for svc in self.all() {
+        for svc in self.all().iter().filter(|s| !s.is_closed()) {
             total += svc.number_of_shards() as i64 * (1 + svc.number_of_replicas() as i64);
         }
         for f in self.foreign.values() {
@@ -919,7 +973,15 @@ impl IndicesService {
     /// group's cluster.max_shards_per_node (1000) times the one data node.
     /// The frozen group has no frozen node here, so it never limits.
     fn validate_shard_limit(&self, shards: u32, replicas: u32) -> Result<(), EsException> {
-        let new_shards = shards as i64 * (1 + replicas as i64);
+        self.validate_new_shards(shards as i64 * (1 + replicas as i64))
+    }
+
+    /// ShardLimitValidator.checkShardLimit for `new_shards` shard copies
+    /// (nothing to add always passes).
+    fn validate_new_shards(&self, new_shards: i64) -> Result<(), EsException> {
+        if new_shards <= 0 {
+            return Ok(());
+        }
         let max_shards_in_cluster = MAX_SHARDS_PER_NODE;
         let current = self.total_open_shards();
         if current + new_shards > max_shards_in_cluster {
@@ -1312,6 +1374,192 @@ impl IndicesService {
         Ok(())
     }
 
+    /// The metadata of every index this node serves, `changed` standing in
+    /// for the indices of the same names.
+    fn owned_with(&self, changed: &[IndexMetadata]) -> Vec<IndexMetadata> {
+        self.all()
+            .iter()
+            .map(|s| changed.iter().find(|m| m.name == s.name).cloned().unwrap_or_else(|| s.metadata()))
+            .collect()
+    }
+
+    /// TransportCloseIndexAction.masterOperation +
+    /// MetadataIndexStateService.closeIndices over concrete indices: the
+    /// indices it closed (name, uuid) in the order CloseIndexResponse lists
+    /// them, none when every index was closed already.
+    ///
+    /// The cluster states Elasticsearch publishes, in order: the closing
+    /// blocks (metadata unchanged); the closed indices (state CLOSE,
+    /// `index.verified_before_close`, settings version + 1, version + 1);
+    /// then the reroute that assigns the closed copies and their started
+    /// tasks (`reassign`). Between the first two, each shard is verified and
+    /// force-flushed under the block; here the shards stay locked from their
+    /// flush until they close, which keeps writes out as the block does.
+    pub fn close_indices(&self, names: &[String]) -> Result<Vec<(String, String)>, EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        // addIndexClosedBlocks: the indices not closed yet
+        let mut targets: Vec<Arc<IndexService>> = Vec::new();
+        for name in names {
+            if let Some(svc) = self.get(name) {
+                if !svc.is_closed() && !targets.iter().any(|t| t.name() == name) {
+                    targets.push(svc);
+                }
+            } else if let Some(f) = self.foreign.get(name) {
+                if f.metadata.get("state").and_then(Value::as_str) != Some("close") {
+                    return Err(EsException::not_supported(format!(
+                        "closing index [{name}], which this node serves read-only, is not supported yet"
+                    )));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
+        // TransportVerifyShardBeforeCloseAction on every shard: max_seq_no
+        // equals the global checkpoint (one copy: always), then a forced flush
+        let mut locked = Vec::with_capacity(targets.len());
+        for svc in &targets {
+            let mut guards = Vec::with_capacity(svc.shards.len());
+            for (id, cell) in svc.shards.iter().enumerate() {
+                let mut guard = cell.shard.lock().unwrap();
+                let shard = guard.as_mut().ok_or_else(|| EsException::index_not_found(svc.name()))?;
+                shard.engine.flush(true).map_err(|e| svc.engine_error(id as u32, e))?;
+                guards.push(guard);
+            }
+            locked.push(guards);
+        }
+        // closeRoutingTable; ProjectMetadata.put bumps the version
+        let closed: Vec<IndexMetadata> = targets
+            .iter()
+            .map(|svc| {
+                let mut meta = svc.metadata();
+                meta.state = IndexState::Close;
+                meta.settings.insert(VERIFIED_BEFORE_CLOSE.to_string(), SettingValue::Str("true".into()));
+                meta.settings_version += 1;
+                meta.version += 1;
+                meta
+            })
+            .collect();
+        gateway.publish(&self.owned_with(&closed), &[]).map_err(publish_failed)?;
+        // the data node removes the open shards (IndexService closed)
+        for (svc, guards) in targets.iter().zip(locked) {
+            svc.closed.store(true, Ordering::SeqCst);
+            for (cell, mut guard) in svc.shards.iter().zip(guards) {
+                *guard = None;
+                drop(guard);
+                cell.refreshed.notify_all();
+            }
+        }
+        let result: Vec<(String, String)> = targets.iter().map(|s| (s.name().to_string(), s.uuid().to_string())).collect();
+        self.reassign(&mut gateway, &targets, closed)?;
+        // closingResults: a HashMap<Index, IndexResult> (Index.hashCode:
+        // 31 * name + uuid)
+        let hashes: Vec<i32> =
+            result.iter().map(|(n, u)| string_hash_code(n).wrapping_mul(31).wrapping_add(string_hash_code(u))).collect();
+        Ok(hash_code_order(&hashes).into_iter().map(|i| result[i].clone()).collect())
+    }
+
+    /// TransportOpenIndexAction.masterOperation +
+    /// MetadataIndexStateService.openIndices over concrete indices: the
+    /// shard limit for the closed ones, then one cluster state with them
+    /// open (verified_before_close removed, settings version + 1, version
+    /// + 1) and the reroute that assigns their copies (`reassign`). Indices
+    /// already open are left alone.
+    pub fn open_indices(&self, names: &[String]) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let mut targets: Vec<Arc<IndexService>> = Vec::new();
+        for name in names {
+            if let Some(svc) = self.get(name) {
+                if svc.is_closed() && !targets.iter().any(|t| t.name() == name) {
+                    targets.push(svc);
+                }
+            } else if let Some(f) = self.foreign.get(name) {
+                if f.metadata.get("state").and_then(Value::as_str) == Some("close") {
+                    return Err(EsException::not_supported(format!(
+                        "opening index [{name}], which this node serves read-only, is not supported yet"
+                    )));
+                }
+            }
+        }
+        // ShardLimitValidator.validateShardLimit(nodes, metadata, indicesToOpen)
+        let new_shards: i64 =
+            targets.iter().map(|s| s.number_of_shards() as i64 * (1 + s.number_of_replicas() as i64)).sum();
+        self.validate_new_shards(new_shards)?;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let opened: Vec<IndexMetadata> = targets
+            .iter()
+            .map(|svc| {
+                let mut meta = svc.metadata();
+                meta.state = IndexState::Open;
+                meta.settings.remove(VERIFIED_BEFORE_CLOSE);
+                meta.settings_version += 1;
+                meta.version += 1;
+                meta
+            })
+            .collect();
+        gateway.publish(&self.owned_with(&opened), &[]).map_err(publish_failed)?;
+        // the data node removes the closed copies (IndexService closed)
+        for svc in &targets {
+            svc.closed_shards.lock().unwrap().clear();
+        }
+        self.reassign(&mut gateway, &targets, opened)
+    }
+
+    /// The reroute after indices changed state, and the data node following
+    /// it: every copy is assigned again (primary term + 1, version + 1,
+    /// published); the data node records the metadata with the index
+    /// (dangling indices info) and opens the copies, on a NoOpEngine when
+    /// the index is closed; then the master processes the shard-started
+    /// tasks: shard 0 alone (version + 1, as the timestamp ranges become
+    /// unknown), then the other shards together (nothing changes), the
+    /// batching Elasticsearch shows for indices of two to four shards. The
+    /// new services replace `old`.
+    fn reassign(
+        &self,
+        gateway: &mut GatewayState,
+        old: &[Arc<IndexService>],
+        mut metas: Vec<IndexMetadata>,
+    ) -> Result<(), EsException> {
+        for meta in &mut metas {
+            for term in &mut meta.primary_terms {
+                *term += 1;
+            }
+            meta.version += 1;
+        }
+        gateway.publish(&self.owned_with(&metas), &[]).map_err(publish_failed)?;
+        let mut services = Vec::with_capacity(old.len());
+        for (svc, meta) in old.iter().zip(&metas) {
+            let opened = (|| -> Result<IndexService, BoxErr> {
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
+                open_copies(&self.env.node_id, meta.clone(), svc.path.clone(), svc.mapping())
+            })();
+            let opened = opened.map_err(|e| EsException::internal(format!("failed to assign the shards of [{}]: {e}", svc.name())))?;
+            services.push(opened);
+        }
+        for svc in &services {
+            let mut meta = svc.metadata.lock().unwrap();
+            meta.version += 1;
+            metas.iter_mut().find(|m| m.name == meta.name).expect("same indices").version = meta.version;
+        }
+        gateway.publish(&self.owned_with(&metas), &[]).map_err(publish_failed)?;
+        for svc in &services {
+            let meta = svc.metadata();
+            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())
+                .map_err(|e| EsException::internal(format!("failed to record the metadata of [{}]: {e}", svc.name())))?;
+        }
+        if services.iter().any(|s| s.number_of_shards() > 1) {
+            gateway.publish(&self.owned_with(&metas), &[]).map_err(publish_failed)?;
+        }
+        let mut map = self.indices.write().unwrap();
+        for svc in services {
+            map.insert(svc.name.clone(), Arc::new(svc));
+        }
+        Ok(())
+    }
+
     /// Run the periodic index tasks until `stop` is called or the service
     /// is dropped.
     pub fn start_scheduler(self: &Arc<Self>) -> std::thread::JoinHandle<()> {
@@ -1337,6 +1585,47 @@ impl IndicesService {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
     }
+}
+
+/// Open the copies of an index this node holds, as their in-sync
+/// allocations, under the metadata's primary terms.
+fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<Mapping>) -> Result<IndexService, BoxErr> {
+    let uuid = meta.uuid().to_string();
+    let mut allocation_ids = Vec::with_capacity(meta.number_of_shards() as usize);
+    for shard in 0..meta.number_of_shards() as i32 {
+        let id = meta.in_sync_allocations.get(&shard).and_then(|ids| ids.first()).cloned();
+        allocation_ids.push(id.ok_or_else(|| format!("no in-sync copy of shard {shard}"))?);
+    }
+    if meta.state == IndexState::Close {
+        let mut copies = Vec::with_capacity(allocation_ids.len());
+        for (shard, allocation_id) in allocation_ids.iter().enumerate() {
+            copies.push(ClosedShard::open(
+                &path.join(shard.to_string()),
+                &uuid,
+                node_id,
+                allocation_id,
+                meta.primary_terms[shard],
+            )?);
+        }
+        return IndexService::new_closed(meta, path, mapping, copies);
+    }
+    let mut shards = Vec::with_capacity(allocation_ids.len());
+    for (shard, allocation_id) in allocation_ids.iter().enumerate() {
+        shards.push(IndexShard::open(
+            &path.join(shard.to_string()),
+            &uuid,
+            node_id,
+            allocation_id,
+            meta.primary_terms[shard],
+            mapping.clone(),
+            EngineSettings::default(),
+        )?);
+    }
+    IndexService::new(meta, path, mapping, shards)
+}
+
+fn publish_failed(e: BoxErr) -> EsException {
+    EsException::internal(format!("failed to publish the cluster state: {e}"))
 }
 
 /// Whether the index records if its mapping can keep unmapped fields
@@ -1666,6 +1955,105 @@ mod tests {
         assert_eq!(commit2.current_term, commit.current_term + 1);
         assert_eq!(indices[&uuid], foreign);
         assert_eq!(mappings, 1);
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn indices_close_open_and_reopen_closed() {
+        let data = std::env::temp_dir().join(format!("cz-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "c2".into(),
+            settings: BTreeMap::from([
+                ("number_of_shards".into(), SettingRaw::Str("2".into())),
+                ("number_of_replicas".into(), SettingRaw::Str("0".into())),
+            ]),
+            ..Default::default()
+        };
+        let idx = svc.create_index(&req, &no_filters).unwrap();
+        let op = WriteOp::Index(IndexOp {
+            id: "1",
+            source: br#"{"n":1}"#,
+            routing: None,
+            op_type: OpType::Create,
+            if_seq_no: None,
+            auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+        });
+        let shard = idx.shard_for("1", None);
+        svc.write(&idx, shard, &[op]).unwrap();
+        let path = data.join("indices").join(idx.uuid());
+        let (before, _, _, _) = persisted(&data);
+        // created (3), shards started (4, 5), the dynamic mapping update (6)
+        assert_eq!(idx.metadata().version, 6);
+
+        // blocks, closed, copies assigned (term + 1), shard 0 started, the
+        // other shard started: five cluster states, metadata version + 3
+        let closed = svc.close_indices(&["c2".into()]).unwrap();
+        assert_eq!(closed, vec![("c2".to_string(), idx.uuid().to_string())]);
+        let (after, _, _, _) = persisted(&data);
+        assert_eq!(after.last_accepted_version - before.last_accepted_version, 5);
+        let c = svc.get("c2").unwrap();
+        assert!(c.is_closed());
+        let meta = c.metadata();
+        assert_eq!((meta.state, meta.version, meta.settings_version, meta.primary_terms.clone()), (IndexState::Close, 9, 2, vec![2, 2]));
+        assert_eq!(meta.setting(VERIFIED_BEFORE_CLOSE), Some("true"));
+        assert_eq!(c.shard(0).err().unwrap().error_type, "index_closed_exception");
+        // the old service answers closed too
+        assert_eq!(idx.shard(shard).err().unwrap().error_type, "index_closed_exception");
+        // two index state writes: the copies assigned, then started
+        assert_eq!(listing(&path.join("_state")), vec!["state-5.st"]);
+        let written = path.join(shard.to_string());
+        // flushed (gen 2 trimmed, gen 3 current), then gen 4 rolled by the
+        // closed copy's translog stats
+        assert_eq!(listing(&written.join("translog")), vec!["translog-3.ckp", "translog-3.tlog", "translog-4.tlog", "translog.ckp"]);
+        assert_eq!(listing(&written.join("_state")), vec!["retention-leases-0.st", "state-1.st"]);
+        assert!(written.join("index").join("segments_3").exists());
+        // closing again does nothing
+        assert!(svc.close_indices(&["c2".into()]).unwrap().is_empty());
+        assert_eq!(persisted(&data).0.last_accepted_version, after.last_accepted_version);
+        // a closed copy's trim keeps only a new generation
+        c.closed_shards.lock().unwrap()[shard as usize].trim_unreferenced_translog_files().unwrap();
+        assert_eq!(listing(&written.join("translog")), vec!["translog-5.tlog", "translog.ckp"]);
+        c.closed_shards.lock().unwrap()[shard as usize].trim_unreferenced_translog_files().unwrap();
+        assert_eq!(listing(&written.join("translog")), vec!["translog-5.tlog", "translog.ckp"]);
+
+        // a restart keeps it closed, its copies reassigned
+        drop((idx, c));
+        drop(svc);
+        let svc = IndicesService::open(&data).unwrap();
+        let c = svc.get("c2").unwrap();
+        assert!(c.is_closed());
+        assert_eq!((c.metadata().version, c.metadata().primary_terms.clone()), (10, vec![3, 3]));
+        assert_eq!(listing(&written.join("translog")), vec!["translog-5.ckp", "translog-5.tlog", "translog-6.tlog", "translog.ckp"]);
+
+        // opened, copies assigned, shard 0 started, the other started
+        let (before, _, _, _) = persisted(&data);
+        svc.open_indices(&["c2".into()]).unwrap();
+        let (after, _, _, _) = persisted(&data);
+        assert_eq!(after.last_accepted_version - before.last_accepted_version, 4);
+        let o = svc.get("c2").unwrap();
+        assert!(!o.is_closed());
+        let meta = o.metadata();
+        assert_eq!((meta.state, meta.version, meta.settings_version, meta.primary_terms.clone()), (IndexState::Open, 13, 3, vec![4, 4]));
+        assert_eq!(meta.setting(VERIFIED_BEFORE_CLOSE), None);
+        assert_eq!(o.shard(shard).unwrap().engine.max_seq_no(), 0);
+        assert_eq!(listing(&written.join("translog")), vec!["translog-7.tlog", "translog.ckp"]);
+        // opening an open index does nothing
+        svc.open_indices(&["c2".into()]).unwrap();
+        assert_eq!(persisted(&data).0.last_accepted_version, after.last_accepted_version);
+        // a closed index can be deleted
+        svc.close_indices(&["c2".into()]).unwrap();
+        drop(o);
+        svc.delete_index("c2").unwrap();
+        assert!(!path.exists());
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

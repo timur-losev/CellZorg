@@ -269,6 +269,26 @@ stop analyzers of PreBuiltAnalyzers.
   analyzed positions (stop words leave gaps). `search-analyzers.json`
   220/220; `tools/diff_disk.py analyzers` matches file by file.
 
+**Close and open (2026-12-17):** `IndicesService::close_indices` and
+`::open_indices` (es-index) port MetadataIndexStateService.
+- A closed index stays an `IndexService` with empty shard cells and one
+  `ClosedShard` per shard (shard.rs), which stands for IndexShard on a
+  NoOpEngine. It holds the write lock, persists the routing, opens the
+  translog once for its stats (which rolls a generation, as every Translog
+  construction does), and keeps renewing leases and trimming the translog.
+  No Engine type is needed: nothing reads or writes a closed copy.
+- JVM artifact: the closing block's role. ES publishes a temporary write
+  block, then verifies and flushes each shard under it. Here each shard
+  stays locked from its forced flush until it is taken out of its cell, so
+  no write lands in between. The blocks publication is still made, because
+  the persisted cluster-state version counts it.
+- Contract: the publication sequence (blocks, the new state, copies
+  reassigned with primary term + 1, shard 0 started, the other shards
+  started) and the two index-state writes per operation. These give ES's
+  cluster-state and metadata versions and file generations;
+  `tools/diff_disk.py close`/`close2` compare the translog and `_state`
+  listings after every step.
+
 **MILESTONE W1 (2026-12-16): the Rust write path produces a segment
 byte-identical to the one Elasticsearch writes.** Same mapping, same bulk
 body (2,000 documents from test-oracles/gen_write_corpus.py: strict mapping

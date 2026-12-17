@@ -171,7 +171,7 @@ const SERVED_APIS: &[&str] = &[
     "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.create", "indices.delete",
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
-    "indices.get_alias", "indices.exists_alias", "indices.put_mapping",
+    "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -310,6 +310,17 @@ impl Node {
             ("PUT", [index]) => {
                 bind(r, &[("index", index)]);
                 ("indices.create", Box::new(|r| crate::admin::create_index(self, r)))
+            }
+            // RestCloseIndexAction, RestOpenIndexAction
+            ("POST", ["_close"]) => ("indices.close", Box::new(|r| crate::close_open::close_index(self, r))),
+            ("POST", [index, "_close"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.close", Box::new(|r| crate::close_open::close_index(self, r)))
+            }
+            ("POST", ["_open"]) => ("indices.open", Box::new(|r| crate::close_open::open_index(self, r))),
+            ("POST", [index, "_open"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.open", Box::new(|r| crate::close_open::open_index(self, r)))
             }
             ("DELETE", []) => ("indices.delete", Box::new(|r| crate::admin::delete_index(self, r))),
             ("DELETE", [index]) => {

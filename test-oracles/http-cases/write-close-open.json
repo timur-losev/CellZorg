@@ -1,0 +1,541 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-co1",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co3",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co4",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co2",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   },
+   "aliases": {
+    "zz-co-alias": {}
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co3",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_bulk?refresh=true",
+  "body": null,
+  "raw": "{\"index\":{\"_id\":\"1\"}}\n{\"n\":1}\n{\"index\":{\"_id\":\"2\"}}\n{\"n\":2}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co2/_bulk?refresh=true",
+  "body": null,
+  "raw": "{\"index\":{\"_id\":\"1\"}}\n{\"n\":1}\n{\"index\":{\"_id\":\"2\"}}\n{\"n\":2}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_close",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/_open",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_close",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co1/_open",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?wait_for_active_shards=index-setting",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?wait_for_active_shards=INDEX-SETTING",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?wait_for_active_shards=x",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?wait_for_active_shards=-1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_open?wait_for_active_shards=index-setting",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?timeout=abc",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_open?master_timeout=abc",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?expand_wildcards=foo",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?bogus=1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_open?bogus=1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co*/_close",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co*/_open",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1,zz-co*/_open",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nope/_close",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nope/_open",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nope/_close?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nope/_open?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nope,zz-co1/_open?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_open",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_settings",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_close?ignore_unavailable=true",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_mapping",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-co1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-co1",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_doc/1",
+  "body": null
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-co1/_doc/1",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co1/_doc/3",
+  "body": {
+   "n": 3
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_doc",
+  "body": {
+   "n": 3
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co1/_doc/1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_refresh",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_flush",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_bulk",
+  "body": null,
+  "raw": "{\"index\":{\"_id\":\"9\"}}\n{\"n\":9}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "body": null,
+  "raw": "{\"index\":{\"_index\":\"zz-co1\",\"_id\":\"9\"}}\n{\"n\":9}\n{\"index\":{\"_index\":\"zz-co2\",\"_id\":\"9\"}}\n{\"n\":9}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co*/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1,zz-co2/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co1/_mapping",
+  "body": {
+   "properties": {
+    "k": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_mapping",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co1/_alias/zz-co1-alias",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_alias",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1-alias/_open?wait_for_active_shards=2&timeout=1s",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1-alias/_open",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_open",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_settings",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co1/_doc/1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "k": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co1/_doc/3?refresh=true",
+  "body": {
+   "n": 3,
+   "k": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "k": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1,zz-co2/_close",
+  "body": null,
+  "unordered_member": "indices"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1,zz-co2/_close",
+  "body": null,
+  "unordered_member": "indices"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co1,zz-co2/_open",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co-alias/_close",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-co2",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co2/_open?wait_for_active_shards=all",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co2/_count",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co3/_close?wait_for_active_shards=all&timeout=1s",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co3/_open?wait_for_active_shards=all&timeout=500ms",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co3/_close",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-co3",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co3/_open?wait_for_active_shards=0",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co3/_close?wait_for_active_shards=1",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co3/_open",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co4",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co4/_close",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co4",
+  "body": null
+ },
+ {
+  "method": "GET",
+  "path": "/zz-co4",
+  "body": null
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-co4",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co4/_close?pretty",
+  "body": null
+ },
+ {
+  "method": "POST",
+  "path": "/zz-co4/_open?pretty",
+  "body": null
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co1",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co2",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co3",
+  "body": null,
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-co4",
+  "body": null,
+  "compare": false
+ }
+]

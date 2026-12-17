@@ -84,8 +84,8 @@ pub const ES_VERSION_KEY: &str = "es_version";
 /// Versions.NOT_FOUND
 const NOT_FOUND: i64 = -1;
 
-const INDEX_DIR: &str = "index";
-const TRANSLOG_DIR: &str = "translog";
+pub(crate) const INDEX_DIR: &str = "index";
+pub(crate) const TRANSLOG_DIR: &str = "translog";
 const WRITE_LOCK: &str = "write.lock";
 
 pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
@@ -411,7 +411,7 @@ fn hash_map_ordered(entries: Vec<(&str, String)>) -> Vec<(String, String)> {
     hash_map_order(&keys).into_iter().map(|i| (entries[i].0.to_string(), entries[i].1.clone())).collect()
 }
 
-fn lock_index_dir(index_dir: &Path) -> Result<std::fs::File, BoxErr> {
+pub(crate) fn lock_index_dir(index_dir: &Path) -> Result<std::fs::File, BoxErr> {
     let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(index_dir.join(WRITE_LOCK))?;
     f.try_lock().map_err(|_| format!("Lock held by another program: {}", index_dir.join(WRITE_LOCK).display()))?;
     Ok(f)

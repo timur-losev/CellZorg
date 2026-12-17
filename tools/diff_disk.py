@@ -34,6 +34,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -265,6 +266,30 @@ MAPPINGS["analyzers"] = {"properties": {
 }}
 
 
+# closing and reopening: the close verification force-flushes, the closed
+# copy (NoOpEngine) opens its translog once (a new generation), reopening
+# recovers and trims it; the primary term and the shard and index state
+# files move with each reassignment. These scenarios also compare the
+# translog, shard _state and index _state listings after each step.
+CLOSE_STEPS = [
+    ("index 1,2", "POST", "/_bulk", None, BULK),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("close", "POST", "/_close", None, None),
+    ("get 1 (closed)", "GET", "/_doc/1", None, None),
+    ("close again", "POST", "/_close", None, None),
+    ("open", "POST", "/_open", None, None),
+    ("open again", "POST", "/_open", None, None),
+    ("overwrite 1", "PUT", "/_doc/1", {"n": 3}, None),
+    ("close", "POST", "/_close", None, None),
+    ("open", "POST", "/_open", None, None),
+    ("get 1", "GET", "/_doc/1", None, None),
+]
+SCENARIOS["close"] = CLOSE_STEPS
+SCENARIOS["close2"] = CLOSE_STEPS
+SHARDS["close2"] = 2
+FULL_LAYOUT = {"close", "close2"}
+
+
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
     ctype = "application/x-ndjson" if raw is not None else "application/json"
@@ -418,6 +443,24 @@ def main():
 
     shards = SHARDS.get(a.scenario, 1)
     dirs = {}
+    roots = {}
+
+    def layout(node):
+        """the shard index listings, and with FULL_LAYOUT the other state too"""
+        out = [listing(d) for d in dirs[node]]
+        if a.scenario in FULL_LAYOUT:
+            root = roots[node]
+            # Elasticsearch writes the index state (dangling indices info)
+            # asynchronously after applying a cluster state: let it land
+            for _ in range(50):
+                if not any(f.endswith(".tmp") for f in os.listdir(os.path.join(root, "_state"))):
+                    break
+                time.sleep(0.1)
+            out.append(["_state: " + " ".join(sorted(os.listdir(os.path.join(root, "_state"))))])
+            for i in range(shards):
+                for sub in ("translog", "_state"):
+                    out.append([f"{i}/{sub}: " + " ".join(sorted(os.listdir(os.path.join(root, str(i), sub))))])
+        return out
     for node, (base, data) in nodes.items():
         call(base, "DELETE", "/" + a.index)
         before = set(os.listdir(data))
@@ -428,17 +471,18 @@ def main():
             sys.exit(f"{node}: create index failed: {st} {body}")
         uuid = new.pop()
         dirs[node] = [os.path.join(data, uuid, str(i), "index") for i in range(shards)]
+        roots[node] = os.path.join(data, uuid)
 
     ok = True
     for label, method, path, body, raw in SCENARIOS[a.scenario]:
         out = {}
         for node, (base, _) in nodes.items():
             st, _ = call(base, method, f"/{a.index}{path}", body, raw)
-            out[node] = (st, [listing(d) for d in dirs[node]])
+            out[node] = (st, layout(node))
         same = out["es"] == out["cz"]
         ok &= same
         print(f"{'SAME' if same else 'DIFF'} {label}: {out['es'][0]}")
-        for i in range(shards):
+        for i in range(len(out["es"][1])):
             print(f"   es[{i}]:", " ".join(out["es"][1][i]))
             if not same:
                 print(f"   cz[{i}]:", " ".join(out["cz"][1][i]), out["cz"][0])

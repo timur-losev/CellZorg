@@ -12,6 +12,8 @@
 //   server/src/main/java/org/elasticsearch/index/seqno/RetentionLeases.java (EMPTY, supersedes)
 //   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (empty store: persist leases)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (search idle, lease period defaults)
+//   server/src/main/java/org/elasticsearch/index/engine/NoOpEngine.java (trimUnreferencedTranslogFiles),
+//   server/src/main/java/org/elasticsearch/index/engine/ReadOnlyEngine.java (translogStats): closed shards
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (shard_inactive_time)
 //
 // One primary shard copy on this node: the engine plus the state around it
@@ -34,9 +36,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use es_codec::state_format::{
     self, RetentionLease, RetentionLeases, ShardStateMetadata, RETENTION_LEASES_PREFIX, SHARD_STATE_PREFIX,
 };
+use core_codec_lucene::segment_infos;
 use es_data::mapping::Mapping;
 
-use crate::engine::{BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope, WriteOp, WriteResult};
+use crate::engine::{
+    lock_index_dir, BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope, WriteOp, WriteResult,
+    INDEX_DIR, LOCAL_CHECKPOINT_KEY, TRANSLOG_DIR, TRANSLOG_UUID_KEY,
+};
+use crate::translog::Translog;
 
 /// IndexSettings.INDEX_SEARCH_IDLE_AFTER default
 pub const SEARCH_IDLE_AFTER: Duration = Duration::from_secs(30);
@@ -109,24 +116,11 @@ impl IndexShard {
         mapping: Arc<Mapping>,
         settings: EngineSettings,
     ) -> Result<IndexShard, BoxErr> {
-        if let Some((_, _, doc)) = state_format::load_latest(SHARD_STATE_PREFIX, shard_path)? {
-            let state = ShardStateMetadata::from_document(&doc)?;
-            if state.index_uuid != index_uuid {
-                return Err(format!(
-                    "shard state at {} belongs to index uuid [{}], expected [{index_uuid}]",
-                    shard_path.display(),
-                    state.index_uuid
-                )
-                .into());
-            }
-        }
+        check_shard_state(shard_path, index_uuid)?;
         // a fresh IndexShard persists its routing (currentRouting == null)
         persist_shard_state(shard_path, index_uuid, allocation_id)?;
         let engine = Engine::open(shard_path, primary_term, mapping, settings)?;
-        let loaded = match state_format::load_latest(RETENTION_LEASES_PREFIX, shard_path)? {
-            Some((_, _, doc)) => RetentionLeases::from_document(&doc)?,
-            None => RetentionLeases { primary_term: 1, version: 0, leases: Vec::new() },
-        };
+        let loaded = load_leases(shard_path)?;
         let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, loaded.clone(), loaded);
         shard.activate_primary_mode();
         shard.post_recovery()?;
@@ -173,18 +167,7 @@ impl IndexShard {
     /// ReplicationTracker.activatePrimaryMode ->
     /// addPeerRecoveryRetentionLeaseForSolePrimary
     fn activate_primary_mode(&mut self) {
-        let id = peer_recovery_lease_id(&self.node_id);
-        if !self.leases.leases.iter().any(|l| l.id == id) {
-            let lease = RetentionLease {
-                id,
-                retaining_sequence_number: (self.engine.global_checkpoint() + 1).max(0),
-                timestamp: now_millis(),
-                source: PEER_RECOVERY_RETENTION_LEASE_SOURCE.to_string(),
-            };
-            self.leases.leases.push(lease);
-            self.leases.version += 1;
-            self.leases.primary_term = self.engine.primary_term();
-        }
+        add_sole_primary_lease(&mut self.leases, &self.node_id, self.engine.primary_term());
         self.publish_leases_to_engine();
     }
 
@@ -276,62 +259,216 @@ impl IndexShard {
     /// (the background sync's primary-side persistRetentionLeases).
     pub fn sync_retention_leases(&mut self) -> Result<(), BoxErr> {
         let now = now_millis();
-        self.renew_peer_recovery_retention_leases(now);
-        self.expire_leases(now);
+        let (gcp, term) = (self.engine.global_checkpoint(), self.engine.primary_term());
+        renew_peer_recovery_lease(&mut self.leases, &self.node_id, gcp, term, now);
+        expire_leases(&mut self.leases, &self.node_id, term, now);
         self.publish_leases_to_engine();
-        if supersedes(&self.leases, &self.persisted_leases) {
-            state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, &self.shard_path, &self.leases.to_bytes())?;
-            self.persisted_leases = self.leases.clone();
+        persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+    }
+}
+
+
+/// ReplicationTracker.addPeerRecoveryRetentionLeaseForSolePrimary: the
+/// copy's own peer-recovery lease, unless it holds one. It retains from
+/// the copy's known persisted global checkpoint + 1, and at activation
+/// (the end of recovery, before any replication response) that knowledge
+/// is still UNASSIGNED_SEQ_NO: the lease retains from 0, also when a
+/// restarted or reopened copy has operations.
+fn add_sole_primary_lease(leases: &mut RetentionLeases, node_id: &str, primary_term: i64) {
+    let id = peer_recovery_lease_id(node_id);
+    if !leases.leases.iter().any(|l| l.id == id) {
+        let known_global_checkpoint = es_codec::translog_ops::UNASSIGNED_SEQ_NO;
+        leases.leases.push(RetentionLease {
+            id,
+            retaining_sequence_number: (known_global_checkpoint + 1).max(0),
+            timestamp: now_millis(),
+            source: PEER_RECOVERY_RETENTION_LEASE_SOURCE.to_string(),
+        });
+        leases.version += 1;
+        leases.primary_term = primary_term;
+    }
+}
+
+/// ReplicationTracker.renewPeerRecoveryRetentionLeases for the only
+/// assigned copy.
+fn renew_peer_recovery_lease(leases: &mut RetentionLeases, node_id: &str, gcp: i64, primary_term: i64, now: i64) {
+    let renewal_time = now - RETENTION_LEASE_PERIOD_MS / 2;
+    let id = peer_recovery_lease_id(node_id);
+    let Some(lease) = leases.leases.iter().find(|l| l.id == id).cloned() else {
+        return;
+    };
+    let renewal_needed = lease.timestamp <= renewal_time || lease.retaining_sequence_number <= gcp;
+    if !renewal_needed {
+        return;
+    }
+    let new_retained = (gcp + 1).max(0);
+    if lease.retaining_sequence_number <= new_retained {
+        // renewRetentionLease: the renewed lease moves to the end
+        leases.leases.retain(|l| l.id != id);
+        leases.leases.push(RetentionLease {
+            id,
+            retaining_sequence_number: new_retained,
+            timestamp: now,
+            source: PEER_RECOVERY_RETENTION_LEASE_SOURCE.to_string(),
+        });
+        leases.version += 1;
+        leases.primary_term = primary_term;
+    }
+}
+
+/// ReplicationTracker.getRetentionLeases(expireLeases = true) with every
+/// shard copy started: peer-recovery leases of other copies expire, as
+/// do other leases older than the lease period.
+fn expire_leases(leases: &mut RetentionLeases, node_id: &str, primary_term: i64, now: i64) {
+    let own = peer_recovery_lease_id(node_id);
+    let before = leases.leases.len();
+    leases.leases.retain(|l| {
+        if l.source == PEER_RECOVERY_RETENTION_LEASE_SOURCE {
+            l.id == own
+        } else {
+            now - l.timestamp <= RETENTION_LEASE_PERIOD_MS
+        }
+    });
+    if leases.leases.len() != before {
+        leases.version += 1;
+        leases.primary_term = primary_term;
+    }
+}
+
+/// The background sync's primary-side persistRetentionLeases: written
+/// when they supersede the persisted ones.
+fn persist_leases_if_superseded(
+    shard_path: &Path,
+    leases: &RetentionLeases,
+    persisted: &mut RetentionLeases,
+) -> Result<(), BoxErr> {
+    if supersedes(leases, persisted) {
+        state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, shard_path, &leases.to_bytes())?;
+        *persisted = leases.clone();
+    }
+    Ok(())
+}
+
+/// The latest persisted leases of a shard copy (RetentionLeases.EMPTY when
+/// none were written).
+fn load_leases(shard_path: &Path) -> Result<RetentionLeases, BoxErr> {
+    Ok(match state_format::load_latest(RETENTION_LEASES_PREFIX, shard_path)? {
+        Some((_, _, doc)) => RetentionLeases::from_document(&doc)?,
+        None => RetentionLeases { primary_term: 1, version: 0, leases: Vec::new() },
+    })
+}
+
+/// A shard state left by another index (a reused folder) is refused.
+fn check_shard_state(shard_path: &Path, index_uuid: &str) -> Result<(), BoxErr> {
+    if let Some((_, _, doc)) = state_format::load_latest(SHARD_STATE_PREFIX, shard_path)? {
+        let state = ShardStateMetadata::from_document(&doc)?;
+        if state.index_uuid != index_uuid {
+            return Err(format!(
+                "shard state at {} belongs to index uuid [{}], expected [{index_uuid}]",
+                shard_path.display(),
+                state.index_uuid
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// A started primary of a closed index (NoOpEngine over the commit the
+/// close verification force-flushed): it serves no reads or writes, holds
+/// the index directory's write lock, and keeps renewing its retention
+/// leases and trimming its translog, as the index's periodic tasks still
+/// run over it.
+pub struct ClosedShard {
+    shard_path: PathBuf,
+    node_id: String,
+    primary_term: i64,
+    translog_uuid: String,
+    local_checkpoint: i64,
+    leases: RetentionLeases,
+    persisted_leases: RetentionLeases,
+    /// translogStats: the translog holds bytes besides its uncommitted ones
+    trimmable: bool,
+    _lock: std::fs::File,
+}
+
+impl ClosedShard {
+    /// Assign a copy of a closed index (an existing-store recovery into a
+    /// NoOpEngine): persist the routing, take the write lock, and open the
+    /// translog once for its stats (ReadOnlyEngine.translogStats), which
+    /// rolls a new generation as every Translog construction does.
+    pub fn open(
+        shard_path: &Path,
+        index_uuid: &str,
+        node_id: &str,
+        allocation_id: &str,
+        primary_term: i64,
+    ) -> Result<ClosedShard, BoxErr> {
+        check_shard_state(shard_path, index_uuid)?;
+        persist_shard_state(shard_path, index_uuid, allocation_id)?;
+        let index_dir = shard_path.join(INDEX_DIR);
+        let lock = lock_index_dir(&index_dir)?;
+        let user_data = latest_commit_user_data(&index_dir)?;
+        let get = |k: &str| user_data.get(k).cloned().ok_or_else(|| format!("commit has no [{k}] user data"));
+        let translog_uuid = get(TRANSLOG_UUID_KEY)?;
+        let local_checkpoint: i64 = get(LOCAL_CHECKPOINT_KEY)?.parse()?;
+        let translog = Translog::open(&shard_path.join(TRANSLOG_DIR), &translog_uuid, primary_term, local_checkpoint)?;
+        let trimmable = translog.size_in_bytes_by_min_gen(i64::MIN) > translog.uncommitted_size_in_bytes();
+        drop(translog);
+        let mut leases = load_leases(shard_path)?;
+        let persisted_leases = leases.clone();
+        add_sole_primary_lease(&mut leases, node_id, primary_term);
+        Ok(ClosedShard {
+            shard_path: shard_path.to_path_buf(),
+            node_id: node_id.to_string(),
+            primary_term,
+            translog_uuid,
+            local_checkpoint,
+            leases,
+            persisted_leases,
+            trimmable,
+            _lock: lock,
+        })
+    }
+
+    /// IndexShard.syncRetentionLeases (the background sync carries no
+    /// block level, so it runs on closed indices too). A verified close
+    /// left max_seq_no == global checkpoint == the committed local
+    /// checkpoint.
+    pub fn sync_retention_leases(&mut self) -> Result<(), BoxErr> {
+        let now = now_millis();
+        renew_peer_recovery_lease(&mut self.leases, &self.node_id, self.local_checkpoint, self.primary_term, now);
+        expire_leases(&mut self.leases, &self.node_id, self.primary_term, now);
+        persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+    }
+
+    /// NoOpEngine.trimUnreferencedTranslogFiles: with a single commit and
+    /// translog bytes besides the uncommitted ones, a translog opened over
+    /// the safe commit drops every generation before its new one.
+    pub fn trim_unreferenced_translog_files(&mut self) -> Result<(), BoxErr> {
+        let index_dir = self.shard_path.join(INDEX_DIR);
+        let commits = std::fs::read_dir(&index_dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("segments_"))
+            .count();
+        if commits == 1 && self.trimmable {
+            let dir = self.shard_path.join(TRANSLOG_DIR);
+            let mut translog = Translog::open(&dir, &self.translog_uuid, self.primary_term, self.local_checkpoint)?;
+            translog.trim_unreferenced_readers()?;
+            self.trimmable = translog.size_in_bytes_by_min_gen(i64::MIN) > translog.uncommitted_size_in_bytes();
         }
         Ok(())
     }
+}
 
-    /// ReplicationTracker.renewPeerRecoveryRetentionLeases for the only
-    /// assigned copy.
-    fn renew_peer_recovery_retention_leases(&mut self, now: i64) {
-        let renewal_time = now - RETENTION_LEASE_PERIOD_MS / 2;
-        let gcp = self.engine.global_checkpoint();
-        let id = peer_recovery_lease_id(&self.node_id);
-        let Some(lease) = self.leases.leases.iter().find(|l| l.id == id).cloned() else {
-            return;
-        };
-        let renewal_needed = lease.timestamp <= renewal_time || lease.retaining_sequence_number <= gcp;
-        if !renewal_needed {
-            return;
-        }
-        let new_retained = (gcp + 1).max(0);
-        if lease.retaining_sequence_number <= new_retained {
-            // renewRetentionLease: the renewed lease moves to the end
-            self.leases.leases.retain(|l| l.id != id);
-            self.leases.leases.push(RetentionLease {
-                id,
-                retaining_sequence_number: new_retained,
-                timestamp: now,
-                source: PEER_RECOVERY_RETENTION_LEASE_SOURCE.to_string(),
-            });
-            self.leases.version += 1;
-            self.leases.primary_term = self.engine.primary_term();
-        }
-    }
-
-    /// ReplicationTracker.getRetentionLeases(expireLeases = true) with every
-    /// shard copy started: peer-recovery leases of other copies expire, as
-    /// do other leases older than the lease period.
-    fn expire_leases(&mut self, now: i64) {
-        let own = peer_recovery_lease_id(&self.node_id);
-        let before = self.leases.leases.len();
-        self.leases.leases.retain(|l| {
-            if l.source == PEER_RECOVERY_RETENTION_LEASE_SOURCE {
-                l.id == own
-            } else {
-                now - l.timestamp <= RETENTION_LEASE_PERIOD_MS
-            }
-        });
-        if self.leases.leases.len() != before {
-            self.leases.version += 1;
-            self.leases.primary_term = self.engine.primary_term();
-        }
-    }
+/// The user data of the latest commit of an index directory.
+fn latest_commit_user_data(index_dir: &Path) -> Result<std::collections::BTreeMap<String, String>, BoxErr> {
+    let names: Vec<String> =
+        std::fs::read_dir(index_dir)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let (name, generation) =
+        segment_infos::latest_segments_file(&names).ok_or_else(|| format!("no commit in {}", index_dir.display()))?;
+    let infos = segment_infos::read_commit(&std::fs::read(index_dir.join(name))?, generation)?;
+    Ok(infos.user_data)
 }
 
 /// IndexShard.persistMetadata: ShardStateMetadata for a started primary.

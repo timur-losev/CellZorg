@@ -221,7 +221,7 @@ const DELETE_INDEX_OPTIONS: IndicesOptions = IndicesOptions {
 };
 
 /// DestructiveOperations.failDestructive
-fn fail_destructive(requires_name: bool, expressions: &[String]) -> Result<(), EsException> {
+pub(crate) fn fail_destructive(requires_name: bool, expressions: &[String]) -> Result<(), EsException> {
     if !requires_name {
         return Ok(());
     }

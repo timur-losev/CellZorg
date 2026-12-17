@@ -18,6 +18,10 @@ A case is an object:
                          on per-JVM identity hashes): the top-level members
                          are compared as a set, each value still byte for
                          byte
+  unordered_member       the name of a top-level member holding an object
+                         whose own members ES orders by a salted hash (a
+                         HashMap over index UUIDs): those members are
+                         compared as a set, each value byte for byte
   unordered_suppressed   true when ES collects several failures in an order
                          salted per JVM start (DIVERGENCES D-0014): the error
                          and its suppressed exceptions are compared as a
@@ -93,15 +97,15 @@ def norm(body):
     return body
 
 
-def sort_top_level(body):
-    """The top-level members of a JSON object in key order, each value kept
-    as the exact text the server wrote."""
+def top_members(body):
+    """(key, exact value text) of each top-level member of a JSON object, or
+    None when the body is not one."""
     try:
         pairs = json.loads(body, object_pairs_hook=lambda p: p)
     except ValueError:
-        return body
+        return None
     if not isinstance(pairs, list):
-        return body
+        return None
     decoder = json.JSONDecoder()
     members = []
     # re-locate each top-level value's original text, so values are still
@@ -113,7 +117,24 @@ def sort_top_level(body):
         _, vend = decoder.raw_decode(body, colon)
         members.append((key, body[colon:vend]))
         pos = vend
+    return members
+
+
+def sort_top_level(body):
+    """The top-level members of a JSON object in key order, each value kept
+    as the exact text the server wrote."""
+    members = top_members(body)
+    if members is None:
+        return body
     return "{" + ",".join(json.dumps(k) + ":" + v for k, v in sorted(members)) + "}"
+
+
+def sort_member(body, name):
+    """The body with the members of its top-level `name` object in key order."""
+    members = top_members(body)
+    if members is None:
+        return body
+    return "{" + ",".join(json.dumps(k) + ":" + (sort_top_level(v) if k == name else v) for k, v in members) + "}"
 
 
 def error_multiset(body):
@@ -166,6 +187,8 @@ def run(path):
         es_body, cz_body = norm(es[2]), norm(cz[2])
         if c.get("unordered_keys"):
             es_body, cz_body = sort_top_level(es_body), sort_top_level(cz_body)
+        if c.get("unordered_member"):
+            es_body, cz_body = sort_member(es_body, c["unordered_member"]), sort_member(cz_body, c["unordered_member"])
         if c.get("unordered_suppressed"):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])

@@ -12,6 +12,7 @@ pub mod admin;
 pub mod aggs;
 pub mod aliases;
 pub mod auto_create;
+pub mod close_open;
 pub mod documents;
 pub mod dsl;
 pub mod get_index;

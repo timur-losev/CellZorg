@@ -530,7 +530,7 @@ fn should_track_concrete_index(ctx: &Context, name: &str) -> Result<bool, EsExce
     })?;
     if !meta.open {
         if ctx.options.forbid_closed_indices() && !ctx.options.ignore_unavailable {
-            return Err(EsException::new("index_closed_exception", "closed", 400).with_index(&meta.name, &meta.uuid));
+            return Err(EsException::index_closed(&meta.name, &meta.uuid));
         }
         return Ok(!ctx.options.forbid_closed_indices() && add_index(ctx, meta));
     }
