@@ -55,6 +55,9 @@ yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
 - Suites: `rest-api-spec/src/yamlRestTest/resources/rest-api-spec/test`,
   API specs from `rest-api-spec/src/main/resources/rest-api-spec/api`.
   `--filter` keeps the tests whose `dir/file/name` path contains the text.
+- `YAML_RUNNER_TRACE=FILE` (environment): every request is appended to FILE
+  as `> METHOD path` and `< status in N ms` (or the error), to find the
+  request a stalled run waits on.
 - `--reference`: prerequisites (`cluster_features`, historical features from
   the node version, `capabilities`) are evaluated against a real ES 9.6.0
   node, so the tests counted against cz are exactly those ES itself runs;

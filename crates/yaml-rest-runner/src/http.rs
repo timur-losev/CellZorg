@@ -60,7 +60,35 @@ pub fn form_encode(s: &str) -> String {
     out
 }
 
+/// Appends a line to the file the YAML_RUNNER_TRACE environment variable
+/// names, if any: a diagnostic trace of every request and how it ended.
+fn trace(line: &str) {
+    if let Ok(path) = std::env::var("YAML_RUNNER_TRACE") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
 pub fn request(
+    host: &str,
+    method: &str,
+    path_and_query: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Result<Response, String> {
+    let started = std::time::Instant::now();
+    trace(&format!("> {method} {path_and_query}"));
+    let result = send(host, method, path_and_query, headers, body);
+    let outcome = match &result {
+        Ok(r) => r.status.to_string(),
+        Err(e) => format!("error: {e}"),
+    };
+    trace(&format!("< {} in {} ms", outcome, started.elapsed().as_millis()));
+    result
+}
+
+fn send(
     host: &str,
     method: &str,
     path_and_query: &str,
