@@ -30,6 +30,10 @@
 //     a byte filter excluding them (written out again; a fetch filter then
 //     filters those bytes);
 //   - no vector field in the mapping: the stored source as it is.
+// A search's `fields` option keeps the vector fields its patterns match in
+// the loaded source (the fields fetch reads them there) and excludes them
+// from the rendered _source instead (late excludes), unless the request's
+// filter includes them explicitly.
 //
 // JVM artifacts not carried over: the leaf loaders and their per-segment
 // readers; the document's vector doc values come with the get result.
@@ -56,6 +60,12 @@ pub(crate) enum Loaded {
 }
 
 impl Loaded {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Loaded::Bytes(b) | Loaded::Map(b) => b,
+        }
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         match self {
             Loaded::Bytes(b) | Loaded::Map(b) => b,
@@ -89,25 +99,45 @@ impl VectorSource {
     }
 
     pub(crate) fn new(mapping: &Mapping, fetch: Option<&FetchSourceContext>) -> VectorSource {
+        Self::for_fetch(mapping, fetch, None).0
+    }
+
+    /// The loader of a search's fetch, given the patterns of its `fields`
+    /// option, with the vector fields to exclude from the rendered _source
+    /// once the fields are fetched (maybeExcludeVectorFields' late
+    /// excludes).
+    pub(crate) fn for_fetch(
+        mapping: &Mapping,
+        fetch: Option<&FetchSourceContext>,
+        fields_patterns: Option<&[String]>,
+    ) -> (VectorSource, Vec<String>) {
         let fields = mapping.synthetic_vector_field_list();
+        let mut late: Vec<String> = Vec::new();
         if fields.is_empty() {
-            return VectorSource::none();
+            return (VectorSource::none(), late);
         }
         // shouldExcludeVectorsFromSource: the request's choice, else the
         // index setting (true)
         let exclude = fetch.and_then(|f| f.exclude_vectors).unwrap_or(true);
         let filter = if exclude {
             // the vector fields the request's filter explicitly includes and
-            // does not drop are kept; the others are excluded
+            // does not drop are kept, and so are those the fields option
+            // asks for (excluded late); the others are excluded
             let user = fetch.map(FetchSourceContext::filter);
-            let excludes: Vec<String> = fields
-                .iter()
-                .filter(|f| match &user {
+            let mut excludes: Vec<String> = Vec::new();
+            for f in &fields {
+                let excluded = match &user {
                     Some(u) if u.is_explicitly_included(f) => u.is_path_filtered(f, false),
+                    _ if fields_patterns.is_some_and(|p| es_index::glob::simple_match_any(p, f)) => {
+                        late.push(f.clone());
+                        false
+                    }
                     _ => true,
-                })
-                .cloned()
-                .collect();
+                };
+                if excluded {
+                    excludes.push(f.clone());
+                }
+            }
             (!excludes.is_empty()).then(|| SourceFilter::new(&[], &excludes))
         } else {
             None
@@ -124,7 +154,7 @@ impl VectorSource {
         // dropped (removeExcludedSyntheticVectorFields): the stored source
         // as it is
         let stored = if patch.is_empty() { filter } else { None };
-        VectorSource { patch, stored }
+        (VectorSource { patch, stored }, late)
     }
 
     /// The vector fields whose vectors the loader reads, with their mappers.

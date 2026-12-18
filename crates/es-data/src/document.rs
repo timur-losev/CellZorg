@@ -1196,7 +1196,7 @@ fn java_float_literal(text: &str) -> Result<JavaFloat<'_>, DocError> {
 }
 
 /// Double.parseDouble (hexadecimal floats are rejected as not supported yet).
-pub(crate) fn java_parse_double(text: &str) -> Result<f64, DocError> {
+pub fn java_parse_double(text: &str) -> Result<f64, DocError> {
     Ok(match java_float_literal(text)? {
         JavaFloat::NaN => f64::NAN,
         JavaFloat::Infinity { neg } => if neg { f64::NEG_INFINITY } else { f64::INFINITY },

@@ -486,7 +486,7 @@ fn remaining_fields(entries: &[(&String, &Value)]) -> String {
 
 /// The metadata fields the default distribution registers (probed on a
 /// live 9.6.0 node, x-pack's included).
-const METADATA_FIELDS: &[&str] = &[
+pub const METADATA_FIELDS: &[&str] = &[
     "_source", "_routing", "_id", "_index", "_ignored", "_seq_no", "_version", "_field_names", "_doc_count",
     "_nested_path", "_ignored_source", "_tsid", "_ts_routing_hash", "_data_stream_timestamp", "_tier", "_feature",
     "_index_mode",

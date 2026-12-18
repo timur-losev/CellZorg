@@ -11,7 +11,7 @@
 //   IndicesOptions.fromRequest, SearchParamsParser.parseCcsMinimizeRoundtrips,
 //   SearchType.fromString, Operator.fromString (server/, same release),
 //   RestRequest.contentOrSourceParam, RestActions.getQueryContent,
-//   SearchSourceBuilder.parseXContent (the root token and the `_source` key)
+//   SearchSourceBuilder.parseXContent (the root token, the `_source` and `fields` keys)
 //
 // The URL parameters of _search and _count, read in the handlers' order.
 // The order is a contract twice over: the first invalid value is the error
@@ -26,6 +26,7 @@ use es_data::json::{JVal, Node};
 use es_index::errors::EsException;
 
 use crate::admin::body_parse_error;
+use crate::fetch_fields::{parse_fields, FieldAndFormat};
 use crate::media_type::XContentType;
 use crate::rest::RestRequest;
 use crate::source_filter::FetchSourceContext;
@@ -49,6 +50,8 @@ pub struct SearchParams {
     pub body: Vec<u8>,
     /// the body's `_source`, replaced by the URL's when one is given
     pub fetch_source: Option<FetchSourceContext>,
+    /// the body's `fields` (SearchSourceBuilder.fetchFields)
+    pub fetch_fields: Option<Vec<FieldAndFormat>>,
 }
 
 impl SearchParams {
@@ -174,7 +177,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     if (req.has_content() || req.has_param("source")) && body_is_blank(&p.body)? {
         return Err(EsException::parsing(1, 0, "Expected [START_OBJECT] but found [null]"));
     }
-    p.fetch_source = body_fetch_source(&p.body)?;
+    (p.fetch_source, p.fetch_fields) = body_source_and_fields(&p.body)?;
     let nv = &mut p.not_yet;
     req.param("index");
     mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
@@ -345,20 +348,30 @@ fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
     Ok(Some(root))
 }
 
-/// SearchSourceBuilder.parseXContent's `_source` key (the other keys are
-/// parsed by the query translator, search.rs): a null is no value, the
-/// builder's unknown key; anything else is FetchSourceContext.fromXContent.
-fn body_fetch_source(body: &[u8]) -> Result<Option<FetchSourceContext>, EsException> {
+/// The fetch keys of the body.
+type FetchKeys = (Option<FetchSourceContext>, Option<Vec<FieldAndFormat>>);
+
+/// SearchSourceBuilder.parseXContent's `_source` and `fields` keys, in the
+/// body's order (the other keys are parsed by the query translator,
+/// search.rs). For `_source` a null is no value, the builder's unknown
+/// key; anything else is FetchSourceContext.fromXContent. `fields` must be
+/// an array (fetch_fields.rs).
+fn body_source_and_fields(body: &[u8]) -> Result<FetchKeys, EsException> {
     let Some(JVal::Obj(entries)) = body_root(body)?.map(|n| n.val) else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    match entries.iter().find(|(k, _)| k == "_source") {
-        None => Ok(None),
-        Some((_, v)) if v.val == JVal::Null => {
-            Err(EsException::parsing(v.line, v.column, "Unknown key for a VALUE_NULL in [_source]."))
+    let (mut source, mut fields) = (None, None);
+    for (k, v) in &entries {
+        match k.as_str() {
+            "_source" if v.val == JVal::Null => {
+                return Err(EsException::parsing(v.line, v.column, "Unknown key for a VALUE_NULL in [_source]."))
+            }
+            "_source" => source = Some(FetchSourceContext::from_xcontent(v)?),
+            "fields" => fields = Some(parse_fields(v)?),
+            _ => {}
         }
-        Some((_, v)) => FetchSourceContext::from_xcontent(v).map(Some),
     }
+    Ok((source, fields))
 }
 
 /// RestCountAction.prepareRequest up to the unconsumed-parameter check.

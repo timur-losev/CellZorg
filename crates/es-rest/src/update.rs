@@ -743,7 +743,7 @@ pub(crate) fn write_map(m: &JMap, out: &mut String) {
 
 /// XContentBuilder.value: a Double as Double.toString, a non-finite one
 /// as a quoted string (Jackson's default for them).
-fn write_value(v: &Value, out: &mut String) {
+pub(crate) fn write_value(v: &Value, out: &mut String) {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),

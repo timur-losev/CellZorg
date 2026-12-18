@@ -1,0 +1,1322 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
+//   search/builder/SearchSourceBuilder.java (the `fields` key)
+//   index/mapper/{ValueFetcher,SourceValueFetcher,DocValueFetcher,StoredValueFetcher}.java
+//   index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java (valueFetcher)
+//   index/mapper/Mapper.java (IgnoreAbove), common/Numbers.java (toLong), core/Booleans.java
+//   index/mapper/vectors/{DenseVectorFieldMapper,DenseVectorSourceValueFetcher}.java
+//   index/mapper/{Id,Index,Ignored,Version,Source,SeqNo,FieldNames,NestedPath}FieldMapper.java
+//   index/mapper/FieldTypeLookup.java (getMatchingFieldNames, sourcePaths)
+//   common/xcontent/support/XContentMapValues.java (extractValue, extractRawValues)
+//   common/document/DocumentField.java, search/SearchHit.java (fields, ignored_field_values)
+//   common/time/{DateFormatters,EpochTime}.java (the printers of the named formats served)
+//
+// The `fields` option of a search: each requested name or pattern resolves
+// against the index's mapping to fields, each read through its type's
+// value fetcher — from the hit's _source (the loaded source, vectors put
+// back), parsed the way the type parses document values; values that do not
+// parse are the field's ignored values. Patterns with include_unmapped also
+// collect source values no mapped field holds. The fields come out in the
+// order of the HashMap the hit holds them in.
+//
+// Not served, each an explicit error: geo_point fields, metadata fields
+// other than _id, _index, _ignored and _version (and _routing, which is
+// rendered with the hit's metadata), date formats outside the printers in
+// date_print.rs and the named formats below, and the fields of read-only
+// indices served from a directory (they have no mapping). The mapping
+// model has no nested, alias, copy_to or runtime fields.
+//
+// JVM artifacts not carried over: the per-segment setNextReader plumbing
+// and StoredFieldsSpec; the hit's doc values are read with its segment.
+
+use core_codec_lucene::java_hash::{hash_map_copy_order, hash_map_order};
+use es_data::date::{parse_millis, DateFormat};
+use es_data::date_print::{PatternError, Printer};
+use es_data::json::{string, JVal, Node as JNode};
+use es_data::mapping::dense_vector::ElementType;
+use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapper, Mapping, NumberType, ObjectMapping, METADATA_FIELDS};
+use es_index::errors::EsException;
+use es_index::glob::{glob_match, is_match_all_pattern, is_simple_match_pattern};
+
+use crate::aliases::{unknown_field, xcp};
+use crate::update::{write_value, Value};
+
+const PARSER_NAME: &str = "fetch_field_and_format";
+const DECLARED: &[&str] = &["field", "format", "include_unmapped"];
+
+/// One entry of the `fields` option.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldAndFormat {
+    pub field: String,
+    pub format: Option<String>,
+    pub include_unmapped: Option<bool>,
+}
+
+/// SearchSourceBuilder.parseXContent's `fields` key: an array whose
+/// entries are FieldAndFormat.fromXContent (a value is the field name,
+/// anything else goes through the object parser).
+pub(crate) fn parse_fields(v: &JNode) -> Result<Vec<FieldAndFormat>, EsException> {
+    let JVal::Arr(items) = &v.val else {
+        return Err(EsException::parsing(v.line, v.column, format!("Unknown key for a {} in [fields].", v.val.token_name())));
+    };
+    let expected = |loc: (usize, usize), token: &str| {
+        xcp(loc, format!("[{PARSER_NAME}] Expected START_OBJECT but was: {token}"))
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut i = 0;
+    while i < items.len() {
+        let item = &items[i];
+        match &item.val {
+            JVal::Str(_) | JVal::Num { .. } | JVal::Bool(_) => out.push(FieldAndFormat {
+                field: item.val.text().expect("a value token"),
+                format: None,
+                include_unmapped: None,
+            }),
+            JVal::Obj(_) => out.push(parse_object(item)?),
+            // ObjectParser.parse steps past a current token that does not
+            // start an object: the next token must, and is parsed as the
+            // entry
+            JVal::Null => match items.get(i + 1) {
+                Some(next) if matches!(next.val, JVal::Obj(_)) => {
+                    out.push(parse_object(next)?);
+                    i += 1;
+                }
+                Some(next) => return Err(expected((next.line, next.column), next.val.token_name())),
+                None => return Err(expected(v.end, "END_ARRAY")),
+            },
+            JVal::Arr(inner) => match inner.first() {
+                Some(first) if matches!(first.val, JVal::Obj(_)) => {
+                    return Err(EsException::not_supported("an array nested in the [fields] array is not supported yet"))
+                }
+                Some(first) => return Err(expected((first.line, first.column), first.val.token_name())),
+                None => return Err(expected(item.end, "END_ARRAY")),
+            },
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// FieldAndFormat's ConstructingObjectParser: `field` (a string, required),
+/// `format` (a string or null), `include_unmapped` (a boolean).
+fn parse_object(node: &JNode) -> Result<FieldAndFormat, EsException> {
+    let JVal::Obj(entries) = &node.val else { unreachable!("an object") };
+    let (mut field, mut format, mut include_unmapped) = (None, None, None);
+    for (name, v) in entries {
+        let at = (v.line, v.column);
+        let unsupported = || xcp(at, format!("[{PARSER_NAME}] {name} doesn't support values of type: {}", v.val.token_name()));
+        match name.as_str() {
+            "field" => match &v.val {
+                JVal::Str(s) => field = Some(s.clone()),
+                _ => return Err(unsupported()),
+            },
+            "format" => match &v.val {
+                JVal::Str(s) => format = Some(s.clone()),
+                JVal::Null => format = None,
+                _ => return Err(unsupported()),
+            },
+            "include_unmapped" => match &v.val {
+                JVal::Bool(b) => include_unmapped = Some(*b),
+                // XContentParser.booleanValue: Booleans.parseBoolean
+                JVal::Str(s) if s == "true" || s == "false" => include_unmapped = Some(s == "true"),
+                JVal::Str(s) => {
+                    return Err(xcp(at, format!("[{PARSER_NAME}] failed to parse field [{name}]")).with_cause(
+                        EsException::illegal_argument(format!("Failed to parse value [{s}] as only [true] or [false] are allowed.")),
+                    ))
+                }
+                _ => return Err(unsupported()),
+            },
+            _ => return Err(xcp(v.key.unwrap_or(at), unknown_field(PARSER_NAME, name, DECLARED))),
+        }
+    }
+    let field = field.ok_or_else(|| EsException::illegal_argument("Required [field]"))?;
+    Ok(FieldAndFormat { field, format, include_unmapped })
+}
+
+/// A value a fetcher returns, as XContentBuilder writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Fetched {
+    Str(String),
+    /// an Integer, Long, Short or Byte
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Bool(bool),
+    /// a value of the source as it is (an unmapped or binary field, an
+    /// ignored value)
+    Source(Value),
+}
+
+/// A field of a hit: its values and its ignored values (DocumentField).
+#[derive(Clone, Debug)]
+pub(crate) struct DocumentField {
+    pub(crate) name: String,
+    pub(crate) values: Vec<Fetched>,
+    pub(crate) ignored: Vec<Value>,
+}
+
+/// The doc-value and stored data of a hit some fetchers read.
+pub(crate) struct HitData<'a> {
+    pub(crate) id: &'a str,
+    /// the _ignored values of the doc (sorted set doc values)
+    pub(crate) ignored: &'a [String],
+    /// the _version doc value
+    pub(crate) version: Option<i64>,
+}
+
+/// How a source value of one field type is parsed.
+#[derive(Debug)]
+enum SourceParse {
+    /// SourceValueFetcher.toString (text)
+    ToString,
+    /// SourceValueFetcher.identity (binary)
+    Identity,
+    /// KeywordFieldType: toString, then ignore_above
+    Keyword { ignore_above: Option<usize> },
+    /// NumberType.parse(value, coerce) of the integer types ("" is the
+    /// null value)
+    Integer { ty: NumberType, coerce: bool, null_value: Option<i64> },
+    Floating(FloatType),
+    /// DateFieldType: parsed with the field's format, printed by `printer`
+    Date { format: DateFormat, printer: Printer },
+    Boolean,
+    Ip,
+}
+
+#[derive(Debug)]
+enum ValueFetcher {
+    Source { path: String, null_value: Option<Value>, parse: SourceParse },
+    /// DenseVectorSourceValueFetcher
+    Vector { path: String, element: ElementType, binary: bool },
+    /// ValueFetcher.EMPTY
+    Empty,
+    /// StoredValueFetcher(_id)
+    Id,
+    /// IndexFieldType: the index name
+    Index(String),
+    /// DocValueFetcher(_ignored)
+    Ignored,
+    /// DocValueFetcher(_version)
+    Version,
+}
+
+/// FieldFetcher: the requested fields of one index, with their fetchers.
+#[derive(Debug)]
+pub(crate) struct FieldFetcher {
+    /// fieldContexts, sorted by field name (a name resolved twice keeps its
+    /// first place and its last fetcher, as LinkedHashMap.put does)
+    contexts: Vec<(String, ValueFetcher)>,
+    unmapped: UnmappedFetcher,
+}
+
+/// A failure building a fetcher: IllegalArgumentException("error fetching
+/// [field] which matched [pattern]: message").
+fn fetch_error(field: &str, pattern: Option<&str>, message: impl std::fmt::Display) -> EsException {
+    let matched = pattern.map(|p| format!(" which matched [{p}]")).unwrap_or_default();
+    EsException::illegal_argument(format!("error fetching [{field}]{matched}: {message}"))
+}
+
+/// The mapped fields, with the source path each reads (a multi-field
+/// reads its parent's), in mapping order.
+fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
+    fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<(&'m FieldMapping, &'m str)>) {
+        for m in o.properties.values() {
+            match m {
+                Mapper::Leaf(f) => {
+                    out.push((f, f.full_path.as_str()));
+                    for sub in &f.multi_fields {
+                        out.push((sub, f.full_path.as_str()));
+                    }
+                }
+                Mapper::Object(child) => walk(child, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&mapping.root, &mut out);
+    out
+}
+
+impl FieldFetcher {
+    /// FetchFieldsPhase.getProcessor's field fetcher, then
+    /// FieldFetcher.create: stored metadata fields other than _id and
+    /// _source are left to the hit's metadata; each pattern resolves to
+    /// the mapped fields it matches (metadata fields only by their exact
+    /// name), sorted by name, each with its type's fetcher.
+    pub(crate) fn create(mapping: &Mapping, index: &str, fields: &[FieldAndFormat]) -> Result<FieldFetcher, EsException> {
+        let mapped = mapped_fields(mapping);
+        let mut unmapped_patterns: Vec<String> = Vec::new();
+        // (field, matching pattern, format, fetcher source)
+        let mut resolved: Vec<(String, Option<String>, Option<String>, Resolved)> = Vec::new();
+        for f in fields {
+            let pattern = f.field.as_str();
+            let is_metadata = METADATA_FIELDS.contains(&pattern);
+            // FetchFieldsPhase: stored metadata fields (_routing,
+            // _ignored_source) go to the metadata fetcher
+            if matches!(pattern, "_routing" | "_ignored_source") {
+                continue;
+            }
+            if f.include_unmapped == Some(true) {
+                unmapped_patterns.push(f.field.clone());
+            }
+            if is_metadata {
+                resolved.push((f.field.clone(), None, f.format.clone(), Resolved::Metadata));
+            } else if is_simple_match_pattern(pattern) {
+                let all = is_match_all_pattern(pattern);
+                for &(fm, source_path) in &mapped {
+                    if all || glob_match(pattern, &fm.full_path) {
+                        resolved.push((fm.full_path.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Mapped(fm, source_path)));
+                    }
+                }
+            } else if let Some(&(fm, source_path)) = mapped.iter().find(|(fm, _)| fm.full_path == pattern) {
+                resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
+            }
+        }
+        // a stable sort: names resolved twice keep the request's order
+        resolved.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut contexts: Vec<(String, ValueFetcher)> = Vec::with_capacity(resolved.len());
+        for (field, pattern, format, source) in resolved {
+            let fetcher = match source {
+                Resolved::Metadata => metadata_fetcher(&field, format.as_deref(), index)?,
+                Resolved::Mapped(fm, source_path) => {
+                    value_fetcher(fm, source_path, format.as_deref()).map_err(|e| match e {
+                        BuildError::Invalid(message) => fetch_error(&field, pattern.as_deref(), message),
+                        BuildError::NotSupported(reason) => EsException::not_supported(reason),
+                    })?
+                }
+            };
+            match contexts.iter_mut().find(|(name, _)| *name == field) {
+                Some(entry) => entry.1 = fetcher,
+                None => contexts.push((field, fetcher)),
+            }
+        }
+        let mapped_names: Vec<String> = contexts.iter().map(|(n, _)| n.clone()).collect();
+        Ok(FieldFetcher { contexts, unmapped: UnmappedFetcher::new(mapped_names, &unmapped_patterns) })
+    }
+
+    /// The fetch reads the hit's source as a map (Source.source()): a
+    /// mapped field read from the source (every one but the metadata
+    /// fields and ValueFetcher.EMPTY), or an include_unmapped pattern.
+    /// FetchSourcePhase then filters that map (SourceFilter.filterMap,
+    /// keys in HashMap order) instead of the bytes.
+    pub(crate) fn reads_source(&self) -> bool {
+        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Source { .. } | ValueFetcher::Vector { .. }))
+            || !self.unmapped.wildcards.is_empty()
+            || !self.unmapped.concrete.is_empty()
+    }
+
+    /// The hit reads its _version doc value.
+    pub(crate) fn needs_version(&self) -> bool {
+        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Version))
+    }
+
+    /// FieldFetcher.fetch, then SearchHit.addDocumentFields: the fields
+    /// with values or ignored values, in the order of the hit's HashMap (a
+    /// pre-sized copy of the fetcher's HashMap, filled in field order, then
+    /// the unmapped fields). `source`: the hit's loaded source as a map.
+    pub(crate) fn fetch(&self, source: &Value, hit: &HitData) -> Result<Vec<DocumentField>, EsException> {
+        let mut fields: Vec<DocumentField> = Vec::new();
+        for (name, fetcher) in &self.contexts {
+            let mut ignored: Vec<Value> = Vec::new();
+            let values = fetcher.fetch_values(source, hit, &mut ignored)?;
+            if !values.is_empty() || !ignored.is_empty() {
+                fields.push(DocumentField { name: name.clone(), values, ignored });
+            }
+        }
+        self.unmapped.collect(&mut fields, source);
+        let keys: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        let first = hash_map_order(&keys);
+        let iterated: Vec<&str> = first.iter().map(|&i| keys[i]).collect();
+        let order: Vec<usize> = hash_map_copy_order(&iterated).into_iter().map(|i| first[i]).collect();
+        let mut slots: Vec<Option<DocumentField>> = fields.into_iter().map(Some).collect();
+        Ok(order.into_iter().map(|i| slots[i].take().expect("each field once")).collect())
+    }
+}
+
+/// What a resolved name is fetched from.
+enum Resolved<'m> {
+    Metadata,
+    Mapped(&'m FieldMapping, &'m str),
+}
+
+/// Why a mapped field's fetcher cannot be built.
+enum BuildError {
+    /// an IllegalArgumentException of valueFetcher (wrapped by FieldFetcher)
+    Invalid(String),
+    NotSupported(String),
+}
+
+/// The fetcher of a metadata field requested by its name.
+fn metadata_fetcher(field: &str, format: Option<&str>, index: &str) -> Result<ValueFetcher, EsException> {
+    let no_custom_format = |ty: &str| match format {
+        Some(_) => Err(fetch_error(field, None, format!("Field [{field}] of type [{ty}] does not support custom formats"))),
+        None => Ok(()),
+    };
+    match field {
+        "_id" => Ok(ValueFetcher::Id),
+        "_index" => Ok(ValueFetcher::Index(index.to_string())),
+        "_ignored" => no_custom_format("_ignored").map(|_| ValueFetcher::Ignored),
+        "_version" => no_custom_format("_version").map(|_| ValueFetcher::Version),
+        "_source" | "_seq_no" | "_field_names" | "_nested_path" => {
+            Err(fetch_error(field, None, format!("Cannot fetch values for internal field [{field}].")))
+        }
+        _ => Err(EsException::not_supported(format!(
+            "fetching the metadata field [{field}] through the [fields] option is not supported yet"
+        ))),
+    }
+}
+
+/// MappedFieldType.valueFetcher(context, format) of a mapped field.
+fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> Result<ValueFetcher, BuildError> {
+    let name = fm.full_path.as_str();
+    let ty = fm.kind.type_name();
+    let no_format = |with_type: bool| -> Result<(), BuildError> {
+        match format {
+            None => Ok(()),
+            Some(_) if with_type => Err(BuildError::Invalid(format!("Field [{name}] of type [{ty}] doesn't support formats."))),
+            // SourceValueFetcher.identity / toString
+            Some(_) => Err(BuildError::Invalid(format!("Field [{name}] doesn't support formats."))),
+        }
+    };
+    let source = |null_value: Option<Value>, parse: SourceParse| ValueFetcher::Source { path: source_path.to_string(), null_value, parse };
+    Ok(match &fm.kind {
+        LeafKind::Text { .. } => {
+            no_format(false)?;
+            source(None, SourceParse::ToString)
+        }
+        LeafKind::Binary => {
+            no_format(false)?;
+            source(None, SourceParse::Identity)
+        }
+        LeafKind::Keyword { ignore_above, null_value, .. } => {
+            no_format(true)?;
+            source(null_value.clone().map(Value::Str), SourceParse::Keyword { ignore_above: *ignore_above })
+        }
+        LeafKind::Number { ty: nt, coerce, null_value, .. } => {
+            no_format(true)?;
+            let nv = null_value.map(|n| Value::Integer(n.to_string()));
+            source(nv, SourceParse::Integer { ty: *nt, coerce: *coerce, null_value: *null_value })
+        }
+        LeafKind::FloatingPoint { ty: ft, .. } => {
+            no_format(true)?;
+            source(None, SourceParse::Floating(*ft))
+        }
+        LeafKind::Boolean { null_value } => {
+            no_format(true)?;
+            source(null_value.map(Value::Bool), SourceParse::Boolean)
+        }
+        LeafKind::Ip { null_value, .. } => {
+            no_format(true)?;
+            let nv = null_value.map(|b| Value::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(&b))));
+            source(nv, SourceParse::Ip)
+        }
+        LeafKind::Date { format: field_format, root_locale, .. } => {
+            let printer = match format {
+                None => field_printer(*field_format),
+                Some(f) => date_printer(f, !*root_locale)?,
+            };
+            let nv = fm.echo.null_value_text.clone().map(Value::Str);
+            source(nv, SourceParse::Date { format: *field_format, printer })
+        }
+        LeafKind::DenseVector(dv) => {
+            let binary = match format {
+                None | Some("array") => false,
+                Some("binary") => true,
+                Some(other) => {
+                    return Err(BuildError::Invalid(format!(
+                        "Field [{name}] of type [{ty}] doesn't support format [{other}]. Supported formats are [array, binary]."
+                    )))
+                }
+            };
+            match dv.dims {
+                // no value indexed yet
+                None => ValueFetcher::Empty,
+                Some(_) => ValueFetcher::Vector { path: source_path.to_string(), element: dv.element_type, binary },
+            }
+        }
+        LeafKind::GeoPoint { .. } => {
+            return Err(BuildError::NotSupported(format!(
+                "fetching the geo_point field [{name}] through the [fields] option is not supported yet"
+            )))
+        }
+    })
+}
+
+/// The printer of a date field's own format: the first of its formats.
+fn field_printer(format: DateFormat) -> Printer {
+    match format {
+        DateFormat::Default => Printer::strict_date_optional_time(),
+        DateFormat::Slash => Printer::compile("yyyy/MM/dd HH:mm:ss", true).expect("a valid pattern"),
+    }
+}
+
+/// DateFormatter.forPattern(format) with the field's locale: formats
+/// joined by `||`, each a built-in name or a java.time pattern; the first
+/// one prints.
+fn date_printer(format: &str, english: bool) -> Result<Printer, BuildError> {
+    let mut printer = None;
+    for part in format.split("||") {
+        let p = match part {
+            "strict_date_optional_time" | "date_optional_time" | "iso8601" | "strict_date_optional_time_nanos" => {
+                Printer::strict_date_optional_time()
+            }
+            "epoch_millis" => Printer::epoch_millis(),
+            _ if is_named_format(part) => {
+                return Err(BuildError::NotSupported(format!("printing dates in the format [{part}] is not supported yet")))
+            }
+            _ => Printer::compile(part, english).map_err(|e| match e {
+                PatternError::Invalid(m) => BuildError::Invalid(format!("Invalid format: [{format}]: {m}")),
+                PatternError::NotSupported(m) => BuildError::NotSupported(format!("{m} is not supported yet")),
+            })?,
+        };
+        printer.get_or_insert(p);
+    }
+    printer.ok_or_else(|| BuildError::NotSupported(format!("the date format [{format}] is not supported yet")))
+}
+
+/// FormatNames: the built-in format names (snake case).
+fn is_named_format(s: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "iso8601", "basic_date", "basic_date_time", "basic_date_time_no_millis", "basic_ordinal_date",
+        "basic_ordinal_date_time", "basic_ordinal_date_time_no_millis", "basic_time", "basic_time_no_millis",
+        "basic_t_time", "basic_t_time_no_millis", "basic_week_date", "basic_week_date_time",
+        "basic_week_date_time_no_millis", "date", "date_hour", "date_hour_minute", "date_hour_minute_second",
+        "date_hour_minute_second_fraction", "date_hour_minute_second_millis", "date_optional_time", "date_time",
+        "date_time_no_millis", "hour", "hour_minute", "hour_minute_second", "hour_minute_second_fraction",
+        "hour_minute_second_millis", "ordinal_date", "ordinal_date_time", "ordinal_date_time_no_millis", "time",
+        "time_no_millis", "t_time", "t_time_no_millis", "week_date", "week_date_time", "week_date_time_no_millis",
+        "weekyear", "weekyear_week", "weekyear_week_day", "year", "year_month", "year_month_day", "epoch_second",
+        "epoch_millis", "strict_basic_week_date", "strict_basic_week_date_time", "strict_basic_week_date_time_no_millis",
+        "strict_date", "strict_date_hour", "strict_date_hour_minute", "strict_date_hour_minute_second",
+        "strict_date_hour_minute_second_fraction", "strict_date_hour_minute_second_millis", "strict_date_optional_time",
+        "strict_date_optional_time_nanos", "strict_date_time", "strict_date_time_no_millis", "strict_hour",
+        "strict_hour_minute", "strict_hour_minute_second", "strict_hour_minute_second_fraction",
+        "strict_hour_minute_second_millis", "strict_ordinal_date", "strict_ordinal_date_time",
+        "strict_ordinal_date_time_no_millis", "strict_time", "strict_time_no_millis", "strict_t_time",
+        "strict_t_time_no_millis", "strict_week_date", "strict_week_date_time", "strict_week_date_time_no_millis",
+        "strict_weekyear", "strict_weekyear_week", "strict_weekyear_week_day", "strict_year", "strict_year_month",
+        "strict_year_month_day",
+    ];
+    NAMES.contains(&s)
+}
+
+/// A source value a fetcher could not take: ignored, or a parse this port
+/// does not run yet.
+enum Bad {
+    Ignore,
+    NotSupported(String),
+}
+
+impl From<es_data::document::DocError> for Bad {
+    fn from(e: es_data::document::DocError) -> Bad {
+        if e.error_type == "feature_not_supported" {
+            Bad::NotSupported(e.reason)
+        } else {
+            Bad::Ignore
+        }
+    }
+}
+
+impl ValueFetcher {
+    fn fetch_values(&self, source: &Value, hit: &HitData, ignored: &mut Vec<Value>) -> Result<Vec<Fetched>, EsException> {
+        match self {
+            ValueFetcher::Source { path, null_value, parse } => {
+                let mut values = Vec::new();
+                let Some(found) = extract_value(path, source, null_value.as_ref()) else {
+                    return Ok(values);
+                };
+                // arrays may nest: `"field": [[1, 2]]`; nulls inside are skipped
+                let mut queue: std::collections::VecDeque<Value> = std::collections::VecDeque::from([found]);
+                while let Some(v) = queue.pop_front() {
+                    match v {
+                        Value::List(items) => queue.extend(items.into_iter().filter(|i| !matches!(i, Value::Null))),
+                        v => match parse.parse(&v) {
+                            Ok(Some(parsed)) => values.push(parsed),
+                            Ok(None) | Err(Bad::Ignore) => ignored.push(v),
+                            Err(Bad::NotSupported(reason)) => return Err(EsException::not_supported(reason)),
+                        },
+                    }
+                }
+                Ok(values)
+            }
+            ValueFetcher::Vector { path, element, binary } => {
+                let Some(found) = extract_value(path, source, None) else {
+                    return Ok(Vec::new());
+                };
+                match vector_values(&found, *element, *binary) {
+                    Ok(values) => Ok(values),
+                    Err(Bad::Ignore) => {
+                        ignored.push(found);
+                        Ok(Vec::new())
+                    }
+                    Err(Bad::NotSupported(reason)) => Err(EsException::not_supported(reason)),
+                }
+            }
+            ValueFetcher::Empty => Ok(Vec::new()),
+            ValueFetcher::Id => Ok(vec![Fetched::Str(hit.id.to_string())]),
+            ValueFetcher::Index(name) => Ok(vec![Fetched::Str(name.clone())]),
+            ValueFetcher::Ignored => Ok(hit.ignored.iter().map(|s| Fetched::Str(s.clone())).collect()),
+            ValueFetcher::Version => Ok(hit.version.map(Fetched::Long).into_iter().collect()),
+        }
+    }
+}
+
+/// DenseVectorSourceValueFetcher.arrayValues / binaryValues for the one
+/// source value of the field (a failure ignores the whole value).
+fn vector_values(v: &Value, element: ElementType, binary: bool) -> Result<Vec<Fetched>, Bad> {
+    let Value::List(items) = v else {
+        return Err(match v {
+            Value::Str(_) => Bad::NotSupported("fetching a dense_vector given as a string in _source is not supported yet".into()),
+            // unsupportedSourceValue
+            _ => Bad::Ignore,
+        });
+    };
+    let bytes = matches!(element, ElementType::Byte | ElementType::Bit);
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(if bytes {
+            Fetched::Long(parse_integer(item, NumberType::Byte, false)?)
+        } else {
+            Fetched::Float(parse_float(item, FloatType::Float)?)
+        });
+    }
+    if !binary {
+        return Ok(values);
+    }
+    let mut raw: Vec<u8> = Vec::with_capacity(values.len() * 4);
+    for value in &values {
+        match value {
+            Fetched::Long(b) => raw.push(*b as i8 as u8),
+            Fetched::Float(f) => raw.extend_from_slice(&f.to_be_bytes()),
+            _ => unreachable!("vector components"),
+        }
+    }
+    Ok(vec![Fetched::Str(base64_encode(&raw))])
+}
+
+/// Base64.getEncoder().encodeToString
+fn base64_encode(b: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for chunk in b.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for k in 0..4 {
+            if k <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+impl SourceParse {
+    /// parseSourceValue: the parsed value, None when it parses to null
+    /// (both a null and a failure make the value an ignored one).
+    fn parse(&self, v: &Value) -> Result<Option<Fetched>, Bad> {
+        Ok(Some(match self {
+            SourceParse::ToString => Fetched::Str(java_to_string(v)),
+            SourceParse::Identity => Fetched::Source(v.clone()),
+            SourceParse::Keyword { ignore_above } => {
+                let s = java_to_string(v);
+                // IgnoreAbove.isIgnored: more UTF-16 units than the limit
+                if ignore_above.is_some_and(|limit| s.encode_utf16().count() > limit) {
+                    return Ok(None);
+                }
+                Fetched::Str(s)
+            }
+            SourceParse::Integer { ty, coerce, null_value } => {
+                if matches!(v, Value::Str(s) if s.is_empty()) {
+                    return Ok(null_value.map(Fetched::Long));
+                }
+                Fetched::Long(parse_integer(v, *ty, *coerce)?)
+            }
+            SourceParse::Floating(ty) => {
+                if matches!(v, Value::Str(s) if s.is_empty()) {
+                    return Ok(None);
+                }
+                match ty {
+                    FloatType::Double => {
+                        let d = object_to_double(v)?;
+                        if !d.is_finite() {
+                            return Err(Bad::Ignore);
+                        }
+                        Fetched::Double(d)
+                    }
+                    _ => Fetched::Float(parse_float(v, *ty)?),
+                }
+            }
+            SourceParse::Date { format, printer } => {
+                // a number is printed by NumberFormat (no grouping, at most
+                // six fraction digits) before the date parser reads it
+                let text = match v {
+                    Value::Integer(s) => s.clone(),
+                    Value::Double(d) => number_format(*d)?,
+                    other => java_to_string(other),
+                };
+                let millis = parse_millis(&text, *format).map_err(|_| Bad::Ignore)?;
+                Fetched::Str(printer.print_millis(millis))
+            }
+            SourceParse::Boolean => match v {
+                Value::Bool(b) => Fetched::Bool(*b),
+                other => {
+                    // Booleans.parseBoolean(text, false): no text is false
+                    let s = java_to_string(other);
+                    if !s.chars().any(|c| !core_analysis_lucene::core::java_is_whitespace(c)) {
+                        Fetched::Bool(false)
+                    } else if s == "true" || s == "false" {
+                        Fetched::Bool(s == "true")
+                    } else {
+                        return Err(Bad::Ignore);
+                    }
+                }
+            },
+            SourceParse::Ip => {
+                let addr = es_data::inet::for_string(&java_to_string(v)).map_err(|_| Bad::Ignore)?;
+                Fetched::Str(es_data::inet::to_addr_string(addr))
+            }
+        }))
+    }
+}
+
+/// Double.toString: NaN and the infinities by name.
+fn java_double_string(d: f64) -> String {
+    if d.is_nan() {
+        "NaN".into()
+    } else if d.is_infinite() {
+        if d > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+    } else {
+        es_data::java_fmt::java_double(d)
+    }
+}
+
+/// Object.toString of a source value: maps as AbstractMap prints them
+/// ({k=v, ...}), lists as AbstractCollection does ([a, b]).
+fn java_to_string(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Integer(s) | Value::Str(s) => s.clone(),
+        Value::Double(d) => java_double_string(*d),
+        Value::List(items) => format!("[{}]", items.iter().map(java_to_string).collect::<Vec<_>>().join(", ")),
+        Value::Map(m) => {
+            let parts: Vec<String> = m.entries.iter().map(|(k, v)| format!("{k}={}", java_to_string(v))).collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Value::Raw(json) => json.clone(),
+    }
+}
+
+/// NumberFieldMapper.objectToDouble: a number's double value, else
+/// Double.parseDouble of its text.
+fn object_to_double(v: &Value) -> Result<f64, Bad> {
+    match v {
+        // Integer / Long / BigInteger.doubleValue: the nearest double
+        Value::Integer(s) => s.parse::<f64>().map_err(|_| Bad::Ignore),
+        Value::Double(d) => Ok(*d),
+        other => Ok(es_data::document::java_parse_double(&java_to_string(other))?),
+    }
+}
+
+/// NumberType.parse(value, coerce) of the integer types.
+fn parse_integer(v: &Value, ty: NumberType, coerce: bool) -> Result<i64, Bad> {
+    if ty == NumberType::Long {
+        return object_to_long(v, coerce);
+    }
+    let d = object_to_double(v)?;
+    let (min, max) = match ty {
+        NumberType::Integer => (i32::MIN as f64, i32::MAX as f64),
+        NumberType::Short => (i16::MIN as f64, i16::MAX as f64),
+        _ => (i8::MIN as f64, i8::MAX as f64),
+    };
+    if d < min || d > max {
+        return Err(Bad::Ignore);
+    }
+    if !coerce && d % 1.0 != 0.0 {
+        return Err(Bad::Ignore);
+    }
+    // a number's intValue / shortValue / byteValue, else the double cast
+    // ((int) d: toward zero, NaN is 0); in range either way
+    Ok(match v {
+        Value::Integer(s) => s.parse::<i64>().map_err(|_| Bad::Ignore)?,
+        _ => i64::from(d as i32),
+    })
+}
+
+/// NumberFieldMapper.objectToLong
+fn object_to_long(v: &Value, coerce: bool) -> Result<i64, Bad> {
+    if let Value::Integer(s) = v {
+        if let Ok(n) = s.parse::<i64>() {
+            return Ok(n);
+        }
+    }
+    let d = object_to_double(v)?;
+    if d < i64::MIN as f64 || d > i64::MAX as f64 {
+        return Err(Bad::Ignore);
+    }
+    if !coerce && d % 1.0 != 0.0 {
+        return Err(Bad::Ignore);
+    }
+    numbers_to_long(&java_to_string(v), coerce).ok_or(Bad::Ignore)
+}
+
+/// Numbers.toLong(text, coerce): Long.parseLong, else the BigDecimal of
+/// the text, truncated (coerce) or required to be integral, within the
+/// long range; None where it throws.
+fn numbers_to_long(text: &str, coerce: bool) -> Option<i64> {
+    let b = text.as_bytes();
+    let digits_from = usize::from(matches!(b.first(), Some(b'-' | b'+')));
+    if b.len() > digits_from && b[digits_from..].iter().all(u8::is_ascii_digit) {
+        if let Ok(v) = text.strip_prefix('+').unwrap_or(text).parse::<i64>() {
+            return Some(v);
+        }
+    }
+    // new BigDecimal(text): sign, digits with an optional point, exponent
+    let mut i = digits_from;
+    let neg = b.first() == Some(&b'-');
+    let (mut int_digits, mut frac_digits) = (String::new(), String::new());
+    while i < b.len() && b[i].is_ascii_digit() {
+        int_digits.push(b[i] as char);
+        i += 1;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            frac_digits.push(b[i] as char);
+            i += 1;
+        }
+    }
+    if int_digits.is_empty() && frac_digits.is_empty() {
+        return None;
+    }
+    let mut exp: i64 = 0;
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        let exp_neg = match b.get(i) {
+            Some(b'-') => {
+                i += 1;
+                true
+            }
+            Some(b'+') => {
+                i += 1;
+                false
+            }
+            _ => false,
+        };
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            exp = exp.checked_mul(10)?.checked_add(i64::from(b[i] - b'0'))?;
+            if exp > i64::from(i32::MAX) {
+                return None;
+            }
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        if exp_neg {
+            exp = -exp;
+        }
+    }
+    if i != b.len() {
+        return None;
+    }
+    // value = digits * 10^(exp - fraction length)
+    let digits = format!("{int_digits}{frac_digits}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    let shift = exp - frac_digits.len() as i64;
+    let (int_part, frac_part): (String, &str) = if shift >= 0 {
+        if digits.len() as i64 + shift > 19 {
+            return None;
+        }
+        (format!("{digits}{}", "0".repeat(shift as usize)), "")
+    } else {
+        let keep = digits.len() as i64 + shift;
+        if keep <= 0 {
+            (String::new(), digits)
+        } else {
+            (digits[..keep as usize].to_string(), &digits[keep as usize..])
+        }
+    };
+    if !coerce && frac_part.bytes().any(|c| c != b'0') {
+        return None;
+    }
+    if int_part.len() > 19 {
+        return None;
+    }
+    let magnitude: i128 = if int_part.is_empty() { 0 } else { int_part.parse().ok()? };
+    let value = if neg { -magnitude } else { magnitude };
+    i64::try_from(value).ok()
+}
+
+/// NumberType.FLOAT / HALF_FLOAT parse: a number's floatValue, else
+/// Float.parseFloat of its text; finite once rounded to the type.
+fn parse_float(v: &Value, ty: FloatType) -> Result<f32, Bad> {
+    let f = match v {
+        Value::Integer(s) => s.parse::<f32>().map_err(|_| Bad::Ignore)?,
+        Value::Double(d) => *d as f32,
+        other => es_data::document::java_parse_float(&java_to_string(other))?,
+    };
+    let f = if ty == FloatType::HalfFloat { core_codec_lucene::half_float::round_to_half_float(f) } else { f };
+    if !f.is_finite() {
+        return Err(Bad::Ignore);
+    }
+    Ok(f)
+}
+
+/// DateFieldMapper's NUMBER_FORMAT (NumberFormat.getInstance(ROOT), no
+/// grouping, at most six fraction digits, HALF_EVEN) of a double.
+fn number_format(d: f64) -> Result<String, Bad> {
+    if !d.is_finite() {
+        return Err(Bad::NotSupported("a non-finite date value in _source is not supported yet".into()));
+    }
+    let s = format!("{d:.6}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    // DecimalFormat keeps the sign of negative zero
+    Ok(if s == "0" && d.is_sign_negative() { "-0".into() } else { s })
+}
+
+/// XContentMapValues.extractValue(path, map, nullValue): the value at a
+/// dotted path, through dotted keys and arrays of objects; an explicit
+/// null at the path is `null_value`. None: nothing there (Java null).
+fn extract_value(path: &str, source: &Value, null_value: Option<&Value>) -> Option<Value> {
+    let elements = java_split_dots(path);
+    if elements.is_empty() {
+        return None;
+    }
+    extract(&elements, 0, Some(source), null_value)
+}
+
+/// String.split("\\."): trailing empty strings dropped.
+fn java_split_dots(path: &str) -> Vec<&str> {
+    let mut elements: Vec<&str> = path.split('.').collect();
+    while elements.last().is_some_and(|e| e.is_empty()) {
+        elements.pop();
+    }
+    elements
+}
+
+fn extract(elements: &[&str], index: usize, current: Option<&Value>, null_value: Option<&Value>) -> Option<Value> {
+    if let Some(Value::List(items)) = current {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let item = if matches!(item, Value::Null) { None } else { Some(item) };
+            if let Some(found) = extract(elements, index, item, null_value) {
+                // arrays stay elements only at the leaf
+                match found {
+                    Value::List(list) if index != elements.len() => out.extend(list),
+                    other => out.push(other),
+                }
+            }
+        }
+        return Some(Value::List(out));
+    }
+    if index == elements.len() {
+        return current.cloned().or_else(|| null_value.cloned());
+    }
+    let Some(Value::Map(map)) = current else {
+        return None;
+    };
+    let mut key = elements[index].to_string();
+    let mut next = index + 1;
+    // Java null entries of the list (an explicit null without a null value)
+    let mut found: Vec<Option<Value>> = Vec::new();
+    loop {
+        if let Some((_, v)) = map.entries.iter().find(|(k, _)| *k == key) {
+            if matches!(v, Value::Null) {
+                found.push(null_value.cloned());
+            } else if let Some(val) = extract(elements, next, Some(v), null_value) {
+                found.push(Some(val));
+            }
+        }
+        if next == elements.len() {
+            return match found.len() {
+                0 => None,
+                1 => found.pop().expect("one"),
+                _ => Some(Value::List(found.into_iter().map(|v| v.unwrap_or(Value::Null)).collect())),
+            };
+        }
+        key = format!("{key}.{}", elements[next]);
+        next += 1;
+    }
+}
+
+/// UnmappedFieldFetcher: source values no mapped field holds, at paths
+/// the include_unmapped patterns match.
+#[derive(Debug)]
+struct UnmappedFetcher {
+    /// the patterns with a wildcard (one automaton in Elasticsearch)
+    wildcards: Vec<Vec<char>>,
+    /// the patterns without one
+    concrete: Vec<String>,
+    /// the fetched mapped fields, skipped
+    mapped: Vec<String>,
+}
+
+/// A state of the wildcard automaton: the positions reached in each
+/// pattern (a `*` also matches nothing).
+type GlobState = Vec<(usize, usize)>;
+
+impl UnmappedFetcher {
+    fn new(mapped: Vec<String>, patterns: &[String]) -> UnmappedFetcher {
+        let (mut wildcards, mut concrete) = (Vec::new(), Vec::new());
+        for p in patterns {
+            if is_simple_match_pattern(p) {
+                wildcards.push(p.chars().collect());
+            } else {
+                concrete.push(p.clone());
+            }
+        }
+        UnmappedFetcher { wildcards, concrete, mapped }
+    }
+
+    fn closure(&self, mut state: GlobState) -> GlobState {
+        let mut i = 0;
+        while i < state.len() {
+            let (p, pos) = state[i];
+            if pos < self.wildcards[p].len() && self.wildcards[p][pos] == '*' && !state.contains(&(p, pos + 1)) {
+                state.push((p, pos + 1));
+            }
+            i += 1;
+        }
+        state
+    }
+
+    fn initial(&self) -> GlobState {
+        self.closure((0..self.wildcards.len()).map(|p| (p, 0)).collect())
+    }
+
+    /// The state after `text`; empty: no pattern can match any more.
+    fn step(&self, state: &GlobState, text: &str) -> GlobState {
+        let mut state = state.clone();
+        for c in text.chars() {
+            if state.is_empty() {
+                break;
+            }
+            let mut next: GlobState = Vec::new();
+            for &(p, pos) in &state {
+                let pat = &self.wildcards[p];
+                if pos < pat.len() {
+                    let to = if pat[pos] == '*' { Some((p, pos)) } else if pat[pos] == c { Some((p, pos + 1)) } else { None };
+                    if let Some(t) = to {
+                        if !next.contains(&t) {
+                            next.push(t);
+                        }
+                    }
+                }
+            }
+            state = self.closure(next);
+        }
+        state
+    }
+
+    fn accepts(&self, state: &GlobState) -> bool {
+        state.iter().any(|&(p, pos)| pos == self.wildcards[p].len())
+    }
+
+    fn collect(&self, fields: &mut Vec<DocumentField>, source: &Value) {
+        if self.wildcards.is_empty() && self.concrete.is_empty() {
+            return;
+        }
+        if let Value::Map(_) = source {
+            self.collect_map(fields, source, "", &self.initial());
+        }
+    }
+
+    fn put(fields: &mut Vec<DocumentField>, path: &str, values: Vec<Value>, replace: bool) {
+        let fetched = values.into_iter().map(Fetched::Source);
+        match fields.iter_mut().find(|f| f.name == path) {
+            Some(f) if replace => {
+                f.values = fetched.collect();
+                f.ignored.clear();
+            }
+            Some(f) => f.values.extend(fetched),
+            None => fields.push(DocumentField { name: path.to_string(), values: fetched.collect(), ignored: Vec::new() }),
+        }
+    }
+
+    fn collect_map(&self, fields: &mut Vec<DocumentField>, map: &Value, parent: &str, last: &GlobState) {
+        let Value::Map(m) = map else { return };
+        if !self.wildcards.is_empty() {
+            for (key, value) in &m.entries {
+                let path = format!("{parent}{key}");
+                if self.mapped.contains(&path) {
+                    continue;
+                }
+                let state = self.step(last, key);
+                if state.is_empty() {
+                    continue;
+                }
+                match value {
+                    Value::Map(_) => self.collect_map(fields, value, &format!("{path}."), &self.step(&state, ".")),
+                    Value::List(items) => self.collect_list(fields, items, &path, &state),
+                    Value::Null => {}
+                    leaf => {
+                        if self.accepts(&state) {
+                            Self::put(fields, &path, vec![leaf.clone()], false);
+                        }
+                    }
+                }
+            }
+        }
+        for path in &self.concrete {
+            if self.mapped.contains(&format!("{parent}{path}")) {
+                continue;
+            }
+            let values = extract_raw_values(path, map);
+            if !values.is_empty() {
+                Self::put(fields, path, values, true);
+            }
+        }
+    }
+
+    fn collect_list(&self, fields: &mut Vec<DocumentField>, items: &[Value], parent: &str, last: &GlobState) {
+        let mut list = Vec::new();
+        for value in items {
+            match value {
+                Value::Map(_) => self.collect_map(fields, value, &format!("{parent}."), &self.step(last, ".")),
+                Value::List(inner) => self.collect_list(fields, inner, parent, last),
+                v if self.accepts(last) && !self.mapped.iter().any(|m| m == parent) => list.push(v.clone()),
+                _ => {}
+            }
+        }
+        if !list.is_empty() {
+            Self::put(fields, parent, list, false);
+        }
+    }
+}
+
+/// XContentMapValues.extractRawValues: the scalar values at a dotted path.
+fn extract_raw_values(path: &str, map: &Value) -> Vec<Value> {
+    fn from_map(out: &mut Vec<Value>, part: &Value, elements: &[&str], index: usize) {
+        let Value::Map(m) = part else { return };
+        if index == elements.len() {
+            return;
+        }
+        let mut key = elements[index].to_string();
+        let mut next = index + 1;
+        loop {
+            match m.entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v) {
+                None | Some(Value::Null) => {}
+                Some(v @ Value::Map(_)) => from_map(out, v, elements, next),
+                Some(Value::List(items)) => from_list(out, items, elements, next),
+                Some(v) => {
+                    if next == elements.len() {
+                        out.push(v.clone());
+                    }
+                }
+            }
+            if next == elements.len() {
+                return;
+            }
+            key = format!("{key}.{}", elements[next]);
+            next += 1;
+        }
+    }
+    fn from_list(out: &mut Vec<Value>, items: &[Value], elements: &[&str], index: usize) {
+        for v in items {
+            match v {
+                Value::Null => {}
+                Value::Map(_) => from_map(out, v, elements, index),
+                Value::List(inner) => from_list(out, inner, elements, index),
+                v => {
+                    if index == elements.len() {
+                        out.push(v.clone());
+                    }
+                }
+            }
+        }
+    }
+    let elements = java_split_dots(path);
+    let mut out = Vec::new();
+    if !elements.is_empty() {
+        from_map(&mut out, map, &elements, 0);
+    }
+    out
+}
+
+/// XContentBuilder.value of a fetched value.
+fn write_fetched(v: &Fetched, out: &mut String) {
+    match v {
+        Fetched::Str(s) => out.push_str(&string(s)),
+        Fetched::Long(n) => out.push_str(&n.to_string()),
+        Fetched::Float(f) => out.push_str(&es_data::java_fmt::java_float(*f)),
+        Fetched::Double(d) => write_value(&Value::Double(*d), out),
+        Fetched::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Fetched::Source(value) => write_value(value, out),
+    }
+}
+
+/// SearchHit.toInnerXContent's `fields` and `ignored_field_values`, each
+/// present when a field has such values (a leading comma before each).
+pub(crate) fn render(fields: &[DocumentField], out: &mut String) {
+    let section = |out: &mut String, key: &str, pick: &dyn Fn(&DocumentField) -> Vec<String>| {
+        let parts: Vec<String> = fields
+            .iter()
+            .filter_map(|f| {
+                let values = pick(f);
+                (!values.is_empty()).then(|| format!("{}:[{}]", string(&f.name), values.join(",")))
+            })
+            .collect();
+        if !parts.is_empty() {
+            out.push_str(&format!(",{}:{{{}}}", string(key), parts.join(",")));
+        }
+    };
+    section(out, "fields", &|f| {
+        f.values
+            .iter()
+            .map(|v| {
+                let mut s = String::new();
+                write_fetched(v, &mut s);
+                s
+            })
+            .collect()
+    });
+    section(out, "ignored_field_values", &|f| {
+        f.ignored
+            .iter()
+            .map(|v| {
+                let mut s = String::new();
+                write_value(v, &mut s);
+                s
+            })
+            .collect()
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::from_node;
+
+    fn source(json: &str) -> Value {
+        from_node(&es_data::json::parse(json.as_bytes()).unwrap(), false)
+    }
+
+    fn fields(json: &str) -> Result<Vec<FieldAndFormat>, String> {
+        let root = es_data::json::parse(json.as_bytes()).unwrap();
+        parse_fields(&root).map_err(|e| e.reason)
+    }
+
+    #[test]
+    fn parses_the_fields_option() {
+        let f = fields(r#"["a", 1, {"field": "d", "format": "yyyy", "include_unmapped": "true"}, null, {"field": "x"}]"#).unwrap();
+        let names: Vec<&str> = f.iter().map(|f| f.field.as_str()).collect();
+        assert_eq!(names, ["a", "1", "d", "x"]);
+        assert_eq!(f[2].format.as_deref(), Some("yyyy"));
+        assert_eq!(f[2].include_unmapped, Some(true));
+        assert_eq!(fields(r#"[null]"#).unwrap_err(), "[1:6] [fetch_field_and_format] Expected START_OBJECT but was: END_ARRAY");
+        assert_eq!(fields(r#"[["a"]]"#).unwrap_err(), "[1:3] [fetch_field_and_format] Expected START_OBJECT but was: VALUE_STRING");
+        assert_eq!(fields(r#"[{}]"#).unwrap_err(), "Required [field]");
+        assert_eq!(fields(r#"[{"field": 1}]"#).unwrap_err(), "[1:12] [fetch_field_and_format] field doesn't support values of type: VALUE_NUMBER");
+        assert_eq!(fields(r#""a""#).unwrap_err(), "Unknown key for a VALUE_STRING in [fields].");
+    }
+
+    #[test]
+    fn extracts_values_like_xcontent_map_values() {
+        let s = source(r#"{"a": {"b": 1}, "a.b": [2, null], "c": [{"d": 3}, {"d": [4, 5]}], "e": null}"#);
+        let null = Value::Str("N".into());
+        let list = |v: Option<Value>| match v {
+            Some(Value::List(items)) => items.iter().map(java_to_string).collect::<Vec<_>>(),
+            Some(other) => vec![java_to_string(&other)],
+            None => vec![],
+        };
+        assert_eq!(list(extract_value("a.b", &s, Some(&null))), ["1", "[2, N]"]);
+        // arrays met above the leaf are flattened
+        assert_eq!(list(extract_value("c.d", &s, None)), ["3", "4", "5"]);
+        assert_eq!(list(extract_value("e", &s, Some(&null))), ["N"]);
+        assert_eq!(extract_value("e", &s, None), None);
+        assert_eq!(list(extract_value("x", &s, Some(&null))), Vec::<String>::new());
+        let raw: Vec<String> = extract_raw_values("c.d", &s).iter().map(java_to_string).collect();
+        assert_eq!(raw, ["3", "4", "5"]);
+    }
+
+    #[test]
+    fn parses_numbers_like_number_field_mapper() {
+        let int = |json: &str, coerce| parse_integer(&source(json), NumberType::Integer, coerce).ok();
+        assert_eq!(int("12", false), Some(12));
+        assert_eq!(int("12.7", true), Some(12));
+        assert_eq!(int("12.7", false), None);
+        assert_eq!(int(r#""-3.9""#, true), Some(-3));
+        assert_eq!(int("2147483648", true), None);
+        assert_eq!(int(r#""NaN""#, true), Some(0));
+        let long = |json: &str, coerce| parse_integer(&source(json), NumberType::Long, coerce).ok();
+        assert_eq!(long("9223372036854775807", false), Some(i64::MAX));
+        assert_eq!(long("9223372036854775808", true), None);
+        assert_eq!(long("1.0E10", false), Some(10_000_000_000));
+        assert_eq!(long(r#""1e3""#, false), Some(1000));
+        assert_eq!(long(r#""12.5""#, true), Some(12));
+        assert_eq!(long(r#""0E+40""#, false), Some(0));
+        assert_eq!(numbers_to_long("1d", true), None);
+        let float = |json: &str, ty| parse_float(&source(json), ty).ok();
+        assert_eq!(float("1.1", FloatType::Float), Some(1.1f32));
+        assert_eq!(float("1.1", FloatType::HalfFloat), Some(1.0996094f32));
+        assert_eq!(float("1e39", FloatType::Float), None);
+        assert_eq!(float("70000", FloatType::HalfFloat), None);
+    }
+
+    #[test]
+    fn date_values_print_with_the_requested_format() {
+        let p = date_printer("yyyy/MM/dd||epoch_millis", true).ok().unwrap();
+        let parse = SourceParse::Date { format: DateFormat::Default, printer: p };
+        assert_eq!(parse.parse(&source(r#""1990-12-29T22:30:00.000Z""#)).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));
+        assert_eq!(parse.parse(&source("662509800000")).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));
+        assert!(parse.parse(&source(r#""not a date""#)).is_err());
+        assert_eq!(number_format(1.5e12).ok(), Some("1500000000000".into()));
+        assert_eq!(number_format(0.1234567).ok(), Some("0.123457".into()));
+        assert!(matches!(date_printer("date_time", true), Err(BuildError::NotSupported(_))));
+        assert!(matches!(date_printer("yyyy-MM-ddd", true), Err(BuildError::Invalid(_))));
+    }
+
+    #[test]
+    fn unmapped_fields_follow_the_patterns() {
+        let s = source(r#"{"a": 1, "obj": {"x": "v", "y": [1, {"z": 2}]}, "m": 3}"#);
+        let fetcher = UnmappedFetcher::new(vec!["m".into()], &["o*".into(), "a".into()]);
+        let mut fields = Vec::new();
+        fetcher.collect(&mut fields, &s);
+        let got: Vec<(String, Vec<String>)> = fields
+            .iter()
+            .map(|f| {
+                let vals = f
+                    .values
+                    .iter()
+                    .map(|v| match v {
+                        Fetched::Source(v) => java_to_string(v),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                (f.name.clone(), vals)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("obj.x".to_string(), vec!["v".to_string()]),
+                ("obj.y.z".to_string(), vec!["2".to_string()]),
+                ("obj.y".to_string(), vec!["1".to_string()]),
+                ("a".to_string(), vec!["1".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn vectors_fetch_as_arrays_or_base64() {
+        let v = source("[1.5, -2, 3]");
+        assert_eq!(
+            vector_values(&v, ElementType::Float, false).ok(),
+            Some(vec![Fetched::Float(1.5), Fetched::Float(-2.0), Fetched::Float(3.0)])
+        );
+        assert_eq!(vector_values(&v, ElementType::Byte, false).ok(), None);
+        let bytes = source("[1, -2, 127]");
+        assert_eq!(vector_values(&bytes, ElementType::Byte, true).ok(), Some(vec![Fetched::Str("Af5/".into())]));
+        assert_eq!(base64_encode(b"ab"), "YWI=");
+    }
+}
