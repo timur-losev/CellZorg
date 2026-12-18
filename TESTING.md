@@ -153,6 +153,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-17 | component and composable index templates (c5876ef) | 358 (13.8%): no regressions; 27 new passes (`cluster.component_template/10_basic`, `20_tracking`, `indices.get_index_template`, `indices.put_index_template/10_basic`, `20_tracking`). Templates are not yet applied at index creation in this build |
 | 2026-12-17 | templates applied at index creation, legacy index templates (75a01ec) | 379 (14.6%): no regressions; 21 new passes (`indices.put_template/10_basic`, `indices.get_template`, `indices.exists_template`, `indices.put_index_template/15_composition`, `cat.templates/20_matching` comma rejection) |
 | 2026-12-17 | simulate index template APIs, mget and get_source (10400ed) | 400 (15.4%): no regressions; 21 new passes (`get_source` 10/15/40/80, `mget` 10/12/13/14/15/17 and the true/false cases of 70_source_filtering, `indices.simulate_index_template` and `indices.simulate_template` 10_basic and 25_registry_installed) |
+| 2026-12-18 | `_source` filtering, document field-name checks, JSON comments (b94f26d) | 418 (16.1%): no regressions; 18 new passes (11 of `search/10_source_filtering`, the 6 include/exclude cases of `mget/70_source_filtering`, `get_source/70_source_filtering`) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
