@@ -11,6 +11,7 @@
 //      applyCreateIndexRequest, buildAndValidateTemporaryIndexMetadata, validateActiveShardCount)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (validate)
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex)
+//   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java
@@ -113,6 +114,8 @@ const MAX_SHARDS_PER_NODE_DOCS: &str =
     "https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards?version=9.6#troubleshooting-max-shards-open";
 /// IndexSettings.RETAINS_UNMAPPED_FIELDS_SETTING
 const RETAINS_UNMAPPED_FIELDS: &str = "index.mapping.retains_unmapped_fields";
+/// IndexVersions.UPGRADE_TO_LUCENE_10_0_0
+const UPGRADE_TO_LUCENE_10_0_0: i32 = 9_000_000;
 /// IndexVersions.TRACKS_UNMAPPED_FIELD_RETENTION
 const TRACKS_UNMAPPED_FIELD_RETENTION: i32 = 9_122_000;
 /// mapping updates one operation may need before it fails (each update
@@ -637,6 +640,26 @@ impl IndexService {
         for id in 0..self.number_of_shards() {
             let mut shard = self.shard(id)?;
             shard.engine.flush(force).map_err(|e| self.engine_error(id, e))?;
+        }
+        Ok(())
+    }
+
+    /// The force merge API on every shard (TransportForceMergeAction's
+    /// shard operation, IndexShard.forceMerge), one shard after the other
+    /// as on the force_merge thread pool of one thread.
+    pub fn force_merge(
+        &self,
+        flush: bool,
+        max_num_segments: i32,
+        only_expunge_deletes: bool,
+        force_merge_uuid: &str,
+    ) -> Result<(), EsException> {
+        for id in 0..self.number_of_shards() {
+            let mut shard = self.shard(id)?;
+            shard
+                .engine
+                .force_merge(flush, max_num_segments, only_expunge_deletes, force_merge_uuid)
+                .map_err(|e| self.engine_error(id, e))?;
         }
         Ok(())
     }
@@ -1288,6 +1311,8 @@ impl IndicesService {
                     &allocation_id,
                     mapping.clone(),
                     EngineSettings::default(),
+                    // PostRecoveryMerger: an index created now is on Lucene 10
+                    true,
                 )?);
                 allocation_ids.push(allocation_id);
             }
@@ -1823,6 +1848,7 @@ fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<M
         }
         return IndexService::new_closed(meta, path, mapping, copies);
     }
+    let merge_after_recovery = merges_after_recovery(&meta);
     let mut shards = Vec::with_capacity(allocation_ids.len());
     for (shard, allocation_id) in allocation_ids.iter().enumerate() {
         shards.push(IndexShard::open(
@@ -1833,6 +1859,7 @@ fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<M
             meta.primary_terms[shard],
             mapping.clone(),
             EngineSettings::default(),
+            merge_after_recovery,
         )?);
     }
     IndexService::new(meta, path, mapping, shards)
@@ -1853,6 +1880,13 @@ impl IndicesService {
         })();
         applied.map_err(|e| EsException::internal(format!("failed to apply the settings update of [{}]: {e}", svc.name())))
     }
+}
+
+/// PostRecoveryMerger.maybeMergeAfterRecovery: copies of indices created
+/// before UPGRADE_TO_LUCENE_10_0_0 do not merge after recovery (this node
+/// always has a data role and holds primaries only).
+fn merges_after_recovery(meta: &IndexMetadata) -> bool {
+    meta.setting("index.version.created").and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v >= UPGRADE_TO_LUCENE_10_0_0)
 }
 
 /// Whether the index records if its mapping can keep unmapped fields

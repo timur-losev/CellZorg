@@ -7,7 +7,9 @@
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 // Also: IndexFileNames.java (parseGeneration), SoftDeletesRetentionMergePolicy
-// .java (keepFullyDeletedSegment), StandardDirectoryReader.java (nrtIsCurrent).
+// .java (keepFullyDeletedSegment, numDeletesToMerge, applyRetentionQuery),
+// StandardDirectoryReader.java (nrtIsCurrent), SegmentInfos.java
+// (applyMergeChanges).
 //
 // The part of IndexWriter a single-threaded soft-deletes engine needs:
 //
@@ -31,7 +33,12 @@
 // * IndexFileDeleter: on open, generations are inflated past any file on
 //   disk and files no commit references are deleted; afterwards a file is
 //   deleted once neither the last commit, the writer's current segments nor
-//   a live View (held by readers) references it.
+//   a live View (held by readers) references it;
+// * forceMerge/maybeMerge: flush(true, true), then the merges the policy
+//   picks, run one after the other (mergeInit takes the merged segment's
+//   name, mergeMiddle wraps each reader for the merge, merges and writes
+//   the segment, commitMerge puts it where its first input was), asking the
+//   policy again once they are done, until it picks no more.
 //
 // SegmentInfos.version moves exactly where Lucene calls checkpoint()/
 // changed(): one per new segment name (a buffer's first document), one per
@@ -41,7 +48,10 @@
 // JVM artifacts not carried over: ReaderPool/ReadersAndUpdates reference
 // counting and pooled SegmentReaders, the delete queue and frozen packets
 // (updates are attached to their target segment at once), DWPT pools and
-// flush control, merge scheduling (no merges are run).
+// flush control, the merge scheduler's threads (merges run in the calling
+// thread, in the order the policy lists them; Lucene names a merged
+// segment when its merge starts, which with one merge at a time is that
+// order).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
@@ -52,9 +62,11 @@ use std::sync::{Arc, Weak};
 use crate::codec_util::ID_LENGTH;
 use crate::dv_updates;
 use crate::field_numbers::FieldNumbers;
-use crate::indexing_chain::{DocField, IndexOptions, IndexingChain, InvertState, InvertedSegment};
+use crate::indexing_chain::{DocField, IndexOptions, IndexingChain, InvertState, InvertedSegment, VectorSchema};
 use crate::java_hash::JavaHashSet;
-use crate::reader::{BoxErr, IndexReader, SegmentHandle, SegmentRef};
+use crate::merge::{MergeInput, MergedSegment, NotSupported};
+use crate::merge_policy::{OneMerge, SegmentStat};
+use crate::reader::{BoxErr, IndexReader, KnnResolver, PostingsResolver, SegmentHandle, SegmentRef};
 use crate::segment_infos::{self, SegmentInfos};
 use crate::segment_writer::{build_segments_n, new_segment_id, to_base36, CommitParams, CommitSegment};
 
@@ -65,6 +77,90 @@ pub trait SegmentCodec: Send + Sync {
     fn name(&self) -> &str;
     /// All files of the segment, `.si` included.
     fn write_segment(&self, seg: &InvertedSegment, name: &str, id: &[u8; ID_LENGTH]) -> Vec<(String, Vec<u8>)>;
+    /// How a merge reads the postings formats this codec writes beside
+    /// Lucene's (PostingsFormat SPI lookups).
+    fn postings_resolver(&self) -> Option<PostingsResolver> {
+        None
+    }
+    /// How a merge reads the vectors formats this codec writes.
+    fn knn_resolver(&self) -> Option<KnnResolver> {
+        None
+    }
+    /// Refuse a merged segment this codec cannot write yet; asked before
+    /// the merge takes its name.
+    fn check_merged(&self, merged: &MergedSegment) -> Result<(), BoxErr> {
+        let _ = merged;
+        Err(Box::new(crate::merge::NotSupported(format!("merging segments of codec [{}]", self.name()))))
+    }
+    /// All files of a merged segment, `.si` included. `details`: the
+    /// diagnostics IndexWriter and the merge policy add for the merge;
+    /// `compound` decides from the merged files' total size (before any
+    /// packing) whether they go into a compound file.
+    fn write_merged(
+        &self,
+        merged: &MergedSegment,
+        name: &str,
+        id: &[u8; ID_LENGTH],
+        details: &[(String, String)],
+        compound: &dyn Fn(i64) -> bool,
+    ) -> Vec<(String, Vec<u8>)> {
+        let _ = (merged, name, id, details, compound);
+        unreachable!("check_merged refuses every merge of this codec")
+    }
+}
+
+/// A merge policy as IndexWriter consults it (MergePolicy and the
+/// OneMerges it returns). Segments are described by SegmentStat; the
+/// writer applies soft-deletes retention itself (WriterConfig).
+/// The soft-deletes retention minimum (SoftDeletesRetentionMergePolicy's
+/// retention query supplier: documents whose retention field is at or
+/// above it stay). The writer asks for it only where Lucene builds the
+/// retention query: keepFullyDeletedSegment for a fully deleted segment,
+/// numDeletesToMerge for a segment with soft deletes, and wrapForMerge for a
+/// merging segment with deletes. Elasticsearch's supplier
+/// (SoftDeletesPolicy.getMinRetainedSeqNo) raises a minimum that never
+/// moves back, on every call, so when it is asked shows in later commits.
+pub type MinRetained<'a> = dyn FnMut() -> i64 + 'a;
+
+pub trait MergePolicy {
+    /// findMerges: natural merges; `merging`: segments a running merge
+    /// holds (MergeContext.getMergingSegments)
+    fn find_merges(&self, infos: &[SegmentStat], merging: &HashSet<String>) -> Vec<PolicyMerge>;
+    /// findForcedMerges; `segments_to_merge`: name -> whether the segment
+    /// was in the index when the forced merge started
+    fn find_forced_merges(
+        &self,
+        infos: &[SegmentStat],
+        max_segment_count: i32,
+        segments_to_merge: &HashMap<String, bool>,
+    ) -> Vec<PolicyMerge>;
+    /// findForcedDeletesMerges
+    fn find_forced_deletes_merges(&self, infos: &[SegmentStat]) -> Vec<PolicyMerge>;
+    /// useCompoundFile for the merged segment `merged` among `infos`
+    fn use_compound_file(&self, infos: &[SegmentStat], merged: &SegmentStat) -> bool;
+    /// A field whose postings a merge keeps for the reader's live
+    /// documents only (OneMerge.wrapForMerge, before retention).
+    fn prune_postings_field(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// One merge a policy picked: its segments in merge order, and the
+/// diagnostics OneMerge.setMergeInfo adds to the merged segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PolicyMerge {
+    pub segments: OneMerge,
+    pub diagnostics: Vec<(String, String)>,
+}
+
+/// What a merge did to document addresses: the documents of the segments
+/// `merged` (ordinals) moved to segment `new_ord` (None: the merged
+/// segment was dropped), doc_maps[i][old doc] the new doc (-1: dropped).
+#[derive(Debug, Clone)]
+pub struct MergeRemap {
+    pub merged: Vec<u64>,
+    pub doc_maps: Vec<Vec<i32>>,
+    pub new_ord: Option<u64>,
 }
 
 /// A document of this writer: segment ordinal (the counter value its
@@ -136,6 +232,19 @@ impl WriterSegment {
         self.del_count + self.soft_del_count == self.max_doc
     }
 
+    /// The live documents a reader of the last written generation sees
+    /// (hard and soft deletes); None without deletes.
+    fn live_docs(&self) -> Option<Vec<bool>> {
+        if self.del_count + self.soft_del_count == 0 {
+            return None;
+        }
+        Some(
+            (0..self.max_doc as usize)
+                .map(|d| !self.soft_values[d] && self.hard_live.as_ref().is_none_or(|l| l[d]))
+                .collect(),
+        )
+    }
+
     pub fn segment_ref(&self) -> SegmentRef {
         SegmentRef {
             name: self.name.clone(),
@@ -197,6 +306,12 @@ pub struct IndexWriter {
     buffer_soft_deletes: Vec<i32>,
     /// updates were buffered since the last flush (a frozen global packet)
     pending_packet: bool,
+    /// IndexWriter.maybeMerge (the flag): a reader open or a commit flushed
+    /// documents or applied deletes, so the policy is asked for merges
+    merge_pending: bool,
+    /// segments of natural merges this writer refused to write
+    /// (NotSupported); triggered merges leave them out of the policy's view
+    refused: HashSet<String>,
     counter: u64,
     version: i64,
     generation: u64,
@@ -374,6 +489,8 @@ impl IndexWriter {
                     buffer_ord: None,
                     buffer_soft_deletes: Vec::new(),
                     pending_packet: false,
+                    merge_pending: false,
+                    refused: HashSet::new(),
                     counter: (max_segment_name + 1) as u64,
                     version: 0,
                     generation: 0,
@@ -475,6 +592,8 @@ impl IndexWriter {
             buffer_ord: None,
             buffer_soft_deletes: Vec::new(),
             pending_packet: false,
+            merge_pending: false,
+            refused: HashSet::new(),
             counter,
             version: commit.version,
             generation,
@@ -631,12 +750,12 @@ impl IndexWriter {
     }
 
     /// SoftDeletesRetentionMergePolicy.keepFullyDeletedSegment
-    fn keep_fully_deleted(seg: &WriterSegment, min_retained: i64) -> bool {
-        seg.retention_max >= min_retained
+    fn keep_fully_deleted(seg: &WriterSegment, min_retained: &mut MinRetained) -> bool {
+        seg.retention_max >= min_retained()
     }
 
     /// DocumentsWriterPerThread flush + IndexWriter.publishFlushedSegment.
-    fn flush_buffer(&mut self, min_retained: i64) -> Result<(), BoxErr> {
+    fn flush_buffer(&mut self, min_retained: &mut MinRetained) -> Result<(), BoxErr> {
         let Some(ord) = self.buffer_ord.take() else {
             return Ok(());
         };
@@ -714,7 +833,7 @@ impl IndexWriter {
 
     /// Drop fully deleted segments the retention policy no longer keeps
     /// (finishApply / writeReaderPool). Returns whether any was dropped.
-    fn drop_fully_deleted(&mut self, min_retained: i64) -> bool {
+    fn drop_fully_deleted(&mut self, min_retained: &mut MinRetained) -> bool {
         let before = self.segments.len();
         self.segments.retain(|s| !(s.is_fully_deleted() && !Self::keep_fully_deleted(s, min_retained)));
         let dropped = self.segments.len() != before;
@@ -726,9 +845,15 @@ impl IndexWriter {
 
     /// ReaderPool.writeAllDocValuesUpdates. Returns whether files were written.
     fn write_doc_values_updates(&mut self) -> Result<bool, BoxErr> {
+        self.write_doc_values_updates_of(&|_| true)
+    }
+
+    /// The doc-values updates of the segments `which` selects
+    /// (writeDocValuesUpdatesForMerge for a merge's segments).
+    fn write_doc_values_updates_of(&mut self, which: &dyn Fn(&WriterSegment) -> bool) -> Result<bool, BoxErr> {
         let mut any = false;
         for i in 0..self.segments.len() {
-            if self.segments[i].pending.is_empty() {
+            if self.segments[i].pending.is_empty() || !which(&self.segments[i]) {
                 continue;
             }
             // pending soft deletes exist only with a soft-deletes field
@@ -786,7 +911,7 @@ impl IndexWriter {
     /// Flush the buffer and apply/write every buffered update: the work
     /// getReader and prepareCommit share. `at_commit`: updates are written
     /// by ReaderPool.commit (checkpointNoSIS) instead of writeReaderPool.
-    fn flush_and_apply(&mut self, min_retained: i64, at_commit: bool) -> Result<(), BoxErr> {
+    fn flush_and_apply(&mut self, min_retained: &mut MinRetained, at_commit: bool) -> Result<(), BoxErr> {
         let had_packet = self.pending_packet;
         self.flush_buffer(min_retained)?;
         if had_packet {
@@ -825,10 +950,13 @@ impl IndexWriter {
 
     /// IndexWriter.getReader(applyAllDeletes = true, writeAllDeletes =
     /// false) when `current` is not current any more; None when it is.
-    pub fn get_reader(&mut self, current: &View, min_retained: i64) -> Result<Option<Arc<View>>, BoxErr> {
+    /// A reader open that flushed documents or applied deletes asks for
+    /// merges afterwards (take_merge_pending).
+    pub fn get_reader(&mut self, current: &View, min_retained: &mut MinRetained) -> Result<Option<Arc<View>>, BoxErr> {
         if self.is_current(current) {
             return Ok(None);
         }
+        self.merge_pending |= self.any_changes();
         self.flush_and_apply(min_retained, false)?;
         let view = self.snapshot();
         self.delete_unreferenced_files();
@@ -842,7 +970,11 @@ impl IndexWriter {
 
     /// setLiveCommitData + commit: flush, write pending updates, fsync and
     /// publish segments_N with `user_data` (written in the given order).
-    pub fn commit(&mut self, user_data: Vec<(String, String)>, min_retained: i64) -> Result<(), BoxErr> {
+    /// A commit that flushed documents or applied deletes asks for merges
+    /// afterwards (take_merge_pending).
+    pub fn commit(&mut self, user_data: Vec<(String, String)>, min_retained: &mut MinRetained) -> Result<(), BoxErr> {
+        // prepareCommitInternal: anyChanges sets maybeMerge
+        self.merge_pending |= self.any_changes();
         // setLiveCommitData(data, doIncrementVersion = true)
         self.checkpoint();
         self.flush_and_apply(min_retained, true)?;
@@ -865,6 +997,382 @@ impl IndexWriter {
         self.committed_files.insert(name);
         self.delete_unreferenced_files();
         Ok(())
+    }
+
+    /// IndexWriter.forceMerge(maxNumSegments, doWait = true): flush and
+    /// apply every update, then the policy's forced merges until it picks
+    /// no more. `vector_schema`: the vectors format a merged vector field is
+    /// written with; `min_retained`: the soft-deletes retention minimum
+    /// (see MinRetained). `remaps` receives how each finished merge moved
+    /// documents, also when a later one fails.
+    pub fn force_merge(
+        &mut self,
+        max_num_segments: i32,
+        policy: &dyn MergePolicy,
+        vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
+        min_retained: &mut MinRetained,
+        remaps: &mut Vec<MergeRemap>,
+    ) -> Result<(), BoxErr> {
+        if max_num_segments < 1 {
+            return Err(format!("maxNumSegments must be >= 1; got {max_num_segments}").into());
+        }
+        // flush(true, true): merges the flush calls for run first
+        if self.flush_for_merge(min_retained)? {
+            self.run_natural_merges(policy, vector_schema, min_retained, remaps, true)?;
+        }
+        let mut segments_to_merge: HashMap<String, bool> =
+            self.segments.iter().map(|s| (s.name.clone(), true)).collect();
+        loop {
+            let stats = self.segment_stats(min_retained)?;
+            let merges = policy.find_forced_merges(&stats, max_num_segments, &segments_to_merge);
+            if merges.is_empty() {
+                return Ok(());
+            }
+            for m in &merges {
+                // commitMerge cascades the forced merge to the result
+                if let Some(name) = self.run_merge(m, max_num_segments, policy, vector_schema, min_retained, remaps)? {
+                    segments_to_merge.entry(name).or_insert(false);
+                }
+            }
+        }
+    }
+
+    /// IndexWriter.forceMergeDeletes(doWait = true): flush and apply every
+    /// update, run the merges findForcedDeletesMerges picks, then (as each
+    /// finished merge asks the policy again) the natural merges.
+    pub fn force_merge_deletes(
+        &mut self,
+        policy: &dyn MergePolicy,
+        vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
+        min_retained: &mut MinRetained,
+        remaps: &mut Vec<MergeRemap>,
+    ) -> Result<(), BoxErr> {
+        if self.flush_for_merge(min_retained)? {
+            self.run_natural_merges(policy, vector_schema, min_retained, remaps, true)?;
+        }
+        let stats = self.segment_stats(min_retained)?;
+        let merges = policy.find_forced_deletes_merges(&stats);
+        if merges.is_empty() {
+            return Ok(());
+        }
+        for m in &merges {
+            self.run_merge(m, -1, policy, vector_schema, min_retained, remaps)?;
+        }
+        self.run_natural_merges(policy, vector_schema, min_retained, remaps, true)
+    }
+
+    /// IndexWriter.maybeMerge(): flush nothing, run the natural merges the
+    /// policy picks until it picks no more. `explicit`: a merge this
+    /// writer cannot write fails the call (a requested merge); otherwise
+    /// (a triggered merge, as a background merge thread runs it) its
+    /// segments are left out of later triggered merges and the others go
+    /// on, and the refusal is returned once they are done.
+    pub fn maybe_merge(
+        &mut self,
+        policy: &dyn MergePolicy,
+        vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
+        min_retained: &mut MinRetained,
+        remaps: &mut Vec<MergeRemap>,
+        explicit: bool,
+    ) -> Result<(), BoxErr> {
+        self.run_natural_merges(policy, vector_schema, min_retained, remaps, explicit)
+    }
+
+    /// Whether a reader open or a commit asked for merges since the last
+    /// call (IndexWriter.maybeMerge.getAndSet(false)); the caller then runs
+    /// maybe_merge with its policy.
+    pub fn take_merge_pending(&mut self) -> bool {
+        std::mem::take(&mut self.merge_pending)
+    }
+
+    /// DocumentsWriter.flushAllThreads < 0 (documents to flush) or deletes
+    /// to apply (whose application sets maybeMerge when it deletes).
+    fn any_changes(&self) -> bool {
+        self.buffer.max_doc() > 0 || self.pending_packet
+    }
+
+    /// flush(triggerMerge, applyAllDeletes = true) without its merges:
+    /// the buffer is flushed, updates are applied and written as at a
+    /// commit (writeReaderPool(true)). Returns doFlush's anyChanges, or a
+    /// merge request still pending.
+    fn flush_for_merge(&mut self, min_retained: &mut MinRetained) -> Result<bool, BoxErr> {
+        let any_changes = self.any_changes() | std::mem::take(&mut self.merge_pending);
+        self.flush_and_apply(min_retained, true)?;
+        self.delete_unreferenced_files();
+        Ok(any_changes)
+    }
+
+    fn run_natural_merges(
+        &mut self,
+        policy: &dyn MergePolicy,
+        vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
+        min_retained: &mut MinRetained,
+        remaps: &mut Vec<MergeRemap>,
+        explicit: bool,
+    ) -> Result<(), BoxErr> {
+        let mut refusal: Option<BoxErr> = None;
+        loop {
+            let live: HashSet<&str> = self.segments.iter().map(|s| s.name.as_str()).collect();
+            self.refused.retain(|n| live.contains(n.as_str()));
+            let stats = self.segment_stats(min_retained)?;
+            // refused segments count as segments a merge thread still holds
+            let none = HashSet::new();
+            let merges = policy.find_merges(&stats, if explicit { &none } else { &self.refused });
+            if merges.is_empty() {
+                return refusal.map_or(Ok(()), Err);
+            }
+            for m in &merges {
+                match self.run_merge(m, -1, policy, vector_schema, min_retained, remaps) {
+                    Ok(_) => {}
+                    Err(e) if !explicit && e.is::<NotSupported>() => {
+                        self.refused.extend(m.segments.iter().cloned());
+                        refusal = Some(e);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+
+    /// What the merge policy reads of each segment.
+    fn segment_stats(&self, min_retained: &mut MinRetained) -> Result<Vec<SegmentStat>, BoxErr> {
+        let mut out = Vec::with_capacity(self.segments.len());
+        for s in &self.segments {
+            let mut size = 0i64;
+            let files = s.files();
+            for f in &files {
+                size += std::fs::metadata(self.dir.join(f)).map_err(|e| format!("size of [{f}]: {e}"))?.len() as i64;
+            }
+            out.push(SegmentStat {
+                name: s.name.clone(),
+                size_in_bytes: size,
+                max_doc: s.max_doc,
+                del_to_merge: self.num_deletes_to_merge(s, min_retained)?,
+                compound: s.base_files.iter().any(|f| f.ends_with(".cfs")),
+            });
+        }
+        Ok(out)
+    }
+
+    /// IndexWriter.numDeletesToMerge with SoftDeletesRetentionMergePolicy:
+    /// the deleted documents, less the soft-deleted ones the retention
+    /// query keeps.
+    fn num_deletes_to_merge(&self, s: &WriterSegment, min_retained: &mut MinRetained) -> Result<i32, BoxErr> {
+        let deletes = s.del_count + s.soft_del_count + s.pending.len() as i32;
+        if deletes == 0 || s.soft_del_count == 0 {
+            return Ok(deletes);
+        }
+        let retained = self.retained(s, min_retained)?;
+        let live = |d: usize| s.is_live(d as i32);
+        Ok(deletes - (0..s.max_doc as usize).filter(|&d| retained[d] && !live(d)).count() as i32)
+    }
+
+    /// Per document: carries the soft-deletes field and matches the
+    /// retention query (retention field >= min_retained).
+    fn retained(&self, s: &WriterSegment, min_retained: &mut MinRetained) -> Result<Vec<bool>, BoxErr> {
+        // the retention query is built (its supplier asked) before anything
+        // is matched
+        let min_retained = min_retained();
+        let mut out = vec![false; s.max_doc as usize];
+        let Some(field) = &self.config.retention_field else {
+            return Ok(out);
+        };
+        if s.retention_max < min_retained {
+            return Ok(out);
+        }
+        let handle = SegmentHandle::open(&self.dir, &s.name, &s.id, s.del_gen, s.field_infos_gen)?;
+        if let Some(col) = handle.numeric_dv_by_doc(field)? {
+            for (d, values) in col.iter().enumerate() {
+                out[d] = s.soft_values[d] && values.iter().any(|&v| v >= min_retained);
+            }
+        }
+        Ok(out)
+    }
+
+    /// mergeInit + mergeMiddle + commitMerge for one merge. Returns the
+    /// merged segment's name unless it was dropped.
+    fn run_merge(
+        &mut self,
+        merge: &PolicyMerge,
+        max_num_segments: i32,
+        policy: &dyn MergePolicy,
+        vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
+        min_retained: &mut MinRetained,
+        remaps: &mut Vec<MergeRemap>,
+    ) -> Result<Option<String>, BoxErr> {
+        let names: HashSet<&str> = merge.segments.iter().map(String::as_str).collect();
+        for n in &merge.segments {
+            if !self.segments.iter().any(|s| &s.name == n) {
+                return Err(format!("merge of segment [{n}], which is not in the index").into());
+            }
+        }
+        // mergeInit: pending doc-values updates of the merging segments go
+        // to disk first, so the merged segment sees them
+        if self.write_doc_values_updates_of(&|s| names.contains(s.name.as_str()))? {
+            self.checkpoint();
+        }
+        let idx: Vec<usize> = merge
+            .segments
+            .iter()
+            .map(|n| self.segments.iter().position(|s| &s.name == n).expect("checked"))
+            .collect();
+
+        // mergeMiddle: each reader wrapped for the merge
+        let mut handles = Vec::with_capacity(idx.len());
+        for &i in &idx {
+            let s = &self.segments[i];
+            let mut h = SegmentHandle::open(&self.dir, &s.name, &s.id, s.del_gen, s.field_infos_gen)?;
+            if let Some(r) = self.codec.postings_resolver() {
+                h.set_postings_resolver(r);
+            }
+            if let Some(r) = self.codec.knn_resolver() {
+                h.set_knn_resolver(r);
+            }
+            handles.push(h);
+        }
+        let mut lives = Vec::with_capacity(idx.len());
+        let mut filters = Vec::with_capacity(idx.len());
+        let mut soft_del_count = 0i32;
+        for &i in &idx {
+            let s = &self.segments[i];
+            let (live, filter) = match s.live_docs() {
+                None => (None, None),
+                Some(live) => {
+                    // PrunePostingsMergePolicy-style wrappers see the
+                    // reader's own live documents
+                    let filter = policy.prune_postings_field().map(|f| (f.to_string(), live.clone()));
+                    // SoftDeletesRetentionMergePolicy.applyRetentionQuery:
+                    // deleted documents the retention query matches come
+                    // back; hard deletes stay deleted (IndexWriter wraps
+                    // the reader again with the hard live docs)
+                    let retained = self.retained(s, min_retained)?;
+                    let merge_live: Vec<bool> = (0..s.max_doc as usize)
+                        .map(|d| (live[d] || retained[d]) && s.hard_live.as_ref().is_none_or(|h| h[d]))
+                        .collect();
+                    (Some(merge_live), filter)
+                }
+            };
+            if let Some(l) = &live {
+                soft_del_count += (0..s.max_doc as usize).filter(|&d| l[d] && s.soft_values[d]).count() as i32;
+            }
+            lives.push(live);
+            filters.push(filter);
+        }
+        let mut inputs: Vec<MergeInput> = handles
+            .iter_mut()
+            .zip(lives)
+            .zip(filters)
+            .map(|((seg, live), postings_filter)| MergeInput { seg, live, postings_filter })
+            .collect();
+        let merged = crate::merge::merge(&mut inputs, vector_schema)?;
+        drop(inputs);
+        drop(handles);
+        self.codec.check_merged(&merged)?;
+
+        // mergeInit: the merged segment's name (newSegmentName)
+        let ord = self.counter;
+        self.counter += 1;
+        self.change_count += 1;
+        self.version += 1;
+        let name = format!("_{}", to_base36(ord));
+        let merged_ords: Vec<u64> = idx.iter().map(|&i| self.segments[i].ord).collect();
+
+        if merged.segment.max_doc == 0 {
+            // a merge of nothing but deleted documents writes no segment;
+            // commitMerge drops its inputs
+            self.apply_merge_changes(&idx, None);
+            self.checkpoint();
+            self.delete_unreferenced_files();
+            remaps.push(MergeRemap { merged: merged_ords, doc_maps: merged.doc_maps, new_ord: None });
+            return Ok(None);
+        }
+
+        let id = new_segment_id(0x31);
+        let stats = self.segment_stats(min_retained)?;
+        let mut details = vec![
+            ("mergeMaxNumSegments".to_string(), max_num_segments.to_string()),
+            ("mergeFactor".to_string(), idx.len().to_string()),
+        ];
+        details.extend(merge.diagnostics.iter().cloned());
+        let max_doc = merged.segment.max_doc;
+        let compound = |size: i64| {
+            // the merged segment is not pooled yet: its hard deletes only
+            let me = SegmentStat { name: name.clone(), size_in_bytes: size, max_doc, del_to_merge: 0, compound: false };
+            policy.use_compound_file(&stats, &me)
+        };
+        let files = self.codec.write_merged(&merged, &name, &id, &details, &compound);
+        for (file, bytes) in &files {
+            std::fs::write(self.dir.join(file), bytes).map_err(|e| format!("writing [{file}]: {e}"))?;
+            self.unsynced.insert(file.clone());
+        }
+
+        let mut soft_values = vec![false; max_doc as usize];
+        if let Some(f) = merged.segment.fields.iter().find(|f| Some(&f.name) == self.config.soft_deletes_field.as_ref()) {
+            for (doc, _) in f.dv_numbers.iter() {
+                soft_values[doc as usize] = true;
+            }
+        }
+        debug_assert_eq!(soft_values.iter().filter(|v| **v).count() as i32, soft_del_count);
+        let retention_max = merged
+            .segment
+            .fields
+            .iter()
+            .find(|f| Some(&f.name) == self.config.retention_field.as_ref())
+            .and_then(|f| f.dv_numbers.iter().flat_map(|(_, vs)| vs.iter().copied()).max())
+            .unwrap_or(i64::MIN);
+        let seg = WriterSegment {
+            ord,
+            name: name.clone(),
+            id,
+            sci_id: new_segment_id(0x32),
+            codec: self.codec.name().to_string(),
+            max_doc,
+            base_files: files.iter().map(|(n, _)| n.clone()).collect(),
+            del_gen: -1,
+            del_count: 0,
+            field_infos_gen: -1,
+            dv_gen: -1,
+            next_field_infos_gen: 1,
+            next_dv_gen: 1,
+            soft_del_count,
+            field_infos_files: Vec::new(),
+            dv_update_files: Vec::new(),
+            retention_max,
+            soft_values,
+            hard_live: None,
+            pending: Vec::new(),
+        };
+        // commitMerge: a merged segment of retained deletes only is
+        // dropped unless the retention policy keeps it
+        let dropped = seg.is_fully_deleted() && !Self::keep_fully_deleted(&seg, min_retained);
+        self.apply_merge_changes(&idx, if dropped { None } else { Some(seg) });
+        self.checkpoint();
+        self.delete_unreferenced_files();
+        remaps.push(MergeRemap { merged: merged_ords, doc_maps: merged.doc_maps, new_ord: (!dropped).then_some(ord) });
+        Ok((!dropped).then_some(name))
+    }
+
+    /// SegmentInfos.applyMergeChanges: the merged segment takes the place
+    /// of the first merged one; the others go.
+    fn apply_merge_changes(&mut self, merged_away: &[usize], mut merged: Option<WriterSegment>) {
+        let away: HashSet<usize> = merged_away.iter().copied().collect();
+        let old = std::mem::take(&mut self.segments);
+        let mut inserted = false;
+        for (i, s) in old.into_iter().enumerate() {
+            if away.contains(&i) {
+                if !inserted {
+                    if let Some(m) = merged.take() {
+                        self.segments.push(m);
+                        inserted = true;
+                    }
+                }
+            } else {
+                self.segments.push(s);
+            }
+        }
+        if let Some(m) = merged {
+            self.segments.insert(0, m);
+        }
     }
 
     /// IndexFileDeleter: delete index files referenced by neither the last

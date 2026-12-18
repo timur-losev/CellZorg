@@ -5,7 +5,10 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/shard/IndexShard.java
 //     (persistMetadata, scheduledRefresh, isSearchIdle, ensureShardSearchActive,
-//      afterWriteOperation, flushOnIdle, syncRetentionLeases, postRecovery)
+//      afterWriteOperation, flushOnIdle, syncRetentionLeases, postRecovery,
+//      triggerPendingMerges)
+//   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java
+//     (maybeMergeAfterRecovery: which recovered copies merge)
 //   server/src/main/java/org/elasticsearch/index/seqno/ReplicationTracker.java
 //     (addPeerRecoveryRetentionLeaseForSolePrimary, renewPeerRecoveryRetentionLeases,
 //      renewRetentionLease, getRetentionLeases(expire), persistRetentionLeases)
@@ -87,6 +90,8 @@ pub struct IndexShard {
 
 impl IndexShard {
     /// A new, empty primary (StoreRecovery from an empty store).
+    /// `merge_after_recovery`: PostRecoveryMerger applies (see
+    /// trigger_pending_merges).
     pub fn create(
         shard_path: &Path,
         index_uuid: &str,
@@ -94,6 +99,7 @@ impl IndexShard {
         allocation_id: &str,
         mapping: Arc<Mapping>,
         settings: EngineSettings,
+        merge_after_recovery: bool,
     ) -> Result<IndexShard, BoxErr> {
         std::fs::create_dir_all(shard_path)?;
         persist_shard_state(shard_path, index_uuid, allocation_id)?;
@@ -102,13 +108,15 @@ impl IndexShard {
         let empty = RetentionLeases { primary_term: 1, version: 0, leases: Vec::new() };
         state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, shard_path, &empty.to_bytes())?;
         let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, empty.clone(), empty);
-        shard.activate_primary_mode();
-        shard.post_recovery()?;
+        shard.finish_recovery(merge_after_recovery)?;
         Ok(shard)
     }
 
     /// Reopen an existing copy as primary under `primary_term` (a node
-    /// restart: the copy keeps its allocation id).
+    /// restart or an index opened again: the copy keeps its allocation id).
+    /// `merge_after_recovery`: PostRecoveryMerger applies (see
+    /// trigger_pending_merges).
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         shard_path: &Path,
         index_uuid: &str,
@@ -117,6 +125,7 @@ impl IndexShard {
         primary_term: i64,
         mapping: Arc<Mapping>,
         settings: EngineSettings,
+        merge_after_recovery: bool,
     ) -> Result<IndexShard, BoxErr> {
         check_shard_state(shard_path, index_uuid)?;
         // a fresh IndexShard persists its routing (currentRouting == null)
@@ -124,9 +133,28 @@ impl IndexShard {
         let engine = Engine::open(shard_path, primary_term, mapping, settings)?;
         let loaded = load_leases(shard_path)?;
         let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, loaded.clone(), loaded);
-        shard.activate_primary_mode();
-        shard.post_recovery()?;
+        shard.finish_recovery(merge_after_recovery)?;
         Ok(shard)
+    }
+
+    /// The end of a store recovery as Elasticsearch sequences it:
+    /// IndexShard.postRecovery refreshes; the recovery listener then queues
+    /// the post-recovery merge (PostRecoveryMerger, run at once on the
+    /// force_merge pool) and reports the copy started; the master marks it
+    /// started, and applying that state activates primary mode, which adds
+    /// the copy's peer-recovery lease when the leases read from disk lack
+    /// it. The merge normally runs before that cluster state is applied, so
+    /// it sees only the leases read from disk (none after an empty-store
+    /// recovery): a soft delete only that new lease would retain can be
+    /// merged away. This node takes that order every time.
+    fn finish_recovery(&mut self, merge_after_recovery: bool) -> Result<(), EngineError> {
+        self.publish_leases_to_engine();
+        self.post_recovery()?;
+        if merge_after_recovery {
+            self.trigger_pending_merges();
+        }
+        self.activate_primary_mode();
+        Ok(())
     }
 
     fn with_engine(
@@ -164,6 +192,23 @@ impl IndexShard {
     fn post_recovery(&mut self) -> Result<(), EngineError> {
         self.engine.refresh(Scope::External)?;
         Ok(())
+    }
+
+    /// IndexShard.triggerPendingMerges: IndexWriter.maybeMerge through the
+    /// engine's force merge, without a flush or a force-merge UUID.
+    /// PostRecoveryMerger runs it once a copy has recovered, on a data node,
+    /// for a copy that can be primary of an index created on Lucene 10 or
+    /// later (`merge_after_recovery`): merges the policy wants then (for
+    /// example over soft deletes no lease retains any more) happen without
+    /// waiting for the next flush. Best effort: a failure is only reported.
+    /// Elasticsearch runs it on the force_merge pool right after the
+    /// recovery completes (immediately by default:
+    /// indices.recovery.post_recovery_merger.delay is unset); here it runs
+    /// before the shard is handed out (finish_recovery).
+    fn trigger_pending_merges(&mut self) {
+        if let Err(e) = self.engine.force_merge(false, -1, false, "") {
+            eprintln!("failed to execute post-recovery merge of [{}]: {e}", self.shard_path.display());
+        }
     }
 
     /// ReplicationTracker.activatePrimaryMode ->
@@ -504,7 +549,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("cz-shard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         let mapping = Arc::new(Mapping::parse(&serde_json::json!({"properties": {"t": {"type": "keyword"}}})).unwrap());
-        let mut s = IndexShard::create(&path, "uuid1", "node1", "alloc1", mapping.clone(), EngineSettings::default()).unwrap();
+        let mut s = IndexShard::create(&path, "uuid1", "node1", "alloc1", mapping.clone(), EngineSettings::default(), true).unwrap();
         assert_eq!(files(&path.join("_state")), ["retention-leases-0.st", "state-0.st"]);
         // the sole primary's lease exists in memory only until the first sync
         assert_eq!(s.retention_leases().version, 1);
@@ -528,7 +573,7 @@ mod tests {
         // a fresh shard is not search idle: a scheduled refresh runs
         assert!(s.scheduled_refresh(false, false).unwrap());
         drop(s);
-        let s = IndexShard::open(&path, "uuid1", "node1", "alloc1", 2, mapping, EngineSettings::default()).unwrap();
+        let s = IndexShard::open(&path, "uuid1", "node1", "alloc1", 2, mapping, EngineSettings::default(), true).unwrap();
         assert_eq!(files(&path.join("_state")), ["retention-leases-1.st", "state-1.st"]);
         assert_eq!(s.engine.max_seq_no(), 0);
         drop(s);

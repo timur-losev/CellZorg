@@ -57,7 +57,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use core_codec_lucene::codec_util::ID_LENGTH;
-use core_codec_lucene::index_writer::{self, DocAddress, IndexWriter, SegmentCodec, View, WriterConfig};
+use core_codec_lucene::index_writer::{self, DocAddress, IndexWriter, MergeRemap, SegmentCodec, View, WriterConfig};
+use core_codec_lucene::merge::{MergedSegment, NotSupported};
 use core_codec_lucene::indexing_chain::{DocField, DocValue, InvertedSegment};
 use core_codec_lucene::java_hash::hash_map_order;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle, SegmentRef};
@@ -81,6 +82,19 @@ pub const LOCAL_CHECKPOINT_KEY: &str = "local_checkpoint";
 pub const MAX_SEQ_NO: &str = "max_seq_no";
 pub const MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID: &str = "max_unsafe_auto_id_timestamp";
 pub const MIN_RETAINED_SEQNO: &str = "min_retained_seq_no";
+/// Engine.FORCE_MERGE_UUID_KEY
+pub const FORCE_MERGE_UUID_KEY: &str = "force_merge_uuid";
+
+/// SoftDeletesPolicy.getMinRetainedSeqNo: keep the operations above the
+/// global checkpoint that the retention leases still hold, and those above
+/// the safe commit's local checkpoint (index.soft_deletes.retention.operations
+/// is 0); the minimum (`floor`, from the commit at start) never moves back.
+fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64, committed_local_checkpoint: i64) -> i64 {
+    let for_changes = (1 + global_checkpoint).min(min_lease);
+    let to_retain = for_changes.min(1 + committed_local_checkpoint);
+    *floor = (*floor).max(to_retain);
+    *floor
+}
 pub const ES_VERSION_KEY: &str = "es_version";
 
 /// Versions.NOT_FOUND
@@ -352,6 +366,29 @@ impl SegmentCodec for Es96Codec {
     fn write_segment(&self, seg: &InvertedSegment, name: &str, id: &[u8; ID_LENGTH]) -> Vec<(String, Vec<u8>)> {
         es_codec::es_writer::write_es96_segment(seg, name, id, self.compound)
     }
+
+    fn postings_resolver(&self) -> Option<core_codec_lucene::reader::PostingsResolver> {
+        Some(es_codec::bloom_filter::postings_resolver)
+    }
+
+    fn knn_resolver(&self) -> Option<core_codec_lucene::reader::KnnResolver> {
+        Some(es_codec::flat_vectors::knn_resolver)
+    }
+
+    fn check_merged(&self, merged: &MergedSegment) -> Result<(), BoxErr> {
+        es_codec::es_writer::check_merged_segment(merged).map_err(|e| Box::new(NotSupported(e)) as BoxErr)
+    }
+
+    fn write_merged(
+        &self,
+        merged: &MergedSegment,
+        name: &str,
+        id: &[u8; ID_LENGTH],
+        details: &[(String, String)],
+        compound: &dyn Fn(i64) -> bool,
+    ) -> Vec<(String, Vec<u8>)> {
+        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound)
+    }
 }
 
 /// Per-segment data the get paths read (stored fields and the metadata
@@ -426,9 +463,15 @@ pub struct Engine {
     min_retained_seq_no: i64,
     /// minimum retaining seq_no over the retention leases (set by the shard)
     min_lease_retaining_seq_no: i64,
+    /// IndexShard's isTimeBasedIndex when the engine was configured (from
+    /// the mapping then): picks the merge policy
+    time_based_merges: bool,
     last_flush: Instant,
     seg_cache: HashMap<String, Arc<SegmentDocs>>,
     live_cache: HashMap<(String, i64, i64), Arc<Vec<bool>>>,
+    /// the force_merge_uuid of the last forced merge, carried into every
+    /// later commit
+    force_merge_uuid: Option<String>,
 }
 
 /// Commit user data in the order Lucene writes it: IndexWriter copies the
@@ -547,9 +590,11 @@ impl Engine {
         let max_seq_no: i64 = get(MAX_SEQ_NO)?.parse()?;
         let max_unsafe: i64 = get(MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID)?.parse()?;
         let min_retained: i64 = ud.get(MIN_RETAINED_SEQNO).map(|v| v.parse()).transpose()?.unwrap_or(0);
+        let force_merge_uuid = ud.get(FORCE_MERGE_UUID_KEY).cloned();
 
         let translog = Translog::open(&shard_path.join(TRANSLOG_DIR), &translog_uuid, primary_term, local_checkpoint)?;
         let view = writer.current_view();
+        let time_based_merges = crate::merge_policy::is_time_based(&mapping);
         let mut engine = Engine {
             shard_path: shard_path.to_path_buf(),
             index_dir,
@@ -577,9 +622,11 @@ impl Engine {
             clock: Instant::now(),
             min_retained_seq_no: min_retained,
             min_lease_retaining_seq_no: i64::MAX,
+            time_based_merges,
             last_flush: Instant::now(),
             seg_cache: HashMap::new(),
             live_cache: HashMap::new(),
+            force_merge_uuid,
         };
         engine.load_versions()?;
         engine.recover_from_translog()?;
@@ -1007,12 +1054,18 @@ impl Engine {
     /// reader changed.
     pub fn refresh(&mut self, scope: Scope) -> Result<bool, EngineError> {
         let pending_checkpoint = self.processed_checkpoint;
-        let min_retained = self.min_retained_seq_no();
         let mut changed = false;
-        if let Some(view) = self.writer.get_reader(&self.internal_view, min_retained)? {
+        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
+        let floor = &mut self.min_retained_seq_no;
+        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
+        if let Some(view) = self.writer.get_reader(&self.internal_view, &mut min_retained)? {
             self.internal_view = view;
             changed = true;
         }
+        // getReader ends with maybeMerge(FULL_FLUSH) when it flushed changes
+        // (or a commit before it did): the merges land after the reader
+        // was opened, as a background merge does
+        self.run_pending_merges();
         if scope == Scope::External {
             changed = !Arc::ptr_eq(&self.external_view, &self.internal_view);
             self.external_view = self.internal_view.clone();
@@ -1030,6 +1083,31 @@ impl Engine {
         }
         self.maybe_prune_deletes();
         Ok(changed)
+    }
+
+    /// IndexWriter.maybeMerge(FULL_FLUSH, ...) after a reader open or a
+    /// commit that flushed documents or applied deletes. Elasticsearch's
+    /// merge scheduler runs these merges on its merge threads, finishing
+    /// after the call that triggered them; here they run at once. As on a
+    /// merge thread, a failure does not fail the triggering call: a merge
+    /// this node cannot write yet is reported and its segments are not
+    /// offered again.
+    fn run_pending_merges(&mut self) {
+        if !self.writer.take_merge_pending() {
+            return;
+        }
+        let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges);
+        let mapping = self.mapping.clone();
+        let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
+        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
+        let floor = &mut self.min_retained_seq_no;
+        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
+        let mut remaps = Vec::new();
+        let merged = self.writer.maybe_merge(&policy, &schema, &mut min_retained, &mut remaps, false);
+        self.apply_merge_remaps(&remaps);
+        if let Err(e) = merged {
+            eprintln!("[{}] merge skipped: {e}", self.index_dir.display());
+        }
     }
 
     fn drop_stale_caches(&mut self) {
@@ -1086,10 +1164,12 @@ impl Engine {
     /// SoftDeletesPolicy.getMinRetainedSeqNo (no retention locks, no
     /// retained operations beyond the leases)
     fn min_retained_seq_no(&mut self) -> i64 {
-        let for_changes = (1 + self.global_checkpoint).min(self.min_lease_retaining_seq_no);
-        let to_retain = for_changes.min(1 + self.committed_local_checkpoint);
-        self.min_retained_seq_no = self.min_retained_seq_no.max(to_retain);
-        self.min_retained_seq_no
+        advance_min_retained(
+            &mut self.min_retained_seq_no,
+            self.global_checkpoint,
+            self.min_lease_retaining_seq_no,
+            self.committed_local_checkpoint,
+        )
     }
 
     /// InternalEngine.flushHoldingLock. Returns whether a commit was made.
@@ -1105,16 +1185,21 @@ impl Engine {
         // commitIndexWriter: the commit flushes buffered documents first
         let local_checkpoint = self.processed_checkpoint;
         let min_retained = self.min_retained_seq_no();
-        let user_data = hash_map_ordered(vec![
+        let mut data = vec![
             (TRANSLOG_UUID_KEY, self.translog.uuid().to_string()),
             (LOCAL_CHECKPOINT_KEY, local_checkpoint.to_string()),
             (MAX_SEQ_NO, self.max_seq_no.to_string()),
             (MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID, self.max_unsafe_auto_id_timestamp.to_string()),
             (HISTORY_UUID_KEY, self.history_uuid.clone()),
-            (MIN_RETAINED_SEQNO, min_retained.to_string()),
-            (ES_VERSION_KEY, ES_VERSION.to_string()),
-        ]);
-        self.writer.commit(user_data, min_retained)?;
+        ];
+        if let Some(uuid) = &self.force_merge_uuid {
+            data.push((FORCE_MERGE_UUID_KEY, uuid.clone()));
+        }
+        data.push((MIN_RETAINED_SEQNO, min_retained.to_string()));
+        data.push((ES_VERSION_KEY, ES_VERSION.to_string()));
+        let user_data = hash_map_ordered(data);
+        // the commit's own retention checks see the value just recorded
+        self.writer.commit(user_data, &mut || min_retained)?;
         self.committed_local_checkpoint = local_checkpoint;
         self.refresh(Scope::Internal)?; // "version_table_flush"
         // with no replicas the new commit is the safe commit at once
@@ -1124,6 +1209,88 @@ impl Engine {
         // afterFlush: prune regardless of the last prune time
         self.prune_deleted_tombstones();
         Ok(true)
+    }
+
+    /// InternalEngine.forceMerge(flush, maxNumSegments, onlyExpungeDeletes,
+    /// forceMergeUUID): forced-deletes merges, natural merges
+    /// (maxNumSegments <= 0) or a forced merge down to maxNumSegments; then,
+    /// with `flush`, a commit and an external refresh ("force-merge").
+    pub fn force_merge(
+        &mut self,
+        flush: bool,
+        max_num_segments: i32,
+        only_expunge_deletes: bool,
+        force_merge_uuid: &str,
+    ) -> Result<(), EngineError> {
+        if only_expunge_deletes && max_num_segments >= 0 {
+            return Err(EngineError::Document(DocError {
+                error_type: "illegal_argument_exception".into(),
+                reason: "only_expunge_deletes and max_num_segments are mutually exclusive".into(),
+                caused_by: None,
+                java: true,
+                parse_location: None,
+            }));
+        }
+        let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges);
+        let mapping = self.mapping.clone();
+        let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
+        // asked only when a segment's deletes call for the retention query
+        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
+        let floor = &mut self.min_retained_seq_no;
+        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
+        let mut remaps = Vec::new();
+        let merged = if only_expunge_deletes {
+            self.writer.force_merge_deletes(&policy, &schema, &mut min_retained, &mut remaps)
+        } else if max_num_segments <= 0 {
+            self.writer.maybe_merge(&policy, &schema, &mut min_retained, &mut remaps, true)
+        } else {
+            self.writer.force_merge(max_num_segments, &policy, &schema, &mut min_retained, &mut remaps)
+        };
+        // the merges that finished moved documents, whatever came after
+        self.apply_merge_remaps(&remaps);
+        merged.map_err(|e| match e.downcast_ref::<NotSupported>() {
+            Some(ns) => EngineError::NotSupported(ns.0.clone()),
+            None => EngineError::Internal(e.to_string()),
+        })?;
+        if only_expunge_deletes || max_num_segments > 0 {
+            self.force_merge_uuid = Some(force_merge_uuid.to_string());
+        }
+        if flush {
+            self.flush(false)?;
+            self.refresh(Scope::External)?; // "force-merge"
+        }
+        Ok(())
+    }
+
+    /// Documents the merges moved: the version map follows them to the
+    /// merged segments (Lucene resolves ids by term, so its map holds no
+    /// addresses).
+    fn apply_merge_remaps(&mut self, remaps: &[MergeRemap]) {
+        if remaps.is_empty() {
+            return;
+        }
+        let mut moved: HashMap<u64, (Option<u64>, &Vec<i32>)> = HashMap::new();
+        for r in remaps {
+            for (ord, map) in r.merged.iter().zip(&r.doc_maps) {
+                moved.insert(*ord, (r.new_ord, map));
+            }
+        }
+        // a merged segment can be merged again: follow the chain
+        let resolve = |mut at: DocAddress| -> Option<DocAddress> {
+            while let Some((new_ord, map)) = moved.get(&at.segment) {
+                let doc = *map.get(at.doc as usize)?;
+                if doc < 0 {
+                    return None;
+                }
+                at = DocAddress { segment: (*new_ord)?, doc };
+            }
+            Some(at)
+        };
+        for v in self.versions.values_mut() {
+            if let Some(loc) = v.loc {
+                v.loc = resolve(loc);
+            }
+        }
     }
 
     /// Stored fields, ids and metadata doc values of a segment (cached by

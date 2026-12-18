@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: apache/lucene releases/lucene/10.5.2 (sources listed below)
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+// Sources, under lucene/core/src/java/org/apache/lucene/:
+//   index/SegmentMerger.java, index/MergeState.java (buildDeletionDocMaps)
+//   index/FieldInfos.java (Builder.add), index/MappedMultiFields.java
+//   codecs/FieldsConsumer.java, codecs/NormsConsumer.java, codecs/DocValuesConsumer.java,
+//   codecs/PointsWriter.java, codecs/KnnVectorsWriter.java (merge)
+//   codecs/lucene90/Lucene90PointsWriter.java (merge), util/bkd/BKDWriter.java (merge)
+//   codecs/lucene90/compressing/Lucene90CompressingStoredFieldsWriter.java (merge,
+//     getMergeStrategy, tooDirty)
+//   codecs/perfield/PerFieldKnnVectorsFormat.java (FieldsWriter.merge)
+//
+// The content of a merged segment: the merge readers' live documents (the
+// merge policy's wrapForMerge decides which; a retained soft-deleted
+// document counts as live) renumbered in reader order, each format's data
+// remapped onto the new doc ids — the in-memory form the segment writers
+// take at a flush, so a merged segment goes through the same writers. Where
+// a merge visits fields differently from a flush, the result records it:
+// doc values, points and vectors in field number order (the merged
+// FieldInfos), every field of the merged field infos present (an entry with
+// no documents left is still written), and the postings format receiving
+// every field one of the readers has postings for. Stored fields follow
+// the writer's merge strategy per reader: BULK (no deletions, same chunk
+// size, not too dirty) copies the reader's chunks as they are, DOC copies
+// its live documents' serialized bytes into the buffer.
+//
+// Not merged here, each an explicit error: term vectors, payloads, offsets,
+// custom term frequencies, points of more than one dimension (the merge
+// rebuilds their BKD tree through BKDWriter.add/finish, not ported yet),
+// index sorting and parent fields.
+//
+// JVM artifacts not carried over: the merge instances of the producers,
+// DocIDMerger's priority queue (without index sorting the readers are
+// visited one after the other), PackedLongValues doc maps (plain vectors).
+
+use std::collections::BTreeMap;
+
+use crate::field_infos::{DocValuesType, FieldInfo, IndexOptions as FiOptions};
+use crate::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment, VectorSchema};
+use crate::postings_writer::Posting;
+use crate::reader::{BoxErr, SegmentHandle};
+use crate::segment_writer::{StoredItem, STORED_CHUNK_SIZE, STORED_MAX_DOCS_PER_CHUNK};
+use crate::stored_fields::MergeView;
+
+/// A merge this port cannot write; callers answer it as an unsupported
+/// feature.
+#[derive(Debug)]
+pub struct NotSupported(pub String);
+
+impl std::fmt::Display for NotSupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotSupported {}
+
+fn not_supported(what: impl Into<String>) -> BoxErr {
+    Box::new(NotSupported(what.into()))
+}
+
+/// One segment of a merge as the merge policy hands it over.
+pub struct MergeInput<'a> {
+    pub seg: &'a mut SegmentHandle,
+    /// the merge reader's live documents; None: every document
+    pub live: Option<Vec<bool>>,
+    /// a field whose postings keep only these documents (ES's
+    /// PrunePostingsMergePolicy: `_id` postings of live documents only)
+    pub postings_filter: Option<(String, Vec<bool>)>,
+}
+
+impl MergeInput<'_> {
+    fn is_live(&self, doc: i32) -> bool {
+        self.live.as_ref().is_none_or(|l| l[doc as usize])
+    }
+}
+
+/// How one reader's stored fields reach the merged segment.
+pub enum StoredSource {
+    /// MergeStrategy.BULK: every chunk copied
+    Bulk(MergeView),
+    /// MergeStrategy.DOC: the live documents' serialized fields
+    Docs(Vec<(Vec<u8>, u32)>),
+}
+
+/// A merged segment ready for the codec's writers.
+pub struct MergedSegment {
+    /// the fields (merged field infos, number order) and their data;
+    /// `stored` is left empty, see `stored`
+    pub segment: InvertedSegment,
+    pub stored: Vec<StoredSource>,
+    /// numbers of the fields the postings format receives
+    pub postings_fields: Vec<i32>,
+    /// per reader: old doc id -> new doc id (-1: dropped)
+    pub doc_maps: Vec<Vec<i32>>,
+}
+
+impl MergedSegment {
+    /// The stored-fields writer's input, reader after reader.
+    pub fn stored_items(&self) -> Vec<StoredItem<'_>> {
+        let mut items = Vec::new();
+        for source in &self.stored {
+            match source {
+                StoredSource::Bulk(view) => items.extend(view.chunks.iter().map(StoredItem::Chunk)),
+                StoredSource::Docs(docs) => {
+                    items.extend(docs.iter().map(|(b, n)| StoredItem::Doc { blob: b, num_fields: *n }))
+                }
+            }
+        }
+        items
+    }
+}
+
+fn index_options(o: FiOptions, field: &str) -> Result<IndexOptions, BoxErr> {
+    Ok(match o {
+        FiOptions::None => IndexOptions::None,
+        FiOptions::Docs => IndexOptions::Docs,
+        FiOptions::DocsAndFreqs => IndexOptions::DocsAndFreqs,
+        FiOptions::DocsAndFreqsAndPositions => IndexOptions::DocsAndFreqsAndPositions,
+        other => return Err(not_supported(format!("merging field [{field}] indexed with {other:?}"))),
+    })
+}
+
+fn dv_kind(t: DocValuesType) -> DocValuesKind {
+    match t {
+        DocValuesType::None => DocValuesKind::None,
+        DocValuesType::Numeric => DocValuesKind::Numeric,
+        DocValuesType::Binary => DocValuesKind::Binary,
+        DocValuesType::Sorted => DocValuesKind::Sorted,
+        DocValuesType::SortedSet => DocValuesKind::SortedSet,
+        DocValuesType::SortedNumeric => DocValuesKind::SortedNumeric,
+    }
+}
+
+/// FieldInfo.verifySameSchema, as far as the merged formats depend on it.
+fn verify_same_schema(a: &FieldInfo, b: &FieldInfo) -> Result<(), BoxErr> {
+    let same = a.index_options == b.index_options
+        && a.doc_values == b.doc_values
+        && a.omit_norms == b.omit_norms
+        && a.point_data_dims == b.point_data_dims
+        && a.point_index_dims == b.point_index_dims
+        && a.point_num_bytes == b.point_num_bytes
+        && a.vector_dimension == b.vector_dimension
+        && a.vector_encoding == b.vector_encoding
+        && a.vector_similarity == b.vector_similarity
+        && a.soft_deletes == b.soft_deletes;
+    if same {
+        Ok(())
+    } else {
+        Err(format!("cannot merge field [{}]: its schema differs between segments", a.name).into())
+    }
+}
+
+/// SegmentMerger.merge over `inputs` (in merge order). `vector_schema`
+/// gives the vectors format the codec writes a vector field with (the
+/// field's current mapping).
+pub fn merge(
+    inputs: &mut [MergeInput],
+    vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
+) -> Result<MergedSegment, BoxErr> {
+    // MergeState.buildDeletionDocMaps
+    let mut doc_maps = Vec::with_capacity(inputs.len());
+    let mut total = 0i32;
+    for input in inputs.iter() {
+        let mut map = vec![-1i32; input.seg.max_doc as usize];
+        for (doc, slot) in map.iter_mut().enumerate() {
+            if input.is_live(doc as i32) {
+                *slot = total;
+                total += 1;
+            }
+        }
+        doc_maps.push(map);
+    }
+
+    // SegmentMerger.mergeFieldInfos: each reader's field infos in turn
+    let mut merged: Vec<FieldInfo> = Vec::new();
+    for input in inputs.iter() {
+        for fi in &input.seg.fields {
+            if fi.store_term_vector {
+                return Err(not_supported(format!("merging the term vectors of field [{}]", fi.name)));
+            }
+            if fi.store_payloads {
+                return Err(not_supported(format!("merging the payloads of field [{}]", fi.name)));
+            }
+            if fi.parent_field {
+                return Err(not_supported(format!("merging the parent field [{}]", fi.name)));
+            }
+            match merged.iter().find(|m| m.name == fi.name) {
+                Some(m) => verify_same_schema(m, fi)?,
+                None => merged.push(fi.clone()),
+            }
+        }
+    }
+    merged.sort_by_key(|f| f.number);
+
+    let mut fields: Vec<FieldData> = Vec::with_capacity(merged.len());
+    let mut postings_fields = Vec::new();
+    for fi in &merged {
+        let mut fd = FieldData::new(&fi.name, fi.number);
+        fd.index_options = index_options(fi.index_options, &fi.name)?;
+        fd.omit_norms = fi.omit_norms;
+        fd.soft_deletes = fi.soft_deletes;
+        fd.dv_kind = dv_kind(fi.doc_values);
+        if fi.point_data_dims > 0 {
+            if fi.point_data_dims != 1 || fi.point_index_dims != 1 {
+                return Err(not_supported(format!(
+                    "merging the {}-dimensional points of field [{}]",
+                    fi.point_data_dims, fi.name
+                )));
+            }
+            fd.point_dims = 1;
+            fd.point_bytes = fi.point_num_bytes as usize;
+        }
+        if fi.vector_dimension > 0 {
+            let schema = vector_schema(&fi.name)
+                .ok_or_else(|| not_supported(format!("merging the vectors of field [{}] without its mapping", fi.name)))?;
+            if schema.dims != fi.vector_dimension as u32
+                || schema.encoding != fi.vector_encoding
+                || schema.similarity != fi.vector_similarity
+            {
+                return Err(format!("the vectors of field [{}] differ from its mapping", fi.name).into());
+            }
+            fd.vector = Some(schema);
+        }
+        merge_field(inputs, &doc_maps, fi, &mut fd, &mut postings_fields)?;
+        fields.push(fd);
+    }
+
+    // Lucene90CompressingStoredFieldsWriter.merge: a strategy per reader
+    let mut stored = Vec::with_capacity(inputs.len());
+    for input in inputs.iter() {
+        let view = input.seg.stored_merge_view()?;
+        let bulk = input.live.is_none()
+            && view.chunk_size as usize == STORED_CHUNK_SIZE
+            && !view.too_dirty(STORED_MAX_DOCS_PER_CHUNK as u32);
+        stored.push(if bulk {
+            StoredSource::Bulk(view)
+        } else {
+            let docs = view.docs.into_iter().enumerate().filter(|(d, _)| input.is_live(*d as i32)).map(|(_, x)| x).collect();
+            StoredSource::Docs(docs)
+        });
+    }
+
+    let numbers: Vec<i32> = fields.iter().map(|f| f.number).collect();
+    let vector_order: Vec<i32> = fields.iter().filter(|f| f.vector.is_some()).map(|f| f.number).collect();
+    Ok(MergedSegment {
+        segment: InvertedSegment { max_doc: total, fields, flush_order: numbers, stored: Vec::new(), vector_order },
+        stored,
+        postings_fields,
+        doc_maps,
+    })
+}
+
+/// One field's data over all readers, remapped (each reader's documents
+/// keep their order, readers follow one another).
+fn merge_field(
+    inputs: &mut [MergeInput],
+    doc_maps: &[Vec<i32>],
+    fi: &FieldInfo,
+    fd: &mut FieldData,
+    postings_fields: &mut Vec<i32>,
+) -> Result<(), BoxErr> {
+    let name = fi.name.as_str();
+    let mut in_postings = false;
+    let mut postings: BTreeMap<Vec<u8>, Vec<Posting>> = BTreeMap::new();
+    for (i, input) in inputs.iter_mut().enumerate() {
+        let map = &doc_maps[i];
+        if input.seg.field(name).is_none() {
+            continue;
+        }
+        let norms = input.seg.norms(name)?;
+        if fd.index_options != IndexOptions::None {
+            if let Some(terms) = input.seg.all_postings(name)? {
+                in_postings = true;
+                let mut norm_of = vec![1i64; map.len()];
+                for (d, v) in norms.iter().flatten() {
+                    norm_of[*d as usize] = *v;
+                }
+                let filter = input.postings_filter.as_ref().filter(|(f, _)| f == name).map(|(_, live)| live);
+                for (term, plist) in terms {
+                    let kept: Vec<Posting> = plist
+                        .into_iter()
+                        .filter(|(d, _, _)| map[*d as usize] >= 0 && filter.is_none_or(|l| l[*d as usize]))
+                        .map(|(d, freq, positions)| Posting { doc: map[d as usize], freq, positions, norm: norm_of[d as usize] })
+                        .collect();
+                    if !kept.is_empty() {
+                        postings.entry(term).or_default().extend(kept);
+                    }
+                }
+            }
+        }
+        if fd.has_norms() {
+            for (d, v) in norms.into_iter().flatten() {
+                if map[d as usize] >= 0 {
+                    fd.norms.push((map[d as usize], v));
+                }
+            }
+        }
+        match fd.dv_kind {
+            DocValuesKind::None => {}
+            DocValuesKind::Numeric | DocValuesKind::SortedNumeric => {
+                for (d, values) in input.seg.numeric_dv_by_doc(name)?.into_iter().flatten().enumerate() {
+                    if map[d] >= 0 && !values.is_empty() {
+                        fd.dv_numbers.push(map[d], &values);
+                    }
+                }
+            }
+            DocValuesKind::Binary => {
+                for (d, value) in input.seg.binary_dv_by_doc(name)?.into_iter().flatten().enumerate() {
+                    if let (true, Some(v)) = (map[d] >= 0, value) {
+                        fd.dv_binary.push((map[d], v));
+                    }
+                }
+            }
+            DocValuesKind::Sorted | DocValuesKind::SortedSet => {
+                if let Some((ords, dict)) = input.seg.ordinal_dv_by_doc(name)? {
+                    for (d, doc_ords) in ords.into_iter().enumerate() {
+                        if map[d] >= 0 && !doc_ords.is_empty() {
+                            fd.dv_terms.push((map[d], doc_ords.iter().map(|&o| dict[o as usize].clone()).collect()));
+                        }
+                    }
+                }
+            }
+        }
+        if fd.point_bytes > 0 {
+            for (value, d) in input.seg.points(name)?.into_iter().flatten() {
+                if map[d as usize] >= 0 {
+                    fd.points.push((value, map[d as usize]));
+                }
+            }
+        }
+        if fd.vector.is_some() {
+            let info = input.seg.field(name).cloned().expect("checked above");
+            if info.vector_dimension > 0 {
+                let vectors = input.seg.knn_vectors(&info)?;
+                let width = if vectors.docs.is_empty() { 0 } else { vectors.data.len() / vectors.docs.len() };
+                for (ord, d) in vectors.docs.iter().enumerate() {
+                    if map[*d as usize] >= 0 {
+                        fd.vectors.push((map[*d as usize], vectors.data[ord * width..(ord + 1) * width].to_vec()));
+                    }
+                }
+            }
+        }
+    }
+    if in_postings {
+        postings_fields.push(fi.number);
+    }
+    fd.postings = postings;
+    Ok(())
+}

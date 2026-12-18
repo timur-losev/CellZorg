@@ -238,7 +238,7 @@ pub struct FieldData {
 }
 
 impl FieldData {
-    fn new(name: &str, number: i32) -> Self {
+    pub fn new(name: &str, number: i32) -> Self {
         FieldData {
             name: name.to_string(),
             number,

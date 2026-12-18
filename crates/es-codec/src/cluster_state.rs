@@ -469,7 +469,7 @@ impl StateWriter {
             }
         }
         // prepareCommit (setLiveCommitData) + commit; flush happens inside
-        self.writer.commit(commit.entries(), 0)?;
+        self.writer.commit(commit.entries(), &mut || 0)?;
         Ok(())
     }
 }

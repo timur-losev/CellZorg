@@ -393,6 +393,62 @@ impl SegmentHandle {
         Ok(positions::read_positions(&self.pos_file_cache[&suffix], &info, state, plist)?)
     }
 
+    /// The norms of a field for the docs that have one (NormsProducer);
+    /// None when the field has no norms in this segment.
+    pub fn norms(&self, name: &str) -> Result<Option<Vec<(i32, i64)>>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.index_options == IndexOptions::None || info.omit_norms {
+            return Ok(None);
+        }
+        let nvm = self.load(".nvm")?;
+        let nvd = self.load(".nvd")?;
+        norms::check_data_file(&nvd, &self.seg_id)?;
+        let entries = norms::read_meta(&nvm, &self.seg_id)?;
+        Ok(Some(match entries.get(&info.number) {
+            Some(e) => norms::read_norms(&nvd, e, self.max_doc)?,
+            None => Vec::new(),
+        }))
+    }
+
+    /// Every term of a field with its postings: (doc, freq, positions) in
+    /// doc order, positions only for a positional field. None when the
+    /// segment holds no postings for the field (the field is not among the
+    /// postings format's fields).
+    #[allow(clippy::type_complexity)]
+    pub fn all_postings(&mut self, name: &str) -> Result<Option<Vec<(Vec<u8>, Vec<(i32, i32, Vec<i32>)>)>>, BoxErr> {
+        let Some(info) = self.field(name).cloned() else {
+            return Ok(None);
+        };
+        let states: Vec<(Vec<u8>, IntBlockTermState)> = match self.field_data(name)? {
+            Some(data) => data.terms.iter().map(|(t, s)| (t.clone(), s.clone())).collect(),
+            None => return Ok(None),
+        };
+        let positional = matches!(
+            info.index_options,
+            IndexOptions::DocsAndFreqsAndPositions | IndexOptions::DocsAndFreqsAndPositionsAndOffsets
+        );
+        let mut out = Vec::with_capacity(states.len());
+        for (term, state) in states {
+            let plist = self.postings(name, &state)?;
+            let positions = if positional { self.positions(name, &state, &plist)? } else { vec![Vec::new(); plist.len()] };
+            out.push((term, plist.into_iter().zip(positions).map(|((d, f), p)| (d, f, p)).collect()));
+        }
+        Ok(Some(out))
+    }
+
+    /// The stored fields as a merge reads them: raw chunks and serialized
+    /// documents.
+    pub fn stored_merge_view(&self) -> Result<crate::stored_fields::MergeView, BoxErr> {
+        let fdm = self.load(".fdm")?;
+        let chunk_size = crate::stored_fields::read_meta(&fdm, &self.seg_id)?;
+        let fdx = self.load(".fdx")?;
+        crate::stored_fields::check_index_file(&fdx, &self.seg_id)?;
+        let fdt = self.load(".fdt")?;
+        Ok(crate::stored_fields::read_merge_view(&fdt, &self.seg_id, chunk_size, self.max_doc)?)
+    }
+
     /// All (packed value, local doc) points of a field; None if absent.
     pub fn points(&self, name: &str) -> Result<Option<Vec<(Vec<u8>, i32)>>, BoxErr> {
         let Some(info) = self.field(name) else {

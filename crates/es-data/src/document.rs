@@ -806,6 +806,26 @@ fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &
 /// under the float raw format: the same files). Only the flat and hnsw
 /// formats are written so far.
 fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32, doc: &str, node: &Node) -> Result<(), DocError> {
+    let schema = knn_vector_schema(f, dv, dims)?;
+    let value = vector_value::knn_vector(&f.full_path, dv, dims, doc, node)?;
+    if let Some(length) = value.magnitude {
+        // FloatDocValuesField: the float's raw bits as a long
+        let name = format!("{}{}", f.full_path, vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
+        let mut magnitude = DocField::new(&name);
+        magnitude.doc_value = Some(DocValue::Numeric(length.to_bits() as i32 as i64));
+        ctx.fields.push(magnitude);
+    }
+    let mut field = DocField::new(&f.full_path);
+    field.vector = Some(KnnVector { schema, data: value.data });
+    ctx.fields.push(field);
+    ctx.vectors.insert(f.full_path.clone());
+    Ok(())
+}
+
+/// The vectors format and field schema an indexed dense_vector field is
+/// written with (a merge writes the field with its current mapping's
+/// format too: PerFieldKnnVectorsFormat asks the codec per field).
+pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Result<VectorSchema, DocError> {
     use es_codec::hnsw_vectors::{resolve_threshold, HNSW_FORMAT_NAME, HNSW_GRAPH_THRESHOLD};
     use es_codec::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
     let element = dv.element_type;
@@ -838,15 +858,6 @@ fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32
             ));
         }
     };
-    let value = vector_value::knn_vector(&f.full_path, dv, dims, doc, node)?;
-    if let Some(length) = value.magnitude {
-        // FloatDocValuesField: the float's raw bits as a long
-        let name = format!("{}{}", f.full_path, vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
-        let mut magnitude = DocField::new(&name);
-        magnitude.doc_value = Some(DocValue::Numeric(length.to_bits() as i32 as i64));
-        ctx.fields.push(magnitude);
-    }
-    let element = dv.element_type;
     let similarity = dv.similarity.expect("an indexed dense_vector field has a similarity");
     let mut format_options = vec![(
         "raw_format".to_string(),
@@ -865,20 +876,26 @@ fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32
             format_options.push(("direct_io".to_string(), "true".to_string()));
         }
     }
-    let mut field = DocField::new(&f.full_path);
-    field.vector = Some(KnnVector {
-        schema: VectorSchema {
-            dims: vector_value::vector_length(element, dims as usize) as u32,
-            encoding: if element == ElementType::Float { 1 } else { 0 },
-            similarity: vector_value::similarity_function(similarity, element),
-            format: format.to_string(),
-            format_options,
-        },
-        data: value.data,
-    });
-    ctx.fields.push(field);
-    ctx.vectors.insert(f.full_path.clone());
-    Ok(())
+    Ok(VectorSchema {
+        dims: vector_value::vector_length(element, dims as usize) as u32,
+        encoding: if element == ElementType::Float { 1 } else { 0 },
+        similarity: vector_value::similarity_function(similarity, element),
+        format: format.to_string(),
+        format_options,
+    })
+}
+
+/// knn_vector_schema of the indexed dense_vector field at `path` in
+/// `mapping` (None: no such field, or one that is not indexed or has no
+/// dims yet).
+pub fn mapped_vector_schema(mapping: &crate::mapping::Mapping, path: &str) -> Option<VectorSchema> {
+    let f = mapping.lookup(path)?;
+    let crate::mapping::LeafKind::DenseVector(dv) = &f.kind else {
+        return None;
+    };
+    // a field that is not indexed has no similarity (and no vectors)
+    dv.similarity?;
+    knn_vector_schema(f, dv, dv.dims?).ok()
 }
 
 /// A leaf mapper's value: arrays are flattened into their elements

@@ -212,7 +212,8 @@ fn content_type_not_supported(r: &RestRequest) -> Response {
 
 /// APIs cz serves at one route at least
 const SERVED_APIS: &[&str] = &[
-    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.create", "indices.delete",
+    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.forcemerge", "indices.create",
+    "indices.delete",
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
@@ -439,6 +440,11 @@ impl Node {
             ("GET" | "POST", [index, "_refresh"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.refresh", Box::new(|r| crate::admin::refresh_or_flush(self, r, false)))
+            }
+            ("POST", ["_forcemerge"]) => ("indices.forcemerge", Box::new(|r| crate::admin::force_merge(self, r))),
+            ("POST", [index, "_forcemerge"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.forcemerge", Box::new(|r| crate::admin::force_merge(self, r)))
             }
             ("GET" | "POST", ["_flush"]) => ("indices.flush", Box::new(|r| crate::admin::refresh_or_flush(self, r, true))),
             ("GET" | "POST", [index, "_flush"]) => {

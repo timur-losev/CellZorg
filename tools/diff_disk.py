@@ -18,9 +18,11 @@ names a shard count in SHARDS):
 
 Expected byte differences, reported but not failing:
   .si             diagnostics (DIVERGENCES D-0002)
-  _N_G.fnm        gen'd field infos: Elasticsearch interns attribute maps
-                  with Map.copyOf, so their order varies with each node
-                  start; compared as maps per field instead
+  _N_G.fnm        gen'd field infos, and the field infos of merged segments:
+                  both copy attribute maps read from disk, which
+                  Elasticsearch interns with Map.copyOf, so the order of two
+                  keys sharing a HashMap bucket varies with each node start;
+                  compared as maps per field instead
 Scenarios with auto-generated ids differ in every file holding an _id; for
 them the dump masks 15-byte ids and the byte check is informational.
 
@@ -410,6 +412,113 @@ MAPPINGS["quantized"] = {"properties": {
                                "index_options": {"type": "int4_hnsw", "flat_index_threshold": 2000}}}},
 }}
 
+# force merges: flush first (buffered documents become a segment), the
+# merge policy's picks (TieredMergePolicy as Elasticsearch configures it),
+# ShuffleForcedMergePolicy's order of the inputs (by name, oldest and newest
+# interleaved), soft-deleted documents the retention leases still need kept
+# as deleted documents of the merged segment while the _id postings keep
+# live documents only, then the commit with force_merge_uuid and a refresh
+SCENARIOS["merge"] = [
+    ("index 1..4", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n{"n":%d,"t":"v%d","s":"text %d"}\n' % (i, i, i % 3, i) for i in range(1, 5))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("overwrite 2", "PUT", "/_doc/2", {"n": 20, "t": "w", "x": 5}, None),
+    ("delete 3", "DELETE", "/_doc/3", None, None),
+    ("index 5", "PUT", "/_doc/5", {"n": 5, "s": "five words of text here"}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 6,7", "POST", "/_bulk", None,
+     '{"index":{"_id":"6"}}\n{"n":6,"t":"v0"}\n{"index":{"_id":"7"}}\n{"x":7}\n'),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("forcemerge 1 again", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("delete 6", "DELETE", "/_doc/6", None, None),
+    ("forcemerge 1 (deletes)", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("index 8", "PUT", "/_doc/8", {"n": 8}, None),
+    ("forcemerge (natural)", "POST", "/_forcemerge", None, None),
+    ("forcemerge expunge", "POST", "/_forcemerge?only_expunge_deletes=true", None, None),
+    ("forcemerge no flush", "POST", "/_forcemerge?max_num_segments=1&flush=false", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+# many segments: max_num_segments above one packs the smallest segments
+# into merges (bin packing by size), merges cascade until the count fits
+SCENARIOS["merge_tiers"] = [
+    step for i in range(1, 8) for step in (
+        ("index %d" % i, "POST", "/_bulk", None, "".join(
+            '{"index":{"_id":"%d"}}\n{"n":%d,"t":"%s","s":"%s"}\n' % (i * 10 + j, j, "k" * j, "w " * (i + j))
+            for j in range(i))),
+        ("refresh", "POST", "/_refresh", None, None))
+] + [
+    ("forcemerge 3", "POST", "/_forcemerge?max_num_segments=3", None, None),
+    ("forcemerge 2", "POST", "/_forcemerge?max_num_segments=2", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+]
+# natural merges a reader open triggers: the ninth refresh's reader is
+# opened over nine segments, then TieredMergePolicy merges them (into _9,
+# not yet searchable); the tenth document lands in _a; overwrites and
+# deletes leave soft deletes the merges of later refreshes keep (the
+# primary's lease retains them); the flush commits the merged segment
+SCENARIOS["merge_refresh"] = [
+    step for i in range(1, 11) for step in (
+        ("index %d" % i, "PUT", "/_doc/%d" % i, {"n": i, "t": "v%d" % (i % 4)}, None),
+        ("refresh", "POST", "/_refresh", None, None))
+] + [
+    step for i in range(11, 20) for step in (
+        ("overwrite %d" % (i - 10), "PUT", "/_doc/%d" % (i - 10), {"n": i}, None),
+        ("refresh", "POST", "/_refresh", None, None))
+] + [
+    ("delete 1", "DELETE", "/_doc/1", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+# a time-based index (an indexed @timestamp date): LogByteSizeMergePolicy
+# merges 32 adjacent segments of one level at the 32nd refresh; deletes in
+# adjacent segments are expunged run by run; forced merges take
+# mergeFactor segments from the end, then the cheapest window down to the
+# count, shuffled
+SCENARIOS["merge_time"] = [
+    step for i in range(1, 35) for step in (
+        ("index %d" % i, "PUT", "/_doc/%d" % i,
+         {"@timestamp": "2026-01-01T00:00:%02dZ" % (i % 60), "n": i, "s": "x" * (i * 37 % 200)}, None),
+        ("refresh", "POST", "/_refresh", None, None))
+] + [
+    ("delete 33", "DELETE", "/_doc/33", None, None),
+    ("overwrite 34", "PUT", "/_doc/34", {"@timestamp": "2026-01-02T00:00:00Z", "n": 0}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 35", "PUT", "/_doc/35", {"@timestamp": "2026-01-03T00:00:00Z", "s": "y" * 500}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge expunge", "POST", "/_forcemerge?only_expunge_deletes=true", None, None),
+    ("index 36", "PUT", "/_doc/36", {"@timestamp": "2026-01-04T00:00:00Z", "s": "z"}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 2", "POST", "/_forcemerge?max_num_segments=2", None, None),
+    # the 30s retention lease sync renews the peer-recovery lease at
+    # whichever op each node's tick meets; one quiet interval lets both
+    # renew it to the global checkpoint, so the last commit's
+    # min_retained_seq_no (and what the merge prunes) is deterministic
+    ("quiet past one retention lease sync", "SLEEP", None, 32, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+]
+MAPPINGS["merge_time"] = {"properties": {"@timestamp": {"type": "date"}, "n": {"type": "long"}, "s": {"type": "keyword"}}}
+# scenarios whose steps start background merges in Elasticsearch: each
+# listing waits until the directory is stable
+SETTLE = {"merge_refresh", "merge_time"}
+# merged doc values, points and stored fields of the types scenario's
+# fields, and of vectors (flat and HNSW without a graph)
+SCENARIOS["merge_types"] = [s for s in SCENARIOS["types"] if s[1] != "POST" or "_flush" not in s[2]] + [
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+]
+MAPPINGS["merge_types"] = MAPPINGS["types"]
+SCENARIOS["merge_vectors"] = [
+    ("index 0..39", "POST", "/_bulk", None, _vector_bulk(0, 40, {"v": 1, "u": 3, "l": 7, "b": 2, "bits": 5, "w": 4})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 40..99", "POST", "/_bulk", None, _vector_bulk(40, 60, {"v": 2, "u": 1, "l": 1, "b": 1, "bits": 1, "w": 100})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("delete 41", "DELETE", "/_doc/41", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+]
+MAPPINGS["merge_vectors"] = {"properties": dict(MAPPINGS["vectors"]["properties"], **{
+    "b": {"type": "dense_vector", "dims": 4, "element_type": "byte", "similarity": "dot_product"},
+    "u": {"type": "dense_vector", "dims": 3, "similarity": "cosine", "index_options": {"type": "hnsw", "m": 8}},
+})}
+
 # closing and reopening: the close verification force-flushes, the closed
 # copy (NoOpEngine) opens its translog once (a new generation), reopening
 # recovers and trims it; the primary term and the shard and index state
@@ -558,13 +667,16 @@ def compare_bytes(es_dir, cz_dir):
     if [n for n, _ in es] != [n for n, _ in cz]:
         print("file lists differ:\n es:", [n for n, _ in es], "\n cz:", [n for n, _ in cz])
         return False
+    # segments written by a merge (diagnostics source=merge)
+    merged = {n[:-3] for n, a in es if n.endswith(".si") and b"\x06source\x05merge" in a}
     for (n, a), (_, b) in zip(es, cz):
         ma, mb = masked(a), masked(b)
         if ma == mb:
             print(f"SAME {n} ({len(a)} bytes)")
         elif n.endswith(".si"):
             print(f"KNOWN {n}: diagnostics (D-0002)")
-        elif re.fullmatch(r"_[0-9a-z]+_[0-9a-z]+\.fnm", n) and field_infos(a) == field_infos(b):
+        elif (re.fullmatch(r"_[0-9a-z]+_[0-9a-z]+\.fnm", n) or (n.endswith(".fnm") and n[:-4] in merged)) \
+                and field_infos(a) == field_infos(b):
             print(f"SAME {n} (attribute order aside: per-JVM in Elasticsearch)")
         else:
             ok = False
@@ -594,6 +706,15 @@ def main():
     def layout(node):
         """the shard index listings, and with FULL_LAYOUT the other state too"""
         out = [listing(d) for d in dirs[node]]
+        if a.scenario in SETTLE:
+            # a merge Elasticsearch's scheduler runs finishes after the
+            # response: wait for the listing to hold still for 300 ms
+            for _ in range(30):
+                time.sleep(0.3)
+                again = [listing(d) for d in dirs[node]]
+                if again == out:
+                    break
+                out = again
         if a.scenario in FULL_LAYOUT:
             root = roots[node]
             # Elasticsearch writes the index state (dangling indices info)
@@ -621,6 +742,10 @@ def main():
 
     ok = True
     for label, method, path, body, raw in SCENARIOS[a.scenario]:
+        if method == "SLEEP":
+            time.sleep(body)
+            print(f"---- {label}")
+            continue
         out = {}
         for node, (base, _) in nodes.items():
             st, _ = call(base, method, f"/{a.index}{path}", body, raw)
@@ -638,7 +763,7 @@ def main():
         for node in nodes:
             text = subprocess.run([a.dump, dirs[node][shard]], capture_output=True, text=True).stdout
             text = re.sub(r"\b[0-9a-f]{32}\b", "<id>", text)
-            text = re.sub(r"(history_uuid|translog_uuid) = \S+", r"\1 = <uuid>", text)
+            text = re.sub(r"(history_uuid|translog_uuid|force_merge_uuid) = \S+", r"\1 = <uuid>", text)
             if a.scenario in RANDOM_IDS:
                 text = re.sub(r"0x[0-9a-f]{30}\b", "<auto-id>", text)
             dumps[node] = text.splitlines()

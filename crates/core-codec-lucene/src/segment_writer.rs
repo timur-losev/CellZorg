@@ -389,6 +389,19 @@ fn lz4_preset_dict_compress(input: &[u8], out: &mut Output, ht: &mut crate::lz4:
     out.write_bytes(&compressed.buf);
 }
 
+/// BEST_SPEED block length (Lucene90StoredFieldsFormat)
+pub const STORED_CHUNK_SIZE: usize = 80 * 1024;
+/// BEST_SPEED maxDocsPerChunk
+pub const STORED_MAX_DOCS_PER_CHUNK: usize = 1024;
+
+/// What the stored-fields writer receives: a document to buffer (its
+/// serialized fields and their count), or, in a bulk merge, a chunk of
+/// another segment copied as it is.
+pub enum StoredItem<'a> {
+    Doc { blob: &'a [u8], num_fields: u32 },
+    Chunk(&'a crate::stored_fields::RawChunk),
+}
+
 /// Build .fdt/.fdx/.fdm. Documents are split into chunks like Lucene:
 /// flush at 1024 docs or at 80 KiB of buffered bytes; the final partial
 /// chunk is a forced (dirty) flush; chunks of >= 2x the chunk size are
@@ -398,61 +411,62 @@ pub fn build_stored_files(
     doc_blobs: &[Vec<u8>],
     num_fields: &[u32],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    const CHUNK_SIZE: usize = 80 * 1024; // BEST_SPEED block length
-    const MAX_DOCS_PER_CHUNK: usize = 1024;
-    assert!(!doc_blobs.is_empty(), "a segment holds at least one document");
+    let items: Vec<StoredItem> =
+        doc_blobs.iter().zip(num_fields).map(|(b, n)| StoredItem::Doc { blob: b, num_fields: *n }).collect();
+    build_stored_files_from(seg_id, &items)
+}
 
-    let mut fdt = Output::new();
-    fdt.write_index_header("Lucene90StoredFieldsFastData", 1, seg_id, "");
-
-    let mut chunk_doc_counts: Vec<i64> = Vec::new();
-    let mut chunk_start_fps: Vec<i64> = Vec::new();
-    let mut num_dirty_chunks = 0u64;
-    let mut num_dirty_docs = 0u64;
-    let mut ht = crate::lz4::FastHashTable::new();
-
-    let mut i = 0usize;
-    while i < doc_blobs.len() {
-        // greedily take docs until a flush trigger fires
-        let mut j = i;
-        let mut bytes = 0usize;
-        while j < doc_blobs.len() && j - i < MAX_DOCS_PER_CHUNK && bytes < CHUNK_SIZE {
-            bytes += doc_blobs[j].len();
-            j += 1;
-        }
-        let triggered = j - i >= MAX_DOCS_PER_CHUNK || bytes >= CHUNK_SIZE;
-        let dirty = !triggered; // final partial chunk = forced flush
-        if dirty {
-            num_dirty_chunks += 1;
-            num_dirty_docs += (j - i) as u64;
-        }
-        let chunk_docs = j - i;
-        let chunk_bytes: Vec<u8> = doc_blobs[i..j].concat();
-        let sliced = chunk_bytes.len() >= 2 * CHUNK_SIZE;
-
-        chunk_start_fps.push(fdt.len() as i64);
-        chunk_doc_counts.push(chunk_docs as i64);
-        fdt.write_vint(i as u32); // docBase
-        fdt.write_vint((chunk_docs as u32) << 2 | if dirty { 2 } else { 0 } | sliced as u32);
-        if chunk_docs == 1 {
-            fdt.write_vint(num_fields[i]);
-            fdt.write_vint(doc_blobs[i].len() as u32);
-        } else {
-            write_stored_ints(&mut fdt, &num_fields[i..j]);
-            write_stored_ints(
-                &mut fdt,
-                &doc_blobs[i..j].iter().map(|b| b.len() as u32).collect::<Vec<_>>(),
-            );
-        }
-        if sliced {
-            for piece in chunk_bytes.chunks(CHUNK_SIZE) {
-                lz4_preset_dict_compress(piece, &mut fdt, &mut ht);
+/// Lucene90CompressingStoredFieldsWriter fed item by item: documents are
+/// buffered and flushed into a chunk when the buffer reaches
+/// maxDocsPerChunk documents or chunkSize bytes; a copied chunk first
+/// force-flushes the buffer (a dirty chunk), then gets a new index entry
+/// and its header rebased onto the documents written so far (copyChunks);
+/// finish force-flushes what is left.
+pub fn build_stored_files_from(seg_id: &[u8; ID_LENGTH], items: &[StoredItem]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    assert!(!items.is_empty(), "a segment holds at least one document");
+    let mut w = StoredWriter {
+        fdt: Output::new(),
+        buffered: Vec::new(),
+        buffered_bytes: 0,
+        doc_base: 0,
+        chunk_doc_counts: Vec::new(),
+        chunk_start_fps: Vec::new(),
+        num_dirty_chunks: 0,
+        num_dirty_docs: 0,
+        ht: crate::lz4::FastHashTable::new(),
+    };
+    w.fdt.write_index_header("Lucene90StoredFieldsFastData", 1, seg_id, "");
+    for item in items {
+        match item {
+            StoredItem::Doc { blob, num_fields } => {
+                w.buffered_bytes += blob.len();
+                w.buffered.push((blob, *num_fields));
+                if w.buffered.len() >= STORED_MAX_DOCS_PER_CHUNK || w.buffered_bytes >= STORED_CHUNK_SIZE {
+                    w.flush(false);
+                }
             }
-        } else {
-            lz4_preset_dict_compress(&chunk_bytes, &mut fdt, &mut ht);
+            StoredItem::Chunk(chunk) => {
+                if !w.buffered.is_empty() {
+                    w.flush(true);
+                }
+                w.chunk_start_fps.push(w.fdt.len() as i64);
+                w.chunk_doc_counts.push(chunk.docs as i64);
+                w.fdt.write_vint(w.doc_base); // rebase
+                w.fdt.write_vint(chunk.code);
+                w.fdt.write_bytes(&chunk.payload);
+                w.doc_base += chunk.docs;
+                if chunk.is_dirty() {
+                    w.num_dirty_chunks += 1;
+                    w.num_dirty_docs += chunk.docs as u64;
+                }
+            }
         }
-        i = j;
     }
+    if !w.buffered.is_empty() {
+        w.flush(true);
+    }
+    let StoredWriter { mut fdt, doc_base, chunk_doc_counts, chunk_start_fps, num_dirty_chunks, num_dirty_docs, .. } = w;
+    let num_docs = doc_base as usize;
     let max_pointer = fdt.len();
     fdt.write_footer();
 
@@ -469,8 +483,8 @@ pub fn build_stored_files(
     fdx.write_index_header("Lucene90FieldsIndexIdx", 0, seg_id, "");
     let mut fdm = Output::new();
     fdm.write_index_header("Lucene90FieldsIndexMeta", 1, seg_id, "");
-    fdm.write_vint(CHUNK_SIZE as u32);
-    fdm.write_le_i32(doc_blobs.len() as i32); // numDocs
+    fdm.write_vint(STORED_CHUNK_SIZE as u32);
+    fdm.write_le_i32(num_docs as i32); // numDocs
     fdm.write_le_i32(10); // blockShift
     fdm.write_le_i32((num_chunks + 1) as i32);
     fdm.write_le_i64(fdx.len() as i64);
@@ -487,6 +501,57 @@ pub fn build_stored_files(
     fdm.write_footer();
     fdx.write_footer();
     (fdt.buf, fdx.buf, fdm.buf)
+}
+
+/// The writer's state between documents (JVM artifact not carried over:
+/// the reused ByteBuffersDataOutput and the growable arrays of counts).
+struct StoredWriter<'a> {
+    fdt: Output,
+    buffered: Vec<(&'a [u8], u32)>,
+    buffered_bytes: usize,
+    doc_base: u32,
+    chunk_doc_counts: Vec<i64>,
+    chunk_start_fps: Vec<i64>,
+    num_dirty_chunks: u64,
+    num_dirty_docs: u64,
+    ht: crate::lz4::FastHashTable,
+}
+
+impl StoredWriter<'_> {
+    /// Lucene90CompressingStoredFieldsWriter.flush(force).
+    fn flush(&mut self, force: bool) {
+        let chunk_docs = self.buffered.len();
+        if force {
+            self.num_dirty_chunks += 1;
+            self.num_dirty_docs += chunk_docs as u64;
+        }
+        let chunk_bytes: Vec<u8> = self.buffered.iter().flat_map(|(b, _)| b.iter().copied()).collect();
+        let sliced = chunk_bytes.len() >= 2 * STORED_CHUNK_SIZE;
+        self.chunk_start_fps.push(self.fdt.len() as i64);
+        self.chunk_doc_counts.push(chunk_docs as i64);
+        let fdt = &mut self.fdt;
+        fdt.write_vint(self.doc_base);
+        fdt.write_vint((chunk_docs as u32) << 2 | if force { 2 } else { 0 } | sliced as u32);
+        if chunk_docs == 1 {
+            fdt.write_vint(self.buffered[0].1);
+            fdt.write_vint(self.buffered[0].0.len() as u32);
+        } else {
+            let counts: Vec<u32> = self.buffered.iter().map(|(_, n)| *n).collect();
+            let lengths: Vec<u32> = self.buffered.iter().map(|(b, _)| b.len() as u32).collect();
+            write_stored_ints(fdt, &counts);
+            write_stored_ints(fdt, &lengths);
+        }
+        if sliced {
+            for piece in chunk_bytes.chunks(STORED_CHUNK_SIZE) {
+                lz4_preset_dict_compress(piece, fdt, &mut self.ht);
+            }
+        } else {
+            lz4_preset_dict_compress(&chunk_bytes, fdt, &mut self.ht);
+        }
+        self.doc_base += chunk_docs as u32;
+        self.buffered.clear();
+        self.buffered_bytes = 0;
+    }
 }
 
 // ---------------- .si and segments_N ----------------

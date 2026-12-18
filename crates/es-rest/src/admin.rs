@@ -18,6 +18,10 @@
 //     (_shards, default indices options)
 //   server/src/main/java/org/elasticsearch/action/support/replication/TransportBroadcastReplicationAction.java
 //     (concrete indices)
+//   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestForceMergeAction.java
+//   server/src/main/java/org/elasticsearch/action/admin/indices/forcemerge/{ForceMergeRequest,TransportForceMergeAction}.java
+//   server/src/main/java/org/elasticsearch/action/support/broadcast/node/TransportBroadcastByNodeAction.java
+//     (blocks after resolution)
 //
 // Index administration: create, delete, refresh, flush. Delete, refresh and
 // flush resolve index expressions (wildcards, exclusions) like
@@ -26,6 +30,7 @@
 
 use core_codec_lucene::java_hash::hash_map_order;
 use es_data::json::{parse as parse_json, JVal, Node as JNode};
+use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::indices::CreateIndexRequest;
 use es_index::settings::{flatten_settings, parse_active_shard_count};
@@ -304,6 +309,57 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
             Resolved::Static(entry) => {
                 total += entry.number_of_shards * (1 + entry.replicas);
                 successful += entry.number_of_shards;
+            }
+        }
+    }
+    Ok(Response::json(200, shards_body(total, successful)))
+}
+
+/// RestForceMergeAction + TransportForceMergeAction: every shard of each
+/// index merged (all shard copies counted; unassigned replicas do not
+/// succeed), then flushed and refreshed unless flush=false.
+pub fn force_merge(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let expr = req.param("index");
+    reject_indices_options(req)?;
+    // ForceMergeRequest.Defaults
+    let max_num_segments = req.param_as_int("max_num_segments")?.unwrap_or(-1);
+    let only_expunge_deletes = req.param_as_bool("only_expunge_deletes", false)?;
+    let flush = req.param_as_bool("flush", true)?;
+    let wait_for_completion = req.param_as_bool("wait_for_completion", true)?;
+    req.finish_prepare()?;
+    // ForceMergeRequest.validate (also before forking a task)
+    if only_expunge_deletes && max_num_segments != -1 {
+        return Err(EsException::validation(&["cannot set only_expunge_deletes and max_num_segments at the same time, those two parameters are mutually exclusive".to_string()]));
+    }
+    if !wait_for_completion {
+        return Err(EsException::not_supported("[wait_for_completion=false] (a force merge task) is not supported yet"));
+    }
+    let targets = resolve_names(node, expr.as_deref())?;
+    // TransportBroadcastByNodeAction: METADATA_WRITE blocks of the
+    // concrete indices
+    if node.indices.is_some() {
+        let names: Vec<String> = targets
+            .iter()
+            .filter_map(|t| match t {
+                Resolved::Managed(svc) => Some(svc.name().to_string()),
+                Resolved::Static(_) => None,
+            })
+            .collect();
+        Project::from_node(node)?.check_blocks(BlockLevel::MetadataWrite, &names)?;
+    }
+    // ForceMergeRequest: one random uuid for every shard of the request
+    let uuid = es_index::uuids::random_base64_uuid();
+    let (mut total, mut successful) = (0u32, 0u32);
+    for t in targets {
+        match t {
+            Resolved::Managed(svc) => {
+                svc.force_merge(flush, max_num_segments, only_expunge_deletes, &uuid)?;
+                total += svc.number_of_shards() * (1 + svc.number_of_replicas());
+                successful += svc.number_of_shards();
+            }
+            // indices served from their directories are read-only
+            Resolved::Static(_) => {
+                return Err(EsException::not_supported("force merging an index served read-only is not supported"));
             }
         }
     }

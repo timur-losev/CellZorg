@@ -13,6 +13,11 @@
 // compressed with LZ4-with-preset-dict (the "dict" is the first dictLength
 // bytes of the chunk itself; every block decompresses against it).
 // ES Zstd814 modes (ZSTD_*) are a later increment and fail explicitly.
+//
+// For merges (Lucene90CompressingStoredFieldsWriter.merge) the chunks are
+// also read raw: their header fields and compressed payload, which a bulk
+// merge copies unchanged, and each document's serialized bytes, which a
+// document-by-document merge re-buffers (copyOneDoc).
 
 use crate::codec_util::{self, ID_LENGTH};
 use crate::input::ByteSliceInput;
@@ -84,6 +89,59 @@ pub fn check_index_file(fdx: &[u8], seg_id: &[u8; ID_LENGTH]) -> Result<()> {
     Ok(())
 }
 
+/// One chunk of a .fdt file as a bulk merge copies it.
+#[derive(Debug, Clone)]
+pub struct RawChunk {
+    /// documents in the chunk
+    pub docs: u32,
+    /// the chunk's second header vint: docs << 2 | dirty << 1 | sliced
+    pub code: u32,
+    /// everything after the header vints up to the next chunk (the stored
+    /// field counts and lengths, then the compressed data)
+    pub payload: Vec<u8>,
+}
+
+impl RawChunk {
+    /// The chunk was written by a forced flush (finish or a bulk merge's
+    /// boundary) before it filled up.
+    pub fn is_dirty(&self) -> bool {
+        self.code & 2 != 0
+    }
+}
+
+/// A segment's stored fields as a merge reads them.
+#[derive(Debug, Clone)]
+pub struct MergeView {
+    pub chunk_size: u32,
+    pub chunks: Vec<RawChunk>,
+    /// per document: the serialized fields and their count
+    pub docs: Vec<(Vec<u8>, u32)>,
+}
+
+impl MergeView {
+    /// Lucene90CompressingStoredFieldsWriter.tooDirty: enough dirty docs to
+    /// fill a chunk and more than 1% of the chunks dirty (the reader's
+    /// numDirtyDocs/numDirtyChunks/numChunks, which the writer counts the
+    /// same way from the chunk codes).
+    pub fn too_dirty(&self, max_docs_per_chunk: u32) -> bool {
+        let dirty: Vec<&RawChunk> = self.chunks.iter().filter(|c| c.is_dirty()).collect();
+        let dirty_docs: u64 = dirty.iter().map(|c| c.docs as u64).sum();
+        dirty_docs > max_docs_per_chunk as u64 && dirty.len() as u64 * 100 > self.chunks.len() as u64
+    }
+}
+
+/// Every chunk of a segment, raw and decompressed.
+pub fn read_merge_view(fdt: &[u8], seg_id: &[u8; ID_LENGTH], chunk_size: u32, max_doc: i32) -> Result<MergeView> {
+    let mut chunks = Vec::new();
+    let mut docs = Vec::with_capacity(max_doc.max(0) as usize);
+    walk_chunks(fdt, seg_id, chunk_size, max_doc, &mut |chunk, doc_bytes| {
+        chunks.push(chunk);
+        docs.extend(doc_bytes);
+        Ok(())
+    })?;
+    Ok(MergeView { chunk_size, chunks, docs })
+}
+
 /// Read ALL documents of a segment by walking .fdt chunks sequentially.
 /// Returns one Vec<StoredField> per docID in [0, max_doc).
 pub fn read_all_documents(
@@ -92,6 +150,30 @@ pub fn read_all_documents(
     chunk_size: u32,
     max_doc: i32,
 ) -> Result<Vec<Vec<StoredField>>> {
+    let mut docs: Vec<Vec<StoredField>> = Vec::with_capacity(max_doc.max(0) as usize);
+    walk_chunks(fdt, seg_id, chunk_size, max_doc, &mut |_, doc_bytes| {
+        for (bytes, num_fields) in doc_bytes {
+            let mut din = ByteSliceInput::new(&bytes);
+            let mut fields = Vec::with_capacity(num_fields as usize);
+            for _ in 0..num_fields {
+                fields.push(read_field(&mut din)?);
+            }
+            docs.push(fields);
+        }
+        Ok(())
+    })?;
+    Ok(docs)
+}
+
+/// Walk the .fdt chunks in order, handing each one over raw together with
+/// its documents' serialized bytes and stored field counts.
+fn walk_chunks(
+    fdt: &[u8],
+    seg_id: &[u8; ID_LENGTH],
+    chunk_size: u32,
+    max_doc: i32,
+    on_chunk: &mut dyn FnMut(RawChunk, Vec<(Vec<u8>, u32)>) -> Result<()>,
+) -> Result<()> {
     codec_util::check_footer(fdt)?;
     let mut input = ByteSliceInput::new(fdt);
     // ES mode LUCENE/BEST_SPEED writes FORMAT_FAST; accept HIGH as well.
@@ -121,16 +203,17 @@ pub fn read_all_documents(
         ));
     }
 
-    let mut docs: Vec<Vec<StoredField>> = Vec::with_capacity(max_doc.max(0) as usize);
-    while (docs.len() as i32) < max_doc {
+    let mut seen = 0i32;
+    while seen < max_doc {
         let doc_base = input.read_vint()?;
-        if doc_base != docs.len() as i32 {
+        if doc_base != seen {
             return Err(CorruptIndex::msg(
                 input.position(),
-                format!("chunk docBase {doc_base} != expected {}", docs.len()),
+                format!("chunk docBase {doc_base} != expected {seen}"),
             ));
         }
         let token = input.read_vint()?;
+        let payload_start = input.position();
         let chunk_docs = (token as u32 >> 2) as usize;
         let sliced = token & 1 != 0;
 
@@ -169,17 +252,14 @@ pub fn read_all_documents(
             ));
         }
 
-        for i in 0..chunk_docs {
-            let slice = &bytes[offsets[i] as usize..offsets[i + 1] as usize];
-            let mut din = ByteSliceInput::new(slice);
-            let mut fields = Vec::with_capacity(num_stored_fields[i] as usize);
-            for _ in 0..num_stored_fields[i] {
-                fields.push(read_field(&mut din)?);
-            }
-            docs.push(fields);
-        }
+        let doc_bytes: Vec<(Vec<u8>, u32)> = (0..chunk_docs)
+            .map(|i| (bytes[offsets[i] as usize..offsets[i + 1] as usize].to_vec(), num_stored_fields[i] as u32))
+            .collect();
+        let payload = fdt[payload_start..input.position()].to_vec();
+        seen += chunk_docs as i32;
+        on_chunk(RawChunk { docs: chunk_docs as u32, code: token as u32, payload }, doc_bytes)?;
     }
-    Ok(docs)
+    Ok(())
 }
 
 /// StoredFieldsInts.readInts: bpv byte 0 (all equal vint) / 8 / 16 / 32, with

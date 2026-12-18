@@ -19,18 +19,27 @@
 // files (compound .cfs/.cfe or loose) and the .si; the commit point
 // (segments_N) is written separately.
 //
+// A merged segment (core_codec_lucene::merge) goes through the same
+// writers, with what a merge does differently: the stored fields follow
+// the per-reader merge strategy (chunks copied, or documents re-buffered),
+// the postings format receives every field a reader had postings for, every
+// norms field gets an entry, and the files are created in SegmentMerger's
+// order (stored fields, norms, postings, doc values, points, vectors, field
+// infos); the .si carries the merge's diagnostics.
+//
 // JVM artifact not carried over: the per-field format supplier's lazy
 // format instances and caching; the routing is a pure function of the field.
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::dv_writer;
 use core_codec_lucene::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment};
+use core_codec_lucene::merge::MergedSegment;
 use core_codec_lucene::points_writer::{build_points_files, PointsFieldIn};
 use core_codec_lucene::postings_writer::IndexOpts;
 use core_codec_lucene::vectors::{per_field_suffixes, FlatVectorField};
 use core_codec_lucene::segment_writer::{
-    build_fnm, build_postings_group, build_stored_files, seal_flushed_segment, sort_by_field_name, FieldPostingsIn,
-    FieldSpec,
+    build_fnm, build_postings_group, build_stored_files, build_stored_files_from, seal_flushed_segment,
+    sort_by_field_name, FieldPostingsIn, FieldSpec,
 };
 
 use crate::bloom_filter;
@@ -92,7 +101,66 @@ pub fn write_es96_segment(
     seg_id: &[u8; ID_LENGTH],
     compound: bool,
 ) -> Vec<(String, Vec<u8>)> {
+    write_segment(seg_data, None, seg, seg_id, &|_| compound, flush_diagnostics())
+}
+
+/// All files of a merged segment. `details`: the diagnostics of the merge
+/// (IndexWriter.mergeInit's and what the merge policy adds); `compound`:
+/// the merge policy's useCompoundFile, asked with the size of the merged
+/// files before packing (IndexWriter.mergeMiddle).
+pub fn write_es96_merged_segment(
+    merged: &MergedSegment,
+    seg: &str,
+    seg_id: &[u8; ID_LENGTH],
+    details: &[(String, String)],
+    compound: &dyn Fn(i64) -> bool,
+) -> Vec<(String, Vec<u8>)> {
+    write_segment(&merged.segment, Some(merged), seg, seg_id, compound, merge_diagnostics(details))
+}
+
+/// The merged segments this codec does not write yet: vector fields that
+/// would need an HNSW graph (no graph is built here), and scalar-quantized
+/// fields (their merge may carry the inputs' quantiles over instead of
+/// computing them anew; not ported yet).
+pub fn check_merged_segment(merged: &MergedSegment) -> Result<(), String> {
+    for f in &merged.segment.fields {
+        let Some(schema) = &f.vector else { continue };
+        if schema.format == quantized_vectors::SQ_FORMAT_NAME || schema.format == quantized_vectors::HNSW_SQ_FORMAT_NAME {
+            return Err(format!(
+                "merging the scalar-quantized vectors of dense_vector field [{}] is not supported yet",
+                f.name
+            ));
+        }
+        let threshold = schema.format_options.iter().find(|(k, _)| k == "graph_threshold");
+        if let Some((_, t)) = threshold {
+            let t: i32 = t.parse().map_err(|_| format!("graph threshold [{t}] of field [{}]", f.name))?;
+            let count = f.vectors.len() as i32;
+            if core_codec_lucene::hnsw::should_create_graph(t, count) {
+                return Err(format!(
+                    "a merged segment of {count} vectors of dense_vector field [{}] needs an HNSW graph, which is not supported yet",
+                    f.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_segment(
+    seg_data: &InvertedSegment,
+    merge: Option<&MergedSegment>,
+    seg: &str,
+    seg_id: &[u8; ID_LENGTH],
+    compound: &dyn Fn(i64) -> bool,
+    diagnostics: Vec<(String, String)>,
+) -> Vec<(String, Vec<u8>)> {
     let max_doc = seg_data.max_doc;
+    // the fields the postings format receives: at a flush those with terms,
+    // at a merge those any reader had postings for
+    let in_postings = |f: &FieldData| match merge {
+        Some(m) => f.index_options != IndexOptions::None && m.postings_fields.contains(&f.number),
+        None => has_terms(f),
+    };
     let fields = &seg_data.fields;
     // field numbers are global to the writer: a segment may have gaps
     let by_number: std::collections::HashMap<i32, &FieldData> = fields.iter().map(|f| (f.number, f)).collect();
@@ -106,7 +174,7 @@ pub fn write_es96_segment(
     // writes it: tools/diff_disk.py scenario `empty`)
     let mut id_group: Vec<(i32, FieldPostingsIn)> = Vec::new();
     let mut group: Vec<(i32, FieldPostingsIn)> = Vec::new();
-    for f in fields.iter().filter(|f| has_terms(f)) {
+    for f in fields.iter().filter(|f| in_postings(f)) {
         if f.name == ID_FIELD {
             id_group.push((f.number, postings_input(f)));
         } else {
@@ -133,9 +201,14 @@ pub fn write_es96_segment(
     }
 
     // ---- stored fields
-    let blobs: Vec<Vec<u8>> = seg_data.stored.iter().map(|(b, _)| b.clone()).collect();
-    let counts: Vec<u32> = seg_data.stored.iter().map(|(_, n)| *n).collect();
-    let (fdt, fdx, fdm) = build_stored_files(seg_id, &blobs, &counts);
+    let (fdt, fdx, fdm) = match merge {
+        Some(m) => build_stored_files_from(seg_id, &m.stored_items()),
+        None => {
+            let blobs: Vec<Vec<u8>> = seg_data.stored.iter().map(|(b, _)| b.clone()).collect();
+            let counts: Vec<u32> = seg_data.stored.iter().map(|(_, n)| *n).collect();
+            build_stored_files(seg_id, &blobs, &counts)
+        }
+    };
     files.push((format!("{seg}.fdt"), fdt));
     files.push((format!("{seg}.fdx"), fdx));
     files.push((format!("{seg}.fdm"), fdm));
@@ -169,7 +242,9 @@ pub fn write_es96_segment(
     // ---- norms
     let norm_fields: Vec<(i32, Option<Vec<i32>>, Vec<i64>)> = fields
         .iter()
-        .filter(|f| f.has_norms() && !f.norms.is_empty())
+        // NormsConsumer.merge writes every norms field of the merged
+        // field infos, a flush those that saw a value
+        .filter(|f| f.has_norms() && (merge.is_some() || !f.norms.is_empty()))
         .map(|f| {
             let docs: Vec<i32> = f.norms.iter().map(|(d, _)| *d).collect();
             let values: Vec<i64> = f.norms.iter().map(|(_, v)| *v).collect();
@@ -188,7 +263,8 @@ pub fn write_es96_segment(
         .flush_order
         .iter()
         .map(|n| by_number[n])
-        .filter(|f| f.point_bytes > 0)
+        // a merge writes no entry for a field left without points
+        .filter(|f| f.point_bytes > 0 && !f.points.is_empty())
         .map(|f| {
             let mut points = f.points.clone();
             if f.point_dims == 1 {
@@ -256,6 +332,14 @@ pub fn write_es96_segment(
     }
 
     // ---- field infos
+    // A merge starts a field's attribute map from a copy of the map read from
+    // its first input (FieldInfos.Builder.add) and the per-field formats put
+    // theirs again. Plain Lucene reads 2..10 attributes into a TreeMap, so two
+    // keys sharing a HashMap bucket keep key order: the order build_fnm gives
+    // these format/suffix pairs. Elasticsearch interns read maps with
+    // Map.copyOf (CachingFieldInfosFormat), whose iteration order follows a
+    // per-JVM salt: its merged segments carry such pairs in either order,
+    // varying with each node start (tools/diff_disk.py compares them as maps).
     let specs: Vec<FieldSpec> = fields
         .iter()
         .map(|f| {
@@ -264,7 +348,7 @@ pub fn write_es96_segment(
                 attrs.push(("PerFieldDocValuesFormat.format".into(), "Lucene90".into()));
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
-            if has_terms(f) {
+            if in_postings(f) {
                 let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { "Lucene104" };
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
@@ -289,7 +373,13 @@ pub fn write_es96_segment(
     files.push((format!("{seg}.fnm"), build_fnm(&specs, seg_id)));
 
     // ---- seal: creation order, compound file, .si
-    files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..], &vector_files));
+    if merge.is_some() {
+        files.sort_by_key(|(name, _)| merge_creation_rank(&name[seg.len()..], &vector_files));
+    } else {
+        files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..], &vector_files));
+    }
+    // SegmentCommitInfo.sizeInBytes() of the segment's files so far
+    let compound = compound(files.iter().map(|(_, b)| b.len() as i64).sum());
     seal_flushed_segment(
         seg,
         seg_id,
@@ -300,8 +390,64 @@ pub fn write_es96_segment(
             ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
             ("es.stored_fields.mode".into(), "LUCENE".into()),
         ],
-        flush_diagnostics(),
+        diagnostics,
     )
+}
+
+/// The order SegmentMerger.merge creates segment files in: stored fields
+/// (.fdx when they finish), norms, postings (as at a flush), doc values,
+/// points, the vector formats' files (`vector_files`, field number
+/// order), field infos.
+fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
+    const ORDER: [&str; 26] = [
+        ".fdm",
+        ".fdt",
+        ".fdx",
+        ".nvd",
+        ".nvm",
+        "_Lucene104_0.psm",
+        "_Lucene104_0.doc",
+        "_Lucene104_0.pos",
+        "_Lucene104_0.tim",
+        "_Lucene104_0.tip",
+        "_Lucene104_0.tmd",
+        "_ES87BloomFilter_0.bfi",
+        "_0.psm",
+        "_0.doc",
+        "_0.pos",
+        "_0.tim",
+        "_0.tip",
+        "_0.tmd",
+        "_ES87BloomFilter_0.bfm",
+        "_Lucene90_0.dvd",
+        "_Lucene90_0.dvm",
+        "_Lucene90_0.dvs",
+        ".kdd",
+        ".kdm",
+        ".kdi",
+        ".fnm",
+    ];
+    let vectors_at = ORDER.iter().position(|s| *s == ".fnm").expect("listed");
+    if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
+        return vectors_at + i;
+    }
+    let rank = ORDER.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"));
+    if rank >= vectors_at {
+        rank + vector_files.len()
+    } else {
+        rank
+    }
+}
+
+/// IndexWriter.setDiagnostics for a merge (source "merge") plus
+/// `details` (mergeInit's mergeMaxNumSegments and mergeFactor, then what
+/// the merge policy adds, e.g. ES's es.shuffle_merge); the java.* keys
+/// describe the JVM (DIVERGENCES D-0002).
+fn merge_diagnostics(details: &[(String, String)]) -> Vec<(String, String)> {
+    let mut d = flush_diagnostics();
+    d[0].1 = "merge".into();
+    d.extend(details.iter().cloned());
+    d
 }
 
 /// The order a Lucene flush of this codec creates segment files in (it
