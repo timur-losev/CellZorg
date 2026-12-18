@@ -1,0 +1,124 @@
+# CellZorg
+
+CellZorg is a search engine written in Rust that aims to be compatible with
+Elasticsearch 9.6.0. Compatibility here covers four layers:
+
+- the same REST API, down to the bytes of its responses;
+- the same Lucene 10 index files on disk;
+- later, the same node-to-node transport protocol;
+- so, in the end, a mixed cluster where nodes can be swapped one at a time.
+
+The core is a direct port of the Elasticsearch server code, which is
+triple-licensed; this project takes it under AGPL-3.0. Lucene is ported under
+Apache-2.0. Features that exist only under the Elastic License are rebuilt
+clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and the rules in
+[AGENTS.md](AGENTS.md).
+
+> **Status: early, not for production.** A single node serves a growing part
+> of the REST API over Lucene-format indices (milestone M1). There is no
+> clustering yet.
+
+## Progress at a glance
+
+*Last updated 2026-12-18, at commit 47aebe2.*
+
+| Measure | Value |
+|---|---|
+| Elasticsearch YAML REST tests passed | **565 of 2,595 (21.8%)**, run on 9637d48 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
+| Code | 7 crates, about 74,000 lines of Rust |
+| Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
+
+YAML conformance over time (full table in [TESTING.md](TESTING.md)):
+
+| Date | Build | Passed |
+|---|---|---|
+| 2026-12-17 | before the REST router | 79 (3.0%) |
+| 2026-12-17 | multi-shard indices and multi-target search | 202 (7.8%) |
+| 2026-12-17 | close and open | 315 (12.1%) |
+| 2026-12-17 | index templates applied at index creation | 379 (14.6%) |
+| 2026-12-18 | update API | 433 (16.7%) |
+| 2026-12-18 | knn search | 504 (19.4%) |
+| 2026-12-18 | the `fields` option of search | 561 (21.6%) |
+| 2026-12-18 | force merge and natural merges | 565 (21.8%) |
+
+## Milestones
+
+From [MASTER_SPEC.md](MASTER_SPEC.md) §9, in dependency order:
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M0 Foundation | Lucene codec layer: read and write 10.x segments | Done for the formats Elasticsearch 9.6.0 writes by default; config parsing is partial |
+| M1 Single node | REST layer, query DSL, aggregations, mappings, Painless | In progress |
+| M2 Cluster | transport protocol, coordination, replication, recovery, snapshots | Not started |
+| M3 Mixed cluster | join a live Java 9.6.0 cluster | Not started |
+| M4 Platform features | security, ILM/SLM, CCR, async search, SQL | Not started |
+| M5 ES\|QL | clean-room implementation | Not started |
+| M6 Native mode | Tantivy-native codec, migration tooling | Not started |
+
+## What works today
+
+A single node with one copy of each shard (primaries only).
+
+| Area | Status | Details |
+|---|---|---|
+| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; merges. Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
+| Shard engine | Done for one node | translog, refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
+| Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
+| Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
+| Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, `_source` filtering, routing, optimistic concurrency |
+| Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
+| Search | Partial | queries: match_all, match_none, term, terms, range, exists, ids, bool, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section. In progress: sort. Missing: match and full-text queries, highlighting, suggesters, scroll, point in time |
+| Aggregations | Partial | terms, min, max, sum, avg, value_count, stats |
+| Analysis | Partial | the standard tokenizer, pre-built analyzers |
+| Cluster APIs | Partial | `GET /`, cluster health. No transport, no second node (M2) |
+| Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
+
+Anything not implemented answers with an explicit error (`feature_not_supported`,
+HTTP 400), never with a fake success. Known differences from Elasticsearch are
+listed in [DIVERGENCES.md](DIVERGENCES.md).
+
+## Next up
+
+1. Search sort: field, score and doc sorts, `missing`, `mode`,
+   `track_scores`, `search_after`.
+2. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
+   (logsdb).
+3. Nested fields, then more aggregations.
+
+## Repository layout
+
+| Crate | What it is | Provenance |
+|---|---|---|
+| `core-codec-lucene` | Lucene 10 codecs, segment reader and writer, search runtime | Apache-2.0 port of Lucene |
+| `core-analysis-lucene` | tokenizers and analyzers | Apache-2.0 port of Lucene |
+| `es-codec` | Elasticsearch codecs and file formats (bloom filter, vectors, Smile, translog, state files) | AGPL port of Elasticsearch |
+| `es-data` | mappings, document parsing, field values | AGPL port of Elasticsearch, plus original code |
+| `es-index` | index service, shard engine, cluster state, templates | AGPL port of Elasticsearch |
+| `es-rest` | REST layer and the `cz-node` binary | AGPL port of Elasticsearch |
+| `yaml-rest-runner` | runs the Elasticsearch YAML REST tests against a node and a reference | test infrastructure |
+
+Documents: [MASTER_SPEC.md](MASTER_SPEC.md) (mission and milestones),
+[ARCHITECTURE.md](ARCHITECTURE.md), [COMPATIBILITY.md](COMPATIBILITY.md),
+[TESTING.md](TESTING.md), [AGENTS.md](AGENTS.md) (porting and provenance
+rules), [FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml) (component registry).
+
+## Building
+
+```sh
+cargo build --release --bin cz-node
+cargo test
+```
+
+Run a node on a data directory:
+
+```sh
+target/release/cz-node 127.0.0.1:9200 --data ./data -Enode.name=node-1 -Ecluster.name=dev
+```
+
+The reference sources under `sources/` (Elasticsearch 9.6.0, OpenSearch and
+its plugins) are pinned mirrors and are not part of this repository.
+
+CellZorg is not affiliated with or endorsed by Elastic. "Elasticsearch" names
+the product this project aims to be compatible with.
