@@ -195,6 +195,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
+    "indices.put_settings",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -420,6 +421,8 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("indices.flush", Box::new(|r| crate::admin::refresh_or_flush(self, r, true)))
             }
+            // PathTrie: the literal segment before the index wildcard
+            ("PUT", ["_settings"]) => ("indices.put_settings", Box::new(|r| crate::put_settings::put_settings(self, r))),
             ("PUT", [index]) => {
                 bind(r, &[("index", index)]);
                 ("indices.create", Box::new(|r| crate::admin::create_index(self, r)))
@@ -523,6 +526,10 @@ impl Node {
             ("PUT" | "POST", [index, "_mapping" | "_mappings"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.put_mapping", Box::new(|r| crate::put_mapping::put_mapping(self, r)))
+            }
+            ("PUT", [index, "_settings"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.put_settings", Box::new(|r| crate::put_settings::put_settings(self, r)))
             }
             ("GET", ["_settings"]) => ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r))),
             // PathTrie tries a wildcard first segment before a wildcard

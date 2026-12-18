@@ -27,6 +27,7 @@ pub mod media_type;
 pub mod multi_get;
 pub mod path_trie;
 pub mod put_mapping;
+pub mod put_settings;
 pub mod resolver;
 pub mod rest;
 mod rest_api_routes;

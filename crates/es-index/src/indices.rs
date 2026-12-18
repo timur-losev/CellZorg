@@ -49,7 +49,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -78,9 +78,12 @@ use crate::index_templates::{
 };
 use crate::routing::{calculate_num_routing_shards, IndexRouting};
 use crate::settings::{
-    parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS,
-    INDEX_REFRESH_INTERVAL,
+    parse_int_setting, parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS,
+    INDEX_NUMBER_OF_SHARDS, INDEX_REFRESH_INTERVAL,
 };
+
+mod update_settings;
+pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::uuids::random_base64_uuid;
 
@@ -292,6 +295,10 @@ pub struct ForeignIndex {
 pub type FilterValidator<'a> = dyn Fn(&IndexMetadata, &str, &[u8]) -> Result<(), EsException> + 'a;
 
 struct Timers {
+    /// index.refresh_interval (None: never scheduled), and whether the
+    /// index sets it explicitly (a shard then never goes search idle)
+    refresh_interval: Option<Duration>,
+    explicit_refresh: bool,
     next_refresh: Option<Instant>,
     next_lease_sync: Instant,
     next_idle_check: Instant,
@@ -322,9 +329,7 @@ pub struct IndexService {
     name: String,
     uuid: String,
     path: PathBuf,
-    replicas: u32,
-    refresh_interval: Option<Duration>,
-    explicit_refresh: bool,
+    replicas: AtomicU32,
     routing: IndexRouting,
     /// the mapping and its source (`{"_doc":{...}}`, None when the index
     /// has none); replaced by dynamic mapping updates
@@ -405,12 +410,7 @@ impl IndexService {
         closed_shards: Vec<ClosedShard>,
     ) -> Result<IndexService, BoxErr> {
         let routing = IndexRouting::from_metadata(&metadata)?;
-        let refresh = metadata.setting(INDEX_REFRESH_INTERVAL).map(str::to_string);
-        let refresh_ms = match &refresh {
-            Some(text) => parse_time_value(text, INDEX_REFRESH_INTERVAL).map_err(|e| e.reason)?,
-            None => crate::settings::DEFAULT_REFRESH_INTERVAL_MS as i64,
-        };
-        let refresh_interval = (refresh_ms > 0).then(|| Duration::from_millis(refresh_ms as u64));
+        let (refresh_interval, explicit_refresh) = refresh_schedule(&metadata)?;
         let mapping_source = match &metadata.mapping {
             Some(bytes) => Some(serde_json::from_slice(bytes)?),
             None => None,
@@ -420,9 +420,7 @@ impl IndexService {
             name: metadata.name.clone(),
             uuid: metadata.uuid().to_string(),
             path,
-            replicas: metadata.number_of_replicas(),
-            refresh_interval,
-            explicit_refresh: refresh.is_some(),
+            replicas: AtomicU32::new(metadata.number_of_replicas()),
             routing,
             mapping: RwLock::new((mapping, mapping_source)),
             metadata: Mutex::new(metadata),
@@ -430,6 +428,8 @@ impl IndexService {
             closed: AtomicBool::new(!closed_shards.is_empty()),
             closed_shards: Mutex::new(closed_shards),
             timers: Mutex::new(Timers {
+                refresh_interval,
+                explicit_refresh,
                 next_refresh: refresh_interval.map(|d| now + d),
                 next_lease_sync: now + RETENTION_LEASE_SYNC_INTERVAL,
                 next_idle_check: now + SHARD_INACTIVE_INTERVAL,
@@ -452,7 +452,7 @@ impl IndexService {
     }
 
     pub fn number_of_replicas(&self) -> u32 {
-        self.replicas
+        self.replicas.load(Ordering::SeqCst)
     }
 
     pub fn mapping(&self) -> Arc<Mapping> {
@@ -559,6 +559,35 @@ impl IndexService {
         Ok(())
     }
 
+    /// IndexService.updateMetadata for new settings: the replica count, and
+    /// a changed refresh interval, which refreshes every shard at once
+    /// (maybeRefreshEngine(force), so documents become visible whichever
+    /// way the interval moved) and restarts the refresh task.
+    fn apply_settings(&self, metadata: IndexMetadata) -> Result<(), BoxErr> {
+        let (interval, explicit) = refresh_schedule(&metadata)?;
+        self.replicas.store(metadata.number_of_replicas(), Ordering::SeqCst);
+        *self.metadata.lock().unwrap() = metadata;
+        let mut timers = self.timers.lock().unwrap();
+        let changed = timers.refresh_interval != interval;
+        timers.refresh_interval = interval;
+        timers.explicit_refresh = explicit;
+        if !changed {
+            return Ok(());
+        }
+        timers.next_refresh = interval.map(|d| Instant::now() + d);
+        drop(timers);
+        for id in 0..self.number_of_shards() {
+            let Ok(mut shard) = self.shard(id) else {
+                break; // closed: a NoOpEngine does not refresh
+            };
+            let listeners = self.shards[id as usize].waiters.load(Ordering::SeqCst) > 0;
+            if let Err(e) = shard.scheduled_refresh(explicit, listeners) {
+                eprintln!("[{}][{id}] forced refresh failed after interval change: {e}", self.name);
+            }
+        }
+        Ok(())
+    }
+
     /// Take a merged mapping and the index metadata that records it.
     fn apply_mapping(&self, mapping: Mapping, metadata: IndexMetadata) -> Result<(), BoxErr> {
         let source = match &metadata.mapping {
@@ -646,7 +675,8 @@ impl IndexService {
                 false
             }
         };
-        let refresh_due = match (timers.next_refresh.as_mut(), self.refresh_interval) {
+        let (interval, explicit_refresh) = (timers.refresh_interval, timers.explicit_refresh);
+        let refresh_due = match (timers.next_refresh.as_mut(), interval) {
             (Some(t), Some(every)) => due(t, every),
             _ => false,
         };
@@ -683,7 +713,7 @@ impl IndexService {
             let report = |task: &str, e: &dyn std::fmt::Display| eprintln!("[{}][{id}] failed to execute {task}: {e}", self.name);
             if refresh_due {
                 let listeners = self.shards[id as usize].waiters.load(Ordering::SeqCst) > 0;
-                if let Err(e) = shard.scheduled_refresh(self.explicit_refresh, listeners) {
+                if let Err(e) = shard.scheduled_refresh(explicit_refresh, listeners) {
                     report("refresh", &e);
                 }
             }
@@ -715,6 +745,18 @@ impl IndexService {
         }
         self.closed_shards.lock().unwrap().clear();
     }
+}
+
+/// IndexSettings.getRefreshInterval: the scheduled interval (None for -1
+/// or 0, which AbstractAsyncTask never schedules) and whether the index sets
+/// it explicitly.
+fn refresh_schedule(metadata: &IndexMetadata) -> Result<(Option<Duration>, bool), BoxErr> {
+    let refresh = metadata.setting(INDEX_REFRESH_INTERVAL);
+    let refresh_ms = match refresh {
+        Some(text) => parse_time_value(text, INDEX_REFRESH_INTERVAL).map_err(|e| e.reason)?,
+        None => crate::settings::DEFAULT_REFRESH_INTERVAL_MS as i64,
+    };
+    Ok(((refresh_ms > 0).then(|| Duration::from_millis(refresh_ms as u64)), refresh.is_some()))
 }
 
 // --------------------------------------------------------- indices service

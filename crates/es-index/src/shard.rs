@@ -76,8 +76,10 @@ pub struct IndexShard {
     leases: RetentionLeases,
     persisted_leases: RetentionLeases,
     last_searcher_access: Instant,
-    /// pendingRefreshLocation != null: a scheduled refresh was skipped
-    refresh_pending: bool,
+    /// pendingRefreshLocation: a scheduled refresh was skipped while the
+    /// writes up to this sequence number were not searchable yet (the last
+    /// write location then, kept as its seq_no)
+    refresh_pending: Option<i64>,
     /// IndexShard.active: set by writes, cleared by flushOnIdle
     active: bool,
     last_write: Instant,
@@ -144,7 +146,7 @@ impl IndexShard {
             leases,
             persisted_leases,
             last_searcher_access: now,
-            refresh_pending: false,
+            refresh_pending: None,
             active: true,
             last_write: now,
         }
@@ -214,11 +216,12 @@ impl IndexShard {
         if listener_needs_refresh || self.engine.has_pending_refresh() {
             if !listener_needs_refresh && self.is_search_idle() && !explicit_refresh && self.active {
                 // search idle: skip, the next search refreshes
-                self.refresh_pending = true;
+                // (setRefreshPending keeps the furthest location)
+                let at = self.engine.max_seq_no();
+                self.refresh_pending = Some(self.refresh_pending.map_or(at, |p| p.max(at)));
                 return Ok(false);
             }
             let refreshed = self.engine.refresh(Scope::External)?;
-            self.refresh_pending = false;
             return Ok(refreshed);
         }
         Ok(false)
@@ -226,20 +229,20 @@ impl IndexShard {
 
     /// An explicit refresh (refresh API, refresh=true).
     pub fn refresh(&mut self) -> Result<bool, EngineError> {
-        let r = self.engine.refresh(Scope::External)?;
-        self.refresh_pending = false;
-        Ok(r)
+        self.engine.refresh(Scope::External)
     }
 
     /// IndexShard.ensureShardSearchActive followed by acquiring the
-    /// searcher: leaves search idle and runs the refresh a skipped
-    /// scheduled refresh left pending. Returns whether it refreshed.
+    /// searcher: leaves search idle and, when a skipped scheduled refresh
+    /// left writes that no refresh has made searchable since, refreshes
+    /// (Elasticsearch waits on a refresh listener at that location, which
+    /// the next scheduled refresh fires). Returns whether it refreshed.
     pub fn ensure_search_active(&mut self) -> Result<bool, EngineError> {
         self.last_searcher_access = Instant::now();
-        if self.refresh_pending {
-            let r = self.engine.refresh(Scope::External)?;
-            self.refresh_pending = false;
-            return Ok(r);
+        if let Some(at) = self.refresh_pending.take() {
+            if self.engine.external_refreshed_checkpoint() < at {
+                return self.engine.refresh(Scope::External);
+            }
         }
         Ok(false)
     }

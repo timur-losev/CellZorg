@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataUpdateSettingsService.java
+//     (UpdateSettingsTask.execute, updateIndexSettings, the batch executor's reroute)
+//   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
+//     (validate, updateSettings, isValidDelete, applyDeletes)
+//   server/src/main/java/org/elasticsearch/common/settings/Settings.java (Builder.normalizePrefix)
+//   server/src/main/java/org/elasticsearch/common/settings/IndexScopedSettings.java (isPrivateSetting)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java,
+//     index/IndexSettings.java, cluster/routing/allocation/DataTier.java,
+//     cluster/metadata/MetadataIndexStateService.java (the properties of the settings named here)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/ProjectMetadata.java
+//     (Builder.updateNumberOfReplicas, Builder.put: each put bumps the version)
+//   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java
+//     (validateShardLimitOnReplicaUpdate)
+//   server/src/main/java/org/elasticsearch/common/util/set/Sets.java (union)
+//   server/src/main/java/org/elasticsearch/index/Index.java (hashCode, toString)
+//
+// The update index settings task over concrete indices. The registry here
+// knows the settings this node honours (number_of_replicas,
+// refresh_interval), the ones it stores and protects (number_of_shards,
+// the private ones) and the index blocks; any other key is
+// feature_not_supported (DIVERGENCES D-0004), as at index creation.
+
+use super::*;
+
+/// UpdateSettingsRequest after RestUpdateSettingsAction: the settings as
+/// Settings.Builder.loadFromMap flattened them (keys as given), and the
+/// request flags.
+#[derive(Debug, Clone, Default)]
+pub struct SettingsUpdate {
+    pub settings: BTreeMap<String, SettingRaw>,
+    /// preserve_existing: existing values win
+    pub preserve_existing: bool,
+    /// reopen: static settings close and reopen the open indices
+    pub reopen: bool,
+}
+
+const TIER_PREFERENCE: &str = "index.routing.allocation.include._tier_preference";
+const NUMBER_OF_ROUTING_SHARDS: &str = "index.number_of_routing_shards";
+/// IndexMetadata.APIBlock settings
+const BLOCK_SETTINGS: [&str; 5] = [
+    "index.blocks.read_only",
+    "index.blocks.read",
+    "index.blocks.write",
+    "index.blocks.metadata",
+    "index.blocks.read_only_allow_delete",
+];
+
+/// A registered index setting's properties (Setting.Property).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Dynamic,
+    /// Property.Final
+    Final,
+    /// neither dynamic nor final
+    Static,
+    /// Property.PrivateIndex (managed by Elasticsearch)
+    Private { is_final: bool },
+}
+
+/// IndexScopedSettings.get for the settings this node knows (None: not
+/// registered as far as this node can tell).
+fn kind(key: &str) -> Option<Kind> {
+    match key {
+        INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL | TIER_PREFERENCE => Some(Kind::Dynamic),
+        k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
+        INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
+        NUMBER_OF_ROUTING_SHARDS => Some(Kind::Static),
+        "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE => Some(Kind::Private { is_final: false }),
+        RETAINS_UNMAPPED_FIELDS => Some(Kind::Private { is_final: true }),
+        _ => None,
+    }
+}
+
+fn is_final(key: &str) -> bool {
+    matches!(kind(key), Some(Kind::Final | Kind::Private { is_final: true }))
+}
+
+fn is_dynamic(key: &str) -> bool {
+    kind(key) == Some(Kind::Dynamic)
+}
+
+/// Regex.isSimpleMatchPattern
+fn is_wildcard(key: &str) -> bool {
+    key.contains('*')
+}
+
+/// Settings.Builder.normalizePrefix("index."): keys without the prefix
+/// that do not end with `*` gain it, replacing a key already given so.
+fn normalize_prefix(settings: &BTreeMap<String, SettingRaw>) -> BTreeMap<String, SettingRaw> {
+    let mut out = BTreeMap::new();
+    let mut replacements = Vec::new();
+    for (k, v) in settings {
+        if k.starts_with("index.") || k.ends_with('*') {
+            out.insert(k.clone(), v.clone());
+        } else {
+            replacements.push((format!("index.{k}"), v.clone()));
+        }
+    }
+    out.extend(replacements);
+    out
+}
+
+/// AbstractScopedSettings.isValidDelete
+fn is_valid_delete(key: &str, only_dynamic: bool) -> bool {
+    !is_final(key) && ((only_dynamic && is_dynamic(key)) || (!only_dynamic && kind(key).is_some()))
+}
+
+/// Regex.simpleMatch for one pattern
+fn simple_match(pattern: &str, key: &str) -> bool {
+    crate::glob::glob_match(pattern, key)
+}
+
+/// Booleans.parseBoolean, as a boolSetting reads its value
+fn parse_bool_setting(value: &str) -> Result<bool, EsException> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(EsException::illegal_argument(format!(
+            "Failed to parse value [{value}] as only [true] or [false] are allowed."
+        ))),
+    }
+}
+
+/// Setting.validateWithoutDependencies for a value this registry checks.
+fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
+    let Some(text) = raw.as_text() else {
+        return Ok(());
+    };
+    match key {
+        INDEX_NUMBER_OF_REPLICAS => parse_int_setting(&text, 0, i32::MAX as i64, key).map(|_| ()),
+        INDEX_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
+        k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// A setting's text as Settings.get gives it (null for a null value).
+fn text_of(v: Option<&SettingValue>) -> Option<String> {
+    match v {
+        Some(SettingValue::Str(s)) => Some(s.clone()),
+        Some(SettingValue::List(l)) => Some(format!("[{}]", l.join(", "))),
+        None => None,
+    }
+}
+
+fn to_setting_value(raw: &SettingRaw) -> Option<SettingValue> {
+    match raw {
+        SettingRaw::Str(s) => Some(SettingValue::Str(s.clone())),
+        SettingRaw::List(l) => Some(SettingValue::List(l.clone())),
+        SettingRaw::Null => None,
+    }
+}
+
+/// AbstractScopedSettings.updateSettings(toApply, target, updates, type,
+/// onlyDynamic) with `index` as the type: whether the target changed.
+fn update_settings(
+    to_apply: &BTreeMap<String, SettingRaw>,
+    target: &mut BTreeMap<String, SettingValue>,
+    index: &str,
+    only_dynamic: bool,
+) -> Result<bool, EsException> {
+    let mut changed = false;
+    let mut to_remove: Vec<&str> = Vec::new();
+    let mut updates: Vec<(String, SettingValue)> = Vec::new();
+    let can_update = |key: &str| !is_final(key) && ((!only_dynamic && kind(key).is_some()) || is_dynamic(key));
+    for (key, raw) in to_apply {
+        let is_delete = *raw == SettingRaw::Null;
+        if is_delete && (is_valid_delete(key, only_dynamic) || key.ends_with('*')) {
+            to_remove.push(key);
+        } else if kind(key).is_none() {
+            return Err(EsException::illegal_argument(format!("{index} setting [{key}], not recognized")));
+        } else if !is_delete && can_update(key) {
+            validate_value(key, raw)?;
+            let value = to_setting_value(raw).expect("not a delete");
+            changed |= target.get(key) != Some(&value);
+            updates.push((key.clone(), value));
+        } else if is_final(key) {
+            return Err(EsException::illegal_argument(format!("final {index} setting [{key}], not updateable")));
+        } else {
+            return Err(EsException::illegal_argument(format!("{index} setting [{key}], not dynamically updateable")));
+        }
+    }
+    // applyDeletes
+    for pattern in to_remove {
+        let matched: Vec<String> =
+            target.keys().filter(|k| simple_match(pattern, k) && is_valid_delete(k, only_dynamic)).cloned().collect();
+        for k in matched {
+            target.remove(&k);
+            changed = true;
+        }
+    }
+    target.extend(updates);
+    Ok(changed)
+}
+
+/// Index.toString
+fn index_string(m: &IndexMetadata) -> String {
+    format!("[{}/{}]", m.name, m.uuid())
+}
+
+/// Index.hashCode: 31 * name.hashCode() + uuid.hashCode()
+fn index_hash(m: &IndexMetadata) -> i32 {
+    string_hash_code(&m.name).wrapping_mul(31).wrapping_add(string_hash_code(m.uuid()))
+}
+
+/// A HashSet<Index> filled with `positions` (into `metas`) in order:
+/// the positions in its iteration order.
+fn index_set_order(metas: &[IndexMetadata], positions: &[usize]) -> Vec<usize> {
+    let hashes: Vec<i32> = positions.iter().map(|&p| index_hash(&metas[p])).collect();
+    hash_code_order(&hashes).into_iter().map(|i| positions[i]).collect()
+}
+
+fn publish_failed(e: BoxErr) -> EsException {
+    EsException::internal(format!("failed to publish the cluster state: {e}"))
+}
+
+/// AbstractCollection.toString over strings
+fn set_string(items: &[String]) -> String {
+    format!("[{}]", items.join(", "))
+}
+
+impl IndicesService {
+    /// TransportUpdateSettingsAction.masterOperation +
+    /// MetadataUpdateSettingsService over concrete indices (request order):
+    /// one cluster state when any index's settings change, none otherwise.
+    pub fn update_settings(&self, names: &[String], req: &SettingsUpdate) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let normalized = normalize_prefix(&req.settings);
+
+        // indexScopedSettings.validate(non-wildcard keys, no values, internal
+        // and private settings refused): a key this node does not know fails
+        // first (D-0004), then the private ones, the first with the others
+        // suppressed
+        let mut failures = Vec::new();
+        for key in normalized.keys().filter(|k| !is_wildcard(k)) {
+            match kind(key) {
+                None => return Err(EsException::not_supported(format!("index setting [{key}] is not supported yet"))),
+                Some(Kind::Private { .. }) => failures.push(EsException::illegal_argument(format!(
+                    "can not update private setting [{key}]; this setting is managed by Elasticsearch"
+                ))),
+                Some(_) => {}
+            }
+        }
+        if let Some(e) = EsException::first_suppressing_others(failures) {
+            return Err(e);
+        }
+        for (key, raw) in &normalized {
+            let text = raw.as_text();
+            if key == TIER_PREFERENCE && text.is_some() {
+                return Err(EsException::not_supported(format!("updating setting [{TIER_PREFERENCE}] is not supported yet")));
+            }
+            if BLOCK_SETTINGS.contains(&key.as_str()) && text.as_deref() == Some("true") {
+                return Err(EsException::not_supported(format!("index blocks ([{key}]) are not supported yet")));
+            }
+        }
+
+        // the settings for closed indices (all) and for open ones (dynamic
+        // and wildcards); the others are skipped on open indices
+        let closed_settings = normalized.clone();
+        let mut open_settings: BTreeMap<String, SettingRaw> = BTreeMap::new();
+        let (mut final_skipped, mut non_final_skipped): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for (key, raw) in &normalized {
+            if is_wildcard(key) || is_dynamic(key) {
+                open_settings.insert(key.clone(), raw.clone());
+            } else if is_final(key) {
+                final_skipped.push(key.clone());
+            } else {
+                non_final_skipped.push(key.clone());
+            }
+        }
+
+        let services: Vec<Arc<IndexService>> =
+            names.iter().map(|n| self.get(n).ok_or_else(|| EsException::index_not_found(n))).collect::<Result<_, _>>()?;
+        let original: Vec<IndexMetadata> = services.iter().map(|s| s.metadata()).collect();
+        let mut metas = original.clone();
+        let (mut open, mut closed): (Vec<usize>, Vec<usize>) = (0..metas.len()).partition(|&i| !services[i].is_closed());
+
+        // HashSet<String> union of the skipped settings (final ones first)
+        let skipped: Vec<String> = {
+            let all: Vec<String> = final_skipped.iter().chain(&non_final_skipped).cloned().collect();
+            let hashes: Vec<i32> = all.iter().map(|k| string_hash_code(k)).collect();
+            hash_code_order(&hashes).into_iter().map(|i| all[i].clone()).collect()
+        };
+        if !skipped.is_empty() && !open.is_empty() {
+            if req.reopen {
+                for p in index_set_order(&metas, &open) {
+                    // the request's settings as given, read by the normalized key
+                    let existing = &metas[p].settings;
+                    let reopen = skipped.iter().any(|s| req.settings.get(s).and_then(SettingRaw::as_text) != text_of(existing.get(s)));
+                    if reopen {
+                        // the shards are unassigned and the index is updated as a
+                        // closed one; nothing this registry would store survives
+                        // that (a final setting fails it below)
+                        if skipped.iter().any(|s| kind(s) == Some(Kind::Static)) {
+                            return Err(EsException::not_supported(format!(
+                                "updating static index settings {} with reopen is not supported yet",
+                                set_string(&non_final_skipped)
+                            )));
+                        }
+                        open.retain(|&o| o != p);
+                        closed.push(p);
+                    }
+                }
+            } else {
+                let open_list: Vec<String> = index_set_order(&metas, &open).into_iter().map(|p| index_string(&metas[p])).collect();
+                let path_forward = if final_skipped.is_empty() {
+                    "You can either resubmit the update with `?reopen=true`, or create a new index with the desired setting(s) and \
+                     reindex your data. See https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-reindex"
+                        .to_string()
+                } else {
+                    format!(
+                        "The setting(s) [{}] cannot be modified on an index once it is created. You will need to create a new index \
+                         with the desired setting(s) and reindex your data. \
+                         See https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-reindex",
+                        set_string(&final_skipped)
+                    )
+                };
+                return Err(EsException::illegal_argument(format!(
+                    "Can't update non dynamic setting(s) [{}] for open indices {}. {path_forward}",
+                    set_string(&skipped),
+                    set_string(&open_list)
+                )));
+            }
+        }
+
+        if let Some(raw) = open_settings.get(INDEX_NUMBER_OF_REPLICAS) {
+            // INDEX_NUMBER_OF_REPLICAS_SETTING.get: a null reads as the default
+            let replicas = match raw.as_text() {
+                Some(text) => parse_int_setting(&text, 0, i32::MAX as i64, INDEX_NUMBER_OF_REPLICAS)?,
+                None => 1,
+            };
+            if !req.preserve_existing {
+                // the new replica copies count against the shard limit
+                let new_shards: i64 = metas
+                    .iter()
+                    .map(|m| m.number_of_shards() as i64 * (replicas - m.number_of_replicas() as i64))
+                    .sum();
+                self.validate_new_shards(new_shards)?;
+                for m in metas.iter_mut() {
+                    m.settings.insert(INDEX_NUMBER_OF_REPLICAS.to_string(), SettingValue::Str(replicas.to_string()));
+                    m.version += 1;
+                }
+            }
+        }
+
+        // updateIndexSettings: open indices take the dynamic settings, closed
+        // ones all of them
+        for (positions, to_apply, only_dynamic) in [(&open, &open_settings, true), (&closed, &closed_settings, false)] {
+            for p in index_set_order(&metas, positions) {
+                if !only_dynamic && to_apply.iter().any(|(k, v)| kind(k) == Some(Kind::Static) && *v != SettingRaw::Null) {
+                    return Err(EsException::not_supported(format!(
+                        "updating static index settings {} is not supported yet",
+                        set_string(&non_final_skipped)
+                    )));
+                }
+                let before = metas[p].settings.clone();
+                let mut target = before.clone();
+                let name = metas[p].name.clone();
+                if update_settings(to_apply, &mut target, &name, only_dynamic)? {
+                    if req.preserve_existing {
+                        target.extend(before.clone());
+                    }
+                    // index.number_of_replicas must keep a value
+                    target.entry(INDEX_NUMBER_OF_REPLICAS.to_string()).or_insert_with(|| SettingValue::Str("1".into()));
+                    // a wildcard reset reaching a setting whose removal this
+                    // node does not model
+                    for (k, v) in &before {
+                        let kept = target.get(k) == Some(v);
+                        let modelled = k == INDEX_REFRESH_INTERVAL
+                            || k == TIER_PREFERENCE
+                            || BLOCK_SETTINGS.contains(&k.as_str())
+                            || (k == INDEX_NUMBER_OF_REPLICAS && to_apply.contains_key(k));
+                        if !kept && !modelled && !to_apply.contains_key(k) {
+                            return Err(EsException::not_supported(format!(
+                                "a wildcard reset of index setting [{k}] is not supported yet"
+                            )));
+                        }
+                    }
+                    metas[p].settings = target;
+                    metas[p].version += 1;
+                }
+            }
+        }
+
+        // the settings versions of the indices whose settings changed
+        let mut changed = false;
+        for (m, o) in metas.iter_mut().zip(&original) {
+            if m.settings != o.settings {
+                changed = true;
+                m.settings_version += 1;
+                m.version += 1;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        let changed_metas: Vec<IndexMetadata> =
+            metas.iter().zip(&original).filter(|(m, o)| m.settings != o.settings).map(|(m, _)| m.clone()).collect();
+        gateway.publish(&self.owned_with(&changed_metas), &[]).map_err(publish_failed)?;
+        // the data nodes apply the new metadata (and record it with the index)
+        for meta in changed_metas {
+            let svc = services.iter().find(|s| s.name() == meta.name).expect("an index of the request");
+            let applied = (|| -> Result<(), BoxErr> {
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
+                svc.apply_settings(meta)
+            })();
+            applied.map_err(|e| EsException::internal(format!("failed to apply the settings update of [{}]: {e}", svc.name())))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, SettingRaw> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.map(|v| SettingRaw::Str(v.into())).unwrap_or(SettingRaw::Null)))
+            .collect()
+    }
+
+    fn stored(pairs: &[(&str, &str)]) -> BTreeMap<String, SettingValue> {
+        pairs.iter().map(|(k, v)| (k.to_string(), SettingValue::Str(v.to_string()))).collect()
+    }
+
+    #[test]
+    fn normalizes_the_index_prefix_like_settings_builder() {
+        let n = normalize_prefix(&raw(&[("number_of_replicas", Some("1")), ("index.number_of_replicas", Some("2")), ("blocks.*", None)]));
+        assert_eq!(n, raw(&[("blocks.*", None), ("index.number_of_replicas", Some("1"))]));
+    }
+
+    #[test]
+    fn updates_settings_like_abstract_scoped_settings() {
+        let mut target = stored(&[("index.number_of_replicas", "0"), ("index.refresh_interval", "10s"), ("index.number_of_shards", "1")]);
+        let apply = raw(&[("index.refresh_interval", None), ("index.number_of_replicas", Some("1"))]);
+        assert_eq!(update_settings(&apply, &mut target, "i", true), Ok(true));
+        assert_eq!(target, stored(&[("index.number_of_replicas", "1"), ("index.number_of_shards", "1")]));
+        let err = |apply: &[(&str, Option<&str>)], only_dynamic: bool| {
+            update_settings(&raw(apply), &mut stored(&[]), "i", only_dynamic).unwrap_err().reason
+        };
+        assert_eq!(err(&[("index.number_of_shards", Some("2"))], false), "final i setting [index.number_of_shards], not updateable");
+        assert_eq!(err(&[("index.number_of_shards", None)], false), "final i setting [index.number_of_shards], not updateable");
+        assert_eq!(err(&[("index.number_of_routing_shards", Some("2"))], true), "i setting [index.number_of_routing_shards], not dynamically updateable");
+        assert_eq!(err(&[("index.foo*", Some("x"))], true), "i setting [index.foo*], not recognized");
+        assert_eq!(
+            err(&[("index.refresh_interval", Some("abc"))], true),
+            "failed to parse setting [index.refresh_interval] with value [abc] as a time value: unit is missing or unrecognized"
+        );
+        // a wildcard reset removes the dynamic settings it matches
+        let mut target = stored(&[("index.refresh_interval", "1s"), ("index.number_of_shards", "1")]);
+        assert_eq!(update_settings(&raw(&[("index.*", None)]), &mut target, "i", true), Ok(true));
+        assert_eq!(target, stored(&[("index.number_of_shards", "1")]));
+        assert_eq!(update_settings(&raw(&[("index.refresh_*", None)]), &mut target, "i", true), Ok(false));
+    }
+}

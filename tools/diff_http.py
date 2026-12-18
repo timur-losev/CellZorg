@@ -31,6 +31,10 @@ A case is an object:
                          and its suppressed exceptions are compared as a
                          multiset, each exception still member for member
                          (root_cause, which follows the first, is left out)
+  delay                  seconds to wait before sending the case to either
+                         node: for effects ES applies asynchronously after
+                         acknowledging the previous request (the refresh
+                         after a refresh_interval change)
 
 A connection closed without any response (ES does this when encoding the
 first chunk of a response fails) is recorded as status 0.
@@ -61,6 +65,7 @@ import json
 import os
 import re
 import sys
+import time
 
 UUID = r"[A-Za-z0-9_-]{22}"
 AUTO_ID = r"[A-Za-z0-9_-]{20}"
@@ -194,6 +199,8 @@ def run(path):
     cases = json.load(open(path, encoding="utf-8"))
     ok = compared = 0
     for c in cases:
+        if c.get("delay"):
+            time.sleep(c["delay"])
         es = call(9200, c)
         cz = call(9201, c)
         if not c.get("compare", True):

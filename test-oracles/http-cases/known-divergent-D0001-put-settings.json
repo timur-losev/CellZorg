@@ -1,0 +1,28 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-psk-a",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-psk-a",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-psk-a/_settings",
+  "raw": "{\"number_of_replicas\": 0, \"number_of_replicas\": 1}"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-psk-a",
+  "compare": false
+ }
+]
