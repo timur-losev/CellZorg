@@ -161,6 +161,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-18 | update index settings, index blocks (43f8254) | 446 (17.2%): no regressions; 13 new passes (9 of `indices.put_settings/*`, `indices.exists/20_read_only_index`, 3 of the simulate template APIs) |
 | 2026-12-18 | add and remove index block APIs, ack timeouts, dense_vector mappings (a83493e) | 463 (17.8%): no regressions; 17 new passes (9 of `search.vectors/180_update_dense_vector_type`, 6 of `search.vectors/80_dense_vector_indexed_by_default`, 2 of `indices.blocks/10_basic`) |
 | 2026-12-18 | dense_vector values: unindexed, flat and graph-less HNSW (84fe63f) | 474 (18.3%): no regressions; 11 new passes (5 of `search.vectors/45_knn_search_bit`, 2 of `search.vectors/45_knn_search_bit_flat`, `search.vectors/40_knn_search`, `search.vectors/42_knn_search_flat`, 2 of `search.vectors/270_dense_vector_query*`) |
+| 2026-12-18 | scalar-quantized vectors, dense_vector confidence_interval (a96d633) | 492 (19.0%): no regressions; 18 new passes (7 of `search.vectors/171_knn_index_base64_encoded_vectors`, 4 of `search.vectors/180_update_dense_vector_type`, 2 each of `search.vectors/150_knn_search_missing_params`, `search.vectors/170_knn_search_hex_encoded_byte_vectors` and `search.vectors/42_knn_search_int8_flat`, `search.vectors/175_knn_query_hex_encoded_byte_vectors`) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
