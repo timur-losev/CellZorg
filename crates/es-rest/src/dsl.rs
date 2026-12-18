@@ -38,6 +38,8 @@ use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use serde_json::Value;
 
+pub use crate::number_query::NumberType;
+
 /// IndicesModule.initBuiltInMetadataMappers: every metadata field a 9.6.0
 /// index has. `_id` is queryable here; a query on any other one is refused
 /// explicitly (they are not in the mapping's properties, and treating them
@@ -137,8 +139,8 @@ pub enum FieldKind {
     Id,
     Text,
     Keyword,
-    Long,
-    Int,
+    /// a numeric field type indexed with points
+    Number(NumberType),
     Boolean,
     /// ES `date`: epoch millis in 1D long points, default format
     Date,
@@ -366,17 +368,20 @@ fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
 }
 
 /// The query kind of a mapped field. Queries read dates with the default
-/// format only, so a date field with another format is not queryable yet;
-/// float and double fields are not either.
+/// format only, so a date field with another format is not queryable yet.
+/// Numeric and date queries run over points: a field without them
+/// (`index: false`, doc values only) is not queryable yet either.
 fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
+    let indexed = !matches!(def.get("index"), Some(Value::Bool(false))) && def.get("index").and_then(Value::as_str) != Some("false");
     match ty {
         "text" => FieldKind::Text,
         "keyword" => FieldKind::Keyword,
-        "long" => FieldKind::Long,
-        "integer" | "short" | "byte" => FieldKind::Int,
         "boolean" => FieldKind::Boolean,
-        "date" if def.get("format").is_none() => FieldKind::Date,
-        _ => FieldKind::Unsupported,
+        "date" if def.get("format").is_none() && indexed => FieldKind::Date,
+        other => match NumberType::from_name(other) {
+            Some(t) if indexed => FieldKind::Number(t),
+            _ => FieldKind::Unsupported,
+        },
     }
 }
 
@@ -455,8 +460,8 @@ pub fn field_kind(reader: &IndexReader, field: &str) -> FieldKind {
         if let Some(f) = leaf.seg.field(field) {
             if f.point_data_dims == 1 {
                 return match f.point_num_bytes {
-                    8 => FieldKind::Long,
-                    4 => FieldKind::Int,
+                    8 => FieldKind::Number(NumberType::Long),
+                    4 => FieldKind::Number(NumberType::Integer),
                     _ => FieldKind::Unsupported,
                 };
             }
@@ -481,7 +486,7 @@ fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
     DslError { kind, reason: reason.into() }
 }
 
-fn unsupported(reason: impl Into<String>) -> DslError {
+pub(crate) fn unsupported(reason: impl Into<String>) -> DslError {
     err("unsupported_query_exception", reason)
 }
 
@@ -491,30 +496,6 @@ fn value_to_string(v: &Value) -> Result<String, DslError> {
         Value::Number(n) => Ok(n.to_string()),
         Value::Bool(b) => Ok(b.to_string()),
         other => Err(err("parsing_exception", format!("unsupported value [{other}]"))),
-    }
-}
-
-fn value_to_i64(v: &Value) -> Result<i64, DslError> {
-    match v {
-        Value::Number(n) => n
-            .as_i64()
-            .ok_or_else(|| unsupported(format!("non-integral numeric value [{n}]"))),
-        Value::String(s) => s
-            .parse::<i64>()
-            .map_err(|_| err("number_format_exception", format!("For input string: \"{s}\""))),
-        other => Err(err("parsing_exception", format!("unsupported value [{other}]"))),
-    }
-}
-
-fn exact_numeric(field: &str, kind: FieldKind, v: i64) -> Result<Query, DslError> {
-    match kind {
-        FieldKind::Long => Ok(Query::LongRange { field: field.into(), lo: v, hi: v }),
-        FieldKind::Int => {
-            let iv = i32::try_from(v)
-                .map_err(|_| unsupported(format!("value [{v}] out of range for an integer field")))?;
-            Ok(Query::IntRange { field: field.into(), lo: iv, hi: iv })
-        }
-        _ => unreachable!("numeric kinds only"),
     }
 }
 
@@ -602,6 +583,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Res
                         .collect::<Result<_, _>>()?,
                 }),
                 FieldKind::Id => id_terms(arr),
+                FieldKind::Number(t) => crate::number_query::terms_query(t, field, arr),
                 FieldKind::Unmapped => Ok(Query::MatchNone),
                 k => Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             }
@@ -673,44 +655,14 @@ fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Res
             if kind == FieldKind::Date {
                 return date_range(field, o);
             }
-            let (min, max) = match kind {
-                FieldKind::Long => (i64::MIN, i64::MAX),
-                FieldKind::Int => (i32::MIN as i64, i32::MAX as i64),
-                FieldKind::Unmapped => return Ok(Query::MatchNone),
-                k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
-            };
-            let bounds = range_bounds(o);
-            let mut lo = min;
-            let mut hi = max;
-            if let Some((v, inclusive)) = bounds.from {
-                let g = value_to_i64(v)?;
-                if inclusive {
-                    lo = g;
-                } else {
-                    if g == max {
-                        return Ok(Query::MatchNone);
-                    }
-                    lo = g + 1;
+            match kind {
+                FieldKind::Number(t) => {
+                    let bounds = range_bounds(o);
+                    crate::number_query::range_query(t, field, bounds.from, bounds.to)
                 }
+                FieldKind::Unmapped => Ok(Query::MatchNone),
+                k => Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             }
-            if let Some((v, inclusive)) = bounds.to {
-                let l = value_to_i64(v)?;
-                if inclusive {
-                    hi = l;
-                } else {
-                    if l == min {
-                        return Ok(Query::MatchNone);
-                    }
-                    hi = l - 1;
-                }
-            }
-            if lo > hi {
-                return Ok(Query::MatchNone);
-            }
-            Ok(match kind {
-                FieldKind::Long => Query::LongRange { field: field.into(), lo, hi },
-                _ => Query::IntRange { field: field.into(), lo: lo as i32, hi: hi as i32 },
-            })
         }
         "ids" => {
             // IdsQueryBuilder: a set of ids; none rewrites to match_none
@@ -811,7 +763,7 @@ fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, D
             field: field.into(),
             term: value_to_string(value)?.into_bytes(),
         }),
-        k @ (FieldKind::Long | FieldKind::Int) => exact_numeric(field, k, value_to_i64(value)?),
+        FieldKind::Number(t) => crate::number_query::term_query(t, field, value),
         FieldKind::Date => {
             // termQuery -> rangeQuery(v, v, true, true): [parse(v), parse_up(v)],
             // a number through the epoch_millis parser

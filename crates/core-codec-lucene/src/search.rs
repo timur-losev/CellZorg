@@ -4,7 +4,7 @@
 //   lucene/core/src/java/org/apache/lucene/util/SmallFloat.java (byte4ToInt)
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
 //   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
-//   FieldExistsQuery,ConstantScoreQuery}.java
+//   FieldExistsQuery,ConstantScoreQuery,PointInSetQuery}.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -12,7 +12,8 @@
 // - TermQuery scored with BM25 (k1 1.2, b 0.75) using corpus-wide stats
 //   (docFreq / docCount / sumTotalTermFreq summed over the kept leaves;
 //   deleted docs still count, exactly like Lucene);
-// - LongRange (PointRangeQuery) as a constant-score (1.0) query;
+// - LongRange, IntRange and PointRange (PointRangeQuery) and PointSet
+//   (PointInSetQuery) as constant-score (1.0) queries;
 // - FieldExists (norms, else doc values) and ConstantScore: score 1.0;
 // - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
 //   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
@@ -108,6 +109,12 @@ pub enum Query {
     LongRange { field: String, lo: i64, hi: i64 },
     /// PointRangeQuery over 1D ints (IntPoint), inclusive; constant score 1.0
     IntRange { field: String, lo: i32, hi: i32 },
+    /// PointRangeQuery over 1D points of any width: packed lower and upper
+    /// values (sortable bytes), inclusive; constant score 1.0
+    PointRange { field: String, lower: Vec<u8>, upper: Vec<u8> },
+    /// PointInSetQuery over 1D points: the docs with a point equal to one
+    /// of the packed values; constant score 1.0
+    PointSet { field: String, points: Vec<Vec<u8>> },
     /// Exact PhraseQuery: term i at query position positions[i] (ascending;
     /// gaps where the analyzer removed tokens)
     Phrase { field: String, terms: Vec<Vec<u8>>, positions: Vec<i32> },
@@ -218,6 +225,8 @@ fn build_scorers(
         }
         Query::LongRange { .. }
         | Query::IntRange { .. }
+        | Query::PointRange { .. }
+        | Query::PointSet { .. }
         | Query::MatchAll
         | Query::MatchNone
         | Query::TermSet { .. }
@@ -242,6 +251,18 @@ fn sortable_int(v: i32) -> [u8; 4] {
     ((v ^ i32::MIN) as u32).to_be_bytes()
 }
 
+/// A point query's packed values must have the width the field indexes.
+fn check_point_width(seg: &crate::reader::SegmentHandle, field: &str, width: usize) -> Result<(), BoxErr> {
+    match seg.field(field) {
+        Some(info) if info.point_num_bytes as usize != width => Err(format!(
+            "field {field} has {}-byte points; the query uses {width} bytes",
+            info.point_num_bytes
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 fn range_matches(
     seg: &crate::reader::SegmentHandle,
     field: &str,
@@ -249,16 +270,7 @@ fn range_matches(
     hi: &[u8],
 ) -> Result<Matches, BoxErr> {
     let mut out = Matches::new();
-    if let Some(info) = seg.field(field) {
-        if info.point_num_bytes as usize != lo.len() {
-            return Err(format!(
-                "field {field} has {}-byte points; range query uses {} bytes",
-                info.point_num_bytes,
-                lo.len()
-            )
-            .into());
-        }
-    }
+    check_point_width(seg, field, lo.len())?;
     if let Some(points) = seg.points(field)? {
         for (value, doc) in points {
             if value.as_slice() >= lo && value.as_slice() <= hi {
@@ -372,6 +384,23 @@ fn eval_leaf(
         Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi)),
         Query::IntRange { field, lo, hi } => {
             range_matches(seg, field, &sortable_int(*lo), &sortable_int(*hi))
+        }
+        Query::PointRange { field, lower, upper } => range_matches(seg, field, lower, upper),
+        Query::PointSet { field, points } => {
+            let mut out = Matches::new();
+            let Some(first) = points.first() else {
+                return Ok(out);
+            };
+            check_point_width(seg, field, first.len())?;
+            let set: std::collections::HashSet<&[u8]> = points.iter().map(Vec::as_slice).collect();
+            if let Some(values) = seg.points(field)? {
+                for (value, doc) in values {
+                    if set.contains(value.as_slice()) {
+                        out.insert(doc, 1.0f32);
+                    }
+                }
+            }
+            Ok(out)
         }
         Query::Bool { must, should, must_not, filter } => {
             // required part: MUST (scored) and FILTER (unscored), summed in f64

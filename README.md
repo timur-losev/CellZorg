@@ -71,7 +71,7 @@ A single node with one copy of each shard (primaries only).
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, `_source` filtering, routing, optimistic concurrency |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
-| Search | Partial | queries: match_all, match_none, term, terms, range, exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
+| Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date and every numeric type), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms, min, max, sum, avg, value_count, stats |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers |
 | Cluster APIs | Partial | `GET /`, cluster health. No transport, no second node (M2) |
@@ -83,8 +83,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The `format` parameter of date fields and range queries on float
-   fields, which block many of the YAML tests that use sort.
+1. The `format` parameter of date fields (custom date formats in
+   mappings, queries and sort values), which blocks many YAML tests.
 2. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
    (logsdb).
 3. Nested fields, then more aggregations.

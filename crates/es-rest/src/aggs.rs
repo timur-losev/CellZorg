@@ -39,7 +39,7 @@ use core_codec_lucene::java_hash::JavaHashSet;
 use core_codec_lucene::reader::IndexReader;
 use serde_json::Value;
 
-use crate::dsl::{DslError, FieldKind, FieldTypes};
+use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
 pub enum AggKind {
@@ -276,7 +276,7 @@ pub fn collect(
                         let (buckets, other) = shard_top(counts, shard_size);
                         ShardAgg::Terms { buckets: TermBuckets::Bytes(buckets), other, shard_size }
                     }
-                    FieldKind::Long | FieldKind::Int | FieldKind::Date => {
+                    FieldKind::Date | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
                         let mut counts: HashMap<i64, u64> = HashMap::new();
                         for (leaf, docs) in reader.leaves.iter().zip(matching) {
                             let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
@@ -306,7 +306,8 @@ pub fn collect(
                 }
             }
             _ => {
-                if !matches!(kind, FieldKind::Long | FieldKind::Int | FieldKind::Date | FieldKind::Unmapped) {
+                let integral = matches!(kind, FieldKind::Number(t) if t.is_integral());
+                if !integral && !matches!(kind, FieldKind::Date | FieldKind::Unmapped) {
                     return Err(unsupported(format!(
                         "metric aggregation on [{}] ({kind:?}) is not supported yet",
                         spec.field

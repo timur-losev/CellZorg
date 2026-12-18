@@ -28,6 +28,7 @@ pub mod merge;
 pub mod log_merge_policy;
 pub mod merge_policy;
 pub mod norms;
+pub mod numeric_points;
 pub mod points;
 pub mod points_writer;
 mod points_writer_nd;

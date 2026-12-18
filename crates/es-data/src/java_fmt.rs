@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Method: original (output formats observed from Elasticsearch 9.6.0, whose
-// JSON layer writes floats with Java's Float.toString / Double.toString rules).
+// JSON layer writes floats with Java's Float.toString / Double.toString rules;
+// number parsing follows the grammars documented for Double.valueOf and
+// BigDecimal(String)).
 //
 // Java-compatible rendering of floating-point numbers: ES prints doubles in
-// responses and error messages with Double.toString.
+// responses and error messages with Double.toString. Java-compatible
+// parsing of numeric text: Double.parseDouble / Float.parseFloat, the exact
+// decimals of BigDecimal(String), and BytesRef's rendering in messages.
 
 /// Render an f32 exactly like Java's Float.toString (JDK 19+ shortest
 /// representation): plain decimal for decimal exponents -3..=6 (always at
@@ -187,6 +191,223 @@ fn java_layout(negative: bool, digits: &str, exp: i32) -> String {
     out
 }
 
+/// Why Double.parseDouble / Float.parseFloat rejected a text.
+#[derive(Debug, PartialEq)]
+pub enum JavaNumberError {
+    /// NumberFormatException with this message
+    Format(String),
+    /// valid Java (a hexadecimal floating-point literal) that this port
+    /// does not parse
+    Unsupported(String),
+}
+
+/// String.trim: the characters up to U+0020 off both ends.
+fn java_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| c <= ' ')
+}
+
+/// The decimal form of a Java floating-point literal (Double.valueOf's
+/// grammar, after trimming): its text as Rust parses it, or None.
+fn java_float_literal(t: &str) -> Option<String> {
+    let (sign, body) = match t.as_bytes().first() {
+        Some(b'+') | Some(b'-') => t.split_at(1),
+        _ => ("", t),
+    };
+    match body {
+        "NaN" => return Some("NaN".into()),
+        "Infinity" => return Some(format!("{sign}inf")),
+        _ => {}
+    }
+    let body = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(i) => (&body[..i], Some(&body[i + 1..])),
+        None => (body, None),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(int) || !digits(frac) || int.len() + frac.len() == 0 {
+        return None;
+    }
+    if let Some(e) = exponent {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        if e.is_empty() || !digits(e) {
+            return None;
+        }
+    }
+    Some(format!("{sign}{body}"))
+}
+
+/// A hexadecimal floating-point literal: 0x, hex digits with an optional
+/// point, a binary exponent (p, required), an optional f/F/d/D suffix.
+fn is_java_hex_float(t: &str) -> bool {
+    let body = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let Some(rest) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) else {
+        return false;
+    };
+    let rest = rest.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(rest);
+    let Some((mantissa, exponent)) = rest.split_once(['p', 'P']) else {
+        return false;
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
+    let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    hex(int) && hex(frac) && int.len() + frac.len() > 0 && !exponent.is_empty() && exponent.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn java_parse<T: std::str::FromStr>(s: &str) -> Result<T, JavaNumberError> {
+    let t = java_trim(s);
+    if t.is_empty() {
+        return Err(JavaNumberError::Format("empty String".into()));
+    }
+    if is_java_hex_float(t) {
+        return Err(JavaNumberError::Unsupported(format!("hexadecimal floating-point literal [{t}]")));
+    }
+    java_float_literal(t)
+        .and_then(|lit| lit.parse().ok())
+        .ok_or_else(|| JavaNumberError::Format(format!("For input string: \"{t}\"")))
+}
+
+/// Double.parseDouble: the trimmed text as a decimal literal (optional
+/// sign, digits with an optional point and exponent, an optional f/F/d/D
+/// suffix), NaN or Infinity, correctly rounded.
+pub fn java_parse_double(s: &str) -> Result<f64, JavaNumberError> {
+    java_parse(s)
+}
+
+/// Float.parseFloat: Double.parseDouble's grammar, rounded once, to float.
+pub fn java_parse_float(s: &str) -> Result<f32, JavaNumberError> {
+    java_parse(s)
+}
+
+/// BytesRef.toString: the bytes in lowercase hex between brackets,
+/// separated by spaces (`[61 62]`); ES prints query values that came as
+/// strings this way in some messages.
+pub fn bytes_ref_string(s: &str) -> String {
+    let hex: Vec<String> = s.bytes().map(|b| format!("{b:x}")).collect();
+    format!("[{}]", hex.join(" "))
+}
+
+/// An exact decimal as BigDecimal(String) reads it: digits * 10^exponent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JavaDecimal {
+    pub negative: bool,
+    /// ASCII digits without leading zeros (empty for zero)
+    pub digits: Vec<u8>,
+    pub exponent: i64,
+}
+
+impl JavaDecimal {
+    /// BigDecimal(String): an optional sign, digits with at most one
+    /// decimal point, an optional exponent. A character outside that
+    /// grammar fails with BigDecimal's NumberFormatException message.
+    pub fn parse(s: &str) -> Result<JavaDecimal, String> {
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        let negative = matches!(bytes.first(), Some(b'-'));
+        if matches!(bytes.first(), Some(b'-') | Some(b'+')) {
+            i = 1;
+        }
+        let mut digits = Vec::new();
+        let mut scale: i64 = 0;
+        let mut dot = false;
+        let mut exponent: i64 = 0;
+        let mut seen_digit = false;
+        let bad = |c: char| format!("Character {c} is neither a decimal digit number, decimal point, nor \"e\" notation exponential mark.");
+        let chars: Vec<char> = s[i..].chars().collect();
+        let mut k = 0;
+        while k < chars.len() {
+            let c = chars[k];
+            match c {
+                '0'..='9' => {
+                    seen_digit = true;
+                    digits.push(c as u8);
+                    if dot {
+                        scale += 1;
+                    }
+                }
+                '.' if dot => return Err("Character array contains more than one decimal point.".into()),
+                '.' => dot = true,
+                'e' | 'E' => {
+                    let rest: String = chars[k + 1..].iter().collect();
+                    let unsigned = rest.strip_prefix(['+', '-']).unwrap_or(&rest);
+                    if unsigned.is_empty() {
+                        return Err("No exponent digits.".into());
+                    }
+                    if let Some(c) = unsigned.chars().find(|c| !c.is_ascii_digit()) {
+                        return Err(bad(c));
+                    }
+                    exponent = rest.parse::<i64>().map_err(|_| "Exponent overflow.".to_string())?;
+                    if i32::try_from(exponent).is_err() {
+                        return Err("Exponent overflow.".into());
+                    }
+                    break;
+                }
+                c => return Err(bad(c)),
+            }
+            k += 1;
+        }
+        if !seen_digit {
+            return Err("No digits found.".into());
+        }
+        let first = digits.iter().position(|d| *d != b'0').unwrap_or(digits.len());
+        Ok(JavaDecimal { negative, digits: digits[first..].to_vec(), exponent: exponent - scale })
+    }
+
+    /// The value truncated toward zero (BigDecimal.toBigInteger) when it
+    /// fits an i128, and whether a fraction was cut off.
+    fn integer_part(&self) -> Option<(i128, bool)> {
+        if self.digits.is_empty() {
+            return Some((0, false));
+        }
+        let int_len = self.digits.len() as i64 + self.exponent;
+        if int_len > 38 {
+            return None;
+        }
+        if int_len <= 0 {
+            return Some((0, true));
+        }
+        let int_len = int_len as usize;
+        let mut int: i128 = 0;
+        for k in 0..int_len {
+            let d = self.digits.get(k).map_or(0, |d| (d - b'0') as i128);
+            int = int * 10 + d;
+        }
+        let frac = self.digits.iter().skip(int_len).any(|d| *d != b'0');
+        Some((if self.negative { -int } else { int }, frac))
+    }
+
+    /// compareTo against an integer.
+    pub fn cmp_integer(&self, bound: i128) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        match self.integer_part() {
+            None => {
+                if self.negative {
+                    Less
+                } else {
+                    Greater
+                }
+            }
+            Some((int, frac)) => match int.cmp(&bound) {
+                Equal if frac => {
+                    if self.negative {
+                        Less
+                    } else {
+                        Greater
+                    }
+                }
+                // a fraction never crosses the next integer
+                o => o,
+            },
+        }
+    }
+
+    /// BigDecimal.toBigInteger().longValue() for a value within the long
+    /// range.
+    pub fn truncated_long(&self) -> Option<i64> {
+        self.integer_part().and_then(|(int, _)| i64::try_from(int).ok())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +460,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn java_number_parsing() {
+        assert_eq!(java_parse_double(" 1.5 "), Ok(1.5));
+        assert_eq!(java_parse_double("1e2f"), Ok(100.0));
+        assert_eq!(java_parse_double("-Infinity"), Ok(f64::NEG_INFINITY));
+        assert!(java_parse_double("NaN").unwrap().is_nan());
+        assert_eq!(java_parse_double(".5"), Ok(0.5));
+        assert_eq!(java_parse_double("5."), Ok(5.0));
+        assert_eq!(java_parse_double(" abc "), Err(JavaNumberError::Format("For input string: \"abc\"".into())));
+        assert_eq!(java_parse_double("inf"), Err(JavaNumberError::Format("For input string: \"inf\"".into())));
+        assert_eq!(java_parse_double("0x10"), Err(JavaNumberError::Format("For input string: \"0x10\"".into())));
+        assert_eq!(java_parse_double("0x1.8p1"), Err(JavaNumberError::Unsupported("hexadecimal floating-point literal [0x1.8p1]".into())));
+        assert_eq!(java_parse_double(""), Err(JavaNumberError::Format("empty String".into())));
+        assert_eq!(java_parse_double("1e"), Err(JavaNumberError::Format("For input string: \"1e\"".into())));
+        assert_eq!(java_parse_float("0.1"), Ok(0.1f32));
+        assert_eq!(bytes_ref_string("Infinity"), "[49 6e 66 69 6e 69 74 79]");
+    }
+
+    #[test]
+    fn big_decimals() {
+        use std::cmp::Ordering::*;
+        let d = |s: &str| JavaDecimal::parse(s).unwrap();
+        assert_eq!(d("1.0E10").truncated_long(), Some(10_000_000_000));
+        assert_eq!(d("-1.9").truncated_long(), Some(-1));
+        assert_eq!(d("9223372036854775807.5").cmp_integer(i64::MAX as i128), Greater);
+        assert_eq!(d("-9223372036854775808.5").cmp_integer(i64::MIN as i128), Less);
+        assert_eq!(d("9223372036854775807").cmp_integer(i64::MAX as i128), Equal);
+        assert_eq!(d("1e40").cmp_integer(i64::MAX as i128), Greater);
+        assert_eq!(d("0.000").truncated_long(), Some(0));
+        assert_eq!(
+            JavaDecimal::parse(" 1").unwrap_err(),
+            "Character   is neither a decimal digit number, decimal point, nor \"e\" notation exponential mark."
+        );
+        assert!(JavaDecimal::parse("true").unwrap_err().starts_with("Character t is neither"));
     }
 }

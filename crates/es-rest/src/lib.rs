@@ -30,6 +30,7 @@ pub mod knn;
 pub mod legacy_templates;
 pub mod media_type;
 pub mod multi_get;
+pub mod number_query;
 pub mod path_trie;
 pub mod put_mapping;
 pub mod put_settings;
