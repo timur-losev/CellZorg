@@ -248,7 +248,7 @@ fn rewrite_range(body: &Value, ctx: &Context) -> Rewrite {
     };
     let relation = match index.types.kind(field) {
         FieldKind::Unmapped => Relation::Disjoint,
-        FieldKind::Date => date_relation(field, spec, index, reader)?,
+        FieldKind::Date(formatter) => date_relation(field, spec, formatter, index, reader)?,
         _ => Relation::Intersects,
     };
     Ok(if relation == Relation::Disjoint { MatchNone } else { Other })
@@ -259,7 +259,13 @@ fn rewrite_range(body: &Value, ctx: &Context) -> Rewrite {
 /// only in the time-series and logsdb index modes); otherwise the shard's
 /// values span its points' bounds, and a shard without points matches
 /// nothing.
-fn date_relation(field: &str, spec: &Value, index: &IndexContext, reader: &IndexReader) -> Result<Relation, Failed> {
+fn date_relation(
+    field: &str,
+    spec: &Value,
+    formatter: &es_data::date::DateFormatter,
+    index: &IndexContext,
+    reader: &IndexReader,
+) -> Result<Relation, Failed> {
     let (indexed, doc_values) = index.mapping.lookup(field).map_or((true, true), |f| (f.index, f.doc_values));
     if !indexed && doc_values {
         return Ok(Relation::Intersects);
@@ -267,7 +273,7 @@ fn date_relation(field: &str, spec: &Value, index: &IndexContext, reader: &Index
     let Some((min, max)) = reader.point_bounds(field).map_err(|_| Failed)? else {
         return Ok(Relation::Disjoint);
     };
-    dsl::date_range_relation(spec, sortable_bytes_to_long(&min), sortable_bytes_to_long(&max)).map_err(|_| Failed)
+    dsl::date_range_relation(spec, formatter, sortable_bytes_to_long(&min), sortable_bytes_to_long(&max)).map_err(|_| Failed)
 }
 
 /// ExistsQueryBuilder.doIndexMetadataRewrite: no mapped field matches the

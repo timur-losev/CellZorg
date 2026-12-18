@@ -47,14 +47,14 @@ use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle};
 use core_codec_lucene::search::Hit;
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
-use es_data::date::DateFormat;
-use es_data::date_print::Printer;
+use es_data::date::DateFormatter;
+use es_data::java_time::Locale;
 use es_data::json::{JVal, Node as JNode};
 use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapping, NumberType};
 use es_index::errors::EsException;
 
 use crate::aliases::{unknown_field, xcp};
-use crate::fetch_fields::{date_printer, BuildError};
+use crate::fetch_fields::{custom_date_formatter, BuildError};
 use crate::indices_options::split_string_by_comma;
 use crate::json::{java_double, java_float, string};
 
@@ -681,9 +681,9 @@ enum ValueFormat {
     Raw,
     Boolean,
     Ip,
-    /// DateTime: the field's format, the requested one (formatSortValues
-    /// when given) and its printer
-    Date { field: DateFormat, custom: Option<String>, printer: Option<Printer> },
+    /// DateTime: the field's formatter, or the requested format's
+    /// (which also turns on formatSortValues)
+    Date { field: &'static DateFormatter, custom: Option<DateFormatter> },
 }
 
 /// One entry of a shard's sort (SortField and its DocValueFormat).
@@ -724,7 +724,7 @@ enum Kind {
     Ip,
     Number(NumberType),
     Floating(FloatType),
-    Date { format: DateFormat, root_locale: bool },
+    Date { formatter: &'static DateFormatter, locale: Locale },
     Boolean,
     Binary,
     GeoPoint,
@@ -740,7 +740,7 @@ impl Kind {
             LeafKind::Keyword { .. } => Kind::Keyword,
             LeafKind::Number { ty, .. } => Kind::Number(*ty),
             LeafKind::FloatingPoint { ty, .. } => Kind::Floating(*ty),
-            LeafKind::Date { format, root_locale, .. } => Kind::Date { format: *format, root_locale: *root_locale },
+            LeafKind::Date { formatter, locale, .. } => Kind::Date { formatter, locale: *locale },
             LeafKind::Boolean { .. } => Kind::Boolean,
             LeafKind::Ip { .. } => Kind::Ip,
             LeafKind::Binary => Kind::Binary,
@@ -789,7 +789,7 @@ fn anonymous(ty: &str) -> Result<Resolved, EsException> {
         "double" => (Kind::Floating(FloatType::Double), true),
         "float" => (Kind::Floating(FloatType::Float), true),
         "half_float" => (Kind::Floating(FloatType::HalfFloat), true),
-        "date" => (Kind::Date { format: DateFormat::Default, root_locale: false }, true),
+        "date" => (Kind::Date { formatter: es_data::date::default_formatter(), locale: Locale::English }, true),
         "boolean" => (Kind::Boolean, true),
         "ip" => (Kind::Ip, true),
         "binary" => (Kind::Binary, false),
@@ -975,13 +975,13 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         EsException::illegal_argument(format!("Field [{name}] of type [{}] does not support custom formats", resolved.type_name))
     };
     let format = match (&resolved.kind, f.format.as_deref()) {
-        (Kind::Date { format, .. }, None) => ValueFormat::Date { field: *format, custom: None, printer: None },
-        (Kind::Date { format, root_locale }, Some(custom)) => {
-            let printer = date_printer(custom, !*root_locale).map_err(|e| match e {
+        (Kind::Date { formatter, .. }, None) => ValueFormat::Date { field: formatter, custom: None },
+        (Kind::Date { formatter, locale }, Some(custom)) => {
+            let custom = custom_date_formatter(custom, *locale).map_err(|e| match e {
                 BuildError::Invalid(m) => EsException::illegal_argument(m),
                 BuildError::NotSupported(m) => EsException::not_supported(m),
             })?;
-            ValueFormat::Date { field: *format, custom: Some(custom.to_string()), printer: Some(printer) }
+            ValueFormat::Date { field: formatter, custom: Some(custom) }
         }
         (Kind::Number(_) | Kind::Floating(_), Some(_)) => {
             // DocValueFormat.Decimal is not a date_time formatter
@@ -1436,12 +1436,10 @@ fn parse_long_format(format: &ValueFormat, text: &str) -> Result<i64, EsExceptio
                 es_data::inet::truncate_for_error(text)
             ))),
         },
-        ValueFormat::Date { field: DateFormat::Default, custom: None, .. } => {
-            es_data::date::parse_to_millis(text, false).map_err(|e| EsException::new("parse_exception", e.0, 400))
+        // DateTime.parseLong: its formatter's date math parser
+        ValueFormat::Date { field, custom } => {
+            crate::dsl::parse_date(custom.as_ref().unwrap_or(field), text, false).map_err(crate::action::dsl_exception)
         }
-        ValueFormat::Date { .. } => Err(EsException::not_supported(format!(
-            "a [search_after] date [{text}] in a format other than the default one is not supported yet"
-        ))),
     }
 }
 
@@ -1549,7 +1547,7 @@ fn json_double(d: f64) -> String {
 /// SearchSortValues.toXContent: `"sort":[...]`, each value through its
 /// entry's DocValueFormat.formatSortValue (the formats of the shard
 /// reduced last).
-pub fn render(values: &[SortValue], formats: &ShardSort) -> String {
+pub fn render(values: &[SortValue], formats: &ShardSort) -> Result<String, EsException> {
     let mut out = String::from("\"sort\":[");
     for (i, v) in values.iter().enumerate() {
         if i > 0 {
@@ -1560,11 +1558,11 @@ pub fn render(values: &[SortValue], formats: &ShardSort) -> String {
             SortValue::Int(x) => x.to_string(),
             SortValue::Long(x) => match format {
                 // DateTime.format: the missing values' extremes print null
-                ValueFormat::Date { printer: Some(p), .. } => {
+                ValueFormat::Date { custom: Some(p), .. } => {
                     if *x == i64::MIN || *x == i64::MAX {
                         "null".to_string()
                     } else {
-                        string(&p.print_millis(*x))
+                        string(&crate::aggs::date_value_string(p, *x).map_err(crate::action::dsl_exception)?)
                     }
                 }
                 _ => x.to_string(),
@@ -1579,7 +1577,7 @@ pub fn render(values: &[SortValue], formats: &ShardSort) -> String {
         });
     }
     out.push(']');
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1792,9 +1790,9 @@ mod tests {
     #[test]
     fn renders_sort_values() {
         let sort = numeric_sort(SortType::Double);
-        assert_eq!(render(&[SortValue::Double(f64::INFINITY)], &sort), r#""sort":["Infinity"]"#);
-        assert_eq!(render(&[SortValue::Float(1.1)], &sort), r#""sort":[1.1]"#);
-        assert_eq!(render(&[SortValue::Bytes(None)], &sort), r#""sort":[null]"#);
-        assert_eq!(render(&[SortValue::Bytes(Some(b"b".to_vec()))], &sort), r#""sort":["b"]"#);
+        assert_eq!(render(&[SortValue::Double(f64::INFINITY)], &sort).unwrap(), r#""sort":["Infinity"]"#);
+        assert_eq!(render(&[SortValue::Float(1.1)], &sort).unwrap(), r#""sort":[1.1]"#);
+        assert_eq!(render(&[SortValue::Bytes(None)], &sort).unwrap(), r#""sort":[null]"#);
+        assert_eq!(render(&[SortValue::Bytes(Some(b"b".to_vec()))], &sort).unwrap(), r#""sort":["b"]"#);
     }
 }

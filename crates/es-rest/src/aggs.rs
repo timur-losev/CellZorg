@@ -39,6 +39,8 @@ use core_codec_lucene::java_hash::JavaHashSet;
 use core_codec_lucene::reader::IndexReader;
 use serde_json::Value;
 
+use es_data::date::DateFormatter;
+
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
@@ -182,10 +184,20 @@ pub(crate) fn format_date_millis(ms: i64) -> String {
 }
 
 /// The DocValueFormat a field's values are rendered with.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Format {
     Raw,
-    Date,
+    /// DocValueFormat.DateTime: the field's formatter, at UTC
+    Date(&'static DateFormatter),
+}
+
+/// DocValueFormat.DateTime.format(long): the formatter's text, a value it
+/// cannot print an IllegalArgumentException.
+pub(crate) fn date_value_string(f: &DateFormatter, millis: i64) -> Result<String, DslError> {
+    f.format_millis(millis).map_err(|_| DslError {
+        kind: "illegal_argument_exception",
+        reason: format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern()),
+    })
 }
 
 /// One shard's terms buckets: its top shard_size buckets, by key (the
@@ -276,7 +288,7 @@ pub fn collect(
                         let (buckets, other) = shard_top(counts, shard_size);
                         ShardAgg::Terms { buckets: TermBuckets::Bytes(buckets), other, shard_size }
                     }
-                    FieldKind::Date | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
+                    FieldKind::Date(_) | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
                         let mut counts: HashMap<i64, u64> = HashMap::new();
                         for (leaf, docs) in reader.leaves.iter().zip(matching) {
                             let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
@@ -293,7 +305,10 @@ pub fn collect(
                                 }
                             }
                         }
-                        let format = if kind == FieldKind::Date { Format::Date } else { Format::Raw };
+                        let format = match kind {
+                            FieldKind::Date(f) => Format::Date(f),
+                            _ => Format::Raw,
+                        };
                         let (buckets, other) = shard_top(counts, shard_size);
                         ShardAgg::Terms { buckets: TermBuckets::Long(format, buckets), other, shard_size }
                     }
@@ -307,7 +322,7 @@ pub fn collect(
             }
             _ => {
                 let integral = matches!(kind, FieldKind::Number(t) if t.is_integral());
-                if !integral && !matches!(kind, FieldKind::Date | FieldKind::Unmapped) {
+                if !integral && !matches!(kind, FieldKind::Date(_) | FieldKind::Unmapped) {
                     return Err(unsupported(format!(
                         "metric aggregation on [{}] ({kind:?}) is not supported yet",
                         spec.field
@@ -329,7 +344,10 @@ pub fn collect(
                     }
                 }
                 ShardAgg::Metric {
-                    format: if kind == FieldKind::Date { Format::Date } else { Format::Raw },
+                    format: match kind {
+                        FieldKind::Date(f) => Format::Date(f),
+                        _ => Format::Raw,
+                    },
                     mapped: kind != FieldKind::Unmapped,
                     count,
                     min,
@@ -368,7 +386,7 @@ pub fn reduce(specs: &[AggSpec], shards: &[Vec<ShardAgg>]) -> Result<String, Dsl
         let aggs: Vec<&ShardAgg> = shards.iter().map(|s| &s[i]).collect();
         let body = match &spec.kind {
             AggKind::Terms { size } => reduce_terms(&spec.name, *size, &aggs, n)?,
-            metric => reduce_metric(metric, &aggs),
+            metric => reduce_metric(metric, &aggs)?,
         };
         parts.push(format!("{}:{}", string(&spec.name), body));
     }
@@ -434,14 +452,16 @@ fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result
     let error = if n == 1 { 0 } else { sum_error };
     let shown: Vec<String> = buckets
         .iter()
-        .map(|(k, c)| match (k, format) {
-            (Key::Bytes(b), _) => format!(r#"{{"key":{},"doc_count":{c}}}"#, string(&String::from_utf8_lossy(b))),
-            (Key::Long(v), Some(Format::Date)) => {
-                format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}}}"#, string(&format_date_millis(*v)))
-            }
-            (Key::Long(v), _) => format!(r#"{{"key":{v},"doc_count":{c}}}"#),
+        .map(|(k, c)| {
+            Ok(match (k, format) {
+                (Key::Bytes(b), _) => format!(r#"{{"key":{},"doc_count":{c}}}"#, string(&String::from_utf8_lossy(b))),
+                (Key::Long(v), Some(Format::Date(f))) => {
+                    format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}}}"#, string(&date_value_string(f, *v)?))
+                }
+                (Key::Long(v), _) => format!(r#"{{"key":{v},"doc_count":{c}}}"#),
+            })
         })
-        .collect();
+        .collect::<Result<_, DslError>>()?;
     Ok(format!(
         r#"{{"doc_count_error_upper_bound":{error},"sum_other_doc_count":{other},"buckets":[{}]}}"#,
         shown.join(",")
@@ -450,7 +470,7 @@ fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result
 
 /// The metric reducers (Min, Max, Sum, InternalAvg, InternalValueCount,
 /// InternalStats) and their rendering.
-fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> String {
+fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError> {
     let metric = |a: &ShardAgg| match a {
         ShardAgg::Metric { format, mapped, count, min, max, sum } => (*format, *mapped, *count, *min, *max, *sum),
         ShardAgg::Terms { .. } => unreachable!("a metric aggregation's shard results are metrics"),
@@ -473,29 +493,31 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> String {
         max = max.max(hi);
         sum.add(s);
     }
-    let is_date = format == Format::Date;
+    let date = match format {
+        Format::Date(f) => Some(f),
+        Format::Raw => None,
+    };
     let avg = (count > 0).then(|| sum.value / count as f64);
     let some = |x: f64| x.is_finite().then_some(x);
-    let as_string = |x: Option<f64>| x.map(|v| string(&format_date_millis(v as i64)));
-    match kind {
+    // DocValueFormat.format(double): the value cast to a long
+    let as_string = |x: f64| -> Result<Option<String>, DslError> {
+        date.map(|f| date_value_string(f, x as i64).map(|s| string(&s))).transpose()
+    };
+    Ok(match kind {
         AggKind::Min | AggKind::Max => {
             let v = some(if matches!(kind, AggKind::Min) { min } else { max });
-            match (is_date, as_string(v)) {
-                (true, Some(s)) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, num_or_null(v)),
-                _ => format!(r#"{{"value":{}}}"#, num_or_null(v)),
+            match v.map(as_string).transpose()?.flatten() {
+                Some(s) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, num_or_null(v)),
+                None => format!(r#"{{"value":{}}}"#, num_or_null(v)),
             }
         }
-        AggKind::Sum => match is_date {
-            true => format!(
-                r#"{{"value":{},"value_as_string":{}}}"#,
-                java_double(sum.value),
-                string(&format_date_millis(sum.value as i64))
-            ),
-            false => format!(r#"{{"value":{}}}"#, java_double(sum.value)),
+        AggKind::Sum => match as_string(sum.value)? {
+            Some(s) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, java_double(sum.value)),
+            None => format!(r#"{{"value":{}}}"#, java_double(sum.value)),
         },
-        AggKind::Avg => match (is_date, as_string(avg)) {
-            (true, Some(s)) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, num_or_null(avg)),
-            _ => format!(r#"{{"value":{}}}"#, num_or_null(avg)),
+        AggKind::Avg => match avg.map(as_string).transpose()?.flatten() {
+            Some(s) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, num_or_null(avg)),
+            None => format!(r#"{{"value":{}}}"#, num_or_null(avg)),
         },
         AggKind::ValueCount => format!(r#"{{"value":{count}}}"#),
         AggKind::Stats => {
@@ -506,20 +528,21 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> String {
                 num_or_null(avg),
                 java_double(sum.value)
             );
-            if is_date && count > 0 {
+            if let (Some(_), true) = (date, count > 0) {
+                let text = |x: f64| as_string(x).map(|t| t.expect("a date format"));
                 s.push_str(&format!(
                     r#","min_as_string":{},"max_as_string":{},"avg_as_string":{},"sum_as_string":{}"#,
-                    string(&format_date_millis(min as i64)),
-                    string(&format_date_millis(max as i64)),
-                    string(&format_date_millis(avg.expect("count > 0") as i64)),
-                    string(&format_date_millis(sum.value as i64))
+                    text(min)?,
+                    text(max)?,
+                    text(avg.expect("count > 0"))?,
+                    text(sum.value)?
                 ));
             }
             s.push('}');
             s
         }
         AggKind::Terms { .. } => unreachable!(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -640,7 +663,7 @@ mod tests {
     fn metric_leaders_and_formats() {
         let specs = [spec("m", AggKind::Min)];
         // an unmapped min cannot lead: the mapped date result gives the format
-        let shards = vec![vec![metric(Format::Raw, false, &[])], vec![metric(Format::Date, true, &[0.0])]];
+        let shards = vec![vec![metric(Format::Raw, false, &[])], vec![metric(Format::Date(es_data::date::default_formatter()), true, &[0.0])]];
         assert_eq!(reduce(&specs, &shards).unwrap(), r#"{"m":{"value":0.0,"value_as_string":"1970-01-01T00:00:00.000Z"}}"#);
         // a sum is led by the first result, whatever its mapping
         let specs = [spec("s", AggKind::Sum)];

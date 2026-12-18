@@ -80,7 +80,7 @@ use core_codec_lucene::segment_writer::{
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::date::{DateFormat, ParseFailure};
+use crate::date::DateParseError;
 use crate::json::{self, JVal, Node};
 use crate::mapping::dense_vector::{DenseVector, ElementType, IndexType};
 use crate::mapping::{
@@ -253,9 +253,13 @@ impl DynamicMappers {
                     match detect_date(s)? {
                         // DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER: the default
                         // pattern and locale, neither of which is serialized
-                        Some(DateFormat::Default) => json!({"type": "date"}),
+                        Some(0) => json!({"type": "date"}),
                         // the other dynamic formatter carries Locale.ROOT
-                        Some(f) => json!({"type": "date", "format": f.pattern(), "locale": ""}),
+                        Some(i) => json!({
+                            "type": "date",
+                            "format": crate::date::dynamic_formatters()[i].pattern(),
+                            "locale": ""
+                        }),
                         None => text_def(),
                     }
                 } else {
@@ -270,17 +274,34 @@ impl DynamicMappers {
     }
 }
 
-/// RootObjectMapper.dynamicDateTimeFormatters in order: the first that
-/// parses the text names the new field's format.
-fn detect_date(text: &str) -> Result<Option<DateFormat>, DocError> {
-    for format in DateFormat::DYNAMIC {
-        match crate::date::parse_millis(text, format) {
-            Ok(_) => return Ok(Some(format)),
-            Err(ParseFailure::Invalid) => continue,
-            Err(ParseFailure::Unsupported(m)) => return Err(DocError::new("feature_not_supported", m)),
+/// DynamicFieldsBuilder: RootObjectMapper.dynamicDateTimeFormatters in
+/// order, the first whose parseMillis takes the text (it must convert, so
+/// "2020-02-30" stays text) names the new field's format; the index of
+/// that formatter.
+fn detect_date(text: &str) -> Result<Option<usize>, DocError> {
+    for (i, formatter) in crate::date::dynamic_formatters().iter().enumerate() {
+        match formatter.parse_millis(text) {
+            Ok(_) => return Ok(Some(i)),
+            Err(DateParseError::Unsupported(m)) => return Err(DocError::new("feature_not_supported", m)),
+            Err(_) => continue,
         }
     }
     Ok(None)
+}
+
+/// A date that did not parse, as DateFieldMapper throws it: the exception
+/// and its causes.
+fn date_error(e: &DateParseError) -> DocError {
+    if let DateParseError::Unsupported(m) = e {
+        return DocError::new("feature_not_supported", m.clone());
+    }
+    let mut out: Option<DocError> = None;
+    for (ty, reason) in e.chain().into_iter().rev() {
+        let mut err = DocError::new(ty, reason);
+        err.caused_by = out.map(Box::new);
+        out = Some(err);
+    }
+    out.expect("an exception")
 }
 
 /// DocumentParser.wrapInDocumentParsingException for a failure outside a
@@ -1823,7 +1844,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.add_to_field_names(name);
             }
         }
-        LeafKind::Date { ignore_malformed, null_value, format, .. } => {
+        LeafKind::Date { ignore_malformed, null_value, formatter, .. } => {
             let parsed: Result<Option<i64>, DocError> = match &node.val {
                 JVal::Null => Ok(*null_value),
                 // isEpochMillis: an integer token Jackson types as LONG (outside int range)
@@ -1837,21 +1858,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     // DateFieldMapper.parseCreateField: the field's formatter,
                     // without date math
                     let text = text_of(node)?;
-                    crate::date::parse_millis(&text, *format).map(Some).map_err(|e| match e {
-                        ParseFailure::Unsupported(m) => DocError::new("feature_not_supported", m),
-                        ParseFailure::Invalid => {
-                            let mut e = DocError::iae(format!(
-                                "failed to parse date field [{text}] with format [{}]",
-                                format.pattern()
-                            ));
-                            // JavaDateFormatter over several parsers
-                            e.caused_by = Some(Box::new(DocError::new(
-                                "date_time_parse_exception",
-                                "Failed to parse with all enclosed parsers",
-                            )));
-                            e
-                        }
-                    })
+                    formatter.parse_field_millis(&text).map(Some).map_err(|e| date_error(&e))
                 }
             };
             let value = match parsed {
@@ -2215,7 +2222,7 @@ mod tests {
                 let ty = match m {
                     Mapper::Object(_) => "object".to_string(),
                     Mapper::Leaf(f) => match &f.kind {
-                        LeafKind::Date { format, .. } => format!("date {}", format.pattern()),
+                        LeafKind::Date { format, .. } => format!("date {format}"),
                         k => k.type_name().to_string(),
                     },
                 };

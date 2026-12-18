@@ -177,13 +177,13 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("coerce"),
             Param::updateable("meta"),
         ],
-        LeafKind::Date { format, root_locale, .. } => vec![
+        LeafKind::Date { format, locale, .. } => vec![
             index,
             doc_values(false),
             store,
-            Param::new("format", Equal, format.pattern()),
+            Param::new("format", Equal, format.as_str()),
             // Locale.toString(): ROOT is "", the default ENGLISH "en"
-            Param::new("locale", Equal, if *root_locale { "" } else { "en" }),
+            Param::new("locale", Equal, crate::date::locale_string(*locale)),
             Param::nullable("null_value", e.null_value_text.clone()),
             Param::updateable("ignore_malformed"),
             Param::updateable("meta"),

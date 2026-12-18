@@ -1,0 +1,18 @@
+[
+{"method": "DELETE", "path": "/zz-df-k", "compare": false},
+{"method": "PUT", "path": "/zz-df-k", "body": {"settings": {"number_of_shards": 1, "number_of_replicas": 0}, "mappings": {"properties": {"slash": {"type": "date", "format": "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis"}, "basic": {"type": "date", "format": "basic_date"}, "ym": {"type": "date", "format": "strict_year_month"}, "es": {"type": "date", "format": "epoch_second"}, "dmy": {"type": "date", "format": "dd.MM.yyyy", "locale": ""}, "dt": {"type": "date", "format": "date_time||epoch_millis"}, "wd": {"type": "date", "format": "week_date"}, "od": {"type": "date", "format": "ordinal_date"}, "hm": {"type": "date", "format": "hour_minute"}, "uu": {"type": "date", "format": "uuuu-MM-dd'T'HH:mm:ss.SSSXXX"}, "mon": {"type": "date", "format": "dd MMM yyyy"}, "nv": {"type": "date", "format": "yyyy-MM-dd", "null_value": "2001-02-03"}, "dflt": {"type": "date"}}}}, "compare": false},
+{"method": "PUT", "path": "/zz-df-k/_doc/1", "body": {"slash": "2020/03/05 07:08:09", "basic": "20200305", "ym": "2020-03", "es": 1583392089, "dmy": "05.03.2020", "dt": "2020-03-05T07:08:09.123Z", "wd": "2020-W10-4", "od": "2020-065", "hm": "07:08", "uu": "2020-03-05T08:08:09.123+01:00", "mon": "05 Mar 2020", "nv": null, "dflt": "2020-03-05"}, "compare": false},
+{"method": "PUT", "path": "/zz-df-k/_doc/2", "body": {"slash": "2021/12/31", "basic": "20211231", "ym": "2021-12", "es": "1640995199.5", "dmy": "31.12.2021", "dt": 1640995199999, "wd": "2021-W52-5", "od": "2021-365", "hm": "23:59", "uu": "2021-12-31T23:59:59.999Z", "mon": "31 Dec 2021", "nv": "2021-12-31", "dflt": 1640995199999}, "compare": false},
+{"method": "PUT", "path": "/zz-df-k/_doc/3", "body": {"slash": 1000, "basic": "19700101", "ym": "1970-01", "es": -1.5, "dmy": "01.01.1970", "dt": "1970-01-01T00:00:00.000+05:30", "wd": "1970-W01-4", "od": "1970-001", "hm": "0:0", "uu": "1970-01-01T00:00:00.000Z", "mon": "01 Jan 1970", "dflt": "1970"}, "compare": false},
+{"method": "POST", "path": "/zz-df-k/_refresh", "compare": false},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"sort": [{"slash": "asc"}], "_source": false, "search_after": ["2020-03-05"]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"sort": [{"slash": {"format": "yyyy-MM-ddd"}}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"wd": {"gte": "2020-W10"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"mon": {"gte": "01 feb 2020"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"slash": {"gte": "2020-03-05"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"slash": {"gte": "2020/02/30"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"slash": {"gte": "x", "format": "yyyy-MM-ddd"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"ym": {"gte": "2020-13"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "POST", "path": "/zz-df-k/_search", "body": {"query": {"range": {"dflt": {"gte": "0999999999", "format": "uuuuuuuuuu"}}}, "_source": false, "sort": [{"_doc": "asc"}]}},
+{"method": "DELETE", "path": "/zz-df-k", "compare": false}
+]

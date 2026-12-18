@@ -53,7 +53,8 @@ use std::collections::BTreeMap;
 use core_analysis_lucene::Analyzer;
 use serde_json::Value;
 
-use crate::date::DateFormat;
+use crate::date::{DateFormatter, FormatError};
+use crate::java_time::Locale;
 
 /// Lucene IndexWriter.MAX_TERM_LENGTH, the keyword preflight limit.
 pub mod dense_vector;
@@ -160,10 +161,16 @@ pub enum LeafKind {
     Keyword { ignore_above: Option<usize>, null_value: Option<String>, norms: bool, index_options: IndexOptionsParam },
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
     FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
-    /// `root_locale`: the formatter carries Locale.ROOT instead of
-    /// DateFieldMapper.DEFAULT_LOCALE (ENGLISH), as the dynamic date formats
-    /// do; neither changes how the numeric patterns parse
-    Date { ignore_malformed: bool, null_value: Option<i64>, format: DateFormat, root_locale: bool },
+    /// `format` as given (DateFieldMapper's default unless set), `locale`
+    /// (DEFAULT_LOCALE, ENGLISH, unless set) and the formatter built from
+    /// both
+    Date {
+        ignore_malformed: bool,
+        null_value: Option<i64>,
+        format: String,
+        locale: Locale,
+        formatter: &'static DateFormatter,
+    },
     Boolean { null_value: Option<bool> },
     /// `null_value` in InetAddressPoint's 16-byte encoding
     Ip { ignore_malformed: bool, null_value: Option<[u8; 16]> },
@@ -1150,7 +1157,13 @@ fn parse_leaf(
                 coerce: true,
                 ignore_malformed: false,
             },
-            "date" => LeafKind::Date { ignore_malformed: false, null_value: None, format: DateFormat::Default, root_locale: false },
+            "date" => LeafKind::Date {
+                ignore_malformed: false,
+                null_value: None,
+                format: crate::date::DEFAULT_FORMAT.to_string(),
+                locale: Locale::English,
+                formatter: crate::date::default_formatter(),
+            },
             "boolean" => LeafKind::Boolean { null_value: None },
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
@@ -1398,18 +1411,16 @@ fn parse_leaf(
                     configured.push("null_value");
                 }
             }
-            ("format", LeafKind::Date { format, .. }) => match v.as_str().and_then(DateFormat::from_pattern) {
-                Some(parsed) => *format = parsed,
+            // Parameter.stringParam: the formatter is built with the locale
+            ("format", LeafKind::Date { format, .. }) => *format = java_text(v),
+            // LocaleUtils.parse: "" and "root" are Locale.ROOT, "en" the
+            // default ENGLISH; the others need texts this port lacks
+            ("locale", LeafKind::Date { locale, .. }) => match crate::date::parse_locale(&java_text(v)) {
+                Some(l) => *locale = l,
                 None => {
                     format_supported = false;
                     pending.unsupported(unsupported(&format!("{k}={v}")));
                 }
-            },
-            // LocaleUtils.parse: "" is Locale.ROOT, "en" the default ENGLISH
-            ("locale", LeafKind::Date { root_locale, .. }) => match java_text(v).as_str() {
-                "" => *root_locale = true,
-                "en" => *root_locale = false,
-                _ => pending.unsupported(unsupported(&format!("{k}={v}"))),
             },
             ("null_value", LeafKind::Date { .. }) => {
                 // parsed with the final formatter when built
@@ -1497,19 +1508,38 @@ fn parse_leaf(
     }
     // build-time checks
     let null_text = f.echo.null_value_text.clone();
-    if let (LeafKind::Date { null_value, format, .. }, Some(t), true) = (&mut f.kind, null_text, format_supported) {
-        match crate::date::parse_millis(&t, *format) {
-            Ok(millis) => *null_value = Some(millis),
-            Err(crate::date::ParseFailure::Unsupported(m)) => pending.unsupported(m),
-            Err(crate::date::ParseFailure::Invalid) => {
-                let failed = format!("failed to parse date field [{t}] with format [{}]", format.pattern());
+    if let (LeafKind::Date { null_value, format, locale, formatter, .. }, true) = (&mut f.kind, format_supported) {
+        // Builder.buildFormatter
+        match crate::date::mapped_formatter(format, *locale) {
+            Ok(built) => *formatter = built,
+            Err(FormatError::Unsupported(m)) => {
+                format_supported = false;
+                pending.unsupported(m);
+            }
+            Err(FormatError::Invalid(m, cause)) => {
+                format_supported = false;
+                let mut nested = vec![("illegal_argument_exception", m.clone())];
+                nested.extend(cause.map(|c| ("illegal_argument_exception", c)));
                 pending.build(MappingError {
-                    nested: vec![
-                        ("illegal_argument_exception", failed.clone()),
-                        ("date_time_parse_exception", "Failed to parse with all enclosed parsers".into()),
-                    ],
-                    ..MappingError::parse(format!("Failed to parse mapping: Error parsing [null_value] on field [{name}]: {failed}"))
+                    nested,
+                    ..MappingError::parse_iae(format!(
+                        "Failed to parse mapping: Error parsing [format] on field [{name}]: {m}"
+                    ))
                 });
+            }
+        }
+        // parseNullValue: DateFieldType.parse with the built formatter
+        if let (Some(t), true) = (null_text, format_supported) {
+            match formatter.parse_field_millis(&t) {
+                Ok(millis) => *null_value = Some(millis),
+                Err(crate::date::DateParseError::Unsupported(m)) => pending.unsupported(m),
+                Err(e) => pending.build(MappingError {
+                    nested: e.chain(),
+                    ..MappingError::parse(format!(
+                        "Failed to parse mapping: Error parsing [null_value] on field [{name}]: {}",
+                        e.message()
+                    ))
+                }),
             }
         }
     }

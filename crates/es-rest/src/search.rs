@@ -779,9 +779,9 @@ impl Node {
                         },
                         None => track_scores.then_some(h.score),
                     };
-                    WindowHit { shard, doc: h.doc, score, sort: Some(sort::render(&h.values, formats)) }
+                    Ok(WindowHit { shard, doc: h.doc, score, sort: Some(sort::render(&h.values, formats)?) })
                 })
-                .collect();
+                .collect::<Result<_, EsException>>()?;
             // QueryPhase: a sorted search tracks the best score only with track_scores
             let max_score = if size == 0 || !track_scores {
                 None

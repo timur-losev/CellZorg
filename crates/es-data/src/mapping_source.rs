@@ -247,7 +247,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             meta(e, &mut put);
         }
-        LeafKind::Date { ignore_malformed, format, root_locale, .. } => {
+        LeafKind::Date { ignore_malformed, format, locale, .. } => {
             if !f.index {
                 put("index", false.into());
             }
@@ -257,12 +257,12 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
-            if *format != crate::date::DateFormat::Default {
-                put("format", format.pattern().into());
+            if format != crate::date::DEFAULT_FORMAT {
+                put("format", format.clone().into());
             }
-            // Locale.ROOT.toString()
-            if *root_locale {
-                put("locale", "".into());
+            // Locale.toString(), when not DEFAULT_LOCALE
+            if *locale != crate::java_time::Locale::English {
+                put("locale", crate::date::locale_string(*locale).into());
             }
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());

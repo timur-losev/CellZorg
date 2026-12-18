@@ -25,17 +25,20 @@
 //
 // Not served, each an explicit error: geo_point fields, metadata fields
 // other than _id, _index, _ignored and _version (and _routing, which is
-// rendered with the hit's metadata), date formats outside the printers in
-// date_print.rs and the named formats below, and the fields of read-only
-// indices served from a directory (they have no mapping). The mapping
+// rendered with the hit's metadata), date formats that need what
+// es-data's java.time lacks (named time zones, locales other than ROOT and
+// ENGLISH), and the fields of read-only indices served from a directory
+// (they have no mapping). The mapping
 // model has no nested, alias, copy_to or runtime fields.
 //
 // JVM artifacts not carried over: the per-segment setNextReader plumbing
 // and StoredFieldsSpec; the hit's doc values are read with its segment.
 
 use core_codec_lucene::java_hash::{hash_map_copy_order, hash_map_order};
-use es_data::date::{parse_millis, DateFormat};
-use es_data::date_print::{PatternError, Printer};
+use std::borrow::Cow;
+
+use es_data::date::{DateFormatter, DateParseError, FormatError};
+use es_data::java_time::Locale;
 use es_data::json::{string, JVal, Node as JNode};
 use es_data::mapping::dense_vector::ElementType;
 use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapper, Mapping, NumberType, ObjectMapping, METADATA_FIELDS};
@@ -181,8 +184,9 @@ enum SourceParse {
     /// null value)
     Integer { ty: NumberType, coerce: bool, null_value: Option<i64> },
     Floating(FloatType),
-    /// DateFieldType: parsed with the field's format, printed by `printer`
-    Date { format: DateFormat, printer: Printer },
+    /// DateFieldType: parsed with the field's formatter, printed by
+    /// `printer` (the field's, or the requested format with its locale)
+    Date { field: &'static DateFormatter, printer: Cow<'static, DateFormatter> },
     Boolean,
     Ip,
 }
@@ -414,13 +418,13 @@ fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> 
             let nv = null_value.map(|b| Value::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(&b))));
             source(nv, SourceParse::Ip)
         }
-        LeafKind::Date { format: field_format, root_locale, .. } => {
+        LeafKind::Date { formatter, locale, .. } => {
             let printer = match format {
-                None => field_printer(*field_format),
-                Some(f) => date_printer(f, !*root_locale)?,
+                None => Cow::Borrowed(*formatter),
+                Some(f) => Cow::Owned(custom_date_formatter(f, *locale)?),
             };
             let nv = fm.echo.null_value_text.clone().map(Value::Str);
-            source(nv, SourceParse::Date { format: *field_format, printer })
+            source(nv, SourceParse::Date { field: formatter, printer })
         }
         LeafKind::DenseVector(dv) => {
             let binary = match format {
@@ -446,62 +450,13 @@ fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> 
     })
 }
 
-/// The printer of a date field's own format: the first of its formats.
-fn field_printer(format: DateFormat) -> Printer {
-    match format {
-        DateFormat::Default => Printer::strict_date_optional_time(),
-        DateFormat::Slash => Printer::compile("yyyy/MM/dd HH:mm:ss", true).expect("a valid pattern"),
-    }
-}
-
-/// DateFormatter.forPattern(format) with the field's locale: formats
-/// joined by `||`, each a built-in name or a java.time pattern; the first
-/// one prints.
-pub(crate) fn date_printer(format: &str, english: bool) -> Result<Printer, BuildError> {
-    let mut printer = None;
-    for part in format.split("||") {
-        let p = match part {
-            "strict_date_optional_time" | "date_optional_time" | "iso8601" | "strict_date_optional_time_nanos" => {
-                Printer::strict_date_optional_time()
-            }
-            "epoch_millis" => Printer::epoch_millis(),
-            _ if is_named_format(part) => {
-                return Err(BuildError::NotSupported(format!("printing dates in the format [{part}] is not supported yet")))
-            }
-            _ => Printer::compile(part, english).map_err(|e| match e {
-                PatternError::Invalid(m) => BuildError::Invalid(format!("Invalid format: [{format}]: {m}")),
-                PatternError::NotSupported(m) => BuildError::NotSupported(format!("{m} is not supported yet")),
-            })?,
-        };
-        printer.get_or_insert(p);
-    }
-    printer.ok_or_else(|| BuildError::NotSupported(format!("the date format [{format}] is not supported yet")))
-}
-
-/// FormatNames: the built-in format names (snake case).
-fn is_named_format(s: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "iso8601", "basic_date", "basic_date_time", "basic_date_time_no_millis", "basic_ordinal_date",
-        "basic_ordinal_date_time", "basic_ordinal_date_time_no_millis", "basic_time", "basic_time_no_millis",
-        "basic_t_time", "basic_t_time_no_millis", "basic_week_date", "basic_week_date_time",
-        "basic_week_date_time_no_millis", "date", "date_hour", "date_hour_minute", "date_hour_minute_second",
-        "date_hour_minute_second_fraction", "date_hour_minute_second_millis", "date_optional_time", "date_time",
-        "date_time_no_millis", "hour", "hour_minute", "hour_minute_second", "hour_minute_second_fraction",
-        "hour_minute_second_millis", "ordinal_date", "ordinal_date_time", "ordinal_date_time_no_millis", "time",
-        "time_no_millis", "t_time", "t_time_no_millis", "week_date", "week_date_time", "week_date_time_no_millis",
-        "weekyear", "weekyear_week", "weekyear_week_day", "year", "year_month", "year_month_day", "epoch_second",
-        "epoch_millis", "strict_basic_week_date", "strict_basic_week_date_time", "strict_basic_week_date_time_no_millis",
-        "strict_date", "strict_date_hour", "strict_date_hour_minute", "strict_date_hour_minute_second",
-        "strict_date_hour_minute_second_fraction", "strict_date_hour_minute_second_millis", "strict_date_optional_time",
-        "strict_date_optional_time_nanos", "strict_date_time", "strict_date_time_no_millis", "strict_hour",
-        "strict_hour_minute", "strict_hour_minute_second", "strict_hour_minute_second_fraction",
-        "strict_hour_minute_second_millis", "strict_ordinal_date", "strict_ordinal_date_time",
-        "strict_ordinal_date_time_no_millis", "strict_time", "strict_time_no_millis", "strict_t_time",
-        "strict_t_time_no_millis", "strict_week_date", "strict_week_date_time", "strict_week_date_time_no_millis",
-        "strict_weekyear", "strict_weekyear_week", "strict_weekyear_week_day", "strict_year", "strict_year_month",
-        "strict_year_month_day",
-    ];
-    NAMES.contains(&s)
+/// DateFormatter.forPattern(format).withLocale(the field's locale): a
+/// requested format, the formatter that prints the values.
+pub(crate) fn custom_date_formatter(format: &str, locale: Locale) -> Result<DateFormatter, BuildError> {
+    DateFormatter::for_pattern_locale(format, locale).map_err(|e| match e {
+        FormatError::Invalid(m, _) => BuildError::Invalid(m),
+        FormatError::Unsupported(m) => BuildError::NotSupported(m),
+    })
 }
 
 /// A source value a fetcher could not take: ignored, or a parse this port
@@ -651,7 +606,7 @@ impl SourceParse {
                     _ => Fetched::Float(parse_float(v, *ty)?),
                 }
             }
-            SourceParse::Date { format, printer } => {
+            SourceParse::Date { field, printer } => {
                 // a number is printed by NumberFormat (no grouping, at most
                 // six fraction digits) before the date parser reads it
                 let text = match v {
@@ -659,8 +614,13 @@ impl SourceParse {
                     Value::Double(d) => number_format(*d)?,
                     other => java_to_string(other),
                 };
-                let millis = parse_millis(&text, *format).map_err(|_| Bad::Ignore)?;
-                Fetched::Str(printer.print_millis(millis))
+                // DateFieldType.parse, then format at UTC; SourceValueFetcher
+                // ignores a value that fails either
+                let millis = field.parse_field_millis(&text).map_err(|e| match e {
+                    DateParseError::Unsupported(m) => Bad::NotSupported(m),
+                    _ => Bad::Ignore,
+                })?;
+                Fetched::Str(printer.format_millis(millis).map_err(|_| Bad::Ignore)?)
             }
             SourceParse::Boolean => match v {
                 Value::Bool(b) => Fetched::Bool(*b),
@@ -1265,15 +1225,15 @@ mod tests {
 
     #[test]
     fn date_values_print_with_the_requested_format() {
-        let p = date_printer("yyyy/MM/dd||epoch_millis", true).ok().unwrap();
-        let parse = SourceParse::Date { format: DateFormat::Default, printer: p };
+        let p = custom_date_formatter("yyyy/MM/dd||epoch_millis", Locale::English).ok().unwrap();
+        let parse = SourceParse::Date { field: es_data::date::default_formatter(), printer: Cow::Owned(p) };
         assert_eq!(parse.parse(&source(r#""1990-12-29T22:30:00.000Z""#)).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));
         assert_eq!(parse.parse(&source("662509800000")).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));
         assert!(parse.parse(&source(r#""not a date""#)).is_err());
         assert_eq!(number_format(1.5e12).ok(), Some("1500000000000".into()));
         assert_eq!(number_format(0.1234567).ok(), Some("0.123457".into()));
-        assert!(matches!(date_printer("date_time", true), Err(BuildError::NotSupported(_))));
-        assert!(matches!(date_printer("yyyy-MM-ddd", true), Err(BuildError::Invalid(_))));
+        assert!(custom_date_formatter("date_time", Locale::English).is_ok());
+        assert!(matches!(custom_date_formatter("yyyy-MM-ddd", Locale::English), Err(BuildError::Invalid(_))));
     }
 
     #[test]

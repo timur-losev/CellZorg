@@ -224,6 +224,8 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "null_pointer_exception"
             | "class_cast_exception"
             | "date_time_parse_exception"
+            | "date_time_exception"
+            | "missing_resource_exception"
             | "x_content_parse_exception"
             | "x_content_e_o_f_exception"
             | "json_parse_exception"

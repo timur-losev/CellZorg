@@ -1,475 +1,1501 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
+//   server/src/main/java/org/elasticsearch/common/time/DateFormatter.java
+//   server/src/main/java/org/elasticsearch/common/time/JavaDateFormatter.java
 //   server/src/main/java/org/elasticsearch/common/time/FastDateTimeParser.java
-//   server/src/main/java/org/elasticsearch/common/time/JavaDateFormatter.java (defaultRoundUp, combined parsers)
-//   server/src/main/java/org/elasticsearch/common/time/DateFormatters.java (genericPatternFormatter, from)
-//   server/src/main/java/org/elasticsearch/common/time/EpochTime.java (epoch_millis)
-//   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (bounds)
-//   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (dynamic date formats)
+//   server/src/main/java/org/elasticsearch/common/time/DateTime.java
+//   server/src/main/java/org/elasticsearch/common/time/EpochTime.java
+//   server/src/main/java/org/elasticsearch/common/time/{JavaTimeDateTimeParser,JavaTimeDateTimePrinter}.java
+//   server/src/main/java/org/elasticsearch/common/time/{DecimalSeparator,TimezonePresence,ParseResult}.java
+//   server/src/main/java/org/elasticsearch/common/time/DateUtils.java (toLongMillis)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// Two date formats: DateFieldMapper's default "strict_date_optional_time||
-// epoch_millis", and "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis", the
-// second format dynamic mapping detects. A combined format tries its parsers
-// in order; the first that consumes the whole input wins.
+// A DateFormatter is a format name (`strict_date_optional_time`,
+// `yyyy/MM/dd`, or several joined by `||`), one printer and a list of
+// parsers, plus the round-up parsers range queries use for upper bounds
+// (and exclusive lower ones). Parsers come in three kinds:
 //
-// The default format has ES's round-up semantics for queries: normal parsing
-// fills missing parts with January 1st / 00:00:00.000; round-up parsing fills
-// MONTH=1, DAY=1 but HOUR=23, MINUTE=59, SECOND=59, NANO=999_999_999 (so
-// "2026-12-12" covers the whole day while "2026-12" covers only December
-// 1st). A 4-digit input is a year before epoch_millis is tried. Named time
-// zones and query date math ("now", "||") are explicit errors until ported.
+// * FastDateTimeParser: ES's hand-written ISO 8601 parser behind
+//   strict_date_optional_time and friends. Each field sits at a fixed
+//   position; formats differ in the fields they require, the last field
+//   they allow, the decimal separator and whether a zone is optional,
+//   required or forbidden. Its result (the DateTime record) is checked only
+//   when converted: "2020-02-30" parses, then fails as "Invalid date
+//   'FEBRUARY 30'".
+// * a java.time formatter (java_time.rs) for the other named formats and
+//   for any pattern.
+// * EpochTime: epoch_millis and epoch_second, a sign, digits and an
+//   optional fraction, resolved to an instant. A negative input with a
+//   fraction lies further from the epoch: "-123.5" is -124 ms.
 //
-// "yyyy/MM/dd ..." is a java.time pattern compiled with ResolverStyle.STRICT
-// (DateFormatters.genericPatternFormatter): `yyyy` is year-of-era with
-// SignStyle.EXCEEDS_PAD (exactly four digits, or a '+' and more than four),
-// the other fields exactly two digits; values out of range and days the
-// month does not have fail the parse.
+// A formatter with several parsers tries them in order and reports
+// "Failed to parse with all enclosed parsers" when none takes the whole
+// input; a single parser reports its own failure. Either is wrapped in
+// "failed to parse date field [...] with format [...]".
+//
+// Round-up parsers fill the fields the input lacks with the last instant
+// they could mean: hour 23, minute 59, second 59, nanosecond 999_999_999,
+// and month and day 1 (so "2020-05" rounds up to May 1st 23:59:59.999,
+// not to the end of May). A java.time round-up parser is a new formatter
+// around the original, and such formatters resolve SMART, not STRICT: a
+// round-up "2020/02/30" is February 29th.
+//
+// JVM artifacts not carried over: FastDateTimeParser's thread-local cache
+// of the last ZoneOffset, CharSubSequence (a slice here), and the formatter
+// objects shared as static singletons (formatters are values here).
 
-#[derive(Debug)]
-pub struct DateError(pub String);
+use std::fmt;
+use std::sync::OnceLock;
 
-/// FastDateTimeParser reached a region-based zone id, which needs the tz
-/// database (not ported).
-const NAMED_ZONES_NOT_SUPPORTED: &str = "named time zones are not supported yet";
+use crate::date_formatters;
+use crate::java_time::{
+    self, check_valid, Builder, Date, DateTimeValue, Field, Formatter, Locale, ParseError as JavaParseError, Resolved,
+    ResolverStyle, Time, Zone,
+};
 
-/// The date formats this port parses and indexes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DateFormat {
-    /// strict_date_optional_time||epoch_millis
-    Default,
-    /// yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis
-    Slash,
-}
+/// DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER's pattern.
+pub const DEFAULT_FORMAT: &str = "strict_date_optional_time||epoch_millis";
 
-impl DateFormat {
-    pub fn pattern(self) -> &'static str {
-        match self {
-            DateFormat::Default => "strict_date_optional_time||epoch_millis",
-            DateFormat::Slash => "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis",
-        }
-    }
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
 
-    pub fn from_pattern(p: &str) -> Option<DateFormat> {
-        [DateFormat::Default, DateFormat::Slash].into_iter().find(|f| f.pattern() == p)
-    }
-
-    /// RootObjectMapper.Defaults.DYNAMIC_DATE_TIME_FORMATTERS, in order.
-    pub const DYNAMIC: [DateFormat; 2] = [DateFormat::Default, DateFormat::Slash];
-}
-
-/// Why DateFormatter.parseMillis rejected an input.
-#[derive(Debug, PartialEq)]
-pub enum ParseFailure {
-    /// no parser of the format accepts it (DateTimeParseException)
-    Invalid,
-    /// valid for ES, but needs something this port lacks
+/// Why DateFormatter.forPattern rejected a format.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormatError {
+    /// IllegalArgumentException: its message, and that of the
+    /// IllegalArgumentException it wraps (appendPattern's, for a pattern)
+    Invalid(String, Option<String>),
+    /// a valid format this port cannot honour
     Unsupported(String),
 }
 
-struct Parts {
-    year: i64,
-    month: Option<u32>,
-    day: Option<u32>,
-    hour: Option<u32>,
-    minute: Option<u32>,
-    second: Option<u32>,
-    nanos: Option<u32>,
-    offset_seconds: i64,
+/// A failed parse or conversion, as the exception Elasticsearch throws.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DateParseError {
+    /// JavaDateFormatter.parse: IllegalArgumentException(`message`) caused
+    /// by DateTimeParseException(`parse`), itself caused by a
+    /// DateTimeException(`resolve`) when resolving the fields failed
+    Parse { message: String, parse: String, resolve: Option<String> },
+    /// IllegalArgumentException without a cause ("cannot parse empty
+    /// datetime", DateFormatters.from's "cannot be converted")
+    IllegalArgument(String),
+    /// DateTimeException, possibly caused by another one
+    DateTime(String, Option<String>),
+    /// DateUtils.toLongMillis: IllegalArgumentException caused by
+    /// ArithmeticException("long overflow")
+    TooFar(String),
+    /// the input needs something this port lacks (a region time zone)
+    Unsupported(String),
 }
 
-fn int_at(s: &[u8], from: usize, to: usize) -> Option<u32> {
+impl DateParseError {
+    /// Throwable.getMessage of the outermost exception.
+    pub fn message(&self) -> &str {
+        match self {
+            DateParseError::Parse { message, .. } => message,
+            DateParseError::IllegalArgument(m)
+            | DateParseError::DateTime(m, _)
+            | DateParseError::TooFar(m)
+            | DateParseError::Unsupported(m) => m,
+        }
+    }
+
+    /// The exception and its causes as (type, reason), outermost first.
+    /// Unsupported inputs are not exceptions of Elasticsearch: empty.
+    pub fn chain(&self) -> Vec<(&'static str, String)> {
+        match self {
+            DateParseError::Parse { message, parse, resolve } => {
+                let mut v = vec![("illegal_argument_exception", message.clone()), ("date_time_parse_exception", parse.clone())];
+                if let Some(r) = resolve {
+                    v.push(("date_time_exception", r.clone()));
+                }
+                v
+            }
+            DateParseError::IllegalArgument(m) => vec![("illegal_argument_exception", m.clone())],
+            DateParseError::DateTime(m, cause) => {
+                let mut v = vec![("date_time_exception", m.clone())];
+                if let Some(c) = cause {
+                    v.push(("date_time_exception", c.clone()));
+                }
+                v
+            }
+            DateParseError::TooFar(m) => {
+                vec![("illegal_argument_exception", m.clone()), ("arithmetic_exception", "long overflow".into())]
+            }
+            DateParseError::Unsupported(_) => Vec::new(),
+        }
+    }
+}
+
+/// Strings.truncateForError: inputs over 1024 characters are cut.
+pub fn truncate_for_error(input: &str) -> String {
+    const MAX: usize = 1024;
+    if input.chars().count() > MAX {
+        format!("{}...", input.chars().take(MAX).collect::<String>())
+    } else {
+        input.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FastDateTimeParser
+// ---------------------------------------------------------------------------
+
+/// The fields FastDateTimeParser knows, in ISO order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FastField {
+    Year,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    Nano,
+}
+
+/// DecimalSeparator: what may precede the fraction of a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecimalSeparator {
+    Dot,
+    /// in the enum, used by no built-in format
+    #[allow(dead_code)]
+    Comma,
+    Both,
+}
+
+/// TimezonePresence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimezonePresence {
+    Optional,
+    Mandatory,
+    Forbidden,
+}
+
+/// FastDateTimeParser (its Engine).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FastParser {
+    /// the fields that must be present, the year always among them
+    mandatory: Vec<FastField>,
+    /// a time is optional even when `mandatory` names time fields
+    optional_time: bool,
+    /// the most specific field allowed in the text
+    max_allowed: Option<FastField>,
+    decimal: DecimalSeparator,
+    timezone: TimezonePresence,
+    /// values of absent fields (the round-up parser's)
+    defaults: Vec<(FastField, i64)>,
+    /// the character between date and time
+    separator: char,
+}
+
+/// The DateTime record: what FastDateTimeParser read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FastDateTime {
+    pub years: i64,
+    pub months: Option<i64>,
+    pub days: Option<i64>,
+    pub hours: Option<i64>,
+    pub minutes: Option<i64>,
+    pub seconds: Option<i64>,
+    pub nanos: Option<i64>,
+    /// the zone id; a ZoneOffset when its `id` is None
+    pub zone: Option<Zone>,
+}
+
+impl FastDateTime {
+    /// TemporalQueries.offset(): only a zone that is a ZoneOffset.
+    pub fn offset(&self) -> Option<i32> {
+        self.zone.as_ref().filter(|z| z.id.is_none()).map(|z| z.offset)
+    }
+}
+
+fn digits(s: &[char], from: usize, to: usize) -> Option<i64> {
     if s.len() < to {
         return None;
     }
-    let mut v = 0u32;
+    let mut v = 0;
     for &c in &s[from..to] {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        v = v * 10 + (c - b'0') as u32;
+        v = v * 10 + c.to_digit(10).filter(|_| c.is_ascii_digit())? as i64;
     }
     Some(v)
 }
 
-fn is_zone_start(c: u8) -> bool {
-    c == b'+' || c == b'-' || c.is_ascii_alphabetic()
-}
+/// What FastDateTimeParser read, or the index where it stopped; `Err` for
+/// a region time zone.
+type FastResult = Result<Result<FastDateTime, usize>, String>;
 
-/// FastDateTimeParser.parseZoneId (offset forms only; named zones are an error).
-fn parse_offset(s: &[u8], mut pos: usize) -> Result<i64, DateError> {
-    let len = s.len();
-    if s[pos] == b'Z' && len == pos + 1 {
-        return Ok(0);
+impl FastParser {
+    pub(crate) fn new(
+        mandatory: &[FastField],
+        optional_time: bool,
+        max_allowed: Option<FastField>,
+        decimal: DecimalSeparator,
+        timezone: TimezonePresence,
+    ) -> FastParser {
+        let mut m = vec![FastField::Year];
+        m.extend_from_slice(mandatory);
+        FastParser { mandatory: m, optional_time, max_allowed, decimal, timezone, defaults: Vec::new(), separator: 'T' }
     }
-    let positive = match s[pos] {
-        b'+' => true,
-        b'-' => false,
-        _ => return Err(DateError(NAMED_ZONES_NOT_SUPPORTED.into())),
-    };
-    pos += 1;
-    let bad = || DateError("invalid offset".into());
-    let hours = int_at(s, pos, pos + 2).filter(|h| *h <= 23).ok_or_else(bad)?;
-    pos += 2;
-    let mut total = hours as i64 * 3600;
-    if len != pos {
-        let has_colon = s[pos] == b':';
-        if has_colon {
+
+    /// The constructor with a date-time separator other than 'T'.
+    pub(crate) fn with_separator(mut self, separator: char) -> FastParser {
+        self.separator = separator;
+        self
+    }
+
+    fn with_defaults(&self, defaults: &[(FastField, i64)]) -> FastParser {
+        FastParser { defaults: defaults.to_vec(), ..self.clone() }
+    }
+
+    fn is_optional(&self, f: FastField) -> bool {
+        !self.mandatory.contains(&f)
+    }
+
+    fn default(&self, f: FastField) -> Option<i64> {
+        self.defaults.iter().find(|(k, _)| *k == f).map(|(_, v)| *v)
+    }
+
+    fn default_zero(&self, f: FastField) -> Option<i64> {
+        Some(self.default(f).unwrap_or(0))
+    }
+
+    /// Engine.tryParse: a leading '-' negates the year.
+    fn try_parse(&self, s: &[char]) -> FastResult {
+        if s.first() == Some(&'-') {
+            return Ok(match self.parse(&s[1..])? {
+                Ok(mut dt) => {
+                    dt.years = -dt.years;
+                    Ok(dt)
+                }
+                Err(i) => Err(i + 1),
+            });
+        }
+        self.parse(s)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn date_time(
+        years: i64,
+        months: Option<i64>,
+        days: Option<i64>,
+        hours: Option<i64>,
+        minutes: Option<i64>,
+        seconds: Option<i64>,
+        nanos: Option<i64>,
+        zone: Option<Zone>,
+    ) -> FastResult {
+        Ok(Ok(FastDateTime { years, months, days, hours, minutes, seconds, nanos, zone }))
+    }
+
+    fn parse(&self, s: &[char]) -> FastResult {
+        use FastField::*;
+        let len = s.len();
+        let fail = |i: usize| Ok(Err(i));
+        let d = |f| self.default(f);
+        let z = |f| self.default_zero(f);
+
+        let Some(years) = digits(s, 0, 4) else { return fail(0) };
+        if len == 4 {
+            return if self.is_optional(Month) {
+                Self::date_time(years, d(Month), d(Day), d(Hour), d(Minute), d(Second), d(Nano), None)
+            } else {
+                fail(4)
+            };
+        }
+        if s[4] != '-' || self.max_allowed == Some(Year) {
+            return fail(4);
+        }
+
+        let Some(months) = digits(s, 5, 7).filter(|m| *m <= 12) else { return fail(5) };
+        let months = Some(months);
+        if len == 7 {
+            return if self.is_optional(Day) {
+                Self::date_time(years, months, d(Day), d(Hour), d(Minute), d(Second), d(Nano), None)
+            } else {
+                fail(7)
+            };
+        }
+        if s[7] != '-' || self.max_allowed == Some(Month) {
+            return fail(7);
+        }
+
+        let Some(days) = digits(s, 8, 10).filter(|v| *v <= 31) else { return fail(8) };
+        let days = Some(days);
+        if len == 10 {
+            return if self.optional_time || self.is_optional(Hour) {
+                Self::date_time(years, months, days, d(Hour), d(Minute), d(Second), d(Nano), None)
+            } else {
+                fail(10)
+            };
+        }
+        if s[10] != self.separator || self.max_allowed == Some(Day) {
+            return fail(10);
+        }
+        if len == 11 {
+            return if self.is_optional(Hour) {
+                Self::date_time(years, months, days, d(Hour), d(Minute), d(Second), d(Nano), None)
+            } else {
+                fail(11)
+            };
+        }
+
+        // hours, then a zone or the minutes
+        let Some(hours) = digits(s, 11, 13).filter(|v| *v <= 23) else { return fail(11) };
+        let hours = Some(hours);
+        if len == 13 {
+            return if self.is_optional(Minute) && self.timezone != TimezonePresence::Mandatory {
+                Self::date_time(years, months, days, hours, z(Minute), z(Second), z(Nano), None)
+            } else {
+                fail(13)
+            };
+        }
+        if is_zone_start(s[13]) {
+            let zone = self.parse_zone(s, 13)?;
+            return if zone.is_some() && self.is_optional(Minute) {
+                Self::date_time(years, months, days, hours, z(Minute), z(Second), z(Nano), zone)
+            } else {
+                fail(13)
+            };
+        }
+        if s[13] != ':' || self.max_allowed == Some(Hour) {
+            return fail(13);
+        }
+
+        let Some(minutes) = digits(s, 14, 16).filter(|v| *v <= 59) else { return fail(14) };
+        let minutes = Some(minutes);
+        if len == 16 {
+            return if self.is_optional(Second) && self.timezone != TimezonePresence::Mandatory {
+                Self::date_time(years, months, days, hours, minutes, z(Second), z(Nano), None)
+            } else {
+                fail(16)
+            };
+        }
+        if is_zone_start(s[16]) {
+            let zone = self.parse_zone(s, 16)?;
+            return if zone.is_some() && self.is_optional(Second) {
+                Self::date_time(years, months, days, hours, minutes, z(Second), z(Nano), zone)
+            } else {
+                fail(16)
+            };
+        }
+        if s[16] != ':' || self.max_allowed == Some(Minute) {
+            return fail(16);
+        }
+
+        let Some(seconds) = digits(s, 17, 19).filter(|v| *v <= 59) else { return fail(17) };
+        let seconds = Some(seconds);
+        if len == 19 {
+            return if self.is_optional(Nano) && self.timezone != TimezonePresence::Mandatory {
+                Self::date_time(years, months, days, hours, minutes, seconds, z(Nano), None)
+            } else {
+                fail(19)
+            };
+        }
+        if is_zone_start(s[19]) {
+            let zone = self.parse_zone(s, 19)?;
+            return if zone.is_some() {
+                Self::date_time(years, months, days, hours, minutes, seconds, z(Nano), zone)
+            } else {
+                fail(19)
+            };
+        }
+        if !self.is_decimal_separator(s[19]) || self.max_allowed == Some(Second) {
+            return fail(19);
+        }
+
+        // the fraction: millis, nanos or anything between, up to 9 digits
+        let mut nanos = 0;
+        let mut pos = 20;
+        while pos < len && pos < 29 && s[pos].is_ascii_digit() {
+            nanos = nanos * 10 + s[pos].to_digit(10).expect("a digit") as i64;
             pos += 1;
         }
-        let minutes = int_at(s, pos, pos + 2).filter(|m| *m <= 59).ok_or_else(bad)?;
+        if pos == 20 {
+            return fail(20);
+        }
+        nanos *= 10_i64.pow((29 - pos) as u32);
+        let nanos = Some(nanos);
+        if len == pos {
+            return if self.timezone != TimezonePresence::Mandatory {
+                Self::date_time(years, months, days, hours, minutes, seconds, nanos, None)
+            } else {
+                fail(pos)
+            };
+        }
+        if is_zone_start(s[pos]) {
+            let zone = self.parse_zone(s, pos)?;
+            return if zone.is_some() {
+                Self::date_time(years, months, days, hours, minutes, seconds, nanos, zone)
+            } else {
+                fail(pos)
+            };
+        }
+        fail(pos)
+    }
+
+    fn is_decimal_separator(&self, c: char) -> bool {
+        match self.decimal {
+            DecimalSeparator::Dot => c == '.',
+            DecimalSeparator::Comma => c == ',',
+            DecimalSeparator::Both => c == '.' || c == ',',
+        }
+    }
+
+    /// Engine.parseZoneId: numeric offsets directly, anything else through
+    /// ZoneId.of. `Ok(None)` is an invalid zone.
+    fn parse_zone(&self, s: &[char], mut pos: usize) -> Result<Option<Zone>, String> {
+        if self.timezone == TimezonePresence::Forbidden {
+            return Ok(None);
+        }
+        let len = s.len();
+        let first = s[pos];
+        if first == 'Z' && len == pos + 1 {
+            return Ok(Some(Zone::offset(0)));
+        }
+        let positive = match first {
+            '+' => true,
+            '-' => false,
+            _ => return java_time::zone_id_of(&s[pos..].iter().collect::<String>()),
+        };
+        pos += 1;
+        let Some(hours) = digits(s, pos, pos + 2).filter(|h| *h <= 23) else { return Ok(None) };
         pos += 2;
-        total += minutes as i64 * 60;
-        if len != pos {
-            if (s[pos] == b':') != has_colon {
-                return Err(bad());
-            }
-            if has_colon {
-                pos += 1;
-            }
-            let seconds = int_at(s, pos, pos + 2).filter(|x| *x <= 59).ok_or_else(bad)?;
-            pos += 2;
-            total += seconds as i64;
-            if len != pos {
-                return Err(bad());
-            }
+        let offset = |h: i64, m: i64, sec: i64| {
+            let total = h * 3600 + m * 60 + sec;
+            // ZoneOffset.ofTotalSeconds: at most 18 hours either way
+            (total <= 18 * 3600).then(|| Zone::offset((if positive { total } else { -total }) as i32))
+        };
+        if len == pos {
+            return Ok(offset(hours, 0, 0));
         }
-    }
-    Ok(if positive { total } else { -total })
-}
-
-/// strict_date_optional_time grammar (FastDateTimeParser with no mandatory
-/// fields, optional timezone, '.' or ',' decimal separator).
-fn parse_strict(s: &[u8]) -> Result<Parts, DateError> {
-    let fail = || DateError("not strict_date_optional_time".into());
-    let len = s.len();
-    let year = int_at(s, 0, 4).ok_or_else(fail)? as i64;
-    let mut p = Parts { year, month: None, day: None, hour: None, minute: None, second: None, nanos: None, offset_seconds: 0 };
-    if len == 4 {
-        return Ok(p);
-    }
-    if s[4] != b'-' {
-        return Err(fail());
-    }
-    p.month = Some(int_at(s, 5, 7).filter(|m| *m <= 12).ok_or_else(fail)?);
-    if len == 7 {
-        return Ok(p);
-    }
-    if s[7] != b'-' {
-        return Err(fail());
-    }
-    p.day = Some(int_at(s, 8, 10).filter(|d| *d <= 31).ok_or_else(fail)?);
-    if len == 10 {
-        return Ok(p);
-    }
-    if s[10] != b'T' {
-        return Err(fail());
-    }
-    if len == 11 {
-        return Ok(p);
-    }
-    p.hour = Some(int_at(s, 11, 13).filter(|h| *h <= 23).ok_or_else(fail)?);
-    if len == 13 {
-        return Ok(p);
-    }
-    if is_zone_start(s[13]) {
-        p.offset_seconds = parse_offset(s, 13)?;
-        return Ok(p);
-    }
-    if s[13] != b':' {
-        return Err(fail());
-    }
-    p.minute = Some(int_at(s, 14, 16).filter(|m| *m <= 59).ok_or_else(fail)?);
-    if len == 16 {
-        return Ok(p);
-    }
-    if is_zone_start(s[16]) {
-        p.offset_seconds = parse_offset(s, 16)?;
-        return Ok(p);
-    }
-    if s[16] != b':' {
-        return Err(fail());
-    }
-    p.second = Some(int_at(s, 17, 19).filter(|x| *x <= 59).ok_or_else(fail)?);
-    if len == 19 {
-        return Ok(p);
-    }
-    if is_zone_start(s[19]) {
-        p.offset_seconds = parse_offset(s, 19)?;
-        return Ok(p);
-    }
-    if s[19] != b'.' && s[19] != b',' {
-        return Err(fail());
-    }
-    let mut nanos: u32 = 0;
-    let mut pos = 20;
-    while pos < len && pos < 29 && s[pos].is_ascii_digit() {
-        nanos = nanos * 10 + (s[pos] - b'0') as u32;
-        pos += 1;
-    }
-    if pos == 20 {
-        return Err(fail());
-    }
-    nanos *= 10u32.pow((29 - pos) as u32);
-    p.nanos = Some(nanos);
-    if len == pos {
-        return Ok(p);
-    }
-    if is_zone_start(s[pos]) {
-        p.offset_seconds = parse_offset(s, pos)?;
-        return Ok(p);
-    }
-    Err(fail())
-}
-
-fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-}
-
-fn days_in_month(y: i64, m: u32) -> u32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ => if is_leap(y) { 29 } else { 28 },
-    }
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date.
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn to_millis(p: &Parts, round_up: bool) -> Result<i64, DateError> {
-    // FastDateTimeParser: date-level gaps use the defaults map (round-up:
-    // M=1, D=1, H=23; normal: empty -> 1/1/0); once the hour is present,
-    // missing finer parts use defaultZero (round-up: 59/59/999_999_999).
-    let month = p.month.unwrap_or(1);
-    let day = p.day.unwrap_or(1);
-    let (dh, dmin, dsec, dnano) = if round_up { (23, 59, 59, 999_999_999) } else { (0, 0, 0, 0) };
-    let hour = p.hour.unwrap_or(dh);
-    let minute = p.minute.unwrap_or(dmin);
-    let second = p.second.unwrap_or(dsec);
-    let nanos = p.nanos.unwrap_or(dnano);
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(p.year, month) {
-        return Err(DateError("invalid calendar date".into()));
-    }
-    let days = days_from_civil(p.year, month, day);
-    let secs = days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64 - p.offset_seconds;
-    Ok(secs * 1000 + (nanos / 1_000_000) as i64)
-}
-
-/// EpochTime epoch_millis: optional '-', digits, optional '.' fraction
-/// (sub-millisecond digits, truncated at millisecond resolution).
-fn parse_epoch_millis(s: &str) -> Option<i64> {
-    let (int_part, frac) = match s.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (s, None),
-    };
-    let digits = int_part.strip_prefix('-').unwrap_or(int_part);
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    if let Some(f) = frac {
-        if f.is_empty() || f.len() > 6 || !f.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
+        let colon = s[pos] == ':';
+        if colon {
+            pos += 1;
         }
-    }
-    int_part.parse::<i64>().ok()
-}
-
-/// strict_date_optional_time through FastDateTimeParser (leading '-' negates
-/// the year); None when the grammar or the calendar rejects the input.
-fn parse_default_date(text: &str, round_up: bool) -> Result<Option<i64>, ParseFailure> {
-    let b = text.as_bytes();
-    if b.is_empty() {
-        return Ok(None);
-    }
-    let (neg, body) = if b[0] == b'-' { (true, &b[1..]) } else { (false, b) };
-    match parse_strict(body) {
-        Ok(mut p) => {
-            if neg {
-                p.year = -p.year;
-            }
-            Ok(to_millis(&p, round_up).ok())
+        let Some(minutes) = digits(s, pos, pos + 2).filter(|m| *m <= 59) else { return Ok(None) };
+        pos += 2;
+        if len == pos {
+            return Ok(offset(hours, minutes, 0));
         }
-        Err(e) if e.0 == NAMED_ZONES_NOT_SUPPORTED => Err(ParseFailure::Unsupported(format!(
-            "date [{text}] names a time zone; named time zones are not supported yet"
-        ))),
-        Err(_) => Ok(None),
+        // both separators are colons, or neither is
+        if (s[pos] == ':') != colon {
+            return Ok(None);
+        }
+        if colon {
+            pos += 1;
+        }
+        let Some(seconds) = digits(s, pos, pos + 2).filter(|v| *v <= 59) else { return Ok(None) };
+        pos += 2;
+        if len == pos {
+            return Ok(offset(hours, minutes, seconds));
+        }
+        Ok(None)
     }
 }
 
-/// java.time NumberPrinterParser for `yyyy` (YEAR_OF_ERA, min 4, max 19,
-/// EXCEEDS_PAD, strict): returns the year and the position after it.
-fn parse_year_of_era(s: &[u8]) -> Option<(i64, usize)> {
-    let (sign, start) = match s.first() {
-        Some(b'+') => (1, 1),
-        Some(b'-') => (-1, 1),
-        _ => (0, 0),
-    };
+/// Region zone ids start with a letter; so do Z and UT/UTC/GMT.
+fn is_zone_start(c: char) -> bool {
+    c == '+' || c == '-' || c.is_ascii_alphabetic()
+}
+
+// ---------------------------------------------------------------------------
+// EpochTime
+// ---------------------------------------------------------------------------
+
+/// The parsers of epoch_millis and epoch_second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Epoch {
+    /// MILLISECONDS_PARSER_WO_NANOS: `-?\d{1,19}`
+    MillisWoNanos,
+    /// MILLISECONDS_PARSER_WO_NANOS_ROUNDING: the same, rounding up
+    MillisWoNanosRounding,
+    /// MILLISECONDS_PARSER_W_NANOS: an optional fraction of up to six digits
+    MillisWNanos,
+    /// MILLISECONDS_PARSER_ENDING_IN_PERIOD: digits and a '.'
+    MillisEndingInPeriod,
+    /// SECONDS_FORMATTER1: an optional fraction of up to nine digits; the
+    /// round-up parser defaults the nanosecond to 999_999_999
+    Seconds { round_up: bool },
+    /// SECONDS_FORMATTER2: digits and a '.'
+    SecondsEndingInPeriod { round_up: bool },
+}
+
+/// The optional '-' (the NEGATIVE_SIGN_FIELD text) and 1 to 19 digits of
+/// a SignStyle.NOT_NEGATIVE value: (negative, value, position after).
+fn epoch_digits(s: &[char]) -> Option<(bool, i64, usize)> {
+    let negative = s.first() == Some(&'-');
+    let start = negative as usize;
     let mut pos = start;
+    let mut value: i64 = 0;
     while pos < s.len() && pos - start < 19 && s[pos].is_ascii_digit() {
+        value = value.checked_mul(10)?.checked_add(s[pos].to_digit(10)? as i64)?;
         pos += 1;
     }
-    let len = pos - start;
-    if len < 4 {
-        return None;
-    }
-    // EXCEEDS_PAD in strict parsing: '+' only beyond the pad width, and a
-    // value beyond it must carry the '+'
-    match sign {
-        1 if len <= 4 => return None,
-        0 if len > 4 => return None,
-        _ => {}
-    }
-    let v: i64 = std::str::from_utf8(&s[start..pos]).ok()?.parse().ok()?;
-    // a negative year of era, or zero, is out of the field's range (1..999_999_999)
-    if sign == -1 || !(1..=999_999_999).contains(&v) {
-        return None;
-    }
-    Some((v, pos))
+    (pos > start).then_some((negative, value, pos))
 }
 
-/// "yyyy/MM/dd HH:mm:ss", then "yyyy/MM/dd" (ResolverStyle.STRICT; the
-/// time is UTC). None when neither consumes the whole input.
-fn parse_slash_date(text: &str) -> Option<i64> {
-    let s = text.as_bytes();
-    let (year, mut pos) = parse_year_of_era(s)?;
-    let two = |pos: &mut usize, sep: u8| -> Option<u32> {
-        if s.get(*pos) != Some(&sep) {
-            return None;
+/// appendFraction(field, 0, max, true): '.' and up to `max` digits, as a
+/// value of the field's range scaled to `scale`; None without a '.'.
+fn epoch_fraction(s: &[char], pos: usize, max: usize, scale: i64) -> (Option<i64>, usize) {
+    if s.get(pos) != Some(&'.') {
+        return (None, pos);
+    }
+    let mut end = pos + 1;
+    let mut value = 0;
+    while end < s.len() && end - pos - 1 < max && s[end].is_ascii_digit() {
+        value = value * 10 + s[end].to_digit(10).expect("a digit") as i64;
+        end += 1;
+    }
+    let n = end - pos - 1;
+    if n == 0 {
+        return (None, end);
+    }
+    (Some(value * scale / 10_i64.pow(n as u32)), end)
+}
+
+impl Epoch {
+    /// The instant (seconds, nano-of-second) the whole text means, or None.
+    fn parse(self, s: &[char]) -> Option<(i64, i64)> {
+        let (negative, value, pos) = epoch_digits(s)?;
+        match self {
+            Epoch::MillisWoNanos | Epoch::MillisWoNanosRounding => {
+                (pos == s.len()).then_some(())?;
+                let round_up = self == Epoch::MillisWoNanosRounding;
+                Some(resolve_millis(negative, value, round_up.then_some(999_999), round_up))
+            }
+            Epoch::MillisWNanos => {
+                let (nanos_of_milli, end) = epoch_fraction(s, pos, 6, 1_000_000);
+                (end == s.len()).then_some(())?;
+                Some(resolve_millis(negative, value, nanos_of_milli, false))
+            }
+            Epoch::MillisEndingInPeriod => {
+                (s.get(pos) == Some(&'.') && pos + 1 == s.len()).then_some(())?;
+                Some(resolve_millis(negative, value, None, false))
+            }
+            Epoch::Seconds { round_up } => {
+                let (nanos, end) = epoch_fraction(s, pos, 9, 1_000_000_000);
+                (end == s.len()).then_some(())?;
+                resolve_seconds(negative, value, nanos, round_up)
+            }
+            Epoch::SecondsEndingInPeriod { round_up } => {
+                (s.get(pos) == Some(&'.') && pos + 1 == s.len()).then_some(())?;
+                resolve_seconds(negative, value, None, round_up)
+            }
         }
-        let v = int_at(s, *pos + 1, *pos + 3)?;
-        *pos += 3;
-        Some(v)
-    };
-    let month = two(&mut pos, b'/')?;
-    let day = two(&mut pos, b'/')?;
-    let (hour, minute, second) = if pos == s.len() {
-        (0, 0, 0)
+    }
+}
+
+/// UNSIGNED_MILLIS.resolve. A user's fraction moves a negative value
+/// further from the epoch; the rounding default (999_999 nanoseconds)
+/// moves it toward positive infinity.
+fn resolve_millis(negative: bool, value: i64, nanos_of_milli: Option<i64>, round_up: bool) -> (i64, i64) {
+    if negative {
+        let seconds_and_millis = -value;
+        let mut seconds = seconds_and_millis / 1_000;
+        let mut nanos = seconds_and_millis % 1_000 * 1_000_000;
+        if let Some(n) = nanos_of_milli {
+            if round_up {
+                nanos += n;
+            } else {
+                nanos -= n;
+            }
+        }
+        if nanos < 0 {
+            seconds -= 1;
+            nanos += 1_000_000_000;
+        }
+        (seconds, nanos)
     } else {
-        let h = two(&mut pos, b' ')?;
-        let m = two(&mut pos, b':')?;
-        let sec = two(&mut pos, b':')?;
-        if pos != s.len() {
-            return None;
-        }
-        (h, m, sec)
-    };
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 59 {
-        return None;
+        (value / 1_000, value % 1_000 * 1_000_000 + nanos_of_milli.unwrap_or(0))
     }
-    let days = days_from_civil(year, month, day);
-    Some((days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64) * 1000)
 }
 
-/// DateFormatter.parseMillis for `format` (no date math: "now" is just text
-/// no parser accepts).
-pub fn parse_millis(text: &str, format: DateFormat) -> Result<i64, ParseFailure> {
-    let parsed = match format {
-        DateFormat::Default => parse_default_date(text, false)?,
-        DateFormat::Slash => parse_slash_date(text),
-    };
-    parsed.or_else(|| parse_epoch_millis(text)).ok_or(ParseFailure::Invalid)
+/// UNSIGNED_SECONDS.resolve, then the nanosecond's range check: "-1.0"
+/// resolves to nanosecond 1_000_000_000 and fails. Without a fraction the
+/// nanosecond is the round-up default, else zero.
+fn resolve_seconds(negative: bool, value: i64, nanos: Option<i64>, round_up: bool) -> Option<(i64, i64)> {
+    let mut seconds = value;
+    let mut nanos = nanos;
+    if negative {
+        seconds = -seconds;
+        if let Some(n) = nanos {
+            seconds -= 1;
+            nanos = Some(1_000_000_000 - n);
+        }
+    }
+    let nanos = nanos.unwrap_or(if round_up { 999_999_999 } else { 0 });
+    (nanos < 1_000_000_000).then_some((seconds, nanos))
 }
 
-/// DateFieldType.parseToLong with the default formatter, millisecond resolution.
-pub fn parse_to_millis(text: &str, round_up: bool) -> Result<i64, DateError> {
-    if text.starts_with("now") || text.contains("||") {
-        return Err(DateError(format!("date math [{text}] is not supported yet")));
+/// EpochTime's printers: the instant (seconds, nano-of-second).
+fn print_epoch(seconds: i64, nanos: i64, millis: bool) -> String {
+    let mut out = String::new();
+    // NEGATIVE_SIGN_FIELD: printed for instants before the epoch
+    if seconds < 0 {
+        out.push('-');
     }
-    let b = text.as_bytes();
-    if b.is_empty() {
-        return Err(DateError("empty date".into()));
-    }
-    // FastDateTimeParser.tryParse: leading '-' negates the year
-    let (neg, body) = if b[0] == b'-' { (true, &b[1..]) } else { (false, b) };
-    if let Ok(mut p) = parse_strict(body) {
-        if neg {
-            p.year = -p.year;
+    if millis {
+        // UNSIGNED_MILLIS, then NANOS_OF_MILLI when the nanos are not whole
+        // milliseconds
+        let mut ms = seconds as i128 * 1_000;
+        let unsigned = if ms >= 0 {
+            ms + (nanos / 1_000_000) as i128
+        } else {
+            if nanos % 1_000_000 != 0 {
+                ms += 1;
+            }
+            -(ms + (nanos / 1_000_000) as i128)
+        };
+        out.push_str(&unsigned.to_string());
+        if nanos % 1_000_000 != 0 {
+            let fraction = if seconds < 0 { (1_000_000_000 - nanos) % 1_000_000 } else { nanos % 1_000_000 };
+            push_fraction(&mut out, fraction, 6);
         }
-        if let Ok(ms) = to_millis(&p, round_up) {
-            return Ok(ms);
+    } else {
+        // UNSIGNED_SECONDS, then NANOS_OF_SECOND
+        let unsigned = if seconds >= 0 {
+            seconds as i128
+        } else {
+            -(seconds as i128 + (nanos != 0) as i128)
+        };
+        out.push_str(&unsigned.to_string());
+        let fraction = if seconds < 0 { (1_000_000_000 - nanos) % 1_000_000_000 } else { nanos };
+        push_fraction(&mut out, fraction, 9);
+    }
+    out
+}
+
+/// appendFraction(field, 0, width, true) printing a value of a range with
+/// `width` digits: trailing zeros dropped, nothing for zero.
+fn push_fraction(out: &mut String, value: i64, width: usize) {
+    if value == 0 {
+        return;
+    }
+    let digits = format!("{value:0width$}");
+    out.push('.');
+    out.push_str(digits.trim_end_matches('0'));
+}
+
+// ---------------------------------------------------------------------------
+// What a parser read
+// ---------------------------------------------------------------------------
+
+/// The TemporalAccessor a parser returns.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Accessor {
+    /// FastDateTimeParser's DateTime record
+    Fast(FastDateTime),
+    /// a java.time Parsed; `utc`: the formatter's override zone is UTC
+    /// (DateTimeFormatter.withZone), which is the zone when none was parsed
+    Java { resolved: Resolved, utc: bool },
+    /// EpochTime's fields: instant seconds and nano-of-second
+    Epoch { seconds: i64, nanos: i64 },
+}
+
+impl Accessor {
+    /// TemporalQueries.zone(): the zone id, else the offset.
+    pub(crate) fn zone(&self) -> Result<Option<Zone>, String> {
+        match self {
+            Accessor::Fast(dt) => Ok(dt.zone.clone()),
+            Accessor::Java { resolved, utc } => {
+                let parsed = resolved.zone_or_offset()?;
+                Ok(parsed.or_else(|| utc.then(|| Zone::offset(0))))
+            }
+            Accessor::Epoch { .. } => Ok(None),
         }
     }
-    parse_epoch_millis(text).ok_or_else(|| {
-        DateError(format!(
-            "failed to parse date field [{text}] with format [strict_date_optional_time||epoch_millis]"
-        ))
+
+    /// TemporalQueries.offset().
+    pub fn offset(&self) -> Result<Option<i32>, String> {
+        match self {
+            Accessor::Fast(dt) => Ok(dt.offset()),
+            Accessor::Java { resolved, .. } => resolved.offset(),
+            Accessor::Epoch { .. } => Ok(None),
+        }
+    }
+
+    /// TemporalQueries.zoneId(): a parsed zone id that is not an offset.
+    pub fn zone_id(&self) -> Option<Zone> {
+        match self {
+            Accessor::Fast(dt) => dt.zone.clone(),
+            Accessor::Java { resolved, utc } => resolved.zone.clone().or_else(|| utc.then(|| Zone::offset(0))),
+            Accessor::Epoch { .. } => None,
+        }
+    }
+
+    /// TemporalAccessor.isSupported.
+    pub(crate) fn is_supported(&self, field: Field) -> bool {
+        self.get_long(field).is_some()
+    }
+
+    /// TemporalAccessor.getLong of the fields DateFormatters.from asks for.
+    pub(crate) fn get_long(&self, field: Field) -> Option<i64> {
+        match self {
+            Accessor::Fast(dt) => match field {
+                Field::Year => Some(dt.years),
+                Field::MonthOfYear => dt.months,
+                Field::DayOfMonth => dt.days,
+                Field::HourOfDay => dt.hours,
+                Field::MinuteOfHour => dt.minutes,
+                Field::SecondOfMinute => dt.seconds,
+                Field::NanoOfSecond => dt.hours.and(dt.minutes).and(dt.seconds).map(|_| dt.nanos.unwrap_or(0)),
+                Field::OffsetSeconds => dt.offset().map(i64::from),
+                _ => None,
+            },
+            Accessor::Java { resolved, .. } => resolved.get_long(field),
+            Accessor::Epoch { nanos, .. } => (field == Field::NanoOfSecond).then_some(*nanos),
+        }
+    }
+
+    /// TemporalAccessor.get: the value, checked against the field's range.
+    pub(crate) fn get(&self, field: Field) -> Result<i64, String> {
+        let v = self.get_long(field).ok_or_else(|| format!("Unsupported field: {}", field.name()))?;
+        check_valid(field, v)?;
+        Ok(v)
+    }
+
+    /// The DateTime record's LOCAL_DATE_QUERY shortcut: LocalDate.of with
+    /// both month and day, else no date. None for other accessors.
+    pub(crate) fn fast_local_date(&self) -> Option<Result<Option<Date>, String>> {
+        match self {
+            Accessor::Fast(dt) => Some(match (dt.months, dt.days) {
+                (Some(m), Some(d)) => Date::of(dt.years, m, d).map(Some),
+                _ => Ok(None),
+            }),
+            _ => None,
+        }
+    }
+
+    /// TemporalQueries.localTime().
+    pub(crate) fn local_time(&self) -> Option<Time> {
+        match self {
+            Accessor::Fast(dt) => match (dt.hours, dt.minutes, dt.seconds) {
+                (Some(h), Some(m), Some(s)) => {
+                    Some(Time { hour: h as u32, minute: m as u32, second: s as u32, nano: dt.nanos.unwrap_or(0) as u32 })
+                }
+                _ => None,
+            },
+            Accessor::Java { resolved, .. } => resolved.time,
+            Accessor::Epoch { .. } => None,
+        }
+    }
+
+    pub(crate) fn resolved_date(&self) -> Option<Date> {
+        match self {
+            Accessor::Java { resolved, .. } => resolved.date,
+            _ => None,
+        }
+    }
+
+    /// INSTANT_SECONDS and NANO_OF_SECOND, for epoch inputs.
+    pub(crate) fn instant(&self) -> Option<(i64, i64)> {
+        match self {
+            Accessor::Epoch { seconds, nanos } => Some((*seconds, *nanos)),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Accessor {
+    /// toString(), as DateFormatters.from's error quotes it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Accessor::Fast(dt) => write!(f, "{dt:?}"),
+            Accessor::Java { resolved, .. } => write!(f, "{resolved}"),
+            Accessor::Epoch { seconds, nanos } => write!(
+                f,
+                "{{NanoOfSecond={nanos}, InstantSeconds={seconds}, MicroOfSecond={}, MilliOfSecond={}}},ISO",
+                nanos / 1_000,
+                nanos / 1_000_000
+            ),
+        }
+    }
+}
+
+/// A ZonedDateTime (at a zone with a fixed offset).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Zoned {
+    pub date: Date,
+    pub time: Time,
+    pub zone: Zone,
+}
+
+impl Zoned {
+    /// Instant.getEpochSecond.
+    pub fn epoch_second(&self) -> i64 {
+        self.date.epoch_day() * 86_400 + self.time.nano_of_day() / 1_000_000_000 - self.zone.offset as i64
+    }
+
+    /// DateUtils.toLongMillis(toInstant()): milliseconds since the epoch,
+    /// an error beyond a long.
+    pub fn to_epoch_millis(&self) -> Result<i64, DateParseError> {
+        let seconds = self.epoch_second();
+        let millis = seconds as i128 * 1_000 + (self.time.nano / 1_000_000) as i128;
+        i64::try_from(millis).map_err(|_| {
+            let when = if millis > 0 { "future" } else { "past" };
+            DateParseError::TooFar(format!(
+                "date[{}] is too far in the {when} to be represented in a long milliseconds variable",
+                instant_string(seconds, self.time.nano as i64)
+            ))
+        })
+    }
+}
+
+/// Instant.toString (DateTimeFormatter.ISO_INSTANT).
+pub fn instant_string(seconds: i64, nanos: i64) -> String {
+    let date = Date::of_epoch_day(seconds.div_euclid(86_400));
+    let sod = seconds.rem_euclid(86_400);
+    let year = if date.year > 9999 {
+        format!("+{}", date.year)
+    } else if date.year < 0 {
+        format!("-{:04}", -date.year)
+    } else {
+        format!("{:04}", date.year)
+    };
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos % 1_000_000 == 0 {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos % 1_000 == 0 {
+        format!(".{:06}", nanos / 1_000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    format!(
+        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
+        date.month,
+        date.day,
+        sod / 3600,
+        sod / 60 % 60,
+        sod % 60
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Parsers and printers
+// ---------------------------------------------------------------------------
+
+/// A DateTimeParser.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Parser {
+    Fast(FastParser),
+    /// JavaTimeDateTimeParser; `utc`: the formatter's override zone is UTC
+    Java { formatter: Formatter, utc: bool },
+    Epoch(Epoch),
+}
+
+/// Why one parser rejected the text.
+enum ParserFailure {
+    /// DateTimeParseException: its message, and the resolve failure it wraps
+    Invalid(String, Option<String>),
+    Unsupported(String),
+}
+
+impl Parser {
+    pub(crate) fn java(formatter: Formatter) -> Parser {
+        Parser::Java { formatter, utc: false }
+    }
+
+    /// DateTimeParser.tryParse: the accessor, or the index of the error;
+    /// `Err` for input this port cannot interpret.
+    fn try_parse(&self, text: &str) -> Result<Result<Accessor, usize>, String> {
+        match self {
+            Parser::Fast(p) => {
+                let chars: Vec<char> = text.chars().collect();
+                Ok(p.try_parse(&chars)?.map(Accessor::Fast))
+            }
+            Parser::Java { formatter, utc } => {
+                Ok(formatter.try_parse(text)?.map(|resolved| Accessor::Java { resolved, utc: *utc }))
+            }
+            Parser::Epoch(e) => {
+                let chars: Vec<char> = text.chars().collect();
+                Ok(e.parse(&chars).map(|(seconds, nanos)| Accessor::Epoch { seconds, nanos }).ok_or(0))
+            }
+        }
+    }
+
+    /// DateTimeParser.parse.
+    fn parse(&self, text: &str) -> Result<Accessor, ParserFailure> {
+        match self {
+            Parser::Java { formatter, utc } => match formatter.parse(text) {
+                Ok(resolved) => Ok(Accessor::Java { resolved, utc: *utc }),
+                Err(JavaParseError::Invalid(m)) => Err(ParserFailure::Invalid(m, None)),
+                Err(JavaParseError::Resolve(m, cause)) => Err(ParserFailure::Invalid(m, Some(cause))),
+                Err(JavaParseError::Unsupported(m)) => Err(ParserFailure::Unsupported(m)),
+            },
+            _ => match self.try_parse(text) {
+                Ok(Ok(a)) => Ok(a),
+                // FastDateTimeParser.parse; an epoch formatter always has
+                // several parsers, so its own message is never seen
+                Ok(Err(_)) => Err(ParserFailure::Invalid("Could not fully parse datetime".into(), None)),
+                Err(m) => Err(ParserFailure::Unsupported(m)),
+            },
+        }
+    }
+
+    fn with_locale(&self, locale: Locale) -> Parser {
+        match self {
+            Parser::Java { formatter, utc } => Parser::Java { formatter: formatter.with_locale(locale), utc: *utc },
+            other => other.clone(),
+        }
+    }
+
+    /// JavaDateFormatter.defaultRoundUp. The java.time parser becomes a new
+    /// formatter (SMART resolving, the original's locale) that defaults
+    /// the fields the formatter's description does not name.
+    pub(crate) fn default_round_up(&self) -> Parser {
+        match self {
+            Parser::Fast(p) => Parser::Fast(p.with_defaults(&[
+                (FastField::Month, 1),
+                (FastField::Day, 1),
+                (FastField::Hour, 23),
+                (FastField::Minute, 59),
+                (FastField::Second, 59),
+                (FastField::Nano, 999_999_999),
+            ])),
+            Parser::Java { formatter, utc } => {
+                let mut b = Builder::new();
+                b.append(formatter);
+                if formatter.mentions(Field::DayOfYear.name().as_str()) {
+                    b.default_value(Field::DayOfYear, 1);
+                } else if !formatter.mentions("WeekBasedYear") {
+                    b.default_value(Field::MonthOfYear, 1);
+                    b.default_value(Field::DayOfMonth, 1);
+                }
+                if formatter.mentions("ClockHourOfAmPm") {
+                    b.default_value(Field::ClockHourOfAmPm, 11);
+                    b.default_value(Field::AmPmOfDay, 1);
+                } else if formatter.mentions("HourOfAmPm") {
+                    b.default_value(Field::HourOfAmPm, 11);
+                    b.default_value(Field::AmPmOfDay, 1);
+                } else {
+                    b.default_value(Field::HourOfDay, 23);
+                }
+                b.default_value(Field::MinuteOfHour, 59);
+                b.default_value(Field::SecondOfMinute, 59);
+                b.default_value(Field::NanoOfSecond, 999_999_999);
+                let f = b.build(ResolverStyle::Smart).with_locale(formatter.locale());
+                Parser::Java { formatter: f, utc: *utc }
+            }
+            Parser::Epoch(e) => Parser::Epoch(match e {
+                Epoch::Seconds { .. } => Epoch::Seconds { round_up: true },
+                Epoch::SecondsEndingInPeriod { .. } => Epoch::SecondsEndingInPeriod { round_up: true },
+                // epoch_millis lists its round-up parsers explicitly
+                other => *other,
+            }),
+        }
+    }
+}
+
+/// A DateTimePrinter.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Printer {
+    /// JavaTimeDateTimePrinter; `utc`: the override zone is UTC, so a
+    /// date-time is printed as its instant at UTC
+    Java { formatter: Formatter, utc: bool },
+    EpochMillis,
+    EpochSecond,
+}
+
+impl Printer {
+    pub(crate) fn java(formatter: Formatter) -> Printer {
+        Printer::Java { formatter, utc: false }
+    }
+
+    fn with_locale(&self, locale: Locale) -> Printer {
+        match self {
+            Printer::Java { formatter, utc } => Printer::Java { formatter: formatter.with_locale(locale), utc: *utc },
+            other => other.clone(),
+        }
+    }
+
+    /// DateTimeFormatter.format of an instant at `offset`.
+    fn format(&self, seconds: i64, nanos: i64, offset: i32) -> Result<String, String> {
+        match self {
+            Printer::Java { formatter, utc } => {
+                let offset = if *utc { 0 } else { offset };
+                formatter.format(&DateTimeValue::of_epoch(seconds, nanos as u32, offset))
+            }
+            Printer::EpochMillis => Ok(print_epoch(seconds, nanos, true)),
+            Printer::EpochSecond => Ok(print_epoch(seconds, nanos, false)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DateFormatter
+// ---------------------------------------------------------------------------
+
+/// A DateFormatter (JavaDateFormatter): the format it was built from, its
+/// printer, parsers and round-up parsers, and its locale.
+#[derive(Clone, Debug)]
+pub struct DateFormatter {
+    format: String,
+    printer: Printer,
+    parsers: Vec<Parser>,
+    round_up: Vec<Parser>,
+    locale: Locale,
+}
+
+impl PartialEq for DateFormatter {
+    /// JavaDateFormatter.equals: the format and the locale (the zone of the
+    /// formatters built here is that of their format).
+    fn eq(&self, other: &Self) -> bool {
+        self.format == other.format && self.locale == other.locale
+    }
+}
+
+impl DateFormatter {
+    /// JavaDateFormatter(format, printer, parsers...): round-up parsers by
+    /// defaultRoundUp.
+    pub(crate) fn new(format: &str, printer: Printer, parsers: Vec<Parser>) -> DateFormatter {
+        let round_up = parsers.iter().map(Parser::default_round_up).collect();
+        DateFormatter::with_round_up(format, printer, round_up, parsers)
+    }
+
+    /// JavaDateFormatter(format, printer, roundupParsers, parsers).
+    pub(crate) fn with_round_up(format: &str, printer: Printer, round_up: Vec<Parser>, parsers: Vec<Parser>) -> DateFormatter {
+        DateFormatter { format: format.to_string(), printer, parsers, round_up, locale: Locale::Root }
+    }
+
+    /// JavaDateFormatter.combined: the first formatter's printer, all the
+    /// parsers in order.
+    fn combined(input: &str, formatters: Vec<DateFormatter>) -> DateFormatter {
+        let printer = formatters[0].printer.clone();
+        let locale = formatters[0].locale;
+        let mut parsers = Vec::new();
+        let mut round_up = Vec::new();
+        for f in formatters {
+            parsers.extend(f.parsers);
+            round_up.extend(f.round_up);
+        }
+        DateFormatter { format: input.to_string(), printer, parsers, round_up, locale }
+    }
+
+    /// DateFormatter.forPattern: an optional leading "8" (the 6.x way of
+    /// asking for java.time), then formats joined by "||".
+    pub fn for_pattern(input: &str) -> Result<DateFormatter, FormatError> {
+        if input.is_empty() {
+            return Err(FormatError::Invalid("No date pattern provided".into(), None));
+        }
+        let input = input.strip_prefix('8').unwrap_or(input);
+        let patterns: Vec<&str> = input.split("||").collect();
+        if patterns.iter().any(|p| p.is_empty()) {
+            return Err(FormatError::Invalid(
+                format!("Cannot have empty element in multi date format pattern: {input}"),
+                None,
+            ));
+        }
+        let mut formatters = Vec::with_capacity(patterns.len());
+        for p in patterns {
+            formatters.push(date_formatters::for_pattern(p)?);
+        }
+        if formatters.len() == 1 {
+            return Ok(formatters.pop().expect("one formatter"));
+        }
+        Ok(DateFormatter::combined(input, formatters))
+    }
+
+    /// DateFormatter.forPattern(format).withLocale(locale).
+    pub fn for_pattern_locale(input: &str, locale: Locale) -> Result<DateFormatter, FormatError> {
+        Ok(DateFormatter::for_pattern(input)?.with_locale(locale))
+    }
+
+    /// withLocale: the printer and every parser in that locale.
+    pub fn with_locale(&self, locale: Locale) -> DateFormatter {
+        if locale == self.locale {
+            return self.clone();
+        }
+        DateFormatter {
+            format: self.format.clone(),
+            printer: self.printer.with_locale(locale),
+            parsers: self.parsers.iter().map(|p| p.with_locale(locale)).collect(),
+            round_up: self.round_up.iter().map(|p| p.with_locale(locale)).collect(),
+            locale,
+        }
+    }
+
+    /// pattern(): the format as given (a combined one whole).
+    pub fn pattern(&self) -> &str {
+        &self.format
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    /// Whether the printer's override zone is UTC (zone() is UTC).
+    pub fn zone_is_utc(&self) -> bool {
+        matches!(self.printer, Printer::Java { utc: true, .. })
+    }
+
+    /// JavaDateFormatter.parse.
+    pub fn parse(&self, input: &str) -> Result<Accessor, DateParseError> {
+        self.parse_with(input, &self.parsers)
+    }
+
+    /// JavaDateFormatter.roundupParse.
+    pub fn round_up_parse(&self, input: &str) -> Result<Accessor, DateParseError> {
+        self.parse_with(input, &self.round_up)
+    }
+
+    fn parse_with(&self, input: &str, parsers: &[Parser]) -> Result<Accessor, DateParseError> {
+        if input.is_empty() {
+            return Err(DateParseError::IllegalArgument("cannot parse empty datetime".into()));
+        }
+        let failed = |parse: String, resolve: Option<String>| DateParseError::Parse {
+            message: format!("failed to parse date field [{}] with format [{}]", truncate_for_error(input), self.format),
+            parse,
+            resolve,
+        };
+        // doParse
+        if parsers.len() > 1 {
+            for p in parsers {
+                match p.try_parse(input) {
+                    Ok(Ok(a)) => return Ok(a),
+                    Ok(Err(_)) => {}
+                    Err(m) => return Err(unsupported_input(input, &m)),
+                }
+            }
+            return Err(failed("Failed to parse with all enclosed parsers".into(), None));
+        }
+        match parsers[0].parse(input) {
+            Ok(a) => Ok(a),
+            Err(ParserFailure::Invalid(m, resolve)) => Err(failed(m, resolve)),
+            Err(ParserFailure::Unsupported(m)) => Err(unsupported_input(input, &m)),
+        }
+    }
+
+    /// DateFormatter.parseMillis: parse, DateFormatters.from (Locale.ROOT,
+    /// UTC), then milliseconds since the epoch.
+    pub fn parse_millis(&self, input: &str) -> Result<i64, DateParseError> {
+        let accessor = self.parse(input)?;
+        date_formatters::from(&accessor, Locale::Root, &Zone::offset(0))?.to_epoch_millis()
+    }
+
+    /// DateFieldType.parse: the field's formatter, DateFormatters.from with
+    /// the formatter's locale, milliseconds since the epoch.
+    pub fn parse_field_millis(&self, input: &str) -> Result<i64, DateParseError> {
+        let accessor = self.parse(input)?;
+        date_formatters::from(&accessor, self.locale, &Zone::offset(0))?.to_epoch_millis()
+    }
+
+    /// DateFormatter.formatMillis: the instant at the formatter's zone,
+    /// else UTC. The error is the DateTimeException's message.
+    pub fn format_millis(&self, millis: i64) -> Result<String, String> {
+        self.format_millis_at(millis, 0)
+    }
+
+    /// The instant `millis` at `offset` (DocValueFormat.DateTime with a
+    /// fixed-offset time zone), printed.
+    pub fn format_millis_at(&self, millis: i64, offset: i32) -> Result<String, String> {
+        self.printer.format(millis.div_euclid(1_000), millis.rem_euclid(1_000) * 1_000_000, offset)
+    }
+
+    /// DateMathParser.parse of a date without math ("now" and "||" are
+    /// the caller's): the formatter's parser, or its round-up parser, then
+    /// DateFormatters.from at UTC. Errors are JavaDateMathParser's
+    /// parse_exception reason: "failed to parse date field [...] with
+    /// format [...]: [<the cause's message>]", with the cause.
+    pub fn parse_date_math_millis(&self, text: &str, round_up: bool) -> Result<i64, DateMathError> {
+        if text.is_empty() {
+            return Err(DateMathError::Parse("cannot parse empty datetime".into(), None));
+        }
+        let parsed = if round_up { self.round_up_parse(text) } else { self.parse(text) };
+        let zoned = parsed.and_then(|a| date_formatters::from(&a, Locale::Root, &Zone::offset(0)));
+        match zoned {
+            Ok(z) => z.to_epoch_millis().map_err(DateMathError::Convert),
+            Err(DateParseError::Unsupported(m)) => Err(DateMathError::Unsupported(m)),
+            Err(e) => Err(DateMathError::Parse(
+                format!(
+                    "failed to parse date field [{}] with format [{}]: [{}]",
+                    truncate_for_error(text),
+                    self.format,
+                    e.message()
+                ),
+                Some(e),
+            )),
+        }
+    }
+}
+
+/// Why JavaDateMathParser rejected a date.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DateMathError {
+    /// ElasticsearchParseException (parse_exception): its reason and the
+    /// exception it wraps
+    Parse(String, Option<DateParseError>),
+    /// the instant does not fit in a long (DateUtils.toLongMillis)
+    Convert(DateParseError),
+    Unsupported(String),
+}
+
+fn unsupported_input(input: &str, why: &str) -> DateParseError {
+    DateParseError::Unsupported(format!("date [{}]: {why}", truncate_for_error(input)))
+}
+
+/// DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER: the default format with
+/// Locale.ENGLISH.
+pub fn default_formatter() -> &'static DateFormatter {
+    static F: OnceLock<DateFormatter> = OnceLock::new();
+    F.get_or_init(|| {
+        DateFormatter::for_pattern_locale(DEFAULT_FORMAT, Locale::English).expect("the default date format")
     })
 }
 
-/// DateFieldType.parseToLong with DateFieldMapper's EPOCH_MILLIS_PARSER,
-/// which a range query uses when one of its bounds is a JSON number
-/// (resolveDateMathParser); millisecond resolution, so rounding up changes
-/// nothing.
-pub fn parse_epoch_millis_to_millis(text: &str) -> Result<i64, DateError> {
-    if text.starts_with("now") || text.contains("||") {
-        return Err(DateError(format!("date math [{text}] is not supported yet")));
+/// DateFieldMapper's EPOCH_MILLIS_FORMATTER, which range queries use when a
+/// bound is a JSON number.
+pub fn epoch_millis_formatter() -> &'static DateFormatter {
+    static F: OnceLock<DateFormatter> = OnceLock::new();
+    F.get_or_init(|| DateFormatter::for_pattern_locale("epoch_millis", Locale::English).expect("epoch_millis"))
+}
+
+/// RootObjectMapper.Defaults.DYNAMIC_DATE_TIME_FORMATTERS, in order: the
+/// default formatter, then "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis"
+/// with Locale.ROOT.
+pub fn dynamic_formatters() -> &'static [DateFormatter; 2] {
+    static F: OnceLock<[DateFormatter; 2]> = OnceLock::new();
+    F.get_or_init(|| {
+        [
+            default_formatter().clone(),
+            DateFormatter::for_pattern("yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis").expect("the dynamic date format"),
+        ]
+    })
+}
+
+/// The formatter of a mapped date field (its `format` and `locale`
+/// parameters), interned so that mappings and the queries over them share
+/// it by reference. Only mapping formats come here, so the set stays as
+/// small as the distinct formats of the mappings seen.
+pub fn mapped_formatter(format: &str, locale: Locale) -> Result<&'static DateFormatter, FormatError> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: OnceLock<Mutex<HashMap<(String, Locale), &'static DateFormatter>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (format.to_string(), locale);
+    if let Some(f) = cache.lock().expect("the formatter cache").get(&key) {
+        return Ok(f);
     }
-    parse_epoch_millis(text)
-        .ok_or_else(|| DateError(format!("failed to parse date field [{text}] with format [epoch_millis]")))
+    let built: &'static DateFormatter = Box::leak(Box::new(DateFormatter::for_pattern_locale(format, locale)?));
+    Ok(*cache.lock().expect("the formatter cache").entry(key).or_insert(built))
+}
+
+/// LocaleUtils.parse for the locales this port has the texts and week
+/// data of: "" and "root" are Locale.ROOT, "en" is Locale.ENGLISH.
+pub fn parse_locale(s: &str) -> Option<Locale> {
+    match s {
+        "" => Some(Locale::Root),
+        _ if s.eq_ignore_ascii_case("root") => Some(Locale::Root),
+        "en" => Some(Locale::English),
+        _ => None,
+    }
+}
+
+/// Locale.toString.
+pub fn locale_string(l: Locale) -> &'static str {
+    match l {
+        Locale::Root => "",
+        Locale::English => "en",
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn f(p: &str) -> DateFormatter {
+        DateFormatter::for_pattern(p).unwrap()
+    }
+
+    fn millis(p: &str, text: &str) -> Result<i64, DateParseError> {
+        f(p).parse_field_millis(text)
+    }
+
     #[test]
-    fn epoch_millis_parser() {
-        assert_eq!(parse_epoch_millis_to_millis("2020").unwrap(), 2020);
-        assert_eq!(parse_epoch_millis_to_millis("-5").unwrap(), -5);
+    fn default_format() {
+        let d = default_formatter();
+        let day = 1_797_033_600_000; // 2026-12-12
+        assert_eq!(d.parse_millis("2026-12-12").unwrap(), day);
+        assert_eq!(d.parse_date_math_millis("2026-12-12", true).unwrap(), day + 86_400_000 - 1);
+        // month: round-up stays on the first day
+        let dec1 = d.parse_millis("2026-12-01").unwrap();
+        assert_eq!(d.parse_date_math_millis("2026-12", true).unwrap(), dec1 + 86_400_000 - 1);
+        assert_eq!(d.parse_date_math_millis("2026-12-12T10", true).unwrap(), day + 11 * 3_600_000 - 1);
+        assert_eq!(d.parse_date_math_millis("2026-12-12T00:00:00Z", true).unwrap(), day + 999);
+        assert_eq!(d.parse_millis("2026-12-12T02:00:00+02:00").unwrap(), day);
+        assert_eq!(d.parse_millis("1970").unwrap(), 0);
+        assert_eq!(d.parse_millis("1797033600000").unwrap(), day);
+        assert_eq!(d.parse_millis("2020-01-01T10:00:00UTC").unwrap(), 1_577_872_800_000);
+        assert_eq!(d.parse_millis("2020-01-01T10:00:00GMT+01:00").unwrap(), 1_577_869_200_000);
+        // values a live 9.6.0 node gives
+        assert_eq!(d.parse_millis("-123.5").unwrap(), -124);
+        assert_eq!(d.parse_millis("-0.5").unwrap(), -1);
+        assert_eq!(d.parse_millis("123.").unwrap(), 123);
         assert_eq!(
-            parse_epoch_millis_to_millis("2021-01-01").unwrap_err().0,
-            "failed to parse date field [2021-01-01] with format [epoch_millis]"
+            d.parse_millis("2020-02-30").unwrap_err(),
+            DateParseError::DateTime("Invalid date 'FEBRUARY 30'".into(), None)
+        );
+        assert_eq!(
+            d.parse_millis("2020-00").unwrap_err(),
+            DateParseError::DateTime("Invalid value for MonthOfYear (valid values 1 - 12): 0".into(), None)
+        );
+        for bad in ["2020-13", "2020-01-01T24:00", "+2020-01-01", "2020-01-01T10:00:00foo", "9999999999999999999", "2020-1-1"] {
+            assert_eq!(
+                d.parse_millis(bad).unwrap_err().chain(),
+                vec![
+                    (
+                        "illegal_argument_exception",
+                        format!("failed to parse date field [{bad}] with format [strict_date_optional_time||epoch_millis]")
+                    ),
+                    ("date_time_parse_exception", "Failed to parse with all enclosed parsers".into()),
+                ],
+                "{bad}"
+            );
+        }
+        assert_eq!(d.parse_millis("").unwrap_err(), DateParseError::IllegalArgument("cannot parse empty datetime".into()));
+        assert!(matches!(d.parse_millis("2020-01-01T10:00:00Europe/Paris"), Err(DateParseError::Unsupported(_))));
+    }
+
+    #[test]
+    fn single_parser_messages() {
+        let e = millis("yyyy-MM-dd", "2020-1-1").unwrap_err();
+        assert_eq!(
+            e.chain(),
+            vec![
+                ("illegal_argument_exception", "failed to parse date field [2020-1-1] with format [yyyy-MM-dd]".into()),
+                ("date_time_parse_exception", "Could not fully parse datetime".into()),
+            ]
+        );
+        assert_eq!(millis("yyyy", "2020").unwrap(), 1_577_836_800_000);
+        assert_eq!(
+            millis("yyyy", "0000").unwrap_err().chain(),
+            vec![
+                ("illegal_argument_exception", "failed to parse date field [0000] with format [yyyy]".into()),
+                (
+                    "date_time_parse_exception",
+                    "Text '0000' could not be parsed: Invalid value for YearOfEra (valid values 1 - 999999999/1000000000): 0".into()
+                ),
+                ("date_time_exception", "Invalid value for YearOfEra (valid values 1 - 999999999/1000000000): 0".into()),
+            ]
+        );
+        assert_eq!(
+            millis("hh:mm", "10:30").unwrap_err(),
+            DateParseError::IllegalArgument(
+                "temporal accessor [{HourOfAmPm=10, MinuteOfHour=30},ISO] cannot be converted to zoned date time".into()
+            )
+        );
+        assert_eq!(
+            millis("yyyy/MM/dd", "2020/13/01").unwrap_err(),
+            DateParseError::DateTime("Invalid value for MonthOfYear (valid values 1 - 12): 13".into(), None)
         );
     }
 
     #[test]
-    fn round_up_semantics() {
-        let day = parse_to_millis("2026-12-12", false).unwrap();
-        assert_eq!(day, 1_797_033_600_000);
-        assert_eq!(parse_to_millis("2026-12-12", true).unwrap(), day + 86_400_000 - 1);
-        // month: round-up stays on the FIRST day (MONTH/DAY default to 1)
-        let dec1 = parse_to_millis("2026-12-01", false).unwrap();
-        assert_eq!(parse_to_millis("2026-12", true).unwrap(), dec1 + 86_400_000 - 1);
-        // hour present: minutes/seconds/nanos round up
-        assert_eq!(parse_to_millis("2026-12-12T10", true).unwrap(), day + 11 * 3_600_000 - 1);
-        assert_eq!(parse_to_millis("2026-12-12T00:00:00Z", true).unwrap(), day + 999);
-        assert_eq!(parse_to_millis("2026-12-12T00:00:00.5", true).unwrap(), day + 500);
-        assert_eq!(parse_to_millis("2026-12-12T02:00:00+02:00", false).unwrap(), day);
-        // 4 digits are a year; long numbers are epoch millis
-        assert_eq!(parse_to_millis("1970", false).unwrap(), 0);
-        assert_eq!(parse_to_millis("1797033600000", false).unwrap(), day);
-        assert!(parse_to_millis("2026-02-30", false).is_err());
+    fn week_based_dates() {
+        // both locales count weeks from Sunday, the first week holding Jan 1st
+        let root = DateFormatter::for_pattern_locale("YYYY-ww", Locale::Root).unwrap();
+        let en = DateFormatter::for_pattern_locale("YYYY-ww", Locale::English).unwrap();
+        for f in [&root, &en] {
+            assert_eq!(f.parse_field_millis("2021-01").unwrap(), 1_609_027_200_000);
+            assert_eq!(f.parse_field_millis("2020-53").unwrap(), 1_609_027_200_000);
+        }
     }
 
     #[test]
-    fn parse_millis_per_format() {
-        let day = 1_420_070_400_000; // 2015-01-01T00:00:00Z
-        assert_eq!(parse_millis("2015-01-01", DateFormat::Default), Ok(day));
-        assert_eq!(parse_millis("now", DateFormat::Default), Err(ParseFailure::Invalid));
-        assert!(matches!(
-            parse_millis("2015-01-01T10:00:00Europe/Berlin", DateFormat::Default),
-            Err(ParseFailure::Unsupported(_))
-        ));
-        assert_eq!(parse_millis("2015/01/01", DateFormat::Default), Err(ParseFailure::Invalid));
-        // the slash format: both patterns, then epoch_millis
-        assert_eq!(parse_millis("2015/01/01", DateFormat::Slash), Ok(day));
-        assert_eq!(parse_millis("2015/01/01 12:10:30", DateFormat::Slash), Ok(day + 43_830_000));
-        assert_eq!(parse_millis("1420070400000", DateFormat::Slash), Ok(day));
-        assert_eq!(parse_millis("2015-01-01", DateFormat::Slash), Err(ParseFailure::Invalid));
-        // what a live 9.6.0 node detects as dates and what it maps as text
-        assert!(parse_millis("+12015/01/01", DateFormat::Slash).is_ok());
-        for text in ["0000/01/01", "2015/1/01", "2015/01/01 24:00:00", "2015/02/30", "12015/01/01", "+2015/01/01", "-2015/01/01"] {
-            assert_eq!(parse_millis(text, DateFormat::Slash), Err(ParseFailure::Invalid), "{text}");
+    fn epoch_formats() {
+        let s = f("epoch_second");
+        assert_eq!(s.parse_field_millis("-1.").unwrap(), -1_000);
+        assert_eq!(s.parse_field_millis("1.5").unwrap(), 1_500);
+        assert_eq!(s.parse_field_millis("-1.5").unwrap(), -1_500);
+        for bad in ["-1.0", "1.0000000001", "+5", "1e3"] {
+            assert!(matches!(s.parse_field_millis(bad), Err(DateParseError::Parse { .. })), "{bad}");
         }
+        assert_eq!(s.parse_date_math_millis("1", true).unwrap(), 1_999);
+        assert_eq!(s.parse_date_math_millis("-1", true).unwrap(), -1);
+        assert_eq!(
+            s.parse_field_millis("31556889864403200").unwrap_err(),
+            DateParseError::DateTime(
+                "Unable to obtain Instant from TemporalAccessor: {NanoOfSecond=0, InstantSeconds=31556889864403200, MicroOfSecond=0, MilliOfSecond=0},ISO of type java.time.format.Parsed".into(),
+                Some("Instant exceeds minimum or maximum instant".into())
+            )
+        );
+        assert_eq!(
+            s.parse_field_millis("31556889864403199").unwrap_err(),
+            DateParseError::DateTime("Invalid value for EpochDay (valid values -365243219162 - 365241780471): 365241780837".into(), None)
+        );
+        let m = f("epoch_millis");
+        assert_eq!(m.parse_field_millis("9223372036854775807").unwrap(), i64::MAX);
+        assert_eq!(m.parse_field_millis("-9223372036854775807").unwrap(), -i64::MAX);
+        assert!(m.parse_field_millis("-9223372036854775808").is_err());
+        assert!(m.parse_field_millis("1.1234567").is_err());
+        assert_eq!(m.parse_date_math_millis("-5", true).unwrap(), -5);
+        // printing
+        assert_eq!(m.format_millis(-1).unwrap(), "-1");
+        assert_eq!(s.format_millis(-1).unwrap(), "-0.001");
+        assert_eq!(s.format_millis(1_583_392_089_123).unwrap(), "1583392089.123");
+        assert_eq!(s.format_millis(-62_167_219_200_000).unwrap(), "-62167219200");
+    }
+
+    #[test]
+    fn year_beyond_a_long() {
+        assert_eq!(
+            millis("uuuuuuuuuu", "0999999999").unwrap_err().chain(),
+            vec![
+                (
+                    "illegal_argument_exception",
+                    "date[+999999999-01-01T00:00:00Z] is too far in the future to be represented in a long milliseconds variable"
+                        .into()
+                ),
+                ("arithmetic_exception", "long overflow".into()),
+            ]
+        );
+        assert_eq!(
+            millis("uuuuuuuuuu", "1000000000").unwrap_err(),
+            DateParseError::DateTime("Invalid value for Year (valid values -999999999 - 999999999): 1000000000".into(), None)
+        );
+    }
+
+    #[test]
+    fn round_up_resolves_smart() {
+        let s = f("yyyy/MM/dd");
+        let feb29 = s.parse_field_millis("2020/02/29").unwrap();
+        assert_eq!(s.parse_date_math_millis("2020/02/30", true).unwrap(), feb29 + 86_400_000 - 1);
+        let e = s.parse_date_math_millis("2020/02/30", false).unwrap_err();
+        assert_eq!(
+            e,
+            DateMathError::Parse(
+                "failed to parse date field [2020/02/30] with format [yyyy/MM/dd]: [Invalid date 'FEBRUARY 30']".into(),
+                Some(DateParseError::DateTime("Invalid date 'FEBRUARY 30'".into(), None))
+            )
+        );
+        assert_eq!(f("hh").parse_date_math_millis("11", true).unwrap(), 86_400_000 - 1);
+    }
+
+    #[test]
+    fn format_patterns() {
+        assert_eq!(DateFormatter::for_pattern("").unwrap_err(), FormatError::Invalid("No date pattern provided".into(), None));
+        assert_eq!(
+            DateFormatter::for_pattern("yyyy||").unwrap_err(),
+            FormatError::Invalid("Cannot have empty element in multi date format pattern: yyyy||".into(), None)
+        );
+        assert_eq!(
+            DateFormatter::for_pattern("yyyy-MM-ddd").unwrap_err(),
+            FormatError::Invalid(
+                "Invalid format: [yyyy-MM-ddd]: Too many pattern letters: d".into(),
+                Some("Too many pattern letters: d".into())
+            )
+        );
+        assert_eq!(
+            DateFormatter::for_pattern("date_tim").unwrap_err(),
+            FormatError::Invalid(
+                "Invalid format: [date_tim]: Unknown pattern letter: t".into(),
+                Some("Unknown pattern letter: t".into())
+            )
+        );
+        assert_eq!(f("8yyyy").pattern(), "yyyy");
+        assert_eq!(f(" yyyy-MM ").pattern(), "yyyy-MM");
+        assert_eq!(f("yyyy||epoch_millis").pattern(), "yyyy||epoch_millis");
     }
 }
