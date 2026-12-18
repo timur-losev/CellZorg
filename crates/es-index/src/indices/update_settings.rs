@@ -209,8 +209,9 @@ fn set_string(items: &[String]) -> String {
 impl IndicesService {
     /// TransportUpdateSettingsAction.masterOperation +
     /// MetadataUpdateSettingsService over concrete indices (request order):
-    /// one cluster state when any index's settings change, none otherwise.
-    pub fn update_settings(&self, names: &[String], req: &SettingsUpdate) -> Result<(), EsException> {
+    /// one cluster state when any index's settings change, none otherwise
+    /// (whether one was published).
+    pub fn update_settings(&self, names: &[String], req: &SettingsUpdate) -> Result<bool, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         let normalized = normalize_prefix(&req.settings);
 
@@ -381,7 +382,7 @@ impl IndicesService {
             maybe_update_cluster_blocks(&open_settings, &original[p], meta, services[p].is_closed());
         }
         if !changed.contains(&true) {
-            return Ok(());
+            return Ok(false);
         }
         let changed_metas: Vec<IndexMetadata> =
             metas.iter().zip(&changed).filter(|(_, &c)| c).map(|(m, _)| m.clone()).collect();
@@ -390,7 +391,7 @@ impl IndicesService {
         for meta in changed_metas {
             self.record_and_apply(&services, meta)?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

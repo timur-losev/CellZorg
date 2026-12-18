@@ -795,6 +795,9 @@ pub struct CreateIndexRequest {
     pub aliases: Vec<(String, AliasMetadata)>,
     /// wait_for_active_shards: None for the default, -1 for all
     pub wait_for_active_shards: Option<i32>,
+    /// the request's ack timeout in milliseconds (None: the default), which
+    /// also bounds the wait for active shards
+    pub ack_timeout: Option<i64>,
 }
 
 /// AutoCreateAction's decision for an index to create, given the composable
@@ -1256,13 +1259,13 @@ impl IndicesService {
         // only the primary ever becomes active here: ALL is satisfiable
         // without replicas, any count above one never is (Elasticsearch
         // would create the index, then answer shards_acknowledged false once
-        // the wait timed out)
+        // the wait timed out; a timeout of zero or less gives up at once)
         let needs_more = match req.wait_for_active_shards {
             None | Some(0) | Some(1) => false,
             Some(-1) => settings.replicas > 0,
             Some(_) => true,
         };
-        if needs_more {
+        if needs_more && req.ack_timeout.unwrap_or(30_000) > 0 {
             return Err(EsException::not_supported(
                 "waiting for more than one active shard copy is not supported yet (replicas stay unassigned)",
             ));
@@ -1325,18 +1328,19 @@ impl IndicesService {
         if self.get(name).is_none() && !self.foreign.contains_key(name) {
             return Err(EsException::index_not_found(name));
         }
-        self.delete_indices(&[name.to_string()])
+        self.delete_indices(&[name.to_string()]).map(|_| ())
     }
 
-    /// MetadataDeleteIndexService.deleteIndices + IndicesService.removeIndex(DELETED):
+    /// MetadataDeleteIndexService.deleteIndices + IndicesService.removeIndex(DELETED)
+    /// (whether a cluster state was published):
     /// one cluster state update removes every index and adds a tombstone
     /// for each, or fails before removing any. A name no longer in the
     /// state (deleted by a concurrent request after resolution) is skipped.
-    pub fn delete_indices(&self, names: &[String]) -> Result<(), EsException> {
+    pub fn delete_indices(&self, names: &[String]) -> Result<bool, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         let targets = self.deletion_targets(&gateway, names)?;
         if targets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // the master publishes the deletion with the tombstones, then the
         // data node removes the indices
@@ -1344,7 +1348,8 @@ impl IndicesService {
         gateway
             .publish(&self.owned_metadata(None, &without), &tombstones(&targets))
             .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
-        self.remove_indices(targets)
+        self.remove_indices(targets)?;
+        Ok(true)
     }
 
     /// The checks of MetadataDeleteIndexService.deleteIndices: the indices
@@ -1429,8 +1434,9 @@ impl IndicesService {
     /// MetadataIndexAliasesService: one cluster state update for the alias
     /// actions of a request (indices removed by remove_index actions go with
     /// it, with their tombstones), then the data node applies the new index
-    /// metadata. A request that changes nothing publishes nothing.
-    pub fn update_aliases(&self, actions: &[AliasAction], validate_filter: &FilterValidator) -> Result<(), EsException> {
+    /// metadata. A request that changes nothing publishes nothing (whether
+    /// a cluster state was published).
+    pub fn update_aliases(&self, actions: &[AliasAction], validate_filter: &FilterValidator) -> Result<bool, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         for action in actions {
             if let AliasAction::Add { alias, .. } = action {
@@ -1445,7 +1451,7 @@ impl IndicesService {
         };
         let update = apply_alias_actions(&project, actions, validate_filter)?;
         if update.is_noop() {
-            return Ok(());
+            return Ok(false);
         }
         let targets = self.deletion_targets(&gateway, &update.removed)?;
         let mut without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
@@ -1465,7 +1471,7 @@ impl IndicesService {
                 .map_err(|e| EsException::internal(format!("failed to apply the alias update of [{}]: {e}", meta.name)))?;
             *svc.metadata.lock().unwrap() = meta;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The write operations of a shard request (one shard of one index),
@@ -1522,8 +1528,9 @@ impl IndicesService {
     /// for an explicit update (MergeReason.MAPPING_UPDATE) of the given
     /// indices, in order. One task: the first index that refuses the update
     /// fails it and nothing is published; an index whose mapping source the
-    /// update leaves unchanged is not touched.
-    pub fn put_mapping(&self, names: &[String], incoming: &Mapping) -> Result<(), EsException> {
+    /// update leaves unchanged is not touched (whether a cluster state was
+    /// published).
+    pub fn put_mapping(&self, names: &[String], incoming: &Mapping) -> Result<bool, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         let mut services = Vec::new();
         for name in names {
@@ -1550,9 +1557,9 @@ impl IndicesService {
             changes.push((svc.as_ref(), merged, meta));
         }
         if changes.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        self.publish_mapping_updates(&mut gateway, changes)
+        self.publish_mapping_updates(&mut gateway, changes).map(|()| true)
     }
 
     /// Publish the new metadata of indices whose mapping changed, then have
@@ -1670,8 +1677,8 @@ impl IndicesService {
     /// shard limit for the closed ones, then one cluster state with them
     /// open (verified_before_close removed, settings version + 1, version
     /// + 1) and the reroute that assigns their copies (`reassign`). Indices
-    /// already open are left alone.
-    pub fn open_indices(&self, names: &[String]) -> Result<(), EsException> {
+    /// already open are left alone (whether a cluster state was published).
+    pub fn open_indices(&self, names: &[String]) -> Result<bool, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         let mut targets: Vec<Arc<IndexService>> = Vec::new();
         for name in names {
@@ -1692,7 +1699,7 @@ impl IndicesService {
             targets.iter().map(|s| s.number_of_shards() as i64 * (1 + s.number_of_replicas() as i64)).sum();
         self.validate_new_shards(new_shards)?;
         if targets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let opened: Vec<IndexMetadata> = targets
             .iter()
@@ -1710,7 +1717,8 @@ impl IndicesService {
         for svc in &targets {
             svc.closed_shards.lock().unwrap().clear();
         }
-        self.reassign(&mut gateway, &targets, opened)
+        self.reassign(&mut gateway, &targets, opened)?;
+        Ok(true)
     }
 
     /// The reroute after indices changed state, and the data node following
@@ -1939,6 +1947,7 @@ mod tests {
             mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
             aliases: Vec::new(),
             wait_for_active_shards: None,
+            ack_timeout: None,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -1999,6 +2008,7 @@ mod tests {
             mapping: Some(serde_json::json!({"properties": {"o": {"type": "object", "enabled": false}}})),
             aliases: Vec::new(),
             wait_for_active_shards: None,
+            ack_timeout: None,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -2244,6 +2254,7 @@ mod tests {
             mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
             aliases: Vec::new(),
             wait_for_active_shards: None,
+            ack_timeout: None,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);

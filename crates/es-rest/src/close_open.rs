@@ -23,10 +23,13 @@
 // (default true) and this node serves no cluster settings API, so closing
 // is always enabled.
 
+use std::time::Instant;
+
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::settings::parse_active_shard_count;
 
+use crate::ack::{acknowledged, shards_acknowledged};
 use crate::action::Node;
 use crate::admin::fail_destructive;
 use crate::http::Response;
@@ -43,18 +46,10 @@ const CLOSE_OPTIONS: IndicesOptions = IndicesOptions::STRICT_EXPAND_OPEN;
 const OPEN_OPTIONS: IndicesOptions =
     IndicesOptions { match_open: false, match_closed: true, ..IndicesOptions::STRICT_EXPAND_OPEN };
 
-/// ActiveShardsObserver over the indices the request waits for: only the
-/// primaries ever become active here, so ALL is met when no index has
-/// replicas and a count above one never is. Whether the wait is met; when
-/// it is not, the observer gives up at the ack timeout and the response
-/// says shards_acknowledged: false. An ack timeout of -1 never gives up:
-/// such a request would hang, and is refused instead.
-fn active_shards_met(
-    project: &Project,
-    wait_for: Option<i32>,
-    waited: &[String],
-    ack_timeout: Option<i64>,
-) -> Result<bool, EsException> {
+/// Whether the primaries of `waited`, the only copies that ever become
+/// active here, can meet the requested count: ALL when no index has
+/// replicas, a count above one never (but for no index at all).
+fn reachable(project: &Project, wait_for: Option<i32>, waited: &[String]) -> bool {
     let replicas = |name: &String| {
         project
             .indices
@@ -66,26 +61,11 @@ fn active_shards_met(
             })
             .unwrap_or(1)
     };
-    let needs_more = match wait_for {
-        None | Some(0) | Some(1) => false,
-        Some(-1) => waited.iter().any(|n| replicas(n) > 0),
-        Some(_) => !waited.is_empty(),
-    };
-    if needs_more && ack_timeout.unwrap_or(DEFAULT_ACK_TIMEOUT_MS) < 0 {
-        return Err(EsException::not_supported(
-            "waiting without a timeout for shard copies that never start (replicas stay unassigned) is not supported",
-        ));
+    match wait_for {
+        None | Some(0) | Some(1) => true,
+        Some(-1) => !waited.iter().any(|n| replicas(n) > 0),
+        Some(_) => waited.is_empty(),
     }
-    Ok(!needs_more)
-}
-
-/// AcknowledgedRequest.DEFAULT_ACK_TIMEOUT
-const DEFAULT_ACK_TIMEOUT_MS: i64 = 30_000;
-
-/// The observer's wait for copies that never start: the ack timeout.
-fn wait_out(ack_timeout: Option<i64>) {
-    let ms = ack_timeout.unwrap_or(DEFAULT_ACK_TIMEOUT_MS).max(0) as u64;
-    std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 
 /// RestCloseIndexAction + TransportCloseIndexAction.
@@ -118,15 +98,16 @@ pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     }
     // the indices this request closes are the ones waited for
     let closing: Vec<String> = names.iter().filter(|n| project.indices.get(*n).is_some_and(|m| m.open)).cloned().collect();
-    let met = active_shards_met(&project, wait_for, &closing, ack_timeout)?;
+    let reachable = reachable(&project, wait_for, &closing);
     let closed = node.indices_service()?.close_indices(&names)?;
     if closed.is_empty() {
         // CloseIndexResponse.EMPTY
         return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":false,"indices":{}}"#.into()));
     }
-    if !met {
-        wait_out(ack_timeout);
-    }
+    // acknowledged: no shard failed its verification; the closed copies
+    // are reassigned in the closed state, so they are initializing when
+    // the observer first looks
+    let met = shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout);
     let members: Vec<String> = closed.iter().map(|(name, _)| format!(r#"{}:{{"closed":true}}"#, string(name))).collect();
     Ok(Response::json(
         200,
@@ -156,11 +137,12 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
     if names.is_empty() {
         return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":true}"#.into()));
     }
-    // every concrete index is waited for, open already or not
-    let met = active_shards_met(&project, wait_for, &names, ack_timeout)?;
-    node.indices_service()?.open_indices(&names)?;
-    if !met {
-        wait_out(ack_timeout);
-    }
-    Ok(Response::json(200, format!(r#"{{"acknowledged":true,"shards_acknowledged":{met}}}"#)))
+    // every concrete index is waited for, open already or not; the copies
+    // of the indices opened now are initializing when first looked at
+    let reachable = reachable(&project, wait_for, &names);
+    let started = Instant::now();
+    let opened = node.indices_service()?.open_indices(&names)?;
+    let acknowledged = acknowledged(ack_timeout, opened, started.elapsed());
+    let met = acknowledged && shards_acknowledged(wait_for == Some(0), reachable, opened, ack_timeout);
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{met}}}"#)))
 }

@@ -171,7 +171,7 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
             }
         }
     }
-    let _ack_timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     let _master_timeout = req.param_as_time("master_timeout")?;
     let wait_for = match req.param("wait_for_active_shards") {
         Some(w) => Some(parse_active_shard_count(&w)?),
@@ -180,6 +180,7 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     req.finish_prepare()?;
     // checked against the index's settings once templates are applied
     create.wait_for_active_shards = wait_for;
+    create.ack_timeout = ack_timeout;
     // TransportCreateIndexAction.masterOperation: the index is created
     // under the date math resolution of the requested name, which stays
     // the provided_name setting
@@ -192,10 +193,16 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         *alias = crate::resolver::resolve_date_math(alias)?;
     }
     let indices = node.indices_service()?;
+    let started = std::time::Instant::now();
     indices.create_index(&create, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
+    let acknowledged = crate::ack::acknowledged(ack_timeout, true, started.elapsed());
+    // MetadataCreateIndexService.createIndex: an acknowledged creation then
+    // waits for its new copies (a count they cannot meet was refused above
+    // unless the timeout gives up at once)
+    let shards = acknowledged && crate::ack::shards_acknowledged(wait_for == Some(0), true, true, ack_timeout);
     Ok(Response::json(
         200,
-        format!(r#"{{"acknowledged":true,"shards_acknowledged":true,"index":{}}}"#, string(&create.name)),
+        format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{shards},"index":{}}}"#, string(&create.name)),
     ))
 }
 
@@ -237,7 +244,7 @@ pub(crate) fn fail_destructive(requires_name: bool, expressions: &[String]) -> R
 /// RestDeleteIndexAction + TransportDeleteIndexAction + MetadataDeleteIndexService.
 pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let expressions = split_string_by_comma(&req.param("index").unwrap_or_default());
-    let _ack_timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     let _master_timeout = req.param_as_time("master_timeout")?;
     let options = IndicesOptions::from_request(req, DELETE_INDEX_OPTIONS)?;
     req.finish_prepare()?;
@@ -251,10 +258,13 @@ pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let names = concrete_index_names(&project, options, false, &expressions)?;
     // TransportDeleteIndexAction.checkBlock: indicesAllowReleaseResources
     project.check_release_resources(&names)?;
+    let mut acknowledged = true;
     if !names.is_empty() {
-        node.indices_service()?.delete_indices(&names)?;
+        let started = std::time::Instant::now();
+        let published = node.indices_service()?.delete_indices(&names)?;
+        acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
     }
-    Ok(Response::json(200, r#"{"acknowledged":true}"#.into()))
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
 }
 
 fn shards_body(total: u32, successful: u32) -> String {

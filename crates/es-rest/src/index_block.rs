@@ -14,8 +14,6 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java (APIBlock.fromName)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexStateService.java
 //     (addIndexBlock: the data stream write indices)
-//   server/src/main/java/org/elasticsearch/cluster/service/MasterService.java
-//     (AckCountDownListener: when an acked update times out)
 //   server/src/main/java/org/elasticsearch/action/support/DefaultShardOperationFailedException.java (toXContent)
 //   server/src/main/java/org/elasticsearch/rest/RestStatus.java (the names of the error statuses)
 //
@@ -23,7 +21,7 @@
 // layer and transport actions around IndicesService::add_index_block and
 // ::remove_index_block.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use es_index::blocks::{BlockLevel, ClusterBlock, API_BLOCKS};
 use es_index::errors::EsException;
@@ -40,9 +38,6 @@ use crate::rest::{exception_fields, failure_xcontent, RestRequest};
 /// AddIndexBlockRequest's and RemoveIndexBlockRequest's default indices
 /// options (strictExpandOpen()).
 const BLOCK_OPTIONS: IndicesOptions = IndicesOptions::STRICT_EXPAND_OPEN;
-
-/// AcknowledgedRequest.DEFAULT_ACK_TIMEOUT
-const DEFAULT_ACK_TIMEOUT_MS: i64 = 30_000;
 
 /// An IndexMetadata.APIBlock: name, setting, block.
 type ApiBlock = (&'static str, &'static str, &'static ClusterBlock);
@@ -91,14 +86,6 @@ fn ensure_managed(node: &Node, names: &[String], what: &str) -> Result<(), EsExc
         Some(name) => Err(EsException::not_supported(format!("{what} index [{name}] is not supported yet"))),
         None => Ok(()),
     }
-}
-
-/// AckCountDownListener on one node: the update is acknowledged when the
-/// node applied it before the ack timeout ran out (a timeout of zero never
-/// waits; -1 waits for ever).
-fn acknowledged(ack_timeout: Option<i64>, elapsed: Duration) -> bool {
-    let timeout = ack_timeout.unwrap_or(DEFAULT_ACK_TIMEOUT_MS);
-    timeout < 0 || elapsed.as_millis() < timeout as u128
 }
 
 /// RestStatus.name() of an error status.
@@ -224,7 +211,8 @@ pub fn remove_index_block(node: &Node, req: &RestRequest) -> Result<Response, Es
     ensure_managed(node, &names, "removing a block from")?;
     let started = Instant::now();
     let results = node.indices_service()?.remove_index_block(&names, block.2, block.1)?;
-    let acknowledged = acknowledged(ack_timeout, started.elapsed());
+    // the task's cluster state is new even when nothing changed
+    let acknowledged = crate::ack::acknowledged(ack_timeout, true, started.elapsed());
     let entries: Vec<String> = results
         .iter()
         .map(|(name, failure)| match failure {
@@ -254,13 +242,5 @@ mod tests {
             "Validation Failed: 1: index is missing;2: read_only_allow_delete block is for internal use only;"
         );
         assert!(validate(&["i".into()], api_block(Some("read".into())).unwrap()).is_ok());
-    }
-
-    #[test]
-    fn acknowledges_within_the_ack_timeout() {
-        assert!(acknowledged(None, Duration::from_millis(5)));
-        assert!(!acknowledged(Some(0), Duration::ZERO));
-        assert!(!acknowledged(Some(1), Duration::from_millis(1)));
-        assert!(acknowledged(Some(-1), Duration::from_secs(60)));
     }
 }

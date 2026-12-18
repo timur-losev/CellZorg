@@ -957,7 +957,7 @@ struct ActionResult {
 
 /// TransportIndicesAliasesAction.masterOperation +
 /// MetadataIndexAliasesService, then the response.
-fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>) -> Result<Response, EsException> {
+fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: Option<i64>) -> Result<Response, EsException> {
     let project = Project::from_node(node)?;
     // TransportIndicesAliasesAction.checkBlock: the actions' index
     // expressions as given (a wildcard names no blocked index)
@@ -1035,9 +1035,11 @@ fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>) -> Result<Resp
         return Err(aliases_not_found(&names));
     }
     let indices = node.indices_service()?;
-    indices.update_aliases(&final_actions, &validate_alias_filter)?;
+    let started = std::time::Instant::now();
+    let published = indices.update_aliases(&final_actions, &validate_alias_filter)?;
+    let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
     let errors = results.iter().any(|r| r.error.is_some());
-    let mut body = format!(r#"{{"acknowledged":true,"errors":{errors}"#);
+    let mut body = format!(r#"{{"acknowledged":{acknowledged},"errors":{errors}"#);
     if errors {
         let rendered: Vec<String> = results
             .iter()
@@ -1069,7 +1071,7 @@ fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>) -> Result<Resp
 /// RestIndicesAliasesAction: POST /_aliases
 pub fn update_aliases(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let _master_timeout = req.param_as_time("master_timeout")?;
-    let _timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     let body = req.required_content()?;
     let root = parse_json(body).map_err(body_parse_error)?;
     let actions = parse_update_aliases(&root)?;
@@ -1077,7 +1079,7 @@ pub fn update_aliases(node: &Node, req: &RestRequest) -> Result<Response, EsExce
         return Err(EsException::illegal_argument("No action specified"));
     }
     req.finish_prepare()?;
-    execute_alias_actions(node, actions)
+    execute_alias_actions(node, actions, ack_timeout)
 }
 
 /// RestIndexPutAliasAction: PUT|POST /{index}/_alias/{name} and friends.
@@ -1125,7 +1127,7 @@ pub fn put_alias(node: &Node, req: &RestRequest) -> Result<Response, EsException
         }
     }
     let _master_timeout = req.param_as_time("master_timeout")?;
-    let _timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     req.finish_prepare()?;
     let mut action = AliasActions::new(ActionType::Add);
     action.set_indices(indices)?;
@@ -1142,7 +1144,7 @@ pub fn put_alias(node: &Node, req: &RestRequest) -> Result<Response, EsException
     }
     action.write_index = write_index;
     action.validate()?;
-    execute_alias_actions(node, vec![action])
+    execute_alias_actions(node, vec![action], ack_timeout)
 }
 
 /// RestIndexDeleteAliasesAction: DELETE /{index}/_alias/{name}
@@ -1150,13 +1152,13 @@ pub fn delete_alias(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let indices = split_string_by_comma(&req.param("index").unwrap_or_default());
     let aliases = split_string_by_comma(&req.param("name").unwrap_or_default());
     let _master_timeout = req.param_as_time("master_timeout")?;
-    let _timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     req.finish_prepare()?;
     let mut action = AliasActions::new(ActionType::Remove);
     action.set_indices(indices)?;
     action.set_aliases(aliases)?;
     action.validate()?;
-    execute_alias_actions(node, vec![action])
+    execute_alias_actions(node, vec![action], ack_timeout)
 }
 
 /// IndicesOptions.STRICT_EXPAND_OPEN_CLOSED_HIDDEN_NO_SELECTORS

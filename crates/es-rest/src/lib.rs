@@ -7,6 +7,7 @@
 // (get index, mappings, settings), cluster health, document writes and
 // reads, search and count.
 
+pub mod ack;
 pub mod action;
 pub mod admin;
 pub mod aggs;

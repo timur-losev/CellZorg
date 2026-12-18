@@ -79,7 +79,7 @@ fn malformed_body(body: &[u8], e: es_data::json::JsonError) -> EsException {
 pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let expressions = split_string_by_comma(&req.param("index").unwrap_or_default());
     let body = req.required_content()?;
-    let _ack_timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     let _master_timeout = req.param_as_time("master_timeout")?;
     let options = IndicesOptions::from_request(req, PUT_MAPPING_OPTIONS)?;
     let write_index_only = req.param_as_bool("write_index_only", false)?;
@@ -113,6 +113,8 @@ pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     // into an ordered map
     let parsed = parse_json(body).map_err(|e| malformed_body(body, e))?;
     let incoming = Mapping::parse_put(&to_value(&parsed)).map_err(mapping_exception)?;
-    indices.put_mapping(&names, &incoming)?;
-    Ok(Response::json(200, r#"{"acknowledged":true}"#.into()))
+    let started = std::time::Instant::now();
+    let published = indices.put_mapping(&names, &incoming)?;
+    let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
 }

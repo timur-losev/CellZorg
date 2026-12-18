@@ -67,7 +67,7 @@ fn settings_from_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, EsE
 /// RestUpdateSettingsAction.prepareRequest, then TransportUpdateSettingsAction.
 pub fn put_settings(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let expressions = split_string_by_comma(&req.param("index").unwrap_or_default());
-    let _ack_timeout = req.param_as_time("timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
     let preserve_existing = req.param_as_bool("preserve_existing", false)?;
     let _master_timeout = req.param_as_time("master_timeout")?;
     let options = IndicesOptions::from_request(req, UPDATE_SETTINGS_OPTIONS)?;
@@ -101,6 +101,8 @@ pub fn put_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         // checkForSystemIndexViolations compares with the descriptors
         return Err(EsException::not_supported(format!("updating the settings of system index [{name}] is not supported yet")));
     }
-    indices.update_settings(&names, &SettingsUpdate { settings, preserve_existing, reopen })?;
-    Ok(Response::json(200, r#"{"acknowledged":true}"#.into()))
+    let started = std::time::Instant::now();
+    let published = indices.update_settings(&names, &SettingsUpdate { settings, preserve_existing, reopen })?;
+    let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
 }

@@ -1,0 +1,656 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ta-at1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-lti-at1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-it-at",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-at",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lt-at",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a?timeout=0s",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_mapping?timeout=0s",
+  "body": {
+   "properties": {
+    "f0s": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_settings?timeout=0s",
+  "body": {
+   "refresh_interval": "2s"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases?timeout=0s",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "zz-at-a",
+      "alias": "zz-at-al"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_alias/zz-at-al2?timeout=0s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a/_alias/zz-at-al2?timeout=0s"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_block/write?timeout=0s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a/_block/write?timeout=0s"
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-at?timeout=0s",
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-it-at?timeout=0s",
+  "body": {
+   "index_patterns": [
+    "zz-ta-at*"
+   ],
+   "composed_of": [
+    "zz-ct-at"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lt-at?timeout=0s",
+  "body": {
+   "index_patterns": [
+    "zz-lti-at*"
+   ],
+   "settings": {
+    "number_of_shards": 1
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-it-at?timeout=0s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-at?timeout=0s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lt-at?timeout=0s"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-a/_close?timeout=0s"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-a/_open?timeout=0s"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a?timeout=0s"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-at-a"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a?timeout=-1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_mapping?timeout=-1",
+  "body": {
+   "properties": {
+    "fm1": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_settings?timeout=-1",
+  "body": {
+   "refresh_interval": "1s"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases?timeout=-1",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "zz-at-a",
+      "alias": "zz-at-al"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_alias/zz-at-al2?timeout=-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a/_alias/zz-at-al2?timeout=-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_block/write?timeout=-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a/_block/write?timeout=-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-at?timeout=-1",
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-it-at?timeout=-1",
+  "body": {
+   "index_patterns": [
+    "zz-ta-at*"
+   ],
+   "composed_of": [
+    "zz-ct-at"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lt-at?timeout=-1",
+  "body": {
+   "index_patterns": [
+    "zz-lti-at*"
+   ],
+   "settings": {
+    "number_of_shards": 1
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-it-at?timeout=-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-at?timeout=-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lt-at?timeout=-1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-a/_close?timeout=-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-a/_open?timeout=-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a?timeout=-1"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-at-a"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a?timeout=0ms",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_mapping?timeout=0ms",
+  "body": {
+   "properties": {
+    "f0ms": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_settings?timeout=0ms",
+  "body": {
+   "refresh_interval": "2s"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_aliases?timeout=0ms",
+  "body": {
+   "actions": [
+    {
+     "add": {
+      "index": "zz-at-a",
+      "alias": "zz-at-al"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_alias/zz-at-al2?timeout=0ms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a/_alias/zz-at-al2?timeout=0ms"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a/_block/write?timeout=0ms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a/_block/write?timeout=0ms"
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-at?timeout=0ms",
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_replicas": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-it-at?timeout=0ms",
+  "body": {
+   "index_patterns": [
+    "zz-ta-at*"
+   ],
+   "composed_of": [
+    "zz-ct-at"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lt-at?timeout=0ms",
+  "body": {
+   "index_patterns": [
+    "zz-lti-at*"
+   ],
+   "settings": {
+    "number_of_shards": 1
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-it-at?timeout=0ms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-at?timeout=0ms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lt-at?timeout=0ms"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-a/_close?timeout=0ms"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-a/_open?timeout=0ms"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-a?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a?timeout=0ms"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-at-a"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b?master_timeout=0s",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_settings?master_timeout=0s",
+  "body": {
+   "refresh_interval": "2s"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_mapping?master_timeout=0s",
+  "body": {
+   "properties": {
+    "g": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-b?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_close?master_timeout=0s"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_open?master_timeout=0s&wait_for_active_shards=0"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-b?master_timeout=0s"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b?timeout=0s&wait_for_active_shards=0",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-b"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b?timeout=-1&wait_for_active_shards=0",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-b?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_close?timeout=0s&wait_for_active_shards=0"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-b?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_open?timeout=-1&wait_for_active_shards=0"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-b?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_open?timeout=0s"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_settings?timeout=0s",
+  "body": {
+   "refresh_interval": "2s"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_settings?timeout=0s",
+  "body": {
+   "refresh_interval": "2s"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_mapping?timeout=0s",
+  "body": {
+   "properties": {
+    "g": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_mapping?timeout=0s",
+  "body": {
+   "properties": {
+    "g": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_alias/zz-at-alb?timeout=0s"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-b/_alias/zz-at-alb?timeout=0s"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_close?timeout=-1&wait_for_active_shards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-at-b?wait_for_status=green&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-at-b/_open?timeout=-1&wait_for_active_shards=2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a?timeout=-1&wait_for_active_shards=2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-at-a?timeout=0s&wait_for_active_shards=all",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a?timeout=0s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-a",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-at-b",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ta-at1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-lti-at1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-it-at",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-at",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lt-at",
+  "compare": false
+ }
+]
