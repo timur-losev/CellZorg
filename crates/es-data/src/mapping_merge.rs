@@ -262,6 +262,14 @@ fn object_conflict(path: &str) -> MergeError {
 /// FieldMapper.Builder.mergeWith then mergeFromBuilder: the parameters in
 /// order (conflicts collected), the multi-fields (each merge throwing at
 /// once), validate(), then the collected conflicts.
+/// A dynamic update's field meeting a field the mapping holds
+/// (MAPPING_AUTO_UPDATE): the dense_vector dims a first document sets,
+/// merged as Builder.mergeWith merges them. The update brings no new
+/// multi-fields, so the fields budget is not touched.
+pub(crate) fn merge_dynamic_field(existing: &FieldMapping, incoming: &FieldMapping) -> Result<FieldMapping, MergeError> {
+    merge_field(existing, incoming, &mut Budget { remaining: i64::MAX })
+}
+
 fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Budget) -> Result<FieldMapping, MergeError> {
     let full = &existing.full_path;
     let (from, to) = (existing.kind.type_name(), incoming.kind.type_name());

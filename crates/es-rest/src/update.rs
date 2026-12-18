@@ -461,7 +461,7 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
             return Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard));
         }
     }
-    let Some(g) = found else {
+    let Some(mut g) = found else {
         // prepareUpsert
         if r.upsert.is_none() && !r.doc_as_upsert {
             return Err(shard_error(EsException::new("document_missing_exception", format!("[{}]: document missing", r.id), 404)));
@@ -485,6 +485,8 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
     if g.source.is_empty() {
         return Err(shard_error(EsException::new("document_source_missing_exception", format!("[{}]: document source missing", r.id), 400)));
     }
+    // getForUpdate reads with FETCH_ALL_SOURCE: the vectors put back
+    g.source = crate::synthetic_vectors::source_for_update(&svc.mapping(), &g.source, &g.vectors)?;
     let (Some((_, changes)), None) = (&r.doc, &r.script) else {
         let script = r.script.as_ref().expect("validated: a script or a doc");
         return Err(EsException::not_supported(format!(
@@ -611,7 +613,7 @@ pub(crate) fn get_result(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw:
 
 /// A value of a map XContentHelper.convertToMap returns.
 #[derive(Clone, Debug)]
-enum Value {
+pub(crate) enum Value {
     Null,
     Bool(bool),
     /// an Integer, Long or BigInteger as its decimal text (which of them
@@ -621,15 +623,18 @@ enum Value {
     Str(String),
     List(Vec<Value>),
     Map(JMap),
+    /// a value already written as JSON (the list of Float or Byte values
+    /// a vector is put back into a source as)
+    Raw(String),
 }
 
 /// A java.util.Map: a HashMap (an unordered parse, iterating in hash
 /// order) or a LinkedHashMap (an ordered parse, in insertion order).
 #[derive(Clone, Debug)]
-struct JMap {
+pub(crate) struct JMap {
     /// in insertion order
-    entries: Vec<(String, Value)>,
-    hashed: bool,
+    pub(crate) entries: Vec<(String, Value)>,
+    pub(crate) hashed: bool,
 }
 
 impl JMap {
@@ -658,6 +663,7 @@ impl PartialEq for Value {
             // Double.equals: doubleToLongBits, so -0.0 != 0.0 and NaN == NaN
             (Value::Double(a), Value::Double(b)) => a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Raw(a), Value::Raw(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             // AbstractMap.equals: the same mappings, in any order
             (Value::Map(a), Value::Map(b)) => {
@@ -671,7 +677,7 @@ impl PartialEq for Value {
 /// The value XContentParser.map() / mapOrdered() reads for a node
 /// (numberValue: Integer, Long or BigInteger for an integer, Double for
 /// any other number).
-fn from_node(n: &JNode, hashed: bool) -> Value {
+pub(crate) fn from_node(n: &JNode, hashed: bool) -> Value {
     match &n.val {
         JVal::Null => Value::Null,
         JVal::Bool(b) => Value::Bool(*b),
@@ -721,7 +727,7 @@ fn update(source: &mut JMap, changes: &JMap, check_updates_are_unequal: bool) ->
 }
 
 /// XContentBuilder.map
-fn write_map(m: &JMap, out: &mut String) {
+pub(crate) fn write_map(m: &JMap, out: &mut String) {
     out.push('{');
     for (n, i) in m.iteration_order().into_iter().enumerate() {
         if n > 0 {
@@ -746,6 +752,7 @@ fn write_value(v: &Value, out: &mut String) {
         Value::Double(d) if d.is_infinite() => out.push_str(if *d > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" }),
         Value::Double(d) => out.push_str(&java_double(*d)),
         Value::Str(s) => out.push_str(&string(s)),
+        Value::Raw(json) => out.push_str(json),
         Value::List(items) => {
             out.push('[');
             for (n, item) in items.iter().enumerate() {

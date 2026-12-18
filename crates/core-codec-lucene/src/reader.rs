@@ -5,6 +5,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
 //   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerFieldPostingsFormat.java (FieldsReader)
 //   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else doc values)
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary)
 //   (composition over the ported format readers in this crate)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -463,6 +464,49 @@ impl SegmentHandle {
                 }
             }
             _ => return Err(format!("field {name} is not numeric doc values").into()),
+        }
+        Ok(Some(out))
+    }
+
+    /// BINARY doc values per doc, dense by docID (None for a doc without a
+    /// value): Lucene90DocValuesProducer's binary entry, the values back to
+    /// back in the data file, fixed-length when the entry's minimum and
+    /// maximum lengths agree, else delimited by the monotonic addresses.
+    pub fn binary_dv_by_doc(&self, name: &str) -> Result<Option<Vec<Option<Vec<u8>>>>, BoxErr> {
+        let Some((entry, dvd)) = self.dv_entry(name)? else {
+            return Ok(None);
+        };
+        let doc_values::DvEntry::Binary(e) = &entry else {
+            return Err(format!("field {name} is not binary doc values").into());
+        };
+        let docs = doc_values::docs_with_field(
+            &dvd,
+            e.docs_with_field_offset,
+            e.docs_with_field_length,
+            e.dense_rank_power,
+            e.num_docs_with_field as u64,
+        )?
+        .unwrap_or_else(|| (0..self.max_doc).collect());
+        let data = dvd
+            .get(e.data_offset as usize..(e.data_offset + e.data_length) as usize)
+            .ok_or_else(|| format!("binary doc values of {name} past the data file"))?;
+        let mut out = vec![None; self.max_doc as usize];
+        for (j, d) in docs.iter().enumerate() {
+            let (start, end) = match &e.addresses {
+                Some((off, meta)) => {
+                    let addresses = &dvd[*off as usize..];
+                    (
+                        doc_values::monotonic_get(meta, addresses, j as u64)? as usize,
+                        doc_values::monotonic_get(meta, addresses, j as u64 + 1)? as usize,
+                    )
+                }
+                None => {
+                    let len = e.max_length as usize;
+                    (j * len, (j + 1) * len)
+                }
+            };
+            let value = data.get(start..end).ok_or_else(|| format!("binary doc value of {name} past its data"))?;
+            out[*d as usize] = Some(value.to_vec());
         }
         Ok(Some(out))
     }

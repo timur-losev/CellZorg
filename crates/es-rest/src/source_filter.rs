@@ -4,8 +4,9 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java
-//     (of, fromXContent, parseStringArray, parseFromRestRequest, filter, hasFilter)
-//   server/src/main/java/org/elasticsearch/search/lookup/SourceFilter.java (excludesAll too)
+//     (of, fromXContent, parseStringArray, parseFromRestRequest, filter, hasFilter, excludeVectors)
+//   server/src/main/java/org/elasticsearch/search/lookup/SourceFilter.java
+//     (excludesAll, isExplicitlyIncluded, isPathFiltered too)
 //   server/src/main/java/org/elasticsearch/search/lookup/Source.java (filter, empty)
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/XContentFactory.java (xContentType)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
@@ -45,11 +46,14 @@ pub struct FetchSourceContext {
     pub fetch: bool,
     pub includes: Vec<String>,
     pub excludes: Vec<String>,
+    /// excludeVectors: whether dense vector values are left out of the
+    /// source (None: index.mapping.exclude_source_vectors decides)
+    pub exclude_vectors: Option<bool>,
 }
 
 impl FetchSourceContext {
     pub fn of(fetch: bool, includes: Vec<String>, excludes: Vec<String>) -> FetchSourceContext {
-        FetchSourceContext { fetch, includes, excludes }
+        FetchSourceContext { fetch, includes, excludes, exclude_vectors: None }
     }
 
     /// FetchSourceContext.parseFromRestRequest: `_source` (true, false or
@@ -75,7 +79,9 @@ impl FetchSourceContext {
         }
         let exclude_vectors = req.param_as_opt_bool("_source_exclude_vectors")?;
         if exclude_vectors.is_some() || fetch.is_some() || includes.is_some() || excludes.is_some() {
-            return Ok(Some(FetchSourceContext::of(fetch.unwrap_or(true), includes.unwrap_or_default(), excludes.unwrap_or_default())));
+            let mut ctx = FetchSourceContext::of(fetch.unwrap_or(true), includes.unwrap_or_default(), excludes.unwrap_or_default());
+            ctx.exclude_vectors = exclude_vectors;
+            return Ok(Some(ctx));
         }
         Ok(None)
     }
@@ -84,8 +90,6 @@ impl FetchSourceContext {
     /// boolean, a string or an array of values (the includes), or an object
     /// of `includes` / `excludes` (deprecated `include` / `exclude`: ES adds
     /// a deprecation warning, DIVERGENCES D-0006) and `exclude_vectors`.
-    /// `exclude_vectors` is validated; it drops dense vector fields, which
-    /// this port does not map yet, so it never changes a source here.
     pub fn from_xcontent(node: &Node) -> Result<FetchSourceContext, EsException> {
         FetchSourceContext::from_xcontent_located(node).map_err(|(e, _)| e)
     }
@@ -134,8 +138,9 @@ impl FetchSourceContext {
                                     at(value),
                                 ));
                             }
+                            ctx.exclude_vectors = Some(s == "true");
                         }
-                        JVal::Bool(_) if field == "exclude_vectors" => {}
+                        JVal::Bool(b) if field == "exclude_vectors" => ctx.exclude_vectors = Some(*b),
                         _ => return Err(unknown_key(value, field)),
                     }
                 }
@@ -259,6 +264,36 @@ impl SourceFilter {
     /// compiling the other patterns).
     pub fn excludes_all(&self) -> bool {
         self.excludes.iter().any(|e| e == "*")
+    }
+
+    /// SourceFilter.isExplicitlyIncluded: an include pattern matches the
+    /// path (none when there are no includes).
+    pub fn is_explicitly_included(&self, path: &str) -> bool {
+        if self.includes.is_empty() {
+            return false;
+        }
+        let include = Automaton::compile(&self.includes, Automaton::any());
+        include.is_accept(&include.step_key(&include.start(), path))
+    }
+
+    /// SourceFilter.isPathFiltered: whether the filter drops the path (an
+    /// object's path is kept while an include pattern can still match
+    /// below it).
+    pub fn is_path_filtered(&self, path: &str, is_object: bool) -> bool {
+        let included = if self.includes.is_empty() {
+            true
+        } else {
+            let include = Automaton::compile(&self.includes, Automaton::any());
+            let state = include.step_key(&include.start(), path);
+            state.is_some() && (is_object || include.is_accept(&state))
+        };
+        if !self.excludes.is_empty() {
+            let exclude = Automaton::compile(&self.excludes, Automaton::empty());
+            if exclude.is_accept(&exclude.step_key(&exclude.start(), path)) {
+                return true;
+            }
+        }
+        !included
     }
 
     /// Source.filter on a source read as bytes: filterBytes.

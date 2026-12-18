@@ -1515,7 +1515,7 @@ impl IndicesService {
             Some(current) if std::ptr::eq(current.as_ref(), svc) => {}
             _ => return Err(EsException::index_not_found(svc.name())),
         }
-        let merged = svc.mapping().merge_dynamic(update).map_err(|m| EsException::new("illegal_argument_exception", m, 400))?;
+        let merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
         let source = mapping_source_bytes(&merged);
         let meta = svc.metadata();
         if meta.mapping.as_deref() == Some(source.as_slice()) {

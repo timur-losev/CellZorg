@@ -304,6 +304,10 @@ pub struct GetResult {
     pub primary_term: i64,
     pub routing: Option<String>,
     pub source: Vec<u8>,
+    /// the document's binary doc values of the mapping's dense_vector
+    /// fields (full path, bytes), in the mapping's order: the vectors the
+    /// stored source leaves out
+    pub vectors: Vec<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -357,6 +361,18 @@ struct SegmentDocs {
     version: Vec<i64>,
     seq_no: Vec<i64>,
     term: Vec<i64>,
+    /// the binary doc values of the mapping's dense_vector fields the
+    /// segment holds, by doc
+    vectors: Vec<(String, Vec<Option<Vec<u8>>>)>,
+}
+
+impl SegmentDocs {
+    fn vectors_of(&self, doc: usize) -> Vec<(String, Vec<u8>)> {
+        self.vectors
+            .iter()
+            .filter_map(|(name, by_doc)| by_doc.get(doc).cloned().flatten().map(|v| (name.clone(), v)))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -851,6 +867,7 @@ impl Engine {
                         reason: cause.to_string(),
                         caused_by: None,
                         java: true,
+                        parse_location: None,
                     })
                 });
                 return Err(EngineError::Document(DocError {
@@ -858,6 +875,7 @@ impl Engine {
                     reason: e,
                     caused_by,
                     java: true,
+                    parse_location: None,
                 }));
             }
         };
@@ -1129,6 +1147,15 @@ impl Engine {
         docs.version = col("_version")?;
         docs.seq_no = col("_seq_no")?;
         docs.term = col("_primary_term")?;
+        // the mapping only grows, so it names every vector field the
+        // segment can hold
+        for name in self.mapping.synthetic_vector_field_list() {
+            if let Some(by_doc) =
+                handle.binary_dv_by_doc(&name).map_err(|e| format!("doc values [{name}] of segment [{}]: {e}", r.name))?
+            {
+                docs.vectors.push((name, by_doc));
+            }
+        }
         let docs = Arc::new(docs);
         self.seg_cache.insert(r.name.clone(), docs.clone());
         Ok(docs)
@@ -1176,10 +1203,12 @@ impl Engine {
                     if let Some(Operation::Index { version, seq_no, primary_term, source, routing, .. }) =
                         self.translog.read_operation(location)?
                     {
-                        // TranslogDirectoryReader: the source as sent, unless
-                        // the mapping has vector fields (es_data stored_source)
-                        let source = es_data::document::stored_source(&self.mapping, &source);
-                        return Ok(Some(GetResult { version, seq_no, primary_term, routing, source }));
+                        // TranslogDirectoryReader: the source as sent (vector
+                        // values included: a fetch's source loader filters
+                        // them out or puts the doc values back over them),
+                        // the doc values from the operation parsed again
+                        let vectors = self.translog_vectors(id, routing.as_deref(), &source);
+                        return Ok(Some(GetResult { version, seq_no, primary_term, routing, source, vectors }));
                     }
                 }
                 None => self.track_translog_location = true,
@@ -1201,7 +1230,31 @@ impl Engine {
             primary_term: v.term,
             routing: d.routing.clone(),
             source: d.source.clone(),
+            vectors: docs.vectors_of(loc.doc as usize),
         }))
+    }
+
+    /// The vectors of a translog operation's document: TranslogDirectoryReader
+    /// indexes the operation into an in-memory index, whose doc values the
+    /// synthetic vectors loader reads.
+    fn translog_vectors(&self, id: &str, routing: Option<&str>, source: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let names = self.mapping.synthetic_vector_field_list();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
+        let Ok(parsed) = parse_routed_document(&self.mapping, id, routing, source, &seq) else {
+            return Vec::new();
+        };
+        names
+            .into_iter()
+            .filter_map(|name| {
+                parsed.fields.iter().find(|f| f.name == name).and_then(|f| match &f.doc_value {
+                    Some(DocValue::Binary(b)) => Some((name.clone(), b.clone())),
+                    _ => None,
+                })
+            })
+            .collect()
     }
 
     /// Non-realtime get (realtime=false): VersionsAndSeqNoResolver over the
@@ -1224,6 +1277,7 @@ impl Engine {
                     primary_term: docs.term[d],
                     routing: docs.stored[d].routing.clone(),
                     source: docs.stored[d].source.clone(),
+                    vectors: docs.vectors_of(d),
                 }));
             }
         }

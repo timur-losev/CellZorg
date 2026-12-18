@@ -59,6 +59,7 @@ use crate::json::{java_float, string};
 use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
 use crate::rest::RestRequest;
 use crate::source_filter::{detected_as_json, not_x_content, undetected_source, FetchSourceContext, SourceFilter};
+use crate::synthetic_vectors::{Loaded, VectorSource};
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -152,6 +153,20 @@ impl Target<'_> {
     }
 
     /// The field types the queries and aggregations over this index see.
+    /// The source loader of the index for this fetch (FetchPhase:
+    /// maybeExcludeVectorFields, then newSourceLoader). A read-only index
+    /// has no mapping to put vectors back with.
+    fn vector_source(&self, fetch: Option<&FetchSourceContext>, phase: &SourcePhase) -> Result<VectorSource, EsException> {
+        match &self.source {
+            Resolved::Managed(svc) => Ok(VectorSource::new(&svc.mapping(), fetch)),
+            Resolved::Static(e) if e.dense_vectors && !matches!(phase, SourcePhase::Skip) => Err(EsException::not_supported(format!(
+                "fetching the _source of read-only index [{}], whose mapping has dense_vector fields, is not supported yet",
+                self.name
+            ))),
+            Resolved::Static(_) => Ok(VectorSource::none()),
+        }
+    }
+
     fn kinds(&self) -> Result<Kinds, EsException> {
         match &self.source {
             Resolved::Managed(svc) => Ok(svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default()),
@@ -361,10 +376,15 @@ impl Node {
         // and the _ignored doc values
         let source_phase = SourcePhase::new(fetch_source.as_ref());
         let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
+        let mut loaders: HashMap<usize, VectorSource> = HashMap::new();
         let mut hit_json = Vec::new();
         for &(score, i, doc) in merged.iter().skip(from).take(size) {
-            let index = &targets[shards[i].1].name;
-            let hit = fetch_hit(&results[i].reader, &mut stored, i, doc, score, index, &source_phase);
+            let t = shards[i].1;
+            let index = &targets[t].name;
+            if !loaders.contains_key(&t) {
+                loaders.insert(t, targets[t].vector_source(fetch_source.as_ref(), &source_phase)?);
+            }
+            let hit = fetch_hit(&results[i].reader, &mut stored, i, doc, score, index, &source_phase, &loaders[&t]);
             hit_json.push(hit.map_err(|e| {
                 if shards.len() == 1 {
                     // the shard failed: its cause alone (DIVERGENCES D-0001)
@@ -474,6 +494,9 @@ fn read_blocked(targets: &[Target]) -> Option<EsException> {
 struct LeafFetch {
     docs: Vec<Vec<StoredField>>,
     ignored: Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>,
+    /// the binary doc values of the vector fields the source loader puts
+    /// back, by doc
+    vectors: Vec<(String, Vec<Option<Vec<u8>>>)>,
 }
 
 /// FetchSourcePhase.getProcessor: no source when it is not fetched, the
@@ -503,20 +526,26 @@ impl SourcePhase {
         }
     }
 
-    /// The hit's _source as rendered; the filter's error is a failure of
-    /// the hit's shard.
-    fn render(&self, source: &[u8]) -> Result<Option<String>, EsException> {
+    /// The hit's _source as rendered, from the stored source as the
+    /// index's source loader gives it (`vectors`: the document's vector
+    /// doc values); the filter's error is a failure of the hit's shard.
+    fn render(&self, source: &[u8], loader: &VectorSource, vectors: &[(String, Vec<u8>)]) -> Result<Option<String>, EsException> {
         if !matches!(self, SourcePhase::Skip) && !detected_as_json(source) {
             // a source led by a comment: SearchHit's writeRawField fails
             // on it; ES fails filtered ones with a NullPointerException
             return Err(if matches!(self, SourcePhase::Raw) { not_x_content() } else { undetected_source() });
         }
+        if matches!(self, SourcePhase::Skip) {
+            return Ok(None);
+        }
+        let loaded = if loader.is_plain() { Loaded::Bytes(source.to_vec()) } else { loader.load(source, vectors)? };
         Ok(match self {
             SourcePhase::Skip => None,
-            // a raw copy, like ES's rawField path
-            SourcePhase::Raw => Some(String::from_utf8_lossy(source).into_owned()),
+            // a raw copy, like ES's rawField path (a map source is written
+            // out: Source.internalSourceRef)
+            SourcePhase::Raw => Some(String::from_utf8_lossy(&loaded.into_bytes()).into_owned()),
             SourcePhase::Empty => Some("{}".into()),
-            SourcePhase::Filter(f) => Some(String::from_utf8_lossy(&f.filter_bytes(source)?).into_owned()),
+            SourcePhase::Filter(f) => Some(String::from_utf8_lossy(&loaded.filter(f)?).into_owned()),
         })
     }
 }
@@ -531,18 +560,32 @@ fn fetch_hit(
     score: f32,
     index: &str,
     source_phase: &SourcePhase,
+    loader: &VectorSource,
 ) -> Result<String, EsException> {
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
     let leaf = &reader.leaves[leaf_idx];
     if !stored.contains_key(&(shard, leaf_idx)) {
         let docs = leaf.seg.stored_documents().map_err(internal)?;
         let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
-        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored });
+        let mut vectors = Vec::new();
+        if !matches!(source_phase, SourcePhase::Skip) {
+            for name in loader.patch_fields() {
+                if let Some(by_doc) = leaf.seg.binary_dv_by_doc(name).map_err(internal)? {
+                    vectors.push((name.to_string(), by_doc));
+                }
+            }
+        }
+        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors });
     }
     let fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
     let local = (doc - leaf.doc_base) as usize;
     let doc = &fetch.docs[local];
+    let vectors: Vec<(String, Vec<u8>)> = fetch
+        .vectors
+        .iter()
+        .filter_map(|(name, by_doc)| by_doc.get(local).cloned().flatten().map(|v| (name.clone(), v)))
+        .collect();
     let mut id = String::new();
     let mut routing: Option<String> = None;
     let mut source: Option<String> = None;
@@ -551,7 +594,7 @@ fn fetch_hit(
         match (name, &sf.value) {
             (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
             (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
-            (Some("_source"), StoredValue::Binary(b)) => source = source_phase.render(b)?,
+            (Some("_source"), StoredValue::Binary(b)) => source = source_phase.render(b, loader, &vectors)?,
             _ => {}
         }
     }

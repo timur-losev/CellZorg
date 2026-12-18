@@ -79,7 +79,7 @@ use crate::json::string;
 use crate::indices_options::IndicesOptions;
 use crate::resolver::{concrete_index_names, resolve_index_routing, resolve_write_index, resolve_write_index_routing, Project};
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
-use crate::source_filter::{detected_as_json, fetched_source, not_x_content, FetchSourceContext};
+use crate::source_filter::{detected_as_json, not_x_content, FetchSourceContext};
 use crate::update::{get_result, prepare, Prepared, UpdateRequest};
 
 /// Versions.MATCH_ANY / MATCH_DELETED
@@ -1022,7 +1022,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
                 );
                 return Err(e);
             }
-            fetched_source(&g.source, fetch.as_ref())?
+            crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?
         }
         None => None,
     };
@@ -1163,7 +1163,7 @@ pub fn get_source(node: &Node, req: &RestRequest, head: bool) -> Result<Response
     let index = svc.name().to_string();
     let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal)?;
     let source = match &found {
-        Some(g) => fetched_source(&g.source, fetch.as_ref())?.unwrap_or_default(),
+        Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?.unwrap_or_default(),
         None => Vec::new(),
     };
     // RestGetSourceResponseListener.checkResource

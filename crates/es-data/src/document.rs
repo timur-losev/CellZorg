@@ -31,7 +31,7 @@
 //   AbstractGeometryFieldMapper}.java (geo_point: PointParser.parse, parseAndConsumeFromObject, index)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (removeSyntheticVectorFields)
-//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse: null values)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -55,8 +55,8 @@
 // the mapping before indexing the document again. Not ported: runtime
 // fields (dynamic: runtime), dynamic templates and the dense_vector mapping
 // of long float arrays; each fails with feature_not_supported. So does a
-// vector value for a dense_vector field (a null one indexes nothing, as in
-// Elasticsearch).
+// vector value for an indexed dense_vector field (index: true); an
+// unindexed one stores it as a binary doc value (vector_value).
 //
 // When the mapping has dense_vector fields, the stored _source is the
 // document re-written through the JSON generator without their values
@@ -78,10 +78,12 @@ use std::rc::Rc;
 
 use crate::date::{DateFormat, ParseFailure};
 use crate::json::{self, JVal, Node};
+use crate::mapping::dense_vector::DenseVector;
 use crate::mapping::{
     Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
     ObjectMapping, MAX_TERM_LENGTH,
 };
+use crate::vector_value;
 
 /// Lucene Analyzer.getOffsetGap default
 const OFFSET_GAP: u32 = 1;
@@ -112,11 +114,17 @@ pub struct DocError {
     /// java.text.ParseException beside ElasticsearchParseException): a
     /// root cause only when no ES exception wraps it
     pub java: bool,
+    /// a ParsingException's line and column (rendered as `line` and `col`)
+    pub parse_location: Option<(usize, usize)>,
 }
 
 impl DocError {
     pub(crate) fn new(error_type: &str, reason: impl Into<String>) -> Self {
-        DocError { error_type: error_type.to_string(), reason: reason.into(), caused_by: None, java: false }
+        DocError { error_type: error_type.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None }
+    }
+    /// A ParsingException at a token.
+    pub(crate) fn parsing_at(node: &Node, reason: impl Into<String>) -> Self {
+        DocError { parse_location: Some((node.line, node.column)), ..Self::new("parsing_exception", reason) }
     }
     pub(crate) fn iae(reason: impl Into<String>) -> Self {
         Self::new("illegal_argument_exception", reason)
@@ -154,6 +162,9 @@ struct Ctx<'a> {
     /// binary doc values: the slot of each field's doc value in `fields`
     /// and the values gathered for it (CustomBinaryDocValuesField)
     binary_dv: Vec<(usize, Vec<Vec<u8>>)>,
+    /// the dense_vector fields this document gave a value
+    /// (context.doc().getByKey)
+    vectors: HashSet<String>,
 }
 
 /// The mappers dynamic mapping creates while parsing one document
@@ -204,6 +215,19 @@ impl DynamicMappers {
         self.by_path.insert(path.to_string(), self.created.len());
         self.created.push((path.to_string(), mapper.clone()));
         Ok(mapper)
+    }
+
+    /// DocumentParserContext.addDynamicMapper for a field the mapping
+    /// already holds (a dense_vector field's dimension count): no depth
+    /// check and no budget, as the field is counted already.
+    fn add_update(&mut self, path: &str, mapper: Mapper) {
+        match self.by_path.get(path) {
+            Some(&i) => self.created[i].1 = Rc::new(mapper),
+            None => {
+                self.by_path.insert(path.to_string(), self.created.len());
+                self.created.push((path.to_string(), Rc::new(mapper)));
+            }
+        }
     }
 
     /// DynamicFieldsBuilder.createDynamicFieldFromValue with the Concrete
@@ -257,7 +281,7 @@ fn detect_date(text: &str) -> Result<Option<DateFormat>, DocError> {
 
 /// DocumentParser.wrapInDocumentParsingException for a failure outside a
 /// field mapper: "failed to parse: " and the message, at the current token.
-fn failed_to_parse(location: &str, cause: DocError) -> DocError {
+pub(crate) fn failed_to_parse(location: &str, cause: DocError) -> DocError {
     let mut e = DocError::parsing(location, format!("failed to parse: {}", cause.reason));
     e.caused_by = Some(Box::new(cause));
     e
@@ -324,7 +348,7 @@ pub fn parse_routed_document(
         // MappingLookup.remainingFieldsUntilLimit
         budget: TOTAL_FIELDS_LIMIT - mapping.total_fields_count() as i64,
     };
-    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new(), dynamic, binary_dv: Vec::new() };
+    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new(), dynamic, binary_dv: Vec::new(), vectors: HashSet::new() };
 
     // preParse, metadata mappers sorted by name
     let uid = es_codec::uid::encode_id(id);
@@ -665,16 +689,8 @@ fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -
 
 /// The _source SourceFieldMapper.preParse stores for a document: the source
 /// as sent, or without the synthetic vector fields when the mapping has
-/// some. A realtime get answered from the translog returns this too when
-/// the mapping has vector fields: Elasticsearch's translog reader then
-/// parses the operation into an in-memory index to look for the vectors.
-pub fn stored_source(mapping: &Mapping, source: &[u8]) -> Vec<u8> {
-    match json::parse(source) {
-        Ok(root) => stored_source_of(mapping, &root, source),
-        Err(_) => source.to_vec(),
-    }
-}
-
+/// some. (A realtime get answered from the translog reads the source as
+/// sent, vectors included.)
 fn stored_source_of(mapping: &Mapping, root: &Node, source: &[u8]) -> Vec<u8> {
     let vectors = mapping.synthetic_vector_fields();
     if vectors.is_empty() {
@@ -723,18 +739,67 @@ fn remove_synthetic_vector_fields(node: &Node, path: &str, vectors: &HashSet<Str
     }
 }
 
+/// DenseVectorFieldMapper.parse (a parse of its own: its failures reach
+/// DocumentParser unwrapped). A second value for the field in a document
+/// is refused, a null is no value; the first value of a field without a
+/// dimension count sets it through a mapping update (the document is
+/// parsed again once it is merged); an unindexed field stores the vector
+/// as a binary doc value. Indexing into the vector index (index: true) is
+/// not ported yet.
+fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &Node) -> Result<(), DocError> {
+    if ctx.vectors.contains(&f.full_path) {
+        return Err(failed_to_parse(
+            &node.location(),
+            DocError::iae(format!(
+                "Field [{}] of type [dense_vector] doesn't support indexing multiple values for the same field in the same document",
+                f.full_path
+            )),
+        ));
+    }
+    if matches!(node.val, JVal::Null) {
+        return Ok(());
+    }
+    if f.index {
+        return Err(DocError::new(
+            "feature_not_supported",
+            format!("indexing a vector into the indexed (index: true) dense_vector field [{}] is not supported yet", f.full_path),
+        ));
+    }
+    let Some(dims) = dv.dims else {
+        let dims = vector_value::dimension_count(dv.element_type, &f.full_path, node)?;
+        if let Some(Mapper::Leaf(FieldMapping { kind: LeafKind::DenseVector(earlier), .. })) = ctx.dynamic.get(&f.full_path).as_deref() {
+            if earlier.dims != Some(dims) {
+                // two builders for the field, which the dynamic update merges
+                return Err(DocError::new(
+                    "feature_not_supported",
+                    format!(
+                        "two values of different dimension counts for dense_vector field [{}] without dims in one document are not supported yet",
+                        f.full_path
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        let mut updated = f.clone();
+        updated.kind = LeafKind::DenseVector(Box::new(DenseVector { dims: Some(dims), ..dv.clone() }));
+        ctx.dynamic.add_update(&f.full_path, Mapper::Leaf(updated));
+        return Ok(());
+    };
+    let doc = ctx.document_description();
+    let value = vector_value::binary_doc_value(&f.full_path, dv, dims, &doc, node)?;
+    // BinaryDocValuesField, added with the field's name as key
+    let mut field = DocField::new(&f.full_path);
+    field.doc_value = Some(DocValue::Binary(value));
+    ctx.fields.push(field);
+    ctx.vectors.insert(f.full_path.clone());
+    Ok(())
+}
+
 /// A leaf mapper's value: arrays are flattened into their elements
 /// (geo_point and dense_vector read arrays themselves: parsesArrayValue).
 fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
-    if let LeafKind::DenseVector(_) = f.kind {
-        // DenseVectorFieldMapper.parse: a null is no value
-        if matches!(node.val, JVal::Null) {
-            return Ok(());
-        }
-        return Err(DocError::new(
-            "feature_not_supported",
-            format!("indexing a vector into field [{}] of type [dense_vector] is not supported yet", f.full_path),
-        ));
+    if let LeafKind::DenseVector(dv) = &f.kind {
+        return parse_dense_vector(ctx, f, dv, node);
     }
     if let LeafKind::GeoPoint { ignore_malformed, ignore_z_value } = f.kind {
         return parse_geo_point(ctx, f, node, ignore_malformed, ignore_z_value);

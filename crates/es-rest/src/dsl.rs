@@ -322,6 +322,19 @@ fn exists_query(pattern: &str, types: &FieldTypes) -> Result<Query, DslError> {
 /// Flatten an ES mapping ({"_doc":{"properties":..}} or {"properties":..})
 /// into field path -> mapped field, including object sub-properties and
 /// multi-fields.
+/// Whether a mapping (as stored in index metadata) has a dense_vector
+/// field anywhere in its properties.
+pub fn mapping_has_dense_vector(mapping: &Value) -> bool {
+    fn walk(props: &serde_json::Map<String, Value>) -> bool {
+        props.values().any(|def| {
+            def.get("type").and_then(Value::as_str) == Some("dense_vector")
+                || def.get("properties").and_then(Value::as_object).is_some_and(walk)
+        })
+    }
+    let root = mapping.get("_doc").unwrap_or(mapping);
+    root.get("properties").and_then(Value::as_object).is_some_and(walk)
+}
+
 pub fn kinds_from_mapping(mapping: &Value) -> FieldMap {
     let mut out = FieldMap::new();
     let root = mapping.get("_doc").unwrap_or(mapping);

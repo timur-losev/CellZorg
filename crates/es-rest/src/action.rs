@@ -38,6 +38,9 @@ pub struct IndexEntry {
     pub dirs: Vec<PathBuf>,
     /// flattened mapping kinds; None = infer from field infos
     pub kinds: Option<dsl::FieldMap>,
+    /// the mapping has dense_vector fields, whose values the stored source
+    /// leaves out
+    pub dense_vectors: bool,
     pub number_of_shards: u32,
     pub replicas: u32,
     pub hidden: bool,
@@ -151,6 +154,7 @@ impl Node {
                 IndexEntry {
                     dirs: (0..f.number_of_shards).map(|i| f.path.join(i.to_string()).join("index")).collect(),
                     kinds: Some(kinds),
+                    dense_vectors: f.mapping.as_ref().is_some_and(dsl::mapping_has_dense_vector),
                     number_of_shards: f.number_of_shards,
                     replicas: setting("index.number_of_replicas").and_then(|s| s.parse().ok()).unwrap_or(1),
                     hidden: setting("index.hidden").as_deref() == Some("true"),

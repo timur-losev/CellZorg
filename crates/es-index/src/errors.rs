@@ -236,6 +236,7 @@ impl From<DocError> for EsException {
     fn from(e: DocError) -> Self {
         let mut out = EsException::new(&e.error_type, e.reason, 400);
         out.is_elasticsearch = !e.java && !is_java_exception(&e.error_type);
+        out.parse_location = e.parse_location;
         if let Some(c) = e.caused_by {
             out = out.with_cause((*c).into());
         }

@@ -32,7 +32,7 @@ use crate::indices_options::split_string_by_comma;
 use crate::json::string;
 use crate::rest::{failure_xcontent, RestRequest};
 use crate::search_params::content_or_source_param;
-use crate::source_filter::{fetched_source, FetchSourceContext as FetchSource};
+use crate::source_filter::FetchSourceContext as FetchSource;
 
 /// FetchSourceContext.of over a previous context of the item: the
 /// includes replace its includes; its fetch flag and excludes carry over.
@@ -438,7 +438,7 @@ fn get_item(
     let shard = || {
         let found = shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type)?;
         let source = match &found {
-            Some(g) => fetched_source(&g.source, item.fetch_source.as_ref())?,
+            Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, item.fetch_source.as_ref())?,
             None => None,
         };
         Ok((found, source))

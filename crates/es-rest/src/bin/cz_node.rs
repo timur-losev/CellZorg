@@ -61,6 +61,8 @@ fn main() {
                 IndexEntry {
                     dirs: vec![PathBuf::from(dir)],
                     kinds: None,
+                    // no mapping: field infos only
+                    dense_vectors: false,
                     number_of_shards: 1,
                     replicas: 0,
                     hidden: false,

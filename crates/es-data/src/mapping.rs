@@ -689,18 +689,25 @@ impl Mapping {
     /// is true (the default on indices of this version) and the source is
     /// stored (always, here).
     pub fn synthetic_vector_fields(&self) -> std::collections::HashSet<String> {
-        fn collect(o: &ObjectMapping, out: &mut std::collections::HashSet<String>) {
+        self.synthetic_vector_field_list().into_iter().collect()
+    }
+
+    /// MappingLookup.syntheticVectorFields in its iteration order: the
+    /// mapping's fields walked depth first, each object's fields in name
+    /// order here (Elasticsearch walks an object's fields in the order of
+    /// an immutable map, which changes from one JVM to the next; DIVERGENCES
+    /// D-0022).
+    pub fn synthetic_vector_field_list(&self) -> Vec<String> {
+        fn collect(o: &ObjectMapping, out: &mut Vec<String>) {
             for m in o.properties.values() {
                 match m {
-                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_)) => {
-                        out.insert(f.full_path.clone());
-                    }
+                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_)) => out.push(f.full_path.clone()),
                     Mapper::Leaf(_) => {}
                     Mapper::Object(child) => collect(child, out),
                 }
             }
         }
-        let mut out = std::collections::HashSet::new();
+        let mut out = Vec::new();
         collect(&self.root, &mut out);
         out
     }
@@ -710,9 +717,12 @@ impl Mapping {
     /// first. A path the mapping already holds (a concurrent update added
     /// it) keeps its mapper: an auto update never changes a field's type
     /// (FieldMapper.Builder.mergeWith); an object meeting a field is
-    /// MapperErrors.throwObjectMappingConflictError.
-    pub fn merge_dynamic(&self, update: &DynamicUpdate) -> Result<Mapping, String> {
-        let conflict = |path: &str| format!("can't merge a non object mapping [{path}] with an object mapping");
+    /// MapperErrors.throwObjectMappingConflictError. A dense_vector field
+    /// meeting itself is the dims its first document set, merged as a
+    /// mapping update merges them (validated, conflicts refused).
+    pub fn merge_dynamic(&self, update: &DynamicUpdate) -> Result<Mapping, crate::mapping_merge::MergeError> {
+        use crate::mapping_merge::MergeError;
+        let conflict = |path: &str| MergeError::IllegalArgument(format!("can't merge a non object mapping [{path}] with an object mapping"));
         let mut merged = self.clone();
         for (path, mapper) in &update.mappers {
             let parts: Vec<&str> = path.split('.').collect();
@@ -727,6 +737,12 @@ impl Mapping {
             match (obj.properties.get(*leaf), mapper) {
                 (None, m) => {
                     obj.properties.insert(leaf.to_string(), m.clone());
+                }
+                (Some(Mapper::Leaf(mine)), Mapper::Leaf(theirs))
+                    if matches!((&mine.kind, &theirs.kind), (LeafKind::DenseVector(_), LeafKind::DenseVector(_))) =>
+                {
+                    let merged_field = crate::mapping_merge::merge_dynamic_field(mine, theirs)?;
+                    obj.properties.insert(leaf.to_string(), Mapper::Leaf(merged_field));
                 }
                 (Some(Mapper::Object(_)), Mapper::Object(_)) | (Some(Mapper::Leaf(_)), Mapper::Leaf(_)) => {}
                 (Some(_), _) => return Err(conflict(path)),
@@ -1948,6 +1964,23 @@ mod tests {
         // a concurrent update that already added the path keeps the existing mapper
         assert!(merged.merge_dynamic(&update).is_ok());
         let clash = DynamicUpdate { mappers: vec![leaf("o.n.z", json!({"type": "long"}))] };
-        assert_eq!(merged.merge_dynamic(&clash).unwrap_err(), "can't merge a non object mapping [o.n] with an object mapping");
+        match merged.merge_dynamic(&clash).unwrap_err() {
+            crate::mapping_merge::MergeError::IllegalArgument(m) => {
+                assert_eq!(m, "can't merge a non object mapping [o.n] with an object mapping")
+            }
+            other => panic!("{other:?}"),
+        }
+        // the dims a document sets merge into a dense_vector field, once
+        let v = Mapping::parse(&json!({"properties": {"v": {"type": "dense_vector", "index": false}}})).unwrap();
+        let dims = |d: i64| DynamicUpdate { mappers: vec![leaf("v", json!({"type": "dense_vector", "index": false, "dims": d}))] };
+        let merged = v.merge_dynamic(&dims(3)).unwrap();
+        assert_eq!(
+            crate::mapping_source::mapping_source(&merged),
+            json!({"_doc": {"properties": {"v": {"type": "dense_vector", "dims": 3, "index": false}}}})
+        );
+        assert!(matches!(
+            merged.merge_dynamic(&dims(4)).unwrap_err(),
+            crate::mapping_merge::MergeError::IllegalArgument(m) if m.contains("Cannot update parameter [dims] from [3] to [4]")
+        ));
     }
 }
