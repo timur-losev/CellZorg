@@ -65,7 +65,8 @@ use core_codec_lucene::segment_writer::long_to_sortable_bytes;
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::{delete_tombstone, es_norm, noop_tombstone, parse_routed_document, DocError, SeqNos};
-use es_data::mapping::{DynamicUpdate, Mapping};
+use es_data::mapping::{DynamicUpdate, LeafKind, Mapping};
+use es_data::vector_value::VectorsError;
 
 use crate::translog::{Location, Translog};
 
@@ -304,10 +305,12 @@ pub struct GetResult {
     pub primary_term: i64,
     pub routing: Option<String>,
     pub source: Vec<u8>,
-    /// the document's binary doc values of the mapping's dense_vector
-    /// fields (full path, bytes), in the mapping's order: the vectors the
-    /// stored source leaves out
-    pub vectors: Vec<(String, Vec<u8>)>,
+    /// the document's vectors of the mapping's dense_vector fields (full
+    /// path, bytes in the binary doc value's layout), in the mapping's
+    /// order: the vectors the stored source leaves out. Err for a field
+    /// whose vectors the segment holds in a format this node cannot read
+    /// yet: only a read that puts them back fails.
+    pub vectors: Vec<(String, Result<Vec<u8>, String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -361,16 +364,19 @@ struct SegmentDocs {
     version: Vec<i64>,
     seq_no: Vec<i64>,
     term: Vec<i64>,
-    /// the binary doc values of the mapping's dense_vector fields the
-    /// segment holds, by doc
-    vectors: Vec<(String, Vec<Option<Vec<u8>>>)>,
+    /// the vectors of the mapping's dense_vector fields the segment holds,
+    /// by doc (Err: in a format this node cannot read yet)
+    vectors: Vec<(String, Result<Vec<Option<Vec<u8>>>, String>)>,
 }
 
 impl SegmentDocs {
-    fn vectors_of(&self, doc: usize) -> Vec<(String, Vec<u8>)> {
+    fn vectors_of(&self, doc: usize) -> Vec<(String, Result<Vec<u8>, String>)> {
         self.vectors
             .iter()
-            .filter_map(|(name, by_doc)| by_doc.get(doc).cloned().flatten().map(|v| (name.clone(), v)))
+            .filter_map(|(name, vectors)| match vectors {
+                Ok(by_doc) => by_doc.get(doc).cloned().flatten().map(|v| (name.clone(), Ok(v))),
+                Err(reason) => Some((name.clone(), Err(reason.clone()))),
+            })
             .collect()
     }
 }
@@ -736,6 +742,7 @@ impl Engine {
     pub fn open_reader(&self, scope: Scope) -> Result<IndexReader, BoxErr> {
         let mut reader = self.writer.open_reader(self.view(scope))?;
         reader.set_postings_resolver(es_codec::bloom_filter::postings_resolver);
+        reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
         Ok(reader)
     }
 
@@ -1150,10 +1157,16 @@ impl Engine {
         // the mapping only grows, so it names every vector field the
         // segment can hold
         for name in self.mapping.synthetic_vector_field_list() {
-            if let Some(by_doc) =
-                handle.binary_dv_by_doc(&name).map_err(|e| format!("doc values [{name}] of segment [{}]: {e}", r.name))?
-            {
-                docs.vectors.push((name, by_doc));
+            let Some(LeafKind::DenseVector(dv)) = self.mapping.lookup(&name).map(|f| &f.kind) else {
+                continue;
+            };
+            match es_data::vector_value::vectors_by_doc(&handle, &name, dv) {
+                Ok(Some(by_doc)) => docs.vectors.push((name, Ok(by_doc))),
+                Ok(None) => {}
+                // a format this node cannot read yet fails only the reads
+                // that put these vectors back
+                Err(VectorsError::NotSupported(reason)) => docs.vectors.push((name, Err(reason))),
+                Err(e) => return Err(format!("vectors [{name}] of segment [{}]: {e}", r.name).into()),
             }
         }
         let docs = Arc::new(docs);
@@ -1237,7 +1250,7 @@ impl Engine {
     /// The vectors of a translog operation's document: TranslogDirectoryReader
     /// indexes the operation into an in-memory index, whose doc values the
     /// synthetic vectors loader reads.
-    fn translog_vectors(&self, id: &str, routing: Option<&str>, source: &[u8]) -> Vec<(String, Vec<u8>)> {
+    fn translog_vectors(&self, id: &str, routing: Option<&str>, source: &[u8]) -> Vec<(String, Result<Vec<u8>, String>)> {
         let names = self.mapping.synthetic_vector_field_list();
         if names.is_empty() {
             return Vec::new();
@@ -1249,10 +1262,22 @@ impl Engine {
         names
             .into_iter()
             .filter_map(|name| {
-                parsed.fields.iter().find(|f| f.name == name).and_then(|f| match &f.doc_value {
-                    Some(DocValue::Binary(b)) => Some((name.clone(), b.clone())),
+                let f = parsed.fields.iter().find(|f| f.name == name)?;
+                if let Some(knn) = &f.vector {
+                    let Some(LeafKind::DenseVector(dv)) = self.mapping.lookup(&name).map(|m| &m.kind) else {
+                        return None;
+                    };
+                    let magnitude_field = format!("{name}{}", es_data::vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
+                    let magnitude = parsed.fields.iter().find(|m| m.name == magnitude_field).and_then(|m| match m.doc_value {
+                        Some(DocValue::Numeric(bits)) => Some(bits),
+                        _ => None,
+                    });
+                    return Some((name.clone(), Ok(es_data::vector_value::indexed_value(dv, &knn.data, magnitude))));
+                }
+                match &f.doc_value {
+                    Some(DocValue::Binary(b)) => Some((name.clone(), Ok(b.clone()))),
                     _ => None,
-                })
+                }
             })
             .collect()
     }

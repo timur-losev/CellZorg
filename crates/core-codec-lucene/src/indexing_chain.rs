@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: apache/lucene releases/lucene/10.5.2
+// Derived from: apache/lucene releases/lucene/10.5.2 (sources listed below)
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+// Sources:
 //   lucene/core/src/java/org/apache/lucene/index/IndexingChain.java
 //   lucene/core/src/java/org/apache/lucene/index/FieldInvertState.java
 //   lucene/core/src/java/org/apache/lucene/index/FreqProxTermsWriterPerField.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedNumericDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedSetDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/BinaryDocValuesWriter.java
-//   lucene/core/src/java/org/apache/lucene/index/FieldInfo.java (verifySamePointsOptions)
-// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
-// Method: direct-port
+//   lucene/core/src/java/org/apache/lucene/index/FieldInfo.java (verifySamePointsOptions,
+//     verifySameVectorOptions)
+//   lucene/core/src/java/org/apache/lucene/index/VectorValuesConsumer.java (addField)
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99FlatVectorsWriter.java
+//     (FieldWriter.addValue)
 //
 // The in-memory indexing chain of one segment: documents arrive as lists of
 // fields (Lucene IndexableFields: an inverted part, a doc value, a point and
@@ -118,6 +123,39 @@ pub enum DocValue {
     SortedSet(Vec<u8>),
 }
 
+/// The vector attributes of a field's FieldInfo, and the per-field
+/// KnnVectorsFormat the codec writes it with (PerFieldKnnVectorsFormat).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VectorSchema {
+    pub dims: u32,
+    /// VectorEncoding ordinal: 0 BYTE, 1 FLOAT32
+    pub encoding: u8,
+    /// VectorSimilarityFunction ordinal: 0 EUCLIDEAN, 1 DOT_PRODUCT,
+    /// 2 COSINE, 3 MAXIMUM_INNER_PRODUCT
+    pub similarity: u8,
+    pub format: String,
+    /// the per-field options of that format, which the codec interprets
+    pub format_options: Vec<(String, String)>,
+}
+
+impl VectorSchema {
+    fn encoding_name(&self) -> &'static str {
+        if self.encoding == 0 { "BYTE" } else { "FLOAT32" }
+    }
+
+    fn similarity_name(&self) -> &'static str {
+        ["EUCLIDEAN", "DOT_PRODUCT", "COSINE", "MAXIMUM_INNER_PRODUCT"].get(self.similarity as usize).copied().unwrap_or("?")
+    }
+}
+
+/// A KnnFloatVectorField or KnnByteVectorField: the vector in the form the
+/// flat format writes it (little-endian floats, or the bytes).
+#[derive(Clone, Debug)]
+pub struct KnnVector {
+    pub schema: VectorSchema,
+    pub data: Vec<u8>,
+}
+
 /// One IndexableField of a document.
 #[derive(Clone, Debug)]
 pub struct DocField {
@@ -130,11 +168,12 @@ pub struct DocField {
     /// the point's dimension count (data and index dimensions alike)
     pub point_dims: usize,
     pub stored: Option<StoredW>,
+    pub vector: Option<KnnVector>,
 }
 
 impl DocField {
     pub fn new(name: impl Into<String>) -> Self {
-        DocField { name: name.into(), invert: None, doc_value: None, point: None, point_dims: 1, stored: None }
+        DocField { name: name.into(), invert: None, doc_value: None, point: None, point_dims: 1, stored: None, vector: None }
     }
 }
 
@@ -192,6 +231,10 @@ pub struct FieldData {
     /// BINARY values in docID order
     pub dv_binary: Vec<(i32, Vec<u8>)>,
     pub points: Vec<(Vec<u8>, i32)>,
+    /// the field's vector attributes, when it has vectors
+    pub vector: Option<VectorSchema>,
+    /// (doc, vector bytes) in docID order
+    pub vectors: Vec<(i32, Vec<u8>)>,
 }
 
 impl FieldData {
@@ -211,6 +254,8 @@ impl FieldData {
             dv_terms: Vec::new(),
             dv_binary: Vec::new(),
             points: Vec::new(),
+            vector: None,
+            vectors: Vec::new(),
         }
     }
 
@@ -260,6 +305,7 @@ struct DocFieldState {
     dv_terms: Vec<Vec<u8>>,
     dv_binary: Option<Vec<u8>>,
     dv_seen: bool,
+    vector: Option<Vec<u8>>,
 }
 
 /// The finished in-memory segment.
@@ -271,6 +317,10 @@ pub struct InvertedSegment {
     pub flush_order: Vec<i32>,
     /// per doc: encoded stored-fields blob and number of stored fields
     pub stored: Vec<(Vec<u8>, u32)>,
+    /// numbers of the vector fields in the order the buffer first met them
+    /// (VectorValuesConsumer.addField: the order the vectors writer holds
+    /// its fields in)
+    pub vector_order: Vec<i32>,
 }
 
 pub struct IndexingChain {
@@ -282,6 +332,7 @@ pub struct IndexingChain {
     field_hash: Vec<Vec<usize>>,
     max_doc: i32,
     stored: Vec<(Vec<u8>, u32)>,
+    vector_order: Vec<i32>,
 }
 
 impl Default for IndexingChain {
@@ -331,6 +382,7 @@ impl IndexingChain {
             field_hash: vec![Vec::new(); 2],
             max_doc: 0,
             stored: Vec::new(),
+            vector_order: Vec::new(),
         }
     }
 
@@ -393,6 +445,8 @@ impl IndexingChain {
         let mut states: HashMap<usize, DocFieldState> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
         let mut schema: HashMap<usize, (IndexOptions, bool, DocValuesKind, usize, usize)> = HashMap::new();
+        let mut vector_schema: HashMap<usize, VectorSchema> = HashMap::new();
+        let mut vector_new: Vec<usize> = Vec::new();
         let mut stored: Vec<(i32, StoredW)> = Vec::new();
 
         let result = (|| -> Result<(), String> {
@@ -474,6 +528,40 @@ impl IndexingChain {
                         ));
                     }
                 }
+                if let Some(v) = &f.vector {
+                    match vector_schema.get(&fi).or(self.fields[fi].vector.as_ref()) {
+                        None => {
+                            vector_schema.insert(fi, v.schema.clone());
+                            vector_new.push(fi);
+                        }
+                        Some(had)
+                            if had.dims != v.schema.dims
+                                || had.encoding != v.schema.encoding
+                                || had.similarity != v.schema.similarity =>
+                        {
+                            // FieldInfo.verifySameVectorOptions
+                            return Err(format!(
+                                "cannot change field \"{}\" from vector dimension={}, vector encoding={}, vector similarity function={} \
+                                 to inconsistent vector dimension={}, vector encoding={}, vector similarity function={}",
+                                f.name,
+                                had.dims,
+                                had.encoding_name(),
+                                had.similarity_name(),
+                                v.schema.dims,
+                                v.schema.encoding_name(),
+                                v.schema.similarity_name()
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                    if st.vector.is_some() {
+                        return Err(format!(
+                            "VectorValuesField \"{}\" appears more than once in this document (only one value is allowed per field)",
+                            f.name
+                        ));
+                    }
+                    st.vector = Some(v.data.clone());
+                }
                 if let Some(s) = &f.stored {
                     stored.push((self.fields[fi].number, s.clone()));
                 }
@@ -501,6 +589,12 @@ impl IndexingChain {
             fd.dv_kind = dv;
             fd.point_bytes = pb;
             fd.point_dims = pd;
+        }
+        // VectorValuesConsumer.addField as each vector field is first met
+        for fi in vector_new {
+            let fd = &mut self.fields[fi];
+            self.vector_order.push(fd.number);
+            fd.vector = vector_schema.remove(&fi);
         }
         for fi in order {
             let st = states.remove(&fi).expect("state");
@@ -542,6 +636,9 @@ impl IndexingChain {
                 ts.dedup(); // SortedSetDocValuesWriter keeps each term once per doc
                 fd.dv_terms.push((doc_id, ts));
             }
+            if let Some(v) = st.vector {
+                fd.vectors.push((doc_id, v));
+            }
         }
         for f in doc {
             if let Some(p) = &f.point {
@@ -565,7 +662,10 @@ impl IndexingChain {
         let flush_order = self.field_hash.iter().flatten().map(|&fi| self.fields[fi].number).collect();
         let mut fields = self.fields;
         fields.sort_by_key(|f| f.number);
-        (InvertedSegment { max_doc: self.max_doc, fields, flush_order, stored: self.stored }, self.numbers)
+        (
+            InvertedSegment { max_doc: self.max_doc, fields, flush_order, stored: self.stored, vector_order: self.vector_order },
+            self.numbers,
+        )
     }
 }
 

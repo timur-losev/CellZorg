@@ -40,6 +40,9 @@ pub struct FieldSpec {
     pub attrs: Vec<(String, String)>,
     /// doc-values generation (-1 until a doc-values update is written)
     pub dv_gen: i64,
+    /// (dimension, VectorEncoding ordinal, VectorSimilarityFunction ordinal)
+    /// when the field has vectors
+    pub vector: Option<(u32, u8, u8)>,
 }
 
 /// Lucene94FieldInfosFormat.write mirror.
@@ -55,9 +58,10 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
         fnm.write_u8(f.dv_type);
         fnm.write_u8(0); // DocValuesSkipIndexType NONE
         fnm.write_le_i64(f.dv_gen);
-        // FieldInfo.attributes is a java.util.HashMap: written in its iteration order
+        // FieldInfo.attributes is a java.util.HashMap that putAttribute
+        // copies for each put: written in its iteration order
         let keys: Vec<&str> = f.attrs.iter().map(|(k, _)| k.as_str()).collect();
-        let refs: Vec<(&str, &str)> = crate::java_hash::hash_map_order(&keys)
+        let refs: Vec<(&str, &str)> = crate::java_hash::put_attribute_order(&keys)
             .into_iter()
             .map(|i| (f.attrs[i].0.as_str(), f.attrs[i].1.as_str()))
             .collect();
@@ -70,9 +74,12 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
                 fnm.write_vint(num_bytes);
             }
         }
-        fnm.write_vint(0); // vectorDimension
-        fnm.write_u8(1); // VectorEncoding FLOAT32 (default when no vectors)
-        fnm.write_u8(0); // VectorSimilarityFunction EUCLIDEAN
+        // vectorDimension, VectorEncoding, VectorSimilarityFunction (FLOAT32
+        // and EUCLIDEAN, the defaults, for a field without vectors)
+        let (dims, encoding, similarity) = f.vector.unwrap_or((0, 1, 0));
+        fnm.write_vint(dims);
+        fnm.write_u8(encoding);
+        fnm.write_u8(similarity);
     }
     fnm.write_footer();
     fnm.buf
@@ -1146,6 +1153,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 points: if f.has_points { Some((1, 1, 8)) } else { None },
                 attrs,
                 dv_gen: -1,
+                vector: None,
             }
         })
         .collect();

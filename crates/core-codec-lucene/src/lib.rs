@@ -42,6 +42,7 @@ pub mod segment_writer;
 mod sorter;
 pub mod terms;
 pub mod terms_writer;
+pub mod vectors;
 
 use input::ByteSliceInput;
 

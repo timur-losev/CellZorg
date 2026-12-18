@@ -147,7 +147,10 @@ impl Target<'_> {
                         self.name
                     )));
                 }
-                IndexReader::open(dir, Some("__soft_deletes")).map_err(internal)
+                let mut reader = IndexReader::open(dir, Some("__soft_deletes")).map_err(internal)?;
+                reader.set_postings_resolver(es_codec::bloom_filter::postings_resolver);
+                reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
+                Ok(reader)
             }
         }
     }
@@ -529,7 +532,7 @@ impl SourcePhase {
     /// The hit's _source as rendered, from the stored source as the
     /// index's source loader gives it (`vectors`: the document's vector
     /// doc values); the filter's error is a failure of the hit's shard.
-    fn render(&self, source: &[u8], loader: &VectorSource, vectors: &[(String, Vec<u8>)]) -> Result<Option<String>, EsException> {
+    fn render(&self, source: &[u8], loader: &VectorSource, vectors: &crate::synthetic_vectors::DocVectors) -> Result<Option<String>, EsException> {
         if !matches!(self, SourcePhase::Skip) && !detected_as_json(source) {
             // a source led by a comment: SearchHit's writeRawField fails
             // on it; ES fails filtered ones with a NullPointerException
@@ -569,9 +572,14 @@ fn fetch_hit(
         let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
         let mut vectors = Vec::new();
         if !matches!(source_phase, SourcePhase::Skip) {
-            for name in loader.patch_fields() {
-                if let Some(by_doc) = leaf.seg.binary_dv_by_doc(name).map_err(internal)? {
-                    vectors.push((name.to_string(), by_doc));
+            for (name, dv) in loader.patch_fields() {
+                match es_data::vector_value::vectors_by_doc(&leaf.seg, name, dv) {
+                    Ok(Some(by_doc)) => vectors.push((name.to_string(), by_doc)),
+                    Ok(None) => {}
+                    Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {
+                        return Err(EsException::not_supported(reason))
+                    }
+                    Err(e) => return Err(internal(e)),
                 }
             }
         }
@@ -581,10 +589,10 @@ fn fetch_hit(
     let fetch = &stored[&(shard, leaf_idx)];
     let local = (doc - leaf.doc_base) as usize;
     let doc = &fetch.docs[local];
-    let vectors: Vec<(String, Vec<u8>)> = fetch
+    let vectors: Vec<(String, Result<Vec<u8>, String>)> = fetch
         .vectors
         .iter()
-        .filter_map(|(name, by_doc)| by_doc.get(local).cloned().flatten().map(|v| (name.clone(), v)))
+        .filter_map(|(name, by_doc)| by_doc.get(local).cloned().flatten().map(|v| (name.clone(), Ok(v))))
         .collect();
     let mut id = String::new();
     let mut routing: Option<String> = None;

@@ -59,6 +59,33 @@ pub fn hash_map_copy_order(keys: &[&str]) -> Vec<usize> {
     set.iter().map(|k| keys.iter().position(|x| *x == k).expect("inserted key")).collect()
 }
 
+/// Indices of `keys` (distinct, in the order they are put) in the order a
+/// map grown one `put` at a time on a fresh copy iterates, as
+/// FieldInfo.putAttribute grows a field's attributes (`new
+/// HashMap<>(attributes)`, then the put): the first put allocates the
+/// default 16 buckets, every later copy is pre-sized for the map it copies,
+/// so the table ends smaller than in a map filled in place (two attributes
+/// end in 4 buckets, not 16).
+pub fn put_attribute_order(keys: &[&str]) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::new();
+    for (i, k) in keys.iter().enumerate() {
+        let mut set = if order.is_empty() {
+            JavaHashSet::new()
+        } else {
+            JavaHashSet::with_capacity((order.len() as f64 / 0.75).ceil() as usize)
+        };
+        for &o in &order {
+            set.insert(keys[o]);
+        }
+        set.insert(k);
+        order = set
+            .iter()
+            .map(|x| if x == *k { i } else { *order.iter().find(|&&o| keys[o] == x).expect("copied key") })
+            .collect();
+    }
+    order
+}
+
 /// Iteration-order model of a java.util.HashSet<String> (HashMap-backed).
 /// Only the order is modelled: bucket by bucket, insertion order within a
 /// bucket; a resize re-splits buckets preserving relative order, which is
@@ -216,6 +243,22 @@ impl JavaHashSet {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn put_attribute_copies_shrink_the_table() {
+        // 16 buckets would put the suffix (bucket 3) before the format
+        // (bucket 11); the copies end in 4 buckets, both keys in bucket 3
+        let knn = ["PerFieldKnnVectorsFormat.format", "PerFieldKnnVectorsFormat.suffix"];
+        assert_eq!(super::hash_map_order(&knn), vec![1, 0]);
+        assert_eq!(super::put_attribute_order(&knn), vec![0, 1]);
+        let four = [
+            "PerFieldDocValuesFormat.format",
+            "PerFieldDocValuesFormat.suffix",
+            "PerFieldPostingsFormat.format",
+            "PerFieldPostingsFormat.suffix",
+        ];
+        assert_eq!(super::put_attribute_order(&four), super::hash_map_order(&four));
+    }
+
     use super::*;
 
     #[test]

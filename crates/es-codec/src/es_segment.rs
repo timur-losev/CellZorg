@@ -236,6 +236,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldPostingsFormat.suffix".into(), "0".into()),
             ],
             dv_gen: -1,
+            vector: None,
         },
         FieldSpec {
             name: "_source".into(),
@@ -246,6 +247,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             points: None,
             attrs: vec![],
             dv_gen: -1,
+            vector: None,
         },
         FieldSpec {
             name: "_version".into(),
@@ -259,6 +261,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldDocValuesFormat.suffix".into(), "0".into()),
             ],
             dv_gen: -1,
+            vector: None,
         },
     ];
     for (idx, name) in keyword_names.iter().enumerate() {
@@ -276,6 +279,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldPostingsFormat.suffix".into(), "0".into()),
             ],
             dv_gen: -1,
+            vector: None,
         });
     }
     for (name, number, points) in [
@@ -294,6 +298,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 ("PerFieldDocValuesFormat.suffix".into(), "0".into()),
             ],
             dv_gen: -1,
+            vector: None,
         });
     }
     files.push((format!("{seg}.fnm"), build_fnm(&specs, &seg_id)));

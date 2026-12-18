@@ -55,7 +55,8 @@
 // the mapping before indexing the document again. Not ported: runtime
 // fields (dynamic: runtime), dynamic templates and the dense_vector mapping
 // of long float arrays; each fails with feature_not_supported. So does a
-// vector value for an indexed dense_vector field (index: true); an
+// vector value for an indexed dense_vector field (index: true) whose index
+// type is not `flat`; a flat one indexes it into the field's vectors, an
 // unindexed one stores it as a binary doc value (vector_value).
 //
 // When the mapping has dense_vector fields, the stored _source is the
@@ -68,7 +69,7 @@
 // each token's location for error messages.
 
 use core_codec_lucene::indexing_chain::{
-    compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue,
+    compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue, KnnVector, VectorSchema,
 };
 use core_codec_lucene::segment_writer::{
     double_to_sortable_long, float_to_sortable_int, int_to_sortable_bytes, long_to_sortable_bytes, StoredW,
@@ -78,7 +79,7 @@ use std::rc::Rc;
 
 use crate::date::{DateFormat, ParseFailure};
 use crate::json::{self, JVal, Node};
-use crate::mapping::dense_vector::DenseVector;
+use crate::mapping::dense_vector::{DenseVector, ElementType, IndexType};
 use crate::mapping::{
     Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
     ObjectMapping, MAX_TERM_LENGTH,
@@ -744,8 +745,8 @@ fn remove_synthetic_vector_fields(node: &Node, path: &str, vectors: &HashSet<Str
 /// is refused, a null is no value; the first value of a field without a
 /// dimension count sets it through a mapping update (the document is
 /// parsed again once it is merged); an unindexed field stores the vector
-/// as a binary doc value. Indexing into the vector index (index: true) is
-/// not ported yet.
+/// as a binary doc value; an indexed one of the `flat` index type indexes it
+/// into the field's vectors (the other index types are not ported yet).
 fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &Node) -> Result<(), DocError> {
     if ctx.vectors.contains(&f.full_path) {
         return Err(failed_to_parse(
@@ -758,12 +759,6 @@ fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &
     }
     if matches!(node.val, JVal::Null) {
         return Ok(());
-    }
-    if f.index {
-        return Err(DocError::new(
-            "feature_not_supported",
-            format!("indexing a vector into the indexed (index: true) dense_vector field [{}] is not supported yet", f.full_path),
-        ));
     }
     let Some(dims) = dv.dims else {
         let dims = vector_value::dimension_count(dv.element_type, &f.full_path, node)?;
@@ -786,10 +781,62 @@ fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &
         return Ok(());
     };
     let doc = ctx.document_description();
+    if f.index {
+        return index_knn_vector(ctx, f, dv, dims, &doc, node);
+    }
     let value = vector_value::binary_doc_value(&f.full_path, dv, dims, &doc, node)?;
     // BinaryDocValuesField, added with the field's name as key
     let mut field = DocField::new(&f.full_path);
     field.doc_value = Some(DocValue::Binary(value));
+    ctx.fields.push(field);
+    ctx.vectors.insert(f.full_path.clone());
+    Ok(())
+}
+
+/// parseKnnVectorAndIndex: the magnitude doc value of a normalized float
+/// vector (added first, with its own key), then the vector field, whose
+/// format is the one PerFieldFormatSupplier asks the mapper for
+/// (getKnnVectorsFormatForField): only `flat` is written so far.
+fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32, doc: &str, node: &Node) -> Result<(), DocError> {
+    let ty = dv.index_options.as_ref().map(|io| io.ty);
+    if ty != Some(IndexType::Flat) {
+        let what = match ty {
+            Some(t) => format!("the [{}] index type", t.name()),
+            None => "the default vectors format".to_string(),
+        };
+        return Err(DocError::new(
+            "feature_not_supported",
+            format!("indexing a vector into dense_vector field [{}] with {what} is not supported yet", f.full_path),
+        ));
+    }
+    let value = vector_value::knn_vector(&f.full_path, dv, dims, doc, node)?;
+    if let Some(length) = value.magnitude {
+        // FloatDocValuesField: the float's raw bits as a long
+        let name = format!("{}{}", f.full_path, vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
+        let mut magnitude = DocField::new(&name);
+        magnitude.doc_value = Some(DocValue::Numeric(length.to_bits() as i32 as i64));
+        ctx.fields.push(magnitude);
+    }
+    let element = dv.element_type;
+    let similarity = dv.similarity.expect("an indexed dense_vector field has a similarity");
+    let mut format_options = vec![(
+        "raw_format".to_string(),
+        if element == ElementType::Bit { "ES93BitFlatVectorsFormat" } else { "Lucene99FlatVectorsFormat" }.to_string(),
+    )];
+    if dv.index_options.as_ref().is_some_and(|io| io.on_disk_merge) {
+        format_options.push(("on_disk_merge".to_string(), "true".to_string()));
+    }
+    let mut field = DocField::new(&f.full_path);
+    field.vector = Some(KnnVector {
+        schema: VectorSchema {
+            dims: vector_value::vector_length(element, dims as usize) as u32,
+            encoding: if element == ElementType::Float { 1 } else { 0 },
+            similarity: vector_value::similarity_function(similarity, element),
+            format: "ES93FlatVectorFormat".to_string(),
+            format_options,
+        },
+        data: value.data,
+    });
     ctx.fields.push(field);
     ctx.vectors.insert(f.full_path.clone());
     Ok(())

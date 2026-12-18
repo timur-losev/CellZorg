@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93FlatVectorFormat.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsFormat.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsWriter.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsReader.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/DirectIOCapableLucene99FlatVectorsFormat.java
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// The `flat` index type of a dense_vector field: ES93FlatVectorFormat over
+// ES93GenericFlatVectorsFormat, which records per field the raw format it
+// stores the vectors with (.vfi) and delegates them to it: Lucene's flat
+// format for float and byte vectors, the same files under another name for
+// bit vectors. The format searches by scoring every vector.
+
+use std::collections::HashMap;
+
+use core_codec_lucene::codec_util::{self, ID_LENGTH};
+use core_codec_lucene::field_infos::FieldInfo;
+use core_codec_lucene::input::ByteSliceInput;
+use core_codec_lucene::output::Output;
+use core_codec_lucene::reader::{BoxErr, SegmentHandle};
+use core_codec_lucene::vectors::{build_flat_vectors, knn_field_format, read_flat_vectors, FlatVectorField, FlatVectors};
+
+/// ES93FlatVectorFormat.NAME: the PerFieldKnnVectorsFormat name.
+pub const FLAT_FORMAT_NAME: &str = "ES93FlatVectorFormat";
+/// ES93GenericFlatVectorsFormat.VECTOR_FORMAT_INFO_EXTENSION
+pub const VECTOR_FORMAT_INFO_EXTENSION: &str = "vfi";
+const META_CODEC_NAME: &str = "ES93GenericFlatVectorsFormatMeta";
+const VERSION_START: i32 = 0;
+/// VERSION_ON_DISK_MERGE
+const VERSION_CURRENT: i32 = 1;
+/// DirectIOCapableLucene99FlatVectorsFormat.NAME
+pub const RAW_FLOAT_BYTE_FORMAT: &str = "Lucene99FlatVectorsFormat";
+/// The bit vector variant's name
+pub const RAW_BIT_FORMAT: &str = "ES93BitFlatVectorsFormat";
+
+/// One field's files as ES93FlatVectorFormat writes them for a flushed
+/// segment under `suffix` (`ES93FlatVectorFormat_<n>`): (extension, bytes)
+/// in the order they are created: the raw writer's .vemf and .vec, then
+/// the .vfi of the generic format.
+pub fn build_flat_format_files(
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+    field: &FlatVectorField,
+    raw_format: &str,
+    on_disk_merge: bool,
+    max_doc: i32,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let (vemf, vec) = build_flat_vectors(seg_id, suffix, std::slice::from_ref(field), max_doc);
+    let mut vfi = Output::new();
+    vfi.write_index_header(META_CODEC_NAME, VERSION_CURRENT, seg_id, suffix);
+    // writeMeta at flush, for each field added
+    vfi.write_le_i32(field.number);
+    vfi.write_string(raw_format);
+    vfi.write_u8(0); // useDirectIOReads: the flat type has no on_disk_rescore
+    vfi.write_u8(on_disk_merge as u8);
+    // finish: no more fields
+    vfi.write_le_i32(-1);
+    vfi.write_footer();
+    vec![("vemf", vemf), ("vec", vec), (VECTOR_FORMAT_INFO_EXTENSION, vfi.buf)]
+}
+
+/// ES93GenericFlatVectorsReader over a .vfi file: the raw format of each
+/// field (by field number).
+pub fn read_vector_format_info(vfi: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &str) -> Result<HashMap<i32, String>, String> {
+    codec_util::check_footer(vfi).map_err(|e| e.to_string())?;
+    let mut input = ByteSliceInput::new(vfi);
+    codec_util::check_index_header(&mut input, META_CODEC_NAME, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)
+        .map_err(|e| e.to_string())?;
+    let mut out = HashMap::new();
+    loop {
+        let number = input.read_le_i32().map_err(|e| e.to_string())?;
+        if number == -1 {
+            break;
+        }
+        let format = input.read_string().map_err(|e| e.to_string())?;
+        let _direct_io = input.read_u8().map_err(|e| e.to_string())?;
+        let _on_disk_merge = input.read_u8().map_err(|e| e.to_string())?;
+        out.insert(number, format);
+    }
+    Ok(out)
+}
+
+/// The raw vectors of an ES93FlatVectorFormat field group: the .vfi names
+/// each field's raw format; float, byte and bit vectors are all stored in
+/// Lucene's flat files.
+pub fn read_flat_format(
+    files: &dyn Fn(&str) -> Option<Vec<u8>>,
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+) -> Result<HashMap<i32, FlatVectors>, String> {
+    let get = |ext: &str| files(ext).ok_or_else(|| format!("missing .{ext} of vector format {suffix}"));
+    let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, seg_id, suffix)?;
+    if let Some((_, f)) = raw.iter().find(|(_, f)| f.as_str() != RAW_FLOAT_BYTE_FORMAT && f.as_str() != RAW_BIT_FORMAT) {
+        return Err(format!("reading vectors of the raw format [{f}] is not supported yet"));
+    }
+    read_flat_vectors(&get("vemf")?, &get("vec")?, seg_id, suffix).map_err(|e| e.to_string())
+}
+
+/// The search reader's vectors resolver: the raw vectors of a field the
+/// flat format wrote; None for a field of another format.
+pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<FlatVectors>, BoxErr> {
+    let Some((format, suffix)) = knn_field_format(info) else {
+        return Ok(None);
+    };
+    if format != FLAT_FORMAT_NAME {
+        return Ok(None);
+    }
+    let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
+    let mut fields = read_flat_format(&load, &seg.seg_id, &suffix)?;
+    Ok(Some(fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_codec_lucene::vectors::ENCODING_FLOAT32;
+
+    #[test]
+    fn round_trips_a_field() {
+        let id = [3u8; ID_LENGTH];
+        let vectors = vec![(1, [0.5f32, 0.25].iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>())];
+        let field = FlatVectorField { number: 9, encoding: ENCODING_FLOAT32, similarity: 1, dims: 2, vectors: &vectors };
+        let files = build_flat_format_files(&id, "ES93FlatVectorFormat_0", &field, RAW_FLOAT_BYTE_FORMAT, false, 2);
+        let names: Vec<&str> = files.iter().map(|(e, _)| *e).collect();
+        assert_eq!(names, ["vemf", "vec", "vfi"]);
+        let by_ext: HashMap<&str, Vec<u8>> = files.into_iter().collect();
+        let read = read_flat_format(&|e| by_ext.get(e).cloned(), &id, "ES93FlatVectorFormat_0").unwrap();
+        assert_eq!(read[&9].docs, vec![1]);
+    }
+}

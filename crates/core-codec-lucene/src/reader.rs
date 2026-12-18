@@ -4,7 +4,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
 //   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
 //   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerFieldPostingsFormat.java (FieldsReader)
-//   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else doc values)
+//   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else vectors, else doc values)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary)
 //   (composition over the ported format readers in this crate)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
@@ -55,6 +55,11 @@ pub struct FieldSearchData {
 /// the format is unknown to the resolver.
 pub type PostingsResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<String>, BoxErr>;
 
+/// Reads the raw vectors of a field written by a vectors format the codec
+/// layer above knows (PerFieldKnnVectorsFormat.FieldsReader dispatching to
+/// the field's format); None for a format it does not know.
+pub type KnnResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<crate::vectors::FlatVectors>, BoxErr>;
+
 pub struct SegmentHandle {
     dir: PathBuf,
     pub seg_name: String,
@@ -67,6 +72,7 @@ pub struct SegmentHandle {
     doc_file_cache: BTreeMap<String, Vec<u8>>, // per postings suffix
     pos_file_cache: BTreeMap<String, Vec<u8>>,
     postings_resolver: Option<PostingsResolver>,
+    knn_resolver: Option<KnnResolver>,
 }
 
 impl SegmentHandle {
@@ -116,6 +122,7 @@ impl SegmentHandle {
             doc_file_cache: BTreeMap::new(),
             pos_file_cache: BTreeMap::new(),
             postings_resolver: None,
+            knn_resolver: None,
         })
     }
 
@@ -191,8 +198,8 @@ impl SegmentHandle {
     }
 
     /// FieldExistsQuery's iterator: the docs with norms when the field
-    /// indexes norms, else with a doc value; None when the segment does not
-    /// have the field.
+    /// indexes norms, else with a vector when it indexes vectors, else with
+    /// a doc value; None when the segment does not have the field.
     pub fn field_exists_docs(&self, name: &str) -> Result<Option<Vec<i32>>, BoxErr> {
         let Some(info) = self.field(name) else {
             return Ok(None);
@@ -206,6 +213,10 @@ impl SegmentHandle {
                 Some(e) => norms::read_norms(&nvd, e, self.max_doc)?.into_iter().map(|(d, _)| d).collect(),
                 None => Vec::new(),
             }));
+        }
+        if info.vector_dimension != 0 {
+            // the field indexes vectors: the docs of its vector values
+            return Ok(Some(self.knn_vectors(info)?.docs));
         }
         if info.doc_values == DocValuesType::None {
             return Err(format!(
@@ -276,6 +287,21 @@ impl SegmentHandle {
 
     pub fn set_postings_resolver(&mut self, resolver: PostingsResolver) {
         self.postings_resolver = Some(resolver);
+    }
+
+    pub fn set_knn_resolver(&mut self, resolver: KnnResolver) {
+        self.knn_resolver = Some(resolver);
+    }
+
+    /// The raw vectors of a field that indexes vectors, read by its format.
+    pub fn knn_vectors(&self, info: &FieldInfo) -> Result<crate::vectors::FlatVectors, BoxErr> {
+        match self.knn_resolver.map(|r| r(self, info)).transpose()?.flatten() {
+            Some(vectors) => Ok(vectors),
+            None => {
+                let format = info.attributes.get(crate::vectors::PER_FIELD_FORMAT_KEY).map_or("", String::as_str);
+                Err(format!("vectors format {format} of field {} not supported by the search reader", info.name).into())
+            }
+        }
     }
 
     /// Terms + stats + norms of one field; None when this segment has no
@@ -666,6 +692,13 @@ impl IndexReader {
     pub fn set_postings_resolver(&mut self, resolver: PostingsResolver) {
         for leaf in &mut self.leaves {
             leaf.seg.set_postings_resolver(resolver);
+        }
+    }
+
+    /// Let every leaf read vectors formats with `resolver`.
+    pub fn set_knn_resolver(&mut self, resolver: KnnResolver) {
+        for leaf in &mut self.leaves {
+            leaf.seg.set_knn_resolver(resolver);
         }
     }
 

@@ -187,6 +187,7 @@ pub fn write_segment(
                 points: (f.point_bytes > 0).then_some((f.point_dims as u32, f.point_dims as u32, f.point_bytes as u32)),
                 attrs,
                 dv_gen: -1,
+                vector: None,
             }
         })
         .collect();

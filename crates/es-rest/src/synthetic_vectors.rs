@@ -38,6 +38,10 @@ use es_data::json::parse;
 use es_data::mapping::dense_vector::DenseVector;
 use es_data::mapping::{LeafKind, Mapping};
 use es_data::vector_value::doc_value_json;
+
+/// A document's vectors, by field (GetResult.vectors): the bytes, or why the
+/// segment's vectors of that field cannot be read yet.
+pub(crate) type DocVectors = [(String, Result<Vec<u8>, String>)];
 use es_index::errors::EsException;
 
 use crate::source_filter::{detected_as_json, fetched_source, undetected_source, FetchSourceContext, SourceFilter};
@@ -123,9 +127,9 @@ impl VectorSource {
         VectorSource { patch, stored }
     }
 
-    /// The vector fields whose doc values the loader reads.
-    pub(crate) fn patch_fields(&self) -> impl Iterator<Item = &str> {
-        self.patch.iter().map(|(path, _)| path.as_str())
+    /// The vector fields whose vectors the loader reads, with their mappers.
+    pub(crate) fn patch_fields(&self) -> impl Iterator<Item = (&str, &DenseVector)> {
+        self.patch.iter().map(|(path, dv)| (path.as_str(), dv))
     }
 
     /// The loader leaves the stored source as it is.
@@ -134,19 +138,24 @@ impl VectorSource {
     }
 
     /// SourceLoader.Leaf.source for a document: its stored source and the
-    /// binary doc values of its vector fields.
-    pub(crate) fn load(&self, stored: &[u8], vectors: &[(String, Vec<u8>)]) -> Result<Loaded, EsException> {
+    /// vectors of its vector fields (a field whose vectors cannot be read
+    /// yet fails the load when the loader puts it back).
+    pub(crate) fn load(&self, stored: &[u8], vectors: &DocVectors) -> Result<Loaded, EsException> {
         if let Some(filter) = &self.stored {
             return Ok(Loaded::Bytes(filter.filter_bytes(stored)?));
         }
-        let patches: Vec<(&str, String)> = self
-            .patch
-            .iter()
-            .filter_map(|(path, dv)| {
-                let (_, bytes) = vectors.iter().find(|(name, _)| name == path)?;
-                Some((path.as_str(), doc_value_json(dv, bytes)?))
-            })
-            .collect();
+        let mut patches: Vec<(&str, String)> = Vec::new();
+        for (path, dv) in &self.patch {
+            match vectors.iter().find(|(name, _)| name == path) {
+                None => {}
+                Some((_, Err(reason))) => return Err(EsException::not_supported(reason.clone())),
+                Some((_, Ok(bytes))) => {
+                    if let Some(json) = doc_value_json(dv, bytes) {
+                        patches.push((path.as_str(), json));
+                    }
+                }
+            }
+        }
         if patches.is_empty() {
             return Ok(Loaded::Bytes(stored.to_vec()));
         }
@@ -172,7 +181,7 @@ impl VectorSource {
 pub(crate) fn get_source(
     mapping: &Mapping,
     stored: &[u8],
-    vectors: &[(String, Vec<u8>)],
+    vectors: &DocVectors,
     fetch: Option<&FetchSourceContext>,
 ) -> Result<Option<Vec<u8>>, EsException> {
     let loader = VectorSource::new(mapping, fetch);
@@ -194,7 +203,7 @@ pub(crate) fn get_source(
 /// The source an update reads (getForUpdate with FETCH_ALL_SOURCE: vectors
 /// not excluded): the stored source with every vector of the document put
 /// back.
-pub(crate) fn source_for_update(mapping: &Mapping, stored: &[u8], vectors: &[(String, Vec<u8>)]) -> Result<Vec<u8>, EsException> {
+pub(crate) fn source_for_update(mapping: &Mapping, stored: &[u8], vectors: &DocVectors) -> Result<Vec<u8>, EsException> {
     if vectors.is_empty() || !detected_as_json(stored) {
         return Ok(stored.to_vec());
     }

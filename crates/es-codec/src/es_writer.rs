@@ -4,6 +4,8 @@
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java
 //   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES87BloomFilterPostingsFormat.java
 //   (per-field format attributes observed from real 9.6.0 segments)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java
+//     (getKnnVectorsFormatForField: a new format instance per field)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -11,7 +13,8 @@
 // segment (core_codec_lucene::indexing_chain): `_id` postings go through the
 // ES87BloomFilter wrapper over Lucene104 (suffix "0"), every other indexed
 // field through Lucene104 (suffix "Lucene104_0"); doc values are Lucene90
-// ("Lucene90_0"), norms Lucene90, points Lucene90 (1D BKD), stored fields
+// ("Lucene90_0"), norms Lucene90, points Lucene90 (1D BKD), vectors the
+// formats of their dense_vector mappings (flat_vectors), stored fields
 // Lucene90 BEST_SPEED in ES's LUCENE stored-fields mode. Returns the segment
 // files (compound .cfs/.cfe or loose) and the .si; the commit point
 // (segments_N) is written separately.
@@ -24,12 +27,14 @@ use core_codec_lucene::dv_writer;
 use core_codec_lucene::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment};
 use core_codec_lucene::points_writer::{build_points_files, PointsFieldIn};
 use core_codec_lucene::postings_writer::IndexOpts;
+use core_codec_lucene::vectors::{per_field_suffixes, FlatVectorField};
 use core_codec_lucene::segment_writer::{
     build_fnm, build_postings_group, build_stored_files, seal_flushed_segment, sort_by_field_name, FieldPostingsIn,
     FieldSpec,
 };
 
 use crate::bloom_filter;
+use crate::flat_vectors;
 
 /// Lucene field that holds the document id (bloom-filtered postings).
 pub const ID_FIELD: &str = "_id";
@@ -197,6 +202,35 @@ pub fn write_es96_segment(
         files.push((format!("{seg}.kdd"), kdd));
     }
 
+    // ---- vectors: PerFieldKnnVectorsFormat gives each field its own format
+    // instance (ES builds one per field), hence its own suffix and files,
+    // created as the buffer first met the field (VectorValuesConsumer.addField)
+    let vector_fields: Vec<&FieldData> = seg_data.vector_order.iter().map(|n| by_number[n]).filter(|f| f.vector.is_some()).collect();
+    let names: Vec<&str> = vector_fields.iter().filter_map(|f| f.vector.as_ref()).map(|v| v.format.as_str()).collect();
+    let vector_suffixes: std::collections::HashMap<i32, u32> =
+        vector_fields.iter().map(|f| f.number).zip(per_field_suffixes(&names)).collect();
+    let mut vector_files: Vec<String> = Vec::new();
+    for f in &vector_fields {
+        let Some(schema) = &f.vector else { continue };
+        let suffix = format!("{}_{}", schema.format, vector_suffixes[&f.number]);
+        let option = |key: &str| schema.format_options.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let field = FlatVectorField {
+            number: f.number,
+            encoding: schema.encoding,
+            similarity: schema.similarity,
+            dims: schema.dims,
+            vectors: &f.vectors,
+        };
+        assert_eq!(schema.format, flat_vectors::FLAT_FORMAT_NAME, "vector format {} is not written by this codec", schema.format);
+        let raw = option("raw_format").unwrap_or(flat_vectors::RAW_FLOAT_BYTE_FORMAT);
+        let on_disk_merge = option("on_disk_merge") == Some("true");
+        for (ext, bytes) in flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, on_disk_merge, max_doc) {
+            let name = format!("{seg}_{suffix}.{ext}");
+            vector_files.push(name[seg.len()..].to_string());
+            files.push((name, bytes));
+        }
+    }
+
     // ---- field infos
     let specs: Vec<FieldSpec> = fields
         .iter()
@@ -211,6 +245,10 @@ pub fn write_es96_segment(
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
             }
+            if let (Some(schema), Some(n)) = (&f.vector, vector_suffixes.get(&f.number)) {
+                attrs.push(("PerFieldKnnVectorsFormat.format".into(), schema.format.clone()));
+                attrs.push(("PerFieldKnnVectorsFormat.suffix".into(), n.to_string()));
+            }
             FieldSpec {
                 name: f.name.clone(),
                 number: f.number,
@@ -220,13 +258,14 @@ pub fn write_es96_segment(
                 points: (f.point_bytes > 0).then_some((f.point_dims as u32, f.point_dims as u32, f.point_bytes as u32)),
                 attrs,
                 dv_gen: -1,
+                vector: f.vector.as_ref().map(|v| (v.dims, v.encoding, v.similarity)),
             }
         })
         .collect();
     files.push((format!("{seg}.fnm"), build_fnm(&specs, seg_id)));
 
     // ---- seal: creation order, compound file, .si
-    files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..]));
+    files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..], &vector_files));
     seal_flushed_segment(
         seg,
         seg_id,
@@ -249,8 +288,14 @@ pub fn write_es96_segment(
 /// formats are flushed in the order of an identity-keyed HashMap in
 /// PerFieldPostingsFormat, which differs between JVM runs; Lucene104 is
 /// placed first here. Within the bloom format: .bfi, the delegate's files,
-/// then .bfm on close.
-fn flush_creation_rank(file_suffix: &str) -> usize {
+/// then .bfm on close. The vector formats' files are created while the
+/// documents are indexed, as each vector field is first met: after the
+/// stored fields' .fdm/.fdt (`vector_files`, in that order).
+fn flush_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
+    if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
+        return 2 + i;
+    }
+    let skip = |rank: usize| if rank >= 2 { rank + vector_files.len() } else { rank };
     const ORDER: [&str; 26] = [
         ".fdm",
         ".fdt",
@@ -279,7 +324,7 @@ fn flush_creation_rank(file_suffix: &str) -> usize {
         "_ES87BloomFilter_0.bfm",
         ".fnm",
     ];
-    ORDER.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"))
+    skip(ORDER.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}")))
 }
 
 /// IndexWriter.setDiagnostics for a flush. The java.* keys describe the JVM

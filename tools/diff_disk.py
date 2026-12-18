@@ -24,8 +24,9 @@ Expected byte differences, reported but not failing:
 Scenarios with auto-generated ids differ in every file holding an _id; for
 them the dump masks 15-byte ids and the byte check is informational.
 
-ES keeps documents it is still buffering in _N.fdt/_N.fdm and temp files
-before the segment exists; those are left out of the per-step listing.
+ES keeps documents it is still buffering in _N.fdt/_N.fdm, the vector files
+of the fields it met (.vec, .vemf, .vfi) and temp files before the segment
+exists; those are left out of the per-step listing.
 """
 import argparse
 import json
@@ -266,6 +267,63 @@ MAPPINGS["analyzers"] = {"properties": {
 }}
 
 
+def _vector_bulk(start, n, every):
+    """Deterministic vectors (an LCG); `every` chooses which documents hold
+    each field, so segments come out dense and sparse."""
+    seed = 777 + start
+    lines = []
+
+    def rnd():
+        nonlocal seed
+        seed = (seed * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (seed >> 11) / float(1 << 53)
+
+    for i in range(start, start + n):
+        doc = {"n": i}
+        if i % every["v"] == 0:
+            doc["v"] = [round(rnd() * 20 - 10, 4) for _ in range(5)]
+        if i % every["u"] == 0:
+            doc["u"] = [0.6, 0.8, 0.0] if i % 2 else [round(rnd() * 4 - 2, 3) for _ in range(3)]
+        if i % every["l"] == 0:
+            doc["l"] = [round(rnd() * 1000 - 500, 2) for _ in range(3)]
+        if i % every["b"] == 0:
+            doc["b"] = [int(rnd() * 255) - 127 for _ in range(4)]
+        if i % every["bits"] == 0:
+            doc["bits"] = [int(rnd() * 255) - 128 for _ in range(3)]
+        if i % every["w"] == 0:
+            doc["o"] = {"w": [round(rnd() * 2 - 1, 3) or 0.5, 1.0]}
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps(doc))
+    return "\n".join(lines) + "\n"
+
+
+# indexed dense_vector fields of the flat type: each field its own
+# ES93FlatVectorFormat instance (suffixes _0, _1, ... in the order the
+# fields first appear), the generic format's .vfi beside Lucene's flat
+# .vemf/.vec (float data aligned to 64 bytes, byte data to 4), dense and
+# sparse fields (IndexedDISI and the ordinal-to-doc table), cosine float
+# vectors normalized with their magnitude in a float doc value
+SCENARIOS["vectors"] = [
+    ("index 0..39", "POST", "/_bulk", None, _vector_bulk(0, 40, {"v": 1, "u": 3, "l": 7, "b": 2, "bits": 5, "w": 4})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 40..49", "POST", "/_bulk", None, _vector_bulk(40, 10, {"v": 2, "u": 1, "l": 1, "b": 1, "bits": 1, "w": 100})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 50..2049", "POST", "/_bulk", None, _vector_bulk(50, 2000, {"v": 1, "u": 9, "l": 1, "b": 3, "bits": 700, "w": 1})),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["vectors"] = {"properties": {
+    "n": {"type": "long"},
+    "v": {"type": "dense_vector", "dims": 5, "similarity": "cosine", "index_options": {"type": "flat"}},
+    "u": {"type": "dense_vector", "dims": 3, "similarity": "cosine", "index_options": {"type": "flat"}},
+    "l": {"type": "dense_vector", "dims": 3, "similarity": "l2_norm", "index_options": {"type": "flat", "on_disk_merge": True}},
+    "b": {"type": "dense_vector", "dims": 4, "element_type": "byte", "similarity": "dot_product",
+          "index_options": {"type": "flat"}},
+    "bits": {"type": "dense_vector", "dims": 24, "element_type": "bit", "similarity": "l2_norm", "index_options": {"type": "flat"}},
+    "o": {"properties": {"w": {"type": "dense_vector", "dims": 2, "similarity": "max_inner_product",
+                               "index_options": {"type": "flat"}}}},
+}}
+
+
 # closing and reopening: the close verification force-flushes, the closed
 # copy (NoOpEngine) opens its translog once (a new generation), reopening
 # recovers and trims it; the primary term and the shard and index state
@@ -307,7 +365,9 @@ def listing(index_dir):
 
     def buffered(f):
         seg = "_" + f.split(".")[0].split("_")[1]
-        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm"))
+        # stored fields and the vector files of a field its indexing met
+        # (the format's writer opens them when it adds the field)
+        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm", ".vec", ".vemf", ".vfi"))
 
     return sorted(f for f in names if not buffered(f))
 
