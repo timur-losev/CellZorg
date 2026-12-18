@@ -1,0 +1,1800 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
+//   search/sort/{SortFieldValidation,ShardDocSortField}.java
+//   search/searchafter/SearchAfterBuilder.java
+//   search/{MultiValueMode,DocValueFormat,SearchSortValues}.java
+//   index/fielddata/{IndexFieldData,IndexNumericFieldData}.java (missing values, reduced types)
+//   index/fielddata/fieldcomparator/{BytesRef,Long,Int,Float,HalfFloat,Double}*ComparatorSource.java
+//   index/mapper/{MappedFieldType,TextFieldMapper,BinaryFieldMapper,IdFieldMapper}.java,
+//     index/fielddata/plain/{AbstractPointIndexFieldData,BytesBinaryIndexFieldData}.java,
+//     index/mapper/vectors/VectorIndexFieldData.java (the fielddata and sort errors)
+//   index/query/SearchExecutionContext.java (buildAnonymousFieldType)
+//   action/search/SearchPhaseController.java (mergeTopDocs, getHits)
+//   rest/action/search/RestSearchAction.java (the `sort` URL parameter)
+//   search/builder/SearchSourceBuilder.java (the sort, track_scores and search_after keys)
+//
+// Sorted search. Each shard turns the request's sort into one comparator
+// per sort entry (SortBuilder.buildSort), collects its matching docs in
+// that order (ties: doc id) keeping the first from+size, with each hit's
+// sort values; the coordinator merges the shards' hits by those values
+// (ties: shard index, then doc), after checking that every shard sorted
+// each entry with a compatible type (SortFieldValidation), and renders the
+// values through each entry's DocValueFormat.
+//
+// A field's sort value comes from its doc values through its fielddata's
+// comparator source: a numeric field's values are reduced to one per doc by
+// the sort mode (MultiValueMode), in the comparator's type (INT for
+// integer, short and byte, LONG for long, date and boolean, FLOAT for float
+// and half_float, DOUBLE for double); a keyword or ip field's by its lowest
+// or highest term. A doc without a value sorts as the `missing` value:
+// `_last` (the default) and `_first` stand for the type's extreme in the
+// right direction (for terms: a null value ordered before or after every
+// term), any other value is parsed in the comparator's type.
+//
+// JVM artifacts not carried over: Lucene's FieldComparator slots and
+// priority queues, global ordinals and the ord-based term comparison.
+// Each hit's sort values are computed once and hits are compared by value;
+// terms compare as bytes, the order their ordinals follow, so every
+// comparison and every rendered value is the same.
+
+use std::cmp::Ordering;
+
+use core_codec_lucene::half_float::sortable_short_to_half_float;
+use core_codec_lucene::reader::{IndexReader, SegmentHandle};
+use core_codec_lucene::search::Hit;
+use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
+use es_data::date::DateFormat;
+use es_data::date_print::Printer;
+use es_data::json::{JVal, Node as JNode};
+use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapping, NumberType};
+use es_index::errors::EsException;
+
+use crate::aliases::{unknown_field, xcp};
+use crate::fetch_fields::{date_printer, BuildError};
+use crate::indices_options::split_string_by_comma;
+use crate::json::{java_double, java_float, string};
+
+// ---------------------------------------------------------------------------
+// The request's sort entries
+// ---------------------------------------------------------------------------
+
+/// SortOrder
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Asc,
+    Desc,
+}
+
+impl Order {
+    /// SortOrder.fromString: Enum.valueOf of the upper-cased text.
+    fn from_text(text: &str) -> Result<Order, EsException> {
+        match text.to_uppercase().as_str() {
+            "ASC" => Ok(Order::Asc),
+            "DESC" => Ok(Order::Desc),
+            other => Err(EsException::illegal_argument(format!("No enum constant org.elasticsearch.search.sort.SortOrder.{other}"))),
+        }
+    }
+}
+
+/// SortMode, as MultiValueMode picks values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Min,
+    Max,
+    Sum,
+    Avg,
+    Median,
+}
+
+impl Mode {
+    /// SortMode.fromString
+    fn from_text(text: &str) -> Result<Mode, EsException> {
+        match text.to_lowercase().as_str() {
+            "min" => Ok(Mode::Min),
+            "max" => Ok(Mode::Max),
+            "sum" => Ok(Mode::Sum),
+            "avg" => Ok(Mode::Avg),
+            "median" => Ok(Mode::Median),
+            _ => Err(EsException::illegal_argument(format!("Unknown SortMode [{text}]"))),
+        }
+    }
+}
+
+/// FieldSortBuilder.missing, as XContentParser.objectText gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MissingParam {
+    Text(String),
+    Num { raw: String, is_int: bool },
+    Bool(bool),
+}
+
+impl MissingParam {
+    /// IndexFieldData.XFieldComparatorSource.sortMissingFirst
+    fn is_first(&self) -> bool {
+        matches!(self, MissingParam::Text(s) if s == "_first")
+    }
+}
+
+/// XFieldComparatorSource.sortMissingLast: no value, or `_last`.
+fn sort_missing_last(missing: Option<&MissingParam>) -> bool {
+    match missing {
+        None => true,
+        Some(MissingParam::Text(s)) => s == "_last",
+        Some(_) => false,
+    }
+}
+
+/// FieldSortBuilder
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldSort {
+    pub field: String,
+    pub order: Order,
+    pub missing: Option<MissingParam>,
+    pub unmapped_type: Option<String>,
+    pub mode: Option<Mode>,
+    pub numeric_type: Option<String>,
+    pub format: Option<String>,
+}
+
+impl FieldSort {
+    fn new(field: &str) -> FieldSort {
+        FieldSort {
+            field: field.to_string(),
+            order: Order::Asc,
+            missing: None,
+            unmapped_type: None,
+            mode: None,
+            numeric_type: None,
+            format: None,
+        }
+    }
+}
+
+/// One sort entry: ScoreSortBuilder or FieldSortBuilder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SortSpec {
+    Score(Order),
+    Field(FieldSort),
+}
+
+/// SortBuilder.fieldOrScoreSort
+fn field_or_score(name: &str) -> SortSpec {
+    if name == "_score" {
+        SortSpec::Score(Order::Desc)
+    } else {
+        SortSpec::Field(FieldSort::new(name))
+    }
+}
+
+fn with_order(spec: SortSpec, order: Order) -> SortSpec {
+    match spec {
+        SortSpec::Score(_) => SortSpec::Score(order),
+        SortSpec::Field(f) => SortSpec::Field(FieldSort { order, ..f }),
+    }
+}
+
+fn at(v: &JNode) -> (usize, usize) {
+    (v.line, v.column)
+}
+
+/// SearchSourceBuilder.throwUnknownKey
+fn unknown_key(node: &JNode, key: &str) -> EsException {
+    EsException::parsing(node.line, node.column, format!("Unknown key for a {} in [{key}].", node.val.token_name()))
+}
+
+/// The body's `sort`: a value sorts on that name (SearchSourceBuilder.sort),
+/// an array or an object goes to SortBuilder.fromXContent.
+pub fn parse_body(node: &JNode) -> Result<Vec<SortSpec>, EsException> {
+    let mut out = Vec::new();
+    match &node.val {
+        JVal::Arr(items) => {
+            for item in items {
+                match &item.val {
+                    JVal::Obj(_) => parse_compound(item, &mut out)?,
+                    JVal::Str(s) => out.push(field_or_score(s)),
+                    _ => {
+                        return Err(EsException::illegal_argument(
+                            "malformed sort format, within the sort array, an object, or an actual string are allowed",
+                        ))
+                    }
+                }
+            }
+        }
+        JVal::Obj(_) => parse_compound(node, &mut out)?,
+        JVal::Null => return Err(unknown_key(node, "sort")),
+        v => out.push(field_or_score(&v.text().expect("a value token"))),
+    }
+    Ok(out)
+}
+
+/// SortBuilder.parseCompoundSortField: each key a field (or `_score`), its
+/// value an order or the entry's options.
+fn parse_compound(node: &JNode, out: &mut Vec<SortSpec>) -> Result<(), EsException> {
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    for (i, (name, v)) in fields.iter().enumerate() {
+        if let JVal::Str(s) = &v.val {
+            out.push(with_order(field_or_score(name), Order::from_text(s)?));
+            continue;
+        }
+        // the token after the value: where ObjectParser stands when the
+        // value is not an object
+        let next = match fields.get(i + 1) {
+            Some((_, n)) => (n.key.unwrap_or(at(n)), "FIELD_NAME"),
+            None => (node.end, "END_OBJECT"),
+        };
+        match name.as_str() {
+            "_score" => {
+                let options = object_to_parse("_score", v, next)?;
+                out.push(SortSpec::Score(parse_score_options(options)?));
+            }
+            "_script" | "_geo_distance" | "_geoDistance" => {
+                return Err(EsException::not_supported(format!("sorting by [{name}] is not supported yet")))
+            }
+            _ => {
+                let options = object_to_parse("field_sort", v, next)?;
+                out.push(SortSpec::Field(parse_field_options(name, options)?));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// ObjectParser.parse on a value that is not START_OBJECT: the parser moves
+/// to the next token, which must be one (an array's first element can be).
+fn object_to_parse<'a>(parser: &str, v: &'a JNode, next: ((usize, usize), &str)) -> Result<&'a JNode, EsException> {
+    let expected = |loc, token: &str| xcp(loc, format!("[{parser}] Expected START_OBJECT but was: {token}"));
+    match &v.val {
+        JVal::Obj(_) => Ok(v),
+        JVal::Arr(items) => match items.first() {
+            Some(first) if matches!(first.val, JVal::Obj(_)) => {
+                if items.len() > 1 {
+                    // ES goes on reading the following elements' tokens as
+                    // sort entries
+                    return Err(EsException::not_supported(format!(
+                        "sort options given as an array of {} objects are not supported yet",
+                        items.len()
+                    )));
+                }
+                Ok(first)
+            }
+            Some(first) => Err(expected(at(first), first.val.token_name())),
+            None => Err(expected(v.end, "END_ARRAY")),
+        },
+        _ => Err(expected(next.0, next.1)),
+    }
+}
+
+const SCORE_FIELDS: &[&str] = &["order"];
+const FIELD_SORT_FIELDS: &[&str] = &["missing", "unmapped_type", "order", "mode", "nested", "numeric_type", "format"];
+
+/// ScoreSortBuilder's ObjectParser.
+fn parse_score_options(node: &JNode) -> Result<Order, EsException> {
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    let mut order = Order::Desc;
+    for (k, v) in fields {
+        if k != "order" {
+            return Err(xcp(v.key.unwrap_or(at(v)), unknown_field("_score", k, SCORE_FIELDS)));
+        }
+        let JVal::Str(s) = &v.val else {
+            return Err(xcp(at(v), format!("[_score] {k} doesn't support values of type: {}", v.val.token_name())));
+        };
+        order = Order::from_text(s).map_err(|e| xcp(at(v), format!("[_score] failed to parse field [{k}]")).with_cause(e))?;
+    }
+    Ok(order)
+}
+
+/// FieldSortBuilder's ObjectParser.
+fn parse_field_options(name: &str, node: &JNode) -> Result<FieldSort, EsException> {
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    let mut f = FieldSort::new(name);
+    for (k, v) in fields {
+        if !FIELD_SORT_FIELDS.contains(&k.as_str()) {
+            return Err(xcp(v.key.unwrap_or(at(v)), unknown_field("field_sort", k, FIELD_SORT_FIELDS)));
+        }
+        let supported = match k.as_str() {
+            // ValueType.VALUE
+            "missing" => !matches!(v.val, JVal::Obj(_) | JVal::Arr(_)),
+            "nested" => matches!(v.val, JVal::Obj(_)),
+            _ => matches!(v.val, JVal::Str(_)),
+        };
+        if !supported {
+            return Err(xcp(at(v), format!("[field_sort] {k} doesn't support values of type: {}", v.val.token_name())));
+        }
+        let text = || match &v.val {
+            JVal::Str(s) => s.clone(),
+            _ => unreachable!("checked"),
+        };
+        let applied: Result<(), EsException> = (|| {
+            match k.as_str() {
+                "missing" => {
+                    f.missing = match &v.val {
+                        JVal::Null => None,
+                        JVal::Str(s) => Some(MissingParam::Text(s.clone())),
+                        JVal::Num { raw, is_int } => Some(MissingParam::Num { raw: raw.clone(), is_int: *is_int }),
+                        JVal::Bool(b) => Some(MissingParam::Bool(*b)),
+                        _ => unreachable!("checked"),
+                    }
+                }
+                "unmapped_type" => f.unmapped_type = Some(text()),
+                "order" => f.order = Order::from_text(&text())?,
+                "mode" => f.mode = Some(Mode::from_text(&text())?),
+                "numeric_type" => {
+                    // FieldSortBuilder.setNumericType
+                    let lower = text().to_lowercase();
+                    if !matches!(lower.as_str(), "long" | "double" | "date" | "date_nanos") {
+                        return Err(EsException::illegal_argument(format!(
+                            "invalid value for [numeric_type], must be [long, double, date, date_nanos], got {lower}"
+                        )));
+                    }
+                    f.numeric_type = Some(lower);
+                }
+                "format" => f.format = Some(text()),
+                "nested" => {
+                    return Err(EsException::not_supported(format!("the [nested] option of the sort on [{name}] is not supported yet")))
+                }
+                _ => unreachable!("declared"),
+            }
+            Ok(())
+        })();
+        if let Err(e) = applied {
+            if e.error_type == "feature_not_supported" {
+                return Err(e);
+            }
+            return Err(xcp(at(v), format!("[field_sort] failed to parse field [{k}]")).with_cause(e));
+        }
+    }
+    Ok(f)
+}
+
+/// RestSearchAction: the `sort` URL parameter, comma-separated `field`,
+/// `field:asc` or `field:desc` (any other suffix drops the entry).
+pub fn parse_url(param: &str) -> Vec<SortSpec> {
+    let mut out = Vec::new();
+    for entry in split_string_by_comma(param) {
+        match entry.rfind(':') {
+            Some(i) => {
+                let order = match &entry[i + 1..] {
+                    "asc" => Order::Asc,
+                    "desc" => Order::Desc,
+                    _ => continue,
+                };
+                out.push(with_order(field_or_score(&entry[..i]), order));
+            }
+            None => out.push(field_or_score(&entry)),
+        }
+    }
+    out
+}
+
+/// The body's `track_scores` (XContentParser.booleanValue).
+pub fn parse_track_scores(node: &JNode) -> Result<bool, EsException> {
+    match &node.val {
+        JVal::Bool(b) => Ok(*b),
+        // Booleans.parseBoolean
+        JVal::Str(s) => match s.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(EsException::illegal_argument(format!("Failed to parse value [{s}] as only [true] or [false] are allowed."))),
+        },
+        JVal::Num { raw, is_int } => {
+            // Jackson's getBooleanValue on a number token, located after the
+            // token (Jackson's current location); the `at [Source: ...]`
+            // suffix is left out (DIVERGENCES D-0001)
+            let token = if *is_int { "VALUE_NUMBER_INT" } else { "VALUE_NUMBER_FLOAT" };
+            let message = format!("Current token ({token}) not of boolean type");
+            let after = (node.line, node.column + raw.chars().count());
+            Err(xcp(after, &message).with_cause(EsException::java("json_parse_exception", message)))
+        }
+        _ => Err(unknown_key(node, "track_scores")),
+    }
+}
+
+/// A search_after value as SearchAfterBuilder.fromXContent reads it: a JSON
+/// number as Integer, Long or Double (a bigger integer as its text), a
+/// string, a boolean or null.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AfterValue {
+    Int(i32),
+    Long(i64),
+    Double(f64),
+    Text(String),
+    Bool(bool),
+    Null,
+}
+
+impl AfterValue {
+    /// Object.toString
+    fn java_string(&self) -> String {
+        match self {
+            AfterValue::Int(i) => i.to_string(),
+            AfterValue::Long(l) => l.to_string(),
+            AfterValue::Double(d) => java_double(*d),
+            AfterValue::Text(s) => s.clone(),
+            AfterValue::Bool(b) => b.to_string(),
+            AfterValue::Null => "null".to_string(),
+        }
+    }
+}
+
+/// The body's `search_after` (only an array reaches SearchAfterBuilder).
+pub fn parse_search_after(node: &JNode) -> Result<Vec<AfterValue>, EsException> {
+    let JVal::Arr(items) = &node.val else {
+        return Err(unknown_key(node, "search_after"));
+    };
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(match &item.val {
+            JVal::Num { raw, is_int: true } => match raw.parse::<i64>() {
+                Ok(l) => match i32::try_from(l) {
+                    Ok(i) => AfterValue::Int(i),
+                    Err(_) => AfterValue::Long(l),
+                },
+                Err(_) => AfterValue::Text(raw.clone()),
+            },
+            JVal::Num { raw, is_int: false } => AfterValue::Double(raw.parse::<f64>().unwrap_or(f64::NAN)),
+            JVal::Str(s) => AfterValue::Text(s.clone()),
+            JVal::Bool(b) => AfterValue::Bool(*b),
+            JVal::Null => AfterValue::Null,
+            other => {
+                return Err(EsException::parsing(
+                    item.line,
+                    item.column,
+                    format!(
+                        "Expected [VALUE_STRING] or [VALUE_NUMBER] or [VALUE_BOOLEAN] or [VALUE_NULL] but found [{}] inside search_after.",
+                        other.token_name()
+                    ),
+                ))
+            }
+        });
+    }
+    if values.is_empty() {
+        return Err(EsException::illegal_argument("Values must contains at least one value."));
+    }
+    Ok(values)
+}
+
+// ---------------------------------------------------------------------------
+// Java number conversions
+// ---------------------------------------------------------------------------
+
+fn number_format(s: &str) -> EsException {
+    EsException::java("number_format_exception", format!("For input string: \"{s}\""))
+}
+
+/// Long.parseLong / Integer.parseInt over ASCII digits.
+fn java_parse_integer(s: &str, min: i64, max: i64) -> Result<i64, EsException> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(number_format(s));
+    }
+    match s.strip_prefix('+').unwrap_or(s).parse::<i64>() {
+        Ok(v) if v >= min && v <= max => Ok(v),
+        _ => Err(number_format(s)),
+    }
+}
+
+fn java_parse_long(s: &str) -> Result<i64, EsException> {
+    java_parse_integer(s, i64::MIN, i64::MAX)
+}
+
+fn java_parse_int(s: &str) -> Result<i32, EsException> {
+    java_parse_integer(s, i32::MIN as i64, i32::MAX as i64).map(|v| v as i32)
+}
+
+fn java_parse_double(s: &str) -> Result<f64, EsException> {
+    es_data::document::java_parse_double(s).map_err(EsException::from)
+}
+
+fn java_parse_float(s: &str) -> Result<f32, EsException> {
+    es_data::document::java_parse_float(s).map_err(EsException::from)
+}
+
+/// Math.round(double)
+fn java_round(x: f64) -> i64 {
+    if x.is_nan() {
+        return 0;
+    }
+    let f = x.floor();
+    let r = if x - f >= 0.5 { f + 1.0 } else { f };
+    r as i64
+}
+
+/// A JSON number token as java.lang.Number: an integer that fits a long
+/// (Integer or Long), a bigger one (BigInteger), or a Double.
+enum JavaNumber {
+    Long(i64),
+    Big(i128),
+    Double(f64),
+}
+
+impl JavaNumber {
+    fn of(raw: &str, is_int: bool) -> JavaNumber {
+        if is_int {
+            if let Ok(l) = raw.parse::<i64>() {
+                return JavaNumber::Long(l);
+            }
+            if let Ok(b) = raw.parse::<i128>() {
+                return JavaNumber::Big(b);
+            }
+        }
+        JavaNumber::Double(raw.parse::<f64>().unwrap_or(f64::NAN))
+    }
+
+    fn int_value(&self) -> i32 {
+        match self {
+            JavaNumber::Long(l) => *l as i32,
+            JavaNumber::Big(b) => *b as i32,
+            JavaNumber::Double(d) => *d as i32,
+        }
+    }
+
+    fn long_value(&self) -> i64 {
+        match self {
+            JavaNumber::Long(l) => *l,
+            JavaNumber::Big(b) => *b as i64,
+            JavaNumber::Double(d) => *d as i64,
+        }
+    }
+
+    fn float_value(&self) -> f32 {
+        match self {
+            JavaNumber::Long(l) => *l as f32,
+            JavaNumber::Big(b) => *b as f32,
+            JavaNumber::Double(d) => *d as f32,
+        }
+    }
+
+    fn double_value(&self) -> f64 {
+        match self {
+            JavaNumber::Long(l) => *l as f64,
+            JavaNumber::Big(b) => *b as f64,
+            JavaNumber::Double(d) => *d,
+        }
+    }
+
+    fn java_string(&self) -> String {
+        match self {
+            JavaNumber::Long(l) => l.to_string(),
+            JavaNumber::Big(b) => b.to_string(),
+            JavaNumber::Double(d) => java_double(*d),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sort fields: what each shard sorts by
+// ---------------------------------------------------------------------------
+
+/// SortField.Type, as the comparator sources reduce it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortType {
+    Score,
+    Doc,
+    Int,
+    Long,
+    Float,
+    Double,
+    String,
+}
+
+impl SortType {
+    fn name(self) -> &'static str {
+        match self {
+            SortType::Score => "SCORE",
+            SortType::Doc => "DOC",
+            SortType::Int => "INT",
+            SortType::Long => "LONG",
+            SortType::Float => "FLOAT",
+            SortType::Double => "DOUBLE",
+            SortType::String => "STRING",
+        }
+    }
+
+    fn is_numeric(self) -> bool {
+        matches!(self, SortType::Int | SortType::Long | SortType::Float | SortType::Double)
+    }
+
+    fn is_floating(self) -> bool {
+        matches!(self, SortType::Float | SortType::Double)
+    }
+}
+
+/// A hit's value for one sort field (a FieldDoc's field): Integer, Long,
+/// Float, Double or BytesRef (null for a term-sorted doc without a value).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SortValue {
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Bytes(Option<Vec<u8>>),
+}
+
+/// How a field's numeric doc values encode its values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumData {
+    /// the long itself (long, integer, short, byte, date, boolean, _seq_no)
+    Long,
+    /// NumericUtils.doubleToSortableLong
+    Double,
+    /// NumericUtils.floatToSortableInt
+    Float,
+    /// HalfFloatPoint.halfFloatToSortableShort
+    HalfFloat,
+}
+
+impl NumData {
+    /// SortedNumericLongValues of the fielddata (a floating-point field's
+    /// values cast to long: FieldData.castToLong)
+    fn to_long(self, v: i64) -> i64 {
+        match self {
+            NumData::Long => v,
+            _ => self.to_double(v) as i64,
+        }
+    }
+
+    /// SortedNumericDoubleValues of the fielddata
+    fn to_double(self, v: i64) -> f64 {
+        match self {
+            NumData::Long => v as f64,
+            NumData::Double => sortable_long_to_double(v),
+            NumData::Float => sortable_int_to_float(v as i32) as f64,
+            NumData::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
+        }
+    }
+}
+
+/// Where a sort field's values come from.
+#[derive(Clone, Debug)]
+enum Source {
+    Score,
+    Doc,
+    /// ShardDocSortField: the shard request index and the doc
+    ShardDoc,
+    Numeric {
+        /// the doc-values field; None: a field type built for unmapped_type
+        field: Option<String>,
+        data: NumData,
+        mode: Mode,
+        /// missingObject, failing at comparator creation
+        missing: Result<SortValue, EsException>,
+    },
+    Terms {
+        field: Option<String>,
+        /// the highest term (MAX) instead of the lowest
+        max: bool,
+        /// a custom missing value, substituted (ReplaceMissing)
+        missing: Option<Vec<u8>>,
+        /// every doc's value (ConstantIndexFieldData: the _index field)
+        constant: Option<Vec<u8>>,
+    },
+}
+
+/// DocValueFormat of a sort field, both ways: how its values render and how
+/// search_after values parse.
+#[derive(Clone, Debug)]
+enum ValueFormat {
+    Raw,
+    Boolean,
+    Ip,
+    /// DateTime: the field's format, the requested one (formatSortValues
+    /// when given) and its printer
+    Date { field: DateFormat, custom: Option<String>, printer: Option<Printer> },
+}
+
+/// One entry of a shard's sort (SortField and its DocValueFormat).
+#[derive(Clone, Debug)]
+pub struct SortField {
+    /// SortField.getField(): None for _score and _doc
+    name: Option<String>,
+    pub ty: SortType,
+    reverse: bool,
+    /// a null term sorts after every term (TermOrdValComparator's
+    /// sortMissingLast: XFieldComparatorSource.sortMissingLast ^ reversed)
+    missing_last: bool,
+    source: Source,
+    format: ValueFormat,
+}
+
+impl SortField {
+    fn score(reverse: bool) -> SortField {
+        SortField { name: None, ty: SortType::Score, reverse, missing_last: false, source: Source::Score, format: ValueFormat::Raw }
+    }
+
+    fn name_text(&self) -> &str {
+        self.name.as_deref().unwrap_or("null")
+    }
+}
+
+/// A shard's sort (SortAndFormats).
+#[derive(Clone, Debug)]
+pub struct ShardSort {
+    pub fields: Vec<SortField>,
+}
+
+/// What a sorted field's fielddata is.
+#[derive(Clone, Debug)]
+enum Kind {
+    Text { fielddata: bool },
+    Keyword,
+    Ip,
+    Number(NumberType),
+    Floating(FloatType),
+    Date { format: DateFormat, root_locale: bool },
+    Boolean,
+    Binary,
+    GeoPoint,
+    DenseVector,
+    SeqNo,
+    Index,
+}
+
+impl Kind {
+    fn of(kind: &LeafKind, fm: &FieldMapping) -> Kind {
+        match kind {
+            LeafKind::Text { .. } => Kind::Text { fielddata: fm.echo.fielddata },
+            LeafKind::Keyword { .. } => Kind::Keyword,
+            LeafKind::Number { ty, .. } => Kind::Number(*ty),
+            LeafKind::FloatingPoint { ty, .. } => Kind::Floating(*ty),
+            LeafKind::Date { format, root_locale, .. } => Kind::Date { format: *format, root_locale: *root_locale },
+            LeafKind::Boolean { .. } => Kind::Boolean,
+            LeafKind::Ip { .. } => Kind::Ip,
+            LeafKind::Binary => Kind::Binary,
+            LeafKind::GeoPoint { .. } => Kind::GeoPoint,
+            LeafKind::DenseVector(_) => Kind::DenseVector,
+        }
+    }
+
+    /// IndexNumericFieldData
+    fn is_numeric(&self) -> bool {
+        matches!(self, Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo)
+    }
+}
+
+/// The field type a sort entry resolved to (MappedFieldType).
+struct Resolved {
+    /// its name (the fielddata's field name)
+    name: String,
+    type_name: String,
+    kind: Kind,
+    doc_values: bool,
+    /// its values are in the index (not a type built for unmapped_type)
+    stored: bool,
+}
+
+/// Types of the default distribution's mapper registry that have no
+/// anonymous form here.
+const OTHER_FIELD_TYPES: &[&str] = &[
+    "scaled_float", "unsigned_long", "date_nanos", "match_only_text", "search_as_you_type", "token_count", "wildcard",
+    "constant_keyword", "version", "flattened", "completion", "rank_feature", "rank_features", "sparse_vector",
+    "semantic_text", "geo_shape", "point", "shape", "histogram", "exponential_histogram", "aggregate_metric_double",
+    "counted_keyword", "integer_range", "long_range", "float_range", "double_range", "date_range", "ip_range",
+    "percolator", "join", "murmur3", "annotated_text", "icu_collation_keyword", "alias", "rank_vectors", "patterned_text",
+];
+
+/// SearchExecutionContext.buildAnonymousFieldType: a mapper of the type,
+/// named `__anonymous_`, built from no parameters.
+fn anonymous(ty: &str) -> Result<Resolved, EsException> {
+    let (kind, doc_values) = match ty {
+        "text" => (Kind::Text { fielddata: false }, false),
+        "keyword" => (Kind::Keyword, true),
+        "long" => (Kind::Number(NumberType::Long), true),
+        "integer" => (Kind::Number(NumberType::Integer), true),
+        "short" => (Kind::Number(NumberType::Short), true),
+        "byte" => (Kind::Number(NumberType::Byte), true),
+        "double" => (Kind::Floating(FloatType::Double), true),
+        "float" => (Kind::Floating(FloatType::Float), true),
+        "half_float" => (Kind::Floating(FloatType::HalfFloat), true),
+        "date" => (Kind::Date { format: DateFormat::Default, root_locale: false }, true),
+        "boolean" => (Kind::Boolean, true),
+        "ip" => (Kind::Ip, true),
+        "binary" => (Kind::Binary, false),
+        "geo_point" => (Kind::GeoPoint, true),
+        "dense_vector" => (Kind::DenseVector, false),
+        "object" | "nested" | "passthrough" => {
+            return Err(EsException::illegal_argument(format!("Mapper for type [{ty}] must be a leaf field")))
+        }
+        _ if OTHER_FIELD_TYPES.contains(&ty) => {
+            return Err(EsException::not_supported(format!("an [unmapped_type] of [{ty}] is not supported yet")))
+        }
+        _ => return Err(EsException::illegal_argument(format!("No mapper found for type [{ty}]"))),
+    };
+    Ok(Resolved { name: "__anonymous_".to_string(), type_name: ty.to_string(), kind, doc_values, stored: false })
+}
+
+/// Metadata fields a sort can name (MapperService's metadata mappers).
+const METADATA_FIELDS: &[&str] = &[
+    "_id", "_index", "_routing", "_source", "_seq_no", "_version", "_ignored", "_ignored_source", "_field_names",
+    "_nested_path", "_data_stream_timestamp", "_doc_count", "_tier", "_tsid", "_ts_routing_hash", "_feature",
+];
+
+/// SortBuilder.buildSort for one index: each entry's SortField and format;
+/// None when the request does not sort, or sorts by score alone
+/// (descending), which is no sort.
+pub fn build(specs: &[SortSpec], mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<Option<ShardSort>, EsException> {
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    let mut fields = Vec::with_capacity(specs.len());
+    for spec in specs {
+        fields.push(match spec {
+            // ScoreSortBuilder.build: SORT_SCORE (relevance first), reversed when ascending
+            SortSpec::Score(order) => SortField::score(*order == Order::Asc),
+            SortSpec::Field(f) => build_field(f, mapping, index, uuid)?,
+        });
+    }
+    if fields.len() == 1 && fields[0].ty == SortType::Score && !fields[0].reverse {
+        return Ok(None);
+    }
+    Ok(Some(ShardSort { fields }))
+}
+
+/// FieldSortBuilder.build
+fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<SortField, EsException> {
+    let reverse = f.order == Order::Desc;
+    let base = |name: Option<String>, ty: SortType, source: Source| SortField {
+        name,
+        ty,
+        reverse,
+        missing_last: false,
+        source,
+        format: ValueFormat::Raw,
+    };
+    match f.field.as_str() {
+        "_doc" => return Ok(base(None, SortType::Doc, Source::Doc)),
+        "_shard_doc" => return Ok(base(Some("_shard_doc".into()), SortType::Long, Source::ShardDoc)),
+        _ => {}
+    }
+    let Some(mapping) = mapping else {
+        return Err(EsException::not_supported(format!(
+            "sorting read-only index [{index}] by field [{}] is not supported yet",
+            f.field
+        )));
+    };
+    let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
+
+    // context.getFieldType, else resolveUnmappedType
+    let resolved = if METADATA_FIELDS.contains(&f.field.as_str()) {
+        match f.field.as_str() {
+            "_id" => {
+                return Err(EsException::illegal_argument(
+                    "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
+                ))
+            }
+            "_seq_no" => Resolved { name: f.field.clone(), type_name: "_seq_no".into(), kind: Kind::SeqNo, doc_values: true, stored: true },
+            "_index" => Resolved { name: f.field.clone(), type_name: "_index".into(), kind: Kind::Index, doc_values: true, stored: true },
+            other => return Err(EsException::not_supported(format!("sorting on the metadata field [{other}] is not supported yet"))),
+        }
+    } else {
+        match mapping.lookup(&f.field) {
+            Some(fm) => Resolved {
+                name: fm.full_path.clone(),
+                type_name: fm.kind.type_name().to_string(),
+                kind: Kind::of(&fm.kind, fm),
+                doc_values: fm.doc_values,
+                stored: true,
+            },
+            None => match &f.unmapped_type {
+                None => return Err(shard_exception(format!("No mapping found for [{}] in order to sort on", f.field))),
+                Some(ty) => anonymous(ty)?,
+            },
+        }
+    };
+    let name = resolved.name.clone();
+
+    // getForField(fieldType, SEARCH): the fielddata builder
+    let no_doc_values = || {
+        EsException::illegal_argument(format!(
+            "Can't load fielddata on [{name}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+            resolved.type_name
+        ))
+    };
+    match &resolved.kind {
+        Kind::Text { fielddata: false } => {
+            return Err(EsException::illegal_argument(format!(
+                "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
+            )))
+        }
+        Kind::Text { fielddata: true } => {
+            return Err(EsException::not_supported(format!(
+                "sorting on text field [{name}] through fielddata (uninverting the index) is not supported yet"
+            )))
+        }
+        Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
+        _ if !resolved.doc_values => return Err(no_doc_values()),
+        _ => {}
+    }
+    let numeric = resolved.kind.is_numeric();
+    if !numeric && matches!(f.mode, Some(Mode::Sum | Mode::Avg | Mode::Median)) {
+        return Err(shard_exception("we only support AVG, MEDIAN and SUM on number based fields".into()));
+    }
+    if f.numeric_type.is_some() && !numeric {
+        return Err(shard_exception(format!(
+            "[numeric_type] option cannot be set on a non-numeric field, got {}",
+            resolved.type_name
+        )));
+    }
+    // localSortMode
+    let mode = f.mode.unwrap_or(if reverse { Mode::Max } else { Mode::Min });
+    let field = resolved.stored.then(|| name.clone());
+
+    // fieldData.sortField: the comparator source
+    let (ty, source) = match &resolved.kind {
+        Kind::Binary => return Err(EsException::illegal_argument("can't sort on binary field")),
+        Kind::GeoPoint => {
+            return Err(EsException::illegal_argument(
+                "can't sort on geo_point or point field without using specific sorting feature, like geo_distance",
+            ))
+        }
+        Kind::DenseVector => {
+            return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
+        }
+        Kind::Text { .. } => unreachable!("refused above"),
+        Kind::Keyword | Kind::Ip | Kind::Index => {
+            let missing = match &f.missing {
+                Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
+                _ => None,
+            };
+            let constant = matches!(resolved.kind, Kind::Index).then(|| index.as_bytes().to_vec());
+            (SortType::String, Source::Terms { field, max: mode == Mode::Max, missing, constant })
+        }
+        Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
+            let data = match &resolved.kind {
+                Kind::Floating(FloatType::Double) => NumData::Double,
+                Kind::Floating(FloatType::Float) => NumData::Float,
+                Kind::Floating(FloatType::HalfFloat) => NumData::HalfFloat,
+                _ => NumData::Long,
+            };
+            let ty = match f.numeric_type.as_deref() {
+                Some("long" | "date") => SortType::Long,
+                Some("double") => SortType::Double,
+                Some(_) => {
+                    return Err(EsException::not_supported(format!(
+                        "the [numeric_type] [date_nanos] of the sort on [{}] is not supported yet",
+                        f.field
+                    )))
+                }
+                None => match &resolved.kind {
+                    Kind::Number(NumberType::Long) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => SortType::Long,
+                    Kind::Number(_) => SortType::Int,
+                    Kind::Floating(FloatType::Double) => SortType::Double,
+                    _ => SortType::Float,
+                },
+            };
+            let missing = missing_object(f.missing.as_ref(), reverse, ty);
+            (ty, Source::Numeric { field, data, mode, missing })
+        }
+    };
+
+    // fieldType.docValueFormat(format), then enableFormatSortValues
+    let no_custom_format = || {
+        EsException::illegal_argument(format!("Field [{name}] of type [{}] does not support custom formats", resolved.type_name))
+    };
+    let format = match (&resolved.kind, f.format.as_deref()) {
+        (Kind::Date { format, .. }, None) => ValueFormat::Date { field: *format, custom: None, printer: None },
+        (Kind::Date { format, root_locale }, Some(custom)) => {
+            let printer = date_printer(custom, !*root_locale).map_err(|e| match e {
+                BuildError::Invalid(m) => EsException::illegal_argument(m),
+                BuildError::NotSupported(m) => EsException::not_supported(m),
+            })?;
+            ValueFormat::Date { field: *format, custom: Some(custom.to_string()), printer: Some(printer) }
+        }
+        (Kind::Number(_) | Kind::Floating(_), Some(_)) => {
+            // DocValueFormat.Decimal is not a date_time formatter
+            return Err(EsException::illegal_argument("require a date_time formatter; got [decimal]"));
+        }
+        (_, Some(_)) => return Err(no_custom_format()),
+        (Kind::Boolean, None) => ValueFormat::Boolean,
+        (Kind::Ip, None) => ValueFormat::Ip,
+        (_, None) => ValueFormat::Raw,
+    };
+
+    Ok(SortField {
+        name: Some(name),
+        ty,
+        reverse,
+        missing_last: sort_missing_last(f.missing.as_ref()) ^ reverse,
+        source,
+        format,
+    })
+}
+
+/// The missing value's toString (BytesRef of a custom term).
+fn missing_text(m: &MissingParam) -> String {
+    match m {
+        MissingParam::Text(s) => s.clone(),
+        MissingParam::Num { raw, is_int } => JavaNumber::of(raw, *is_int).java_string(),
+        MissingParam::Bool(b) => b.to_string(),
+    }
+}
+
+/// XFieldComparatorSource.missingObject for a numeric reduced type.
+fn missing_object(missing: Option<&MissingParam>, reversed: bool, ty: SortType) -> Result<SortValue, EsException> {
+    let first = missing.is_some_and(MissingParam::is_first);
+    if first || sort_missing_last(missing) {
+        let min = first ^ reversed;
+        return Ok(match ty {
+            SortType::Int => SortValue::Int(if min { i32::MIN } else { i32::MAX }),
+            SortType::Long => SortValue::Long(if min { i64::MIN } else { i64::MAX }),
+            SortType::Float => SortValue::Float(if min { f32::NEG_INFINITY } else { f32::INFINITY }),
+            SortType::Double => SortValue::Double(if min { f64::NEG_INFINITY } else { f64::INFINITY }),
+            _ => unreachable!("a numeric type"),
+        });
+    }
+    let m = missing.expect("a custom value");
+    let number = match m {
+        MissingParam::Num { raw, is_int } => Some(JavaNumber::of(raw, *is_int)),
+        _ => None,
+    };
+    let text = missing_text(m);
+    Ok(match ty {
+        SortType::Int => SortValue::Int(match &number {
+            Some(n) => n.int_value(),
+            None => java_parse_int(&text)?,
+        }),
+        SortType::Long => SortValue::Long(match &number {
+            Some(n) => n.long_value(),
+            None => java_parse_long(&text)?,
+        }),
+        SortType::Float => SortValue::Float(match &number {
+            Some(n) => n.float_value(),
+            None => java_parse_float(&text)?,
+        }),
+        SortType::Double => SortValue::Double(match &number {
+            Some(n) => n.double_value(),
+            None => java_parse_double(&text)?,
+        }),
+        _ => unreachable!("a numeric type"),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Comparing values
+// ---------------------------------------------------------------------------
+
+/// Float.compare: -0.0 before 0.0, NaN after everything and equal to itself.
+fn java_float_cmp(a: f32, b: f32) -> Ordering {
+    if a < b {
+        return Ordering::Less;
+    }
+    if a > b {
+        return Ordering::Greater;
+    }
+    let bits = |f: f32| if f.is_nan() { 0x7fc0_0000_i32 } else { f.to_bits() as i32 };
+    bits(a).cmp(&bits(b))
+}
+
+/// Double.compare
+fn java_double_cmp(a: f64, b: f64) -> Ordering {
+    if a < b {
+        return Ordering::Less;
+    }
+    if a > b {
+        return Ordering::Greater;
+    }
+    let bits = |f: f64| if f.is_nan() { 0x7ff8_0000_0000_0000_i64 } else { f.to_bits() as i64 };
+    bits(a).cmp(&bits(b))
+}
+
+/// FieldComparator.compareValues of a field's comparator.
+fn compare_values(ty: SortType, missing_last: bool, a: &SortValue, b: &SortValue) -> Ordering {
+    match (a, b) {
+        (SortValue::Int(x), SortValue::Int(y)) => x.cmp(y),
+        (SortValue::Long(x), SortValue::Long(y)) => x.cmp(y),
+        // RelevanceComparator: the higher score first
+        (SortValue::Float(x), SortValue::Float(y)) if ty == SortType::Score => java_float_cmp(*y, *x),
+        (SortValue::Float(x), SortValue::Float(y)) => java_float_cmp(*x, *y),
+        (SortValue::Double(x), SortValue::Double(y)) => java_double_cmp(*x, *y),
+        // TermOrdValComparator / TermValComparator: missingSortCmp for null
+        (SortValue::Bytes(x), SortValue::Bytes(y)) => match (x, y) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => {
+                if missing_last {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+            (Some(_), None) => {
+                if missing_last {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            (Some(x), Some(y)) => x.cmp(y),
+        },
+        _ => {
+            debug_assert!(false, "values of different types: {a:?} {b:?}");
+            Ordering::Equal
+        }
+    }
+}
+
+/// How the merge compares one sort entry (the merge Sort's SortField).
+#[derive(Clone, Debug)]
+struct MergeField {
+    ty: SortType,
+    reverse: bool,
+    missing_last: bool,
+}
+
+fn compare_all(fields: &[MergeField], a: &[SortValue], b: &[SortValue]) -> Ordering {
+    for (i, f) in fields.iter().enumerate() {
+        let c = compare_values(f.ty, f.missing_last, &a[i], &b[i]);
+        let c = if f.reverse { c.reverse() } else { c };
+        if c != Ordering::Equal {
+            return c;
+        }
+    }
+    Ordering::Equal
+}
+
+// ---------------------------------------------------------------------------
+// The query phase: a shard's sorted hits
+// ---------------------------------------------------------------------------
+
+/// A hit of a shard's sorted top docs (FieldDoc).
+#[derive(Clone, Debug)]
+pub struct SortedHit {
+    /// the shard-global doc id
+    pub doc: i32,
+    /// the query's score (kept for track_scores)
+    pub score: f32,
+    pub values: Vec<SortValue>,
+}
+
+/// A segment's doc values for one sort field.
+enum LeafData {
+    Empty,
+    Numeric(Vec<Vec<i64>>),
+    Terms(Vec<Vec<u64>>, Vec<Vec<u8>>),
+}
+
+fn internal(e: impl std::fmt::Display) -> EsException {
+    EsException::internal(e.to_string())
+}
+
+/// MultiValueMode.pick over a doc's longs (sorted ascending).
+fn pick_long(values: &[i64], mode: Mode) -> i64 {
+    match mode {
+        Mode::Min => values[0],
+        Mode::Max => values[values.len() - 1],
+        Mode::Sum => values.iter().fold(0i64, |t, v| t.wrapping_add(*v)),
+        Mode::Avg => {
+            let total = values.iter().fold(0i64, |t, v| t.wrapping_add(*v));
+            if values.len() > 1 {
+                java_round(total as f64 / values.len() as f64)
+            } else {
+                total
+            }
+        }
+        Mode::Median => {
+            let count = values.len();
+            let i = (count - 1) / 2;
+            if count % 2 == 0 {
+                java_round((values[i] as f64 + values[i + 1] as f64) / 2.0)
+            } else {
+                values[i]
+            }
+        }
+    }
+}
+
+/// MultiValueMode.pick over a doc's doubles (sorted ascending).
+fn pick_double(values: &[f64], mode: Mode) -> f64 {
+    match mode {
+        Mode::Min => values[0],
+        Mode::Max => values[values.len() - 1],
+        Mode::Sum => values.iter().fold(0.0, |t, v| t + v),
+        Mode::Avg => values.iter().fold(0.0, |t, v| t + v) / values.len() as f64,
+        Mode::Median => {
+            let count = values.len();
+            let i = (count - 1) / 2;
+            if count % 2 == 0 {
+                (values[i] + values[i + 1]) / 2.0
+            } else {
+                values[i]
+            }
+        }
+    }
+}
+
+impl SortField {
+    fn load(&self, seg: &SegmentHandle) -> Result<LeafData, EsException> {
+        Ok(match &self.source {
+            Source::Numeric { field: Some(f), .. } => match seg.numeric_dv_by_doc(f).map_err(internal)? {
+                Some(v) => LeafData::Numeric(v),
+                None => LeafData::Empty,
+            },
+            Source::Terms { field: Some(f), constant: None, .. } => match seg.ordinal_dv_by_doc(f).map_err(internal)? {
+                Some((ords, terms)) => LeafData::Terms(ords, terms),
+                None => LeafData::Empty,
+            },
+            _ => LeafData::Empty,
+        })
+    }
+
+    /// The comparator's value of one doc.
+    fn value(&self, data: &LeafData, local: usize, hit: &Hit, shard_index: usize) -> Result<SortValue, EsException> {
+        Ok(match &self.source {
+            Source::Score => SortValue::Float(hit.score),
+            Source::Doc => SortValue::Int(hit.doc),
+            // ShardDocSortField.encodeShardAndDoc
+            Source::ShardDoc => SortValue::Long(((shard_index as i64) << 32) | (hit.doc as u32 as i64)),
+            Source::Numeric { data: nd, mode, missing, .. } => {
+                let raw: &[i64] = match data {
+                    LeafData::Numeric(v) => &v[local],
+                    _ => &[],
+                };
+                if raw.is_empty() {
+                    return missing.clone();
+                }
+                match self.ty {
+                    SortType::Long | SortType::Int => {
+                        let longs: Vec<i64> = raw.iter().map(|&v| nd.to_long(v)).collect();
+                        let v = pick_long(&longs, *mode);
+                        // IntComparator reads the picked long as an int
+                        if self.ty == SortType::Int {
+                            SortValue::Int(v as i32)
+                        } else {
+                            SortValue::Long(v)
+                        }
+                    }
+                    _ => {
+                        let doubles: Vec<f64> = raw.iter().map(|&v| nd.to_double(v)).collect();
+                        let v = pick_double(&doubles, *mode);
+                        if self.ty == SortType::Float {
+                            SortValue::Float(v as f32)
+                        } else {
+                            SortValue::Double(v)
+                        }
+                    }
+                }
+            }
+            Source::Terms { max, missing, constant, .. } => {
+                if let Some(c) = constant {
+                    return Ok(SortValue::Bytes(Some(c.clone())));
+                }
+                let picked = match data {
+                    LeafData::Terms(ords, terms) => {
+                        let doc_ords = &ords[local];
+                        let ord = if *max { doc_ords.last() } else { doc_ords.first() };
+                        ord.map(|&o| terms[o as usize].clone())
+                    }
+                    _ => None,
+                };
+                SortValue::Bytes(picked.or_else(|| missing.clone()))
+            }
+        })
+    }
+}
+
+impl ShardSort {
+    fn merge_fields(&self) -> Vec<MergeField> {
+        self.fields.iter().map(|f| MergeField { ty: f.ty, reverse: f.reverse, missing_last: f.missing_last }).collect()
+    }
+
+    /// The position of the _score entry (SearchPhaseController.getHits:
+    /// the hit's score is that value).
+    pub fn score_index(&self) -> Option<usize> {
+        self.fields.iter().position(|f| f.ty == SortType::Score)
+    }
+
+    /// The comparators' missing values, created with the shard's top-docs
+    /// collector: a custom value that does not parse fails the shard.
+    pub fn check_missing(&self) -> Result<(), EsException> {
+        for f in &self.fields {
+            if let Source::Numeric { missing: Err(e), .. } = &f.source {
+                return Err(e.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// TopFieldCollector over a shard's matching docs (`hits`): every doc's
+    /// sort values, the docs after `after` (search_after), in sort order
+    /// (ties: doc id), the first `k`.
+    pub fn top_docs(
+        &self,
+        reader: &IndexReader,
+        hits: &[Hit],
+        after: Option<&[SortValue]>,
+        shard_index: usize,
+        k: usize,
+    ) -> Result<Vec<SortedHit>, EsException> {
+        let mut by_leaf: Vec<Vec<&Hit>> = vec![Vec::new(); reader.leaves.len()];
+        for h in hits {
+            let li = reader.leaves.partition_point(|l| l.doc_base <= h.doc) - 1;
+            by_leaf[li].push(h);
+        }
+        let mut out: Vec<SortedHit> = Vec::with_capacity(hits.len());
+        for (li, leaf_hits) in by_leaf.iter().enumerate() {
+            if leaf_hits.is_empty() {
+                continue;
+            }
+            let leaf = &reader.leaves[li];
+            let data = self.fields.iter().map(|f| f.load(&leaf.seg)).collect::<Result<Vec<_>, _>>()?;
+            for h in leaf_hits {
+                let local = (h.doc - leaf.doc_base) as usize;
+                let mut values = Vec::with_capacity(self.fields.len());
+                for (f, d) in self.fields.iter().zip(&data) {
+                    values.push(f.value(d, local, h, shard_index)?);
+                }
+                out.push(SortedHit { doc: h.doc, score: h.score, values });
+            }
+        }
+        let fields = self.merge_fields();
+        if let Some(top) = after {
+            // PagingFieldCollector: only docs strictly after the top (its
+            // doc is Integer.MAX_VALUE, so an equal doc was collected before)
+            out.retain(|h| compare_all(&fields, top, &h.values) == Ordering::Less);
+        }
+        out.sort_by(|a, b| compare_all(&fields, &a.values, &b.values).then(a.doc.cmp(&b.doc)));
+        out.truncate(k);
+        Ok(out)
+    }
+
+    /// SearchAfterBuilder.buildFieldDoc: the search_after values in each
+    /// sort field's type.
+    pub fn after_values(sort: Option<&ShardSort>, values: &[AfterValue]) -> Result<Vec<SortValue>, EsException> {
+        let Some(sort) = sort else {
+            return Err(EsException::illegal_argument("Sort must contain at least one field."));
+        };
+        if sort.fields.len() != values.len() {
+            return Err(EsException::illegal_argument(format!(
+                "search_after has {} value(s) but sort has {}.",
+                values.len(),
+                sort.fields.len()
+            )));
+        }
+        let mut out = Vec::with_capacity(values.len());
+        for (i, (f, v)) in sort.fields.iter().zip(values).enumerate() {
+            if *v == AfterValue::Null {
+                if f.ty != SortType::String {
+                    return Err(EsException::illegal_argument(format!(
+                        "[search_after] value at position {i} cannot be null for sort field [{}] of type [{}].",
+                        f.name_text(),
+                        f.ty.name()
+                    )));
+                }
+                out.push(SortValue::Bytes(None));
+                continue;
+            }
+            out.push(convert_after(f, v).map_err(|e| {
+                if e.error_type == "number_format_exception" {
+                    EsException::illegal_argument(format!("Failed to parse search_after value for field [{}].", f.name_text())).with_cause(e)
+                } else {
+                    e
+                }
+            })?);
+        }
+        Ok(out)
+    }
+}
+
+/// SearchAfterBuilder.convertValueFromSortType
+fn convert_after(f: &SortField, v: &AfterValue) -> Result<SortValue, EsException> {
+    let number = match v {
+        AfterValue::Int(i) => Some(JavaNumber::Long(*i as i64)),
+        AfterValue::Long(l) => Some(JavaNumber::Long(*l)),
+        AfterValue::Double(d) => Some(JavaNumber::Double(*d)),
+        _ => None,
+    };
+    let text = v.java_string();
+    Ok(match f.ty {
+        SortType::Doc => SortValue::Int(match &number {
+            Some(n) => n.int_value(),
+            None => java_parse_int(&text)?,
+        }),
+        SortType::Int => SortValue::Int(match &number {
+            // a value of a LONG sort of another index caps at Integer.MAX_VALUE
+            Some(n) if n.long_value() > i32::MAX as i64 => i32::MAX,
+            Some(n) => n.int_value(),
+            None => java_parse_int(&text)?,
+        }),
+        SortType::Score | SortType::Float => SortValue::Float(match &number {
+            Some(n) => n.float_value(),
+            None => java_parse_float(&text)?,
+        }),
+        SortType::Double => SortValue::Double(match &number {
+            Some(n) => n.double_value(),
+            None => java_parse_double(&text)?,
+        }),
+        SortType::Long => SortValue::Long(match &number {
+            Some(n) => n.long_value(),
+            None => parse_long_format(&f.format, &text)?,
+        }),
+        SortType::String => SortValue::Bytes(Some(match &f.format {
+            ValueFormat::Ip => {
+                es_data::inet::encode_as_ipv6(&text).map_err(EsException::illegal_argument)?.to_vec()
+            }
+            _ => text.into_bytes(),
+        })),
+    })
+}
+
+/// DocValueFormat.parseLong (roundUp false; `now` not allowed).
+fn parse_long_format(format: &ValueFormat, text: &str) -> Result<i64, EsException> {
+    match format {
+        ValueFormat::Raw | ValueFormat::Ip => {
+            // RawDocValueFormat: a long, else a double rounded down
+            if let Ok(l) = java_parse_long(text) {
+                return Ok(l);
+            }
+            Ok(java_round(java_parse_double(text)?.floor()))
+        }
+        ValueFormat::Boolean => match text {
+            "false" => Ok(0),
+            "true" => Ok(1),
+            _ => Err(EsException::illegal_argument(format!(
+                "Cannot parse boolean [{}], expected either [true] or [false]",
+                es_data::inet::truncate_for_error(text)
+            ))),
+        },
+        ValueFormat::Date { field: DateFormat::Default, custom: None, .. } => {
+            es_data::date::parse_to_millis(text, false).map_err(|e| EsException::new("parse_exception", e.0, 400))
+        }
+        ValueFormat::Date { .. } => Err(EsException::not_supported(format!(
+            "a [search_after] date [{text}] in a format other than the default one is not supported yet"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The coordinator: merging the shards' hits, rendering the values
+// ---------------------------------------------------------------------------
+
+/// SortFieldValidation.validateAndMaybeRewrite, then TopDocs.merge: the
+/// shards' sorted hits (one list per shard, in shard order, with each
+/// shard's sort) in merged order (ties: shard index, then doc), `from`
+/// skipped, `size` kept. Returns (shard index, hit).
+pub fn merge(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>, from: usize, size: usize) -> Result<Vec<(usize, SortedHit)>, EsException> {
+    let non_empty: Vec<usize> = (0..hits.len()).filter(|&s| !hits[s].is_empty()).collect();
+    let Some(&first) = non_empty.first() else {
+        return Ok(Vec::new());
+    };
+    let mut fields = sorts[first].merge_fields();
+    if hits.len() >= 2 {
+        let first_types: Vec<SortType> = sorts[first].fields.iter().map(|f| f.ty).collect();
+        let mut floating: Vec<usize> = (0..first_types.len()).filter(|&i| first_types[i].is_floating()).collect();
+        let mut int_and_long: Vec<usize> = Vec::new();
+        let mut mixed_numeric: Vec<usize> = Vec::new();
+        for &s in &non_empty[1..] {
+            for (i, f) in sorts[s].fields.iter().enumerate() {
+                let (a, b) = (first_types[i], f.ty);
+                if a == b {
+                    continue;
+                }
+                if b.is_floating() && !floating.contains(&i) {
+                    floating.push(i);
+                }
+                let int_long = matches!((a, b), (SortType::Int, SortType::Long) | (SortType::Long, SortType::Int));
+                if int_long {
+                    let set = if floating.contains(&i) { &mut mixed_numeric } else { &mut int_and_long };
+                    if !set.contains(&i) {
+                        set.push(i);
+                    }
+                } else if a.is_numeric() && b.is_numeric() && (a.is_floating() || b.is_floating()) {
+                    if !mixed_numeric.contains(&i) {
+                        mixed_numeric.push(i);
+                    }
+                } else {
+                    return Err(EsException::illegal_argument(format!(
+                        "Can't sort on field [{}]; the field has incompatible sort types: [{}] and [{}] across shards!",
+                        f.name_text(),
+                        a.name(),
+                        b.name()
+                    )));
+                }
+            }
+        }
+        int_and_long.retain(|i| !mixed_numeric.contains(i));
+        for &i in &int_and_long {
+            // rewriteSortAndResultsToLong
+            for &s in &non_empty {
+                if sorts[s].fields[i].ty == SortType::Int {
+                    for h in &mut hits[s] {
+                        if let SortValue::Int(v) = h.values[i] {
+                            h.values[i] = SortValue::Long(v as i64);
+                        }
+                    }
+                } else {
+                    fields[i].ty = SortType::Long;
+                }
+            }
+        }
+        for &i in &mixed_numeric {
+            // rewriteSortAndResultsToDouble
+            fields[i].ty = SortType::Double;
+            for &s in &non_empty {
+                for h in &mut hits[s] {
+                    h.values[i] = match h.values[i] {
+                        SortValue::Int(v) => SortValue::Double(v as f64),
+                        SortValue::Long(v) => SortValue::Double(v as f64),
+                        SortValue::Float(v) => SortValue::Double(v as f64),
+                        ref other => other.clone(),
+                    };
+                }
+            }
+        }
+    }
+    let mut all: Vec<(usize, SortedHit)> =
+        hits.into_iter().enumerate().flat_map(|(s, shard_hits)| shard_hits.into_iter().map(move |h| (s, h))).collect();
+    all.sort_by(|(sa, a), (sb, b)| compare_all(&fields, &a.values, &b.values).then(sa.cmp(sb)).then(a.doc.cmp(&b.doc)));
+    Ok(all.into_iter().skip(from).take(size).collect())
+}
+
+/// A float in a JSON response: non-finite values as strings.
+fn json_float(f: f32) -> String {
+    if f.is_finite() {
+        java_float(f)
+    } else {
+        string(&java_float(f))
+    }
+}
+
+fn json_double(d: f64) -> String {
+    if d.is_finite() {
+        java_double(d)
+    } else {
+        string(&java_double(d))
+    }
+}
+
+/// SearchSortValues.toXContent: `"sort":[...]`, each value through its
+/// entry's DocValueFormat.formatSortValue (the formats of the shard
+/// reduced last).
+pub fn render(values: &[SortValue], formats: &ShardSort) -> String {
+    let mut out = String::from("\"sort\":[");
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let format = formats.fields.get(i).map(|f| &f.format).unwrap_or(&ValueFormat::Raw);
+        out.push_str(&match v {
+            SortValue::Int(x) => x.to_string(),
+            SortValue::Long(x) => match format {
+                // DateTime.format: the missing values' extremes print null
+                ValueFormat::Date { printer: Some(p), .. } => {
+                    if *x == i64::MIN || *x == i64::MAX {
+                        "null".to_string()
+                    } else {
+                        string(&p.print_millis(*x))
+                    }
+                }
+                _ => x.to_string(),
+            },
+            SortValue::Float(x) => json_float(*x),
+            SortValue::Double(x) => json_double(*x),
+            SortValue::Bytes(None) => "null".to_string(),
+            SortValue::Bytes(Some(b)) => match (format, <&[u8; 16]>::try_from(b.as_slice())) {
+                (ValueFormat::Ip, Ok(bytes)) => string(&es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                _ => string(&String::from_utf8_lossy(b)),
+            },
+        });
+    }
+    out.push(']');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(json: &str) -> JNode {
+        es_data::json::parse(json.as_bytes()).unwrap()
+    }
+
+    fn body_sort(json: &str) -> Result<Vec<SortSpec>, EsException> {
+        let root = node(json);
+        let JVal::Obj(fields) = &root.val else { panic!() };
+        parse_body(&fields[0].1)
+    }
+
+    #[test]
+    fn parses_sort_shapes() {
+        let specs = body_sort(r#"{"sort":["a",{"b":"desc"},{"_score":{"order":"asc"}},"_score",{"c":{"missing":"_first","mode":"MAX"}}]}"#).unwrap();
+        assert_eq!(specs[0], SortSpec::Field(FieldSort::new("a")));
+        assert_eq!(specs[1], SortSpec::Field(FieldSort { order: Order::Desc, ..FieldSort::new("b") }));
+        assert_eq!(specs[2], SortSpec::Score(Order::Asc));
+        assert_eq!(specs[3], SortSpec::Score(Order::Desc));
+        assert_eq!(
+            specs[4],
+            SortSpec::Field(FieldSort { missing: Some(MissingParam::Text("_first".into())), mode: Some(Mode::Max), ..FieldSort::new("c") })
+        );
+        // a value sorts on its text; a one-object array holds the options
+        assert_eq!(body_sort(r#"{"sort":5}"#).unwrap(), vec![SortSpec::Field(FieldSort::new("5"))]);
+        assert_eq!(
+            body_sort(r#"{"sort":[{"l":[{"order":"desc"}]}]}"#).unwrap(),
+            vec![SortSpec::Field(FieldSort { order: Order::Desc, ..FieldSort::new("l") })]
+        );
+    }
+
+    #[test]
+    fn sort_parse_errors_like_elasticsearch() {
+        let e = body_sort(r#"{"sort": null}"#).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("parsing_exception", "Unknown key for a VALUE_NULL in [sort]."));
+        let e = body_sort(r#"{"sort": [5]}"#).unwrap_err();
+        assert_eq!(e.reason, "malformed sort format, within the sort array, an object, or an actual string are allowed");
+        let e = body_sort(r#"{"sort": [{"l": "up"}]}"#).unwrap_err();
+        assert_eq!(e.reason, "No enum constant org.elasticsearch.search.sort.SortOrder.UP");
+        let e = body_sort(r#"{"sort": [{"l": {"order": "up"}}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[1:27] [field_sort] failed to parse field [order]");
+        assert_eq!(e.caused_by.unwrap().reason, "No enum constant org.elasticsearch.search.sort.SortOrder.UP");
+        let e = body_sort(r#"{"sort": [{"l": {"mode": "x"}}]}"#).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "Unknown SortMode [x]");
+        let e = body_sort(r#"{"sort": [{"l": {"foo": 1}}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[1:18] [field_sort] unknown field [foo]");
+        let e = body_sort(r#"{"sort": [{"l": 1}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[1:18] [field_sort] Expected START_OBJECT but was: END_OBJECT");
+        let e = body_sort(r#"{"sort": [{"l": 1, "k": "asc"}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[1:20] [field_sort] Expected START_OBJECT but was: FIELD_NAME");
+        let e = body_sort(r#"{"sort": [{"l": []}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[1:18] [field_sort] Expected START_OBJECT but was: END_ARRAY");
+        let e = body_sort(r#"{"sort": [{"l": {"numeric_type": "int"}}]}"#).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "invalid value for [numeric_type], must be [long, double, date, date_nanos], got int");
+    }
+
+    #[test]
+    fn url_sort_parameter() {
+        let specs = parse_url("l:desc,k,_score:asc,x:up");
+        assert_eq!(
+            specs,
+            vec![
+                SortSpec::Field(FieldSort { order: Order::Desc, ..FieldSort::new("l") }),
+                SortSpec::Field(FieldSort::new("k")),
+                SortSpec::Score(Order::Asc),
+            ]
+        );
+    }
+
+    #[test]
+    fn search_after_and_track_scores_parse() {
+        let root = node(r#"{"a":[1, 3000000000, 99999999999999999999, 1.5, "x", true, null]}"#);
+        let JVal::Obj(f) = &root.val else { panic!() };
+        assert_eq!(
+            parse_search_after(&f[0].1).unwrap(),
+            vec![
+                AfterValue::Int(1),
+                AfterValue::Long(3_000_000_000),
+                AfterValue::Text("99999999999999999999".into()),
+                AfterValue::Double(1.5),
+                AfterValue::Text("x".into()),
+                AfterValue::Bool(true),
+                AfterValue::Null
+            ]
+        );
+        let root = node(r#"{"a":[], "b": 1, "c": [{}]}"#);
+        let JVal::Obj(f) = &root.val else { panic!() };
+        assert_eq!(parse_search_after(&f[0].1).unwrap_err().reason, "Values must contains at least one value.");
+        assert_eq!(parse_search_after(&f[1].1).unwrap_err().reason, "Unknown key for a VALUE_NUMBER in [search_after].");
+        assert_eq!(
+            parse_search_after(&f[2].1).unwrap_err().reason,
+            "Expected [VALUE_STRING] or [VALUE_NUMBER] or [VALUE_BOOLEAN] or [VALUE_NULL] but found [START_OBJECT] inside search_after."
+        );
+        let root = node(r#"{"a":"yes","b":"true"}"#);
+        let JVal::Obj(f) = &root.val else { panic!() };
+        assert_eq!(parse_track_scores(&f[0].1).unwrap_err().reason, "Failed to parse value [yes] as only [true] or [false] are allowed.");
+        assert!(parse_track_scores(&f[1].1).unwrap());
+        // located after the number token, as Jackson's current location
+        let root = node(r#"{"a":10}"#);
+        let JVal::Obj(f) = &root.val else { panic!() };
+        let e = parse_track_scores(&f[0].1).unwrap_err();
+        assert_eq!(e.reason, "[1:8] Current token (VALUE_NUMBER_INT) not of boolean type");
+        assert_eq!(e.caused_by.as_ref().unwrap().reason, "Current token (VALUE_NUMBER_INT) not of boolean type");
+    }
+
+    #[test]
+    fn multi_value_modes() {
+        assert_eq!(pick_long(&[1, 7], Mode::Avg), 4);
+        assert_eq!(pick_long(&[1, 2], Mode::Avg), 2); // Math.round(1.5)
+        assert_eq!(pick_long(&[-2, -1], Mode::Avg), -1); // Math.round(-1.5)
+        assert_eq!(pick_long(&[1, 2, 9], Mode::Median), 2);
+        assert_eq!(pick_long(&[1, 2, 4, 9], Mode::Median), 3);
+        assert_eq!(pick_long(&[1, 2, 4], Mode::Sum), 7);
+        assert_eq!(pick_double(&[1.0, 2.0], Mode::Avg), 1.5);
+        assert_eq!(pick_double(&[1.0, 2.0, 4.0, 9.0], Mode::Median), 3.0);
+        assert_eq!(java_round(0.49999999999999994), 0);
+        assert_eq!(java_round(2.5), 3);
+    }
+
+    #[test]
+    fn missing_values_by_type() {
+        let text = |s: &str| MissingParam::Text(s.into());
+        assert_eq!(missing_object(None, false, SortType::Long).unwrap(), SortValue::Long(i64::MAX));
+        assert_eq!(missing_object(None, true, SortType::Long).unwrap(), SortValue::Long(i64::MIN));
+        assert_eq!(missing_object(Some(&text("_first")), false, SortType::Int).unwrap(), SortValue::Int(i32::MIN));
+        assert_eq!(missing_object(Some(&text("_first")), true, SortType::Float).unwrap(), SortValue::Float(f32::INFINITY));
+        assert_eq!(missing_object(Some(&text("12")), false, SortType::Long).unwrap(), SortValue::Long(12));
+        let num = MissingParam::Num { raw: "1.7".into(), is_int: false };
+        assert_eq!(missing_object(Some(&num), false, SortType::Int).unwrap(), SortValue::Int(1));
+        let e = missing_object(Some(&text("abc")), false, SortType::Long).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("number_format_exception", "For input string: \"abc\""));
+        assert_eq!(missing_text(&MissingParam::Num { raw: "12".into(), is_int: true }), "12");
+    }
+
+    #[test]
+    fn term_values_compare_with_missing_order() {
+        let a = SortValue::Bytes(Some(b"a".to_vec()));
+        let none = SortValue::Bytes(None);
+        assert_eq!(compare_values(SortType::String, true, &none, &a), Ordering::Greater);
+        assert_eq!(compare_values(SortType::String, false, &none, &a), Ordering::Less);
+        assert_eq!(compare_values(SortType::Score, false, &SortValue::Float(2.0), &SortValue::Float(1.0)), Ordering::Less);
+        assert_eq!(java_float_cmp(-0.0, 0.0), Ordering::Less);
+        assert_eq!(java_double_cmp(f64::NAN, f64::INFINITY), Ordering::Greater);
+    }
+
+    fn numeric_sort(ty: SortType) -> ShardSort {
+        ShardSort {
+            fields: vec![SortField {
+                name: Some("n".into()),
+                ty,
+                reverse: false,
+                missing_last: true,
+                source: Source::Numeric { field: None, data: NumData::Long, mode: Mode::Min, missing: Ok(SortValue::Long(0)) },
+                format: ValueFormat::Raw,
+            }],
+        }
+    }
+
+    #[test]
+    fn merge_rewrites_mixed_numeric_types() {
+        let ints = numeric_sort(SortType::Int);
+        let longs = numeric_sort(SortType::Long);
+        let floats = numeric_sort(SortType::Float);
+        let hit = |doc, v: SortValue| SortedHit { doc, score: 1.0, values: vec![v] };
+        let merged =
+            merge(&[&ints, &longs], vec![vec![hit(0, SortValue::Int(5))], vec![hit(0, SortValue::Long(3))]], 0, 10).unwrap();
+        assert_eq!(merged.iter().map(|(s, h)| (*s, h.values[0].clone())).collect::<Vec<_>>(), vec![
+            (1, SortValue::Long(3)),
+            (0, SortValue::Long(5))
+        ]);
+        let merged =
+            merge(&[&floats, &longs], vec![vec![hit(0, SortValue::Float(1.1))], vec![hit(0, SortValue::Long(1))]], 0, 10).unwrap();
+        assert_eq!(merged[0].1.values[0], SortValue::Double(1.0));
+        assert_eq!(merged[1].1.values[0], SortValue::Double(1.1f32 as f64));
+        let terms = ShardSort {
+            fields: vec![SortField { ty: SortType::String, ..numeric_sort(SortType::Long).fields[0].clone() }],
+        };
+        let e = merge(&[&longs, &terms], vec![vec![hit(0, SortValue::Long(1))], vec![hit(0, SortValue::Bytes(None))]], 0, 10)
+            .unwrap_err();
+        assert_eq!(e.reason, "Can't sort on field [n]; the field has incompatible sort types: [LONG] and [STRING] across shards!");
+        // an empty shard decides nothing; ties go by shard, then doc
+        let merged = merge(&[&ints, &terms, &ints], vec![vec![hit(3, SortValue::Int(1))], vec![], vec![hit(1, SortValue::Int(1))]], 0, 10)
+            .unwrap();
+        assert_eq!(merged.iter().map(|(s, h)| (*s, h.doc)).collect::<Vec<_>>(), vec![(0, 3), (2, 1)]);
+    }
+
+    #[test]
+    fn search_after_conversions() {
+        let longs = numeric_sort(SortType::Long);
+        assert_eq!(ShardSort::after_values(Some(&longs), &[AfterValue::Text("2.7".into())]).unwrap(), vec![SortValue::Long(2)]);
+        assert_eq!(
+            ShardSort::after_values(Some(&longs), &[AfterValue::Text("99999999999999999999".into())]).unwrap(),
+            vec![SortValue::Long(i64::MAX)]
+        );
+        let e = ShardSort::after_values(Some(&longs), &[AfterValue::Text("x".into())]).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse search_after value for field [n].");
+        let e = ShardSort::after_values(Some(&longs), &[AfterValue::Null]).unwrap_err();
+        assert_eq!(e.reason, "[search_after] value at position 0 cannot be null for sort field [n] of type [LONG].");
+        let e = ShardSort::after_values(Some(&longs), &[AfterValue::Int(1), AfterValue::Int(2)]).unwrap_err();
+        assert_eq!(e.reason, "search_after has 2 value(s) but sort has 1.");
+        assert_eq!(ShardSort::after_values(None, &[AfterValue::Int(1)]).unwrap_err().reason, "Sort must contain at least one field.");
+        let ints = numeric_sort(SortType::Int);
+        assert_eq!(ShardSort::after_values(Some(&ints), &[AfterValue::Long(5_000_000_000)]).unwrap(), vec![SortValue::Int(i32::MAX)]);
+    }
+
+    #[test]
+    fn renders_sort_values() {
+        let sort = numeric_sort(SortType::Double);
+        assert_eq!(render(&[SortValue::Double(f64::INFINITY)], &sort), r#""sort":["Infinity"]"#);
+        assert_eq!(render(&[SortValue::Float(1.1)], &sort), r#""sort":[1.1]"#);
+        assert_eq!(render(&[SortValue::Bytes(None)], &sort), r#""sort":[null]"#);
+        assert_eq!(render(&[SortValue::Bytes(Some(b"b".to_vec()))], &sort), r#""sort":["b"]"#);
+    }
+}

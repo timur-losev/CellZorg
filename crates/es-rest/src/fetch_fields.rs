@@ -344,7 +344,7 @@ enum Resolved<'m> {
 }
 
 /// Why a mapped field's fetcher cannot be built.
-enum BuildError {
+pub(crate) enum BuildError {
     /// an IllegalArgumentException of valueFetcher (wrapped by FieldFetcher)
     Invalid(String),
     NotSupported(String),
@@ -457,7 +457,7 @@ fn field_printer(format: DateFormat) -> Printer {
 /// DateFormatter.forPattern(format) with the field's locale: formats
 /// joined by `||`, each a built-in name or a java.time pattern; the first
 /// one prints.
-fn date_printer(format: &str, english: bool) -> Result<Printer, BuildError> {
+pub(crate) fn date_printer(format: &str, english: bool) -> Result<Printer, BuildError> {
     let mut printer = None;
     for part in format.split("||") {
         let p = match part {

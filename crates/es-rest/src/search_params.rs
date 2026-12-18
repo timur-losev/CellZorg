@@ -52,6 +52,10 @@ pub struct SearchParams {
     pub fetch_source: Option<FetchSourceContext>,
     /// the body's `fields` (SearchSourceBuilder.fetchFields)
     pub fetch_fields: Option<Vec<FieldAndFormat>>,
+    /// the `sort` URL parameter (appended to the body's sort entries)
+    pub sort: Option<String>,
+    /// the `track_scores` URL parameter (replaces the body's)
+    pub track_scores: Option<bool>,
 }
 
 impl SearchParams {
@@ -242,8 +246,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     }
     let nv = &mut p.not_yet;
     if req.has_param("track_scores") {
-        req.param_as_bool("track_scores", false)?;
-        nv.push("track_scores");
+        p.track_scores = Some(req.param_as_bool("track_scores", false)?);
     }
     if req.has_param("track_total_hits") {
         let v = req.param("track_total_hits").unwrap_or_default();
@@ -265,7 +268,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
             n
         });
     }
-    mark(nv, "sort", req.param("sort").is_some());
+    p.sort = req.param("sort");
     mark(nv, "stats", req.param("stats").is_some());
     // parseSuggestUrlParameters
     if req.param("suggest_field").is_some() {
@@ -505,10 +508,11 @@ mod tests {
         assert_eq!((p.q.as_deref(), p.size, p.from, p.routing.as_deref()), (Some("a"), Some(3), Some(1), Some("r")));
         p.check_supported("_search").unwrap();
 
-        let r = req("GET", "/i/_search?sort=a&explain=true", b"");
+        let r = req("GET", "/i/_search?sort=a&explain=true&track_scores=true", b"");
         let p = read_search_params(&r).unwrap();
         r.finish_prepare().unwrap();
-        assert_eq!(p.not_yet, ["explain", "sort"]);
+        assert_eq!(p.not_yet, ["explain"]);
+        assert_eq!((p.sort.as_deref(), p.track_scores), (Some("a"), Some(true)));
         assert_eq!(p.check_supported("_search").unwrap_err().error_type, "feature_not_supported");
 
         // with a body, _count does not read q at all

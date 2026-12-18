@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-18, at commit 47aebe2 (YAML run 27).*
+*Last updated 2026-12-18, with search sort. The YAML count is from run 27, at commit 47aebe2.*
 
 | Measure | Value |
 |---|---|
@@ -70,7 +70,7 @@ A single node with one copy of each shard (primaries only).
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, `_source` filtering, routing, optimistic concurrency |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
-| Search | Partial | queries: match_all, match_none, term, terms, range, exists, ids, bool, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section. In progress: sort. Missing: match and full-text queries, highlighting, suggesters, scroll, point in time |
+| Search | Partial | queries: match_all, match_none, term, terms, range, exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`). Missing: other full-text queries, highlighting, suggesters, scroll, point in time, and sorted searches with a query over several shards (the can_match pre-filter) |
 | Aggregations | Partial | terms, min, max, sum, avg, value_count, stats |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers |
 | Cluster APIs | Partial | `GET /`, cluster health. No transport, no second node (M2) |
@@ -82,11 +82,13 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Search sort: field, score and doc sorts, `missing`, `mode`,
-   `track_scores`, `search_after`.
-2. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
+1. The can_match pre-filter (shard-level query rewrites), so sorted
+   searches with a query over several shards are served.
+2. The `format` parameter of date fields and range queries on float
+   fields, which block many of the YAML tests that use sort.
+3. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
    (logsdb).
-3. Nested fields, then more aggregations.
+4. Nested fields, then more aggregations.
 
 ## Repository layout
 

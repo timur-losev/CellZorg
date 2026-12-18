@@ -23,6 +23,8 @@
 //   action/search/DfsQueryPhase.java (mergeKnnResults)
 //   action/search/SearchDfsQueryThenFetchAsyncAction.java (rewriteShardSearchRequest)
 //   search/builder/SearchSourceBuilder.java (query(): the sub-searches)
+//   search/SearchService.java (parseSource: sort, track_scores, search_after; sort.rs)
+//   action/search/SearchRequest.java (validate: search_after with from)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -39,14 +41,18 @@
 // them concurrently, which changes no response byte. A request with a knn
 // section runs its knn searches on every shard first (knn.rs), keeps the
 // best k of each across the shards, and searches each shard with the
-// request's query and the kept knn hits as `should` clauses.
+// request's query and the kept knn hits as `should` clauses. A sorted
+// request (sort.rs) collects each shard's hits in sort order with their
+// sort values and merges them by those values.
 //
 // Not served, each an explicit error: the can_match pre-filter (more than
 // 128 shards, or a write-blocked index, under a query that can rewrite to
 // match_none), a search whose query translates for some indices and
 // not others (Elasticsearch answers partial results with shard failures),
 // and a knn section beside a query scored with term statistics over more
-// than one shard (the DFS phase's global statistics are not computed).
+// than one shard (the DFS phase's global statistics are not computed). A
+// field as the primary sort makes the pre-filter run for any search of more
+// than one shard; it can skip shards, and so is refused, only under a query.
 
 use std::collections::{hash_map::Entry, BTreeSet, HashMap};
 use std::time::Instant;
@@ -75,6 +81,7 @@ use crate::rest::RestRequest;
 use crate::source_filter::{detected_as_json, not_x_content, undetected_source, FetchSourceContext, SourceFilter};
 use crate::synthetic_vectors::{Loaded, VectorSource};
 use crate::update::{from_node, JMap, Value as JavaValue};
+use crate::sort::{self, AfterValue, ShardSort, SortSpec, SortValue, SortedHit};
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -89,7 +96,8 @@ const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 +
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
 const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
-const SEARCH_BODY_KEYS: &[&str] = &["query", "size", "from", "aggs", "aggregations", "_source", "knn", "fields"];
+const SEARCH_BODY_KEYS: &[&str] =
+    &["query", "size", "from", "aggs", "aggregations", "_source", "knn", "fields", "sort", "track_scores", "search_after"];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
 fn internal(e: impl std::fmt::Display) -> EsException {
@@ -253,6 +261,13 @@ struct Translated {
     kinds: Kinds,
     size: usize,
     from: usize,
+    /// the request's sort on this index (None: by relevance)
+    sort: Option<ShardSort>,
+    /// the search_after values in the sort's types
+    search_after: Option<Vec<SortValue>>,
+    track_scores: bool,
+    /// the first sort entry is a field sort (FieldSortBuilder.hasPrimaryFieldSort)
+    primary_field_sort: bool,
 }
 
 /// The request's query as an index runs it.
@@ -330,6 +345,9 @@ struct ShardRequest {
     from: Option<i32>,
     body: Vec<u8>,
     is_search: bool,
+    /// the `sort` and `track_scores` URL parameters
+    url_sort: Option<String>,
+    url_track_scores: Option<bool>,
 }
 
 impl ShardRequest {
@@ -345,7 +363,18 @@ impl ShardRequest {
     /// built against `types`, and the knn section.
     fn parse(&self, types: &dsl::FieldTypes) -> Result<Parsed, EsException> {
         let (size, from) = if self.is_search { (self.size, self.from) } else { (None, None) };
-        parse_request(self.q.clone(), size, from, &self.body, types, self.body_keys())
+        let url = UrlSort { sort: self.url_sort.as_deref(), track_scores: self.url_track_scores };
+        parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys())
+    }
+
+    /// SearchRequest.validate, which runs before any shard: `from` with
+    /// search_after (a body that does not parse fails in the REST layer
+    /// first).
+    fn validation_failure(&self, types: &dsl::FieldTypes) -> Option<EsException> {
+        let parsed = self.parse(types).ok()?;
+        (parsed.from > 0 && parsed.search_after.is_some()).then(|| {
+            EsException::validation(&["[from] parameter must be set to 0 when [search_after] is used".to_string()])
+        })
     }
 
     /// What one index runs: the query and the knn searches built against
@@ -387,7 +416,24 @@ impl ShardRequest {
         for search in &parsed.knn {
             knn.push((plan(&search.request, search.k, search.num_candidates)?, search.k, search.request.boost));
         }
-        Ok(Translated { main, alias_filter, knn, kinds, size: parsed.size, from: parsed.from })
+        // SearchService.parseSource: the sort, then the search_after values
+        let sort = sort::build(&parsed.sort, mapping.as_deref(), &target.name, &uuid)?;
+        let search_after = match &parsed.search_after {
+            Some(values) => Some(ShardSort::after_values(sort.as_ref(), values)?),
+            None => None,
+        };
+        Ok(Translated {
+            main,
+            alias_filter,
+            knn,
+            kinds,
+            size: parsed.size,
+            from: parsed.from,
+            sort,
+            search_after,
+            track_scores: parsed.track_scores,
+            primary_field_sort: matches!(parsed.sort.first(), Some(SortSpec::Field(_))),
+        })
     }
 
     /// SearchService.canRewriteToMatchNone for the aggregations served
@@ -412,8 +458,21 @@ impl ShardRequest {
 struct ShardResult {
     total: usize,
     hits: Vec<Hit>,
+    /// a sorted request's hits, with their sort values
+    sorted: Vec<SortedHit>,
+    /// a sorted request's best score over all matches (track_scores)
+    max_score: Option<f32>,
     aggs: Option<Vec<ShardAgg>>,
     reader: IndexReader,
+}
+
+/// A hit of the returned window: its shard, doc, score (None renders
+/// null) and rendered sort values.
+struct WindowHit {
+    shard: usize,
+    doc: i32,
+    score: Option<f32>,
+    sort: Option<String>,
 }
 
 impl Node {
@@ -430,10 +489,28 @@ impl Node {
             ));
         }
         params.check_supported(if is_search { "_search" } else { "_count" })?;
-        let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, body, fetch_source, fetch_fields, .. } =
-            params;
-        let request = ShardRequest { q, size, from, body, is_search };
+        let SearchParams {
+            q,
+            size,
+            from,
+            track_total_hits_up_to,
+            total_hits_as_int,
+            routing,
+            body,
+            fetch_source,
+            fetch_fields,
+            sort: url_sort,
+            track_scores: url_track_scores,
+            ..
+        } = params;
+        let request = ShardRequest { q, size, from, body, is_search, url_sort, url_track_scores };
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
+        if is_search {
+            let kinds = targets.first().and_then(|t| t.kinds().ok()).unwrap_or_default();
+            if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&kinds)) {
+                return Err(failure);
+            }
+        }
         // buildPerIndexOriginalIndices: each concrete index, in the order of
         // the HashMap<Index> holding them, raises its READ block (the body
         // was parsed before, in the REST layer)
@@ -470,20 +547,24 @@ impl Node {
                 first.reason
             )));
         }
-        let (size, from) = match shards.first() {
+        let (size, from, primary_field_sort) = match shards.first() {
             Some(&(_, t)) => {
                 let first = translated[t].as_ref().expect("translated").as_ref().expect("no failure");
-                (first.size, first.from)
+                (first.size, first.from, first.primary_field_sort)
             }
             // with no shard to run the query, only its parse can fail
             None => {
                 let parsed = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
-                (parsed.size, parsed.from)
+                (parsed.size, parsed.from, false)
             }
         };
 
         // shouldPreFilterSearchShards: a can_match round would skip shards
-        let pre_filter_size = if targets.iter().any(Target::write_blocked) { 1 } else { DEFAULT_PRE_FILTER_SHARD_SIZE };
+        let pre_filter_size = if targets.iter().any(Target::write_blocked) || primary_field_sort {
+            1
+        } else {
+            DEFAULT_PRE_FILTER_SHARD_SIZE
+        };
         if pre_filter_size < shards.len() && request.can_rewrite_to_match_none() {
             return Err(EsException::not_supported(format!(
                 "a search of {} shards that pre-filters them (can_match) is not supported yet",
@@ -541,12 +622,20 @@ impl Node {
                 let types = dsl::FieldTypes::Mapping(kinds);
                 Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
             };
-            let hits = if is_search && from + size > 0 {
-                search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?
-            } else {
-                Vec::new()
-            };
-            results.push(ShardResult { total, hits, aggs, reader });
+            let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
+            if is_search && from + size > 0 {
+                match &translated.sort {
+                    Some(sort) => {
+                        // the comparators exist once the top-docs collector does
+                        sort.check_missing()?;
+                        let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(internal)?;
+                        max_score = all.first().map(|h| h.score);
+                        sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
+                    }
+                    None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?,
+                }
+            }
+            results.push(ShardResult { total, hits, sorted, max_score, aggs, reader });
         }
 
         let shards_json = format!(
@@ -559,21 +648,59 @@ impl Node {
             return Ok(Response::json(200, format!(r#"{{"count":{total},{shards_json}}}"#)));
         }
 
-        // mergeTopDocs: score desc, then shard index, then doc
-        let mut merged: Vec<(f32, usize, i32)> =
-            results.iter().enumerate().flat_map(|(i, r)| r.hits.iter().map(move |h| (h.score, i, h.doc))).collect();
-        merged.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
-        });
-        // AbstractSearchAsyncAction answers a search of no shard with
-        // SearchHits.EMPTY_WITH_TOTAL_HITS (max_score 0); otherwise the
-        // best shard score, none when no hit is collected
-        let max_score = if shards.is_empty() {
-            Some(0.0)
-        } else if size == 0 {
-            None
+        let sorts: Vec<&ShardSort> = shards.iter().filter_map(|&(_, t)| tr(t).sort.as_ref()).collect();
+        let (window, max_score) = if !sorts.is_empty() {
+            // mergeTopDocs by the sort values, then getHits: the score is
+            // the _score entry's value, else the query's with track_scores
+            let track_scores = tr(shards[0].1).track_scores;
+            let shard_hits: Vec<Vec<SortedHit>> = results.iter_mut().map(|r| std::mem::take(&mut r.sorted)).collect();
+            let merged = sort::merge(&sorts, shard_hits, from, size)?;
+            let formats = sorts.last().expect("a sorted shard");
+            let score_index = sorts[0].score_index();
+            let window: Vec<WindowHit> = merged
+                .into_iter()
+                .map(|(shard, h)| {
+                    let score = match score_index {
+                        Some(j) => match h.values[j] {
+                            SortValue::Float(f) => Some(f),
+                            _ => None,
+                        },
+                        None => track_scores.then_some(h.score),
+                    };
+                    WindowHit { shard, doc: h.doc, score, sort: Some(sort::render(&h.values, formats)) }
+                })
+                .collect();
+            // QueryPhase: a sorted search tracks the best score only with track_scores
+            let max_score = if size == 0 || !track_scores {
+                None
+            } else {
+                results.iter().filter_map(|r| r.max_score).reduce(f32::max)
+            };
+            (window, max_score)
         } else {
-            merged.first().map(|m| m.0)
+            // mergeTopDocs: score desc, then shard index, then doc
+            let mut merged: Vec<(f32, usize, i32)> =
+                results.iter().enumerate().flat_map(|(i, r)| r.hits.iter().map(move |h| (h.score, i, h.doc))).collect();
+            merged.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+            });
+            // AbstractSearchAsyncAction answers a search of no shard with
+            // SearchHits.EMPTY_WITH_TOTAL_HITS (max_score 0); otherwise the
+            // best shard score, none when no hit is collected
+            let max_score = if shards.is_empty() {
+                Some(0.0)
+            } else if size == 0 {
+                None
+            } else {
+                merged.first().map(|m| m.0)
+            };
+            let window: Vec<WindowHit> = merged
+                .iter()
+                .skip(from)
+                .take(size)
+                .map(|&(score, shard, doc)| WindowHit { shard, doc, score: Some(score), sort: None })
+                .collect();
+            (window, max_score)
         };
 
         // the fetch phase: the window's stored _id / _routing / _source,
@@ -581,14 +708,15 @@ impl Node {
         let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
         let mut plans: HashMap<usize, FetchPlan> = HashMap::new();
         let mut hit_json = Vec::new();
-        for &(score, i, doc) in merged.iter().skip(from).take(size) {
+        for w in &window {
+            let (i, doc) = (w.shard, w.doc);
             let t = shards[i].1;
             let index = &targets[t].name;
             let plan = match plans.entry(t) {
                 Entry::Occupied(e) => Ok(&*e.into_mut()),
                 Entry::Vacant(v) => targets[t].fetch_plan(fetch_source.as_ref(), fetch_fields.as_deref()).map(|p| &*v.insert(p)),
             };
-            let hit = plan.and_then(|plan| fetch_hit(&results[i].reader, &mut stored, i, doc, score, index, plan));
+            let hit = plan.and_then(|plan| fetch_hit(&results[i].reader, &mut stored, i, doc, w.score, w.sort.as_deref(), index, plan));
             hit_json.push(hit.map_err(|e| {
                 if shards.len() == 1 {
                     // the shard failed: its cause alone (DIVERGENCES D-0001)
@@ -784,13 +912,15 @@ impl SourcePhase {
 
 /// One hit of the returned window, as SearchHit renders it: _ignored
 /// (the only multi-valued metadata field) before _routing, then _source,
-/// then the fetched fields.
+/// then the fetched fields, then the sort values.
+#[allow(clippy::too_many_arguments)]
 fn fetch_hit(
     reader: &IndexReader,
     stored: &mut HashMap<(usize, usize), LeafFetch>,
     shard: usize,
     doc: i32,
-    score: f32,
+    score: Option<f32>,
+    sort_values: Option<&str>,
     index: &str,
     plan: &FetchPlan,
 ) -> Result<String, EsException> {
@@ -848,7 +978,8 @@ fn fetch_hit(
         Some((ords, terms)) => ords[local].iter().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned()).collect(),
         None => Vec::new(),
     };
-    let mut one = format!(r#"{{"_index":{},"_id":{},"_score":{}"#, string(index), string(&id), java_float(score));
+    let score = score.map(java_float).unwrap_or_else(|| "null".into());
+    let mut one = format!(r#"{{"_index":{},"_id":{},"_score":{score}"#, string(index), string(&id));
     if !ignored.is_empty() {
         let names: Vec<String> = ignored.iter().map(|s| string(s)).collect();
         one.push_str(&format!(r#","_ignored":[{}]"#, names.join(",")));
@@ -872,6 +1003,10 @@ fn fetch_hit(
         let version = fetch.versions.as_ref().and_then(|v| v[local].first().copied());
         let hit = HitData { id: &id, ignored: &ignored, version };
         crate::fetch_fields::render(&fetcher.fetch(&map, &hit)?, &mut one);
+    }
+    if let Some(values) = sort_values {
+        one.push(',');
+        one.push_str(values);
     }
     one.push('}');
     Ok(one)
@@ -937,6 +1072,17 @@ struct Parsed {
     /// body's; None when neither sets one)
     request_size: Option<i32>,
     knn: Vec<KnnSearch>,
+    /// the body's sort entries, then the URL's
+    sort: Vec<SortSpec>,
+    track_scores: bool,
+    search_after: Option<Vec<AfterValue>>,
+}
+
+/// The URL parameters that add to the body's sort.
+#[derive(Clone, Copy)]
+struct UrlSort<'a> {
+    sort: Option<&'a str>,
+    track_scores: Option<bool>,
 }
 
 /// Parse the body (allowed keys only, in their order), then apply the URL
@@ -948,10 +1094,14 @@ fn parse_request(
     q: Option<String>,
     size_param: Option<i32>,
     from_param: Option<i32>,
+    url: UrlSort,
     body: &[u8],
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
 ) -> Result<Parsed, EsException> {
+    let mut sort_specs: Vec<SortSpec> = Vec::new();
+    let mut track_scores = false;
+    let mut search_after: Option<Vec<AfterValue>> = None;
     let mut body_size: Option<i32> = None;
     let mut body_from: Option<i32> = None;
     let mut main: Option<MainQuery> = None;
@@ -1004,6 +1154,9 @@ fn parse_request(
                     }
                 }
                 "knn" => knn_section = crate::knn::parse_section(node)?,
+                "sort" => sort_specs = sort::parse_body(node)?,
+                "track_scores" => track_scores = sort::parse_track_scores(node)?,
+                "search_after" => search_after = Some(sort::parse_search_after(node)?),
                 _ => {} // aggs parsed separately by body_aggs, _source by search_params
             }
         }
@@ -1014,7 +1167,14 @@ fn parse_request(
         main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?, Vec::new()));
         has_query = true;
     }
-    // URL parameters take precedence over the body
+    // URL parameters take precedence over the body; the URL's sort
+    // entries follow the body's
+    if let Some(s) = url.sort {
+        sort_specs.extend(sort::parse_url(s));
+    }
+    if let Some(t) = url.track_scores {
+        track_scores = t;
+    }
     let request_size = size_param.or(body_size);
     Ok(Parsed {
         main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new())),
@@ -1023,6 +1183,9 @@ fn parse_request(
         from: from_param.or(body_from).map_or(0, |n| n as usize),
         request_size,
         knn,
+        sort: sort_specs,
+        track_scores,
+        search_after,
     })
 }
 
@@ -1110,6 +1273,8 @@ mod tests {
             from: None,
             body: body.as_bytes().to_vec(),
             is_search: true,
+            url_sort: None,
+            url_track_scores: None,
         };
         assert!(!r(None, "").can_rewrite_to_match_none());
         assert!(!r(None, r#"{"size":3}"#).can_rewrite_to_match_none());

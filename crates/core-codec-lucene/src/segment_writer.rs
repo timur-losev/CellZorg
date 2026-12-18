@@ -5,7 +5,8 @@
 //   Lucene90CompressingStoredFieldsWriter, FieldsIndexWriter,
 //   LZ4WithPresetDictCompressionMode; DocumentsWriterPerThread
 //   .sealFlushedSegment, IndexWriter.createCompoundFile, SegmentInfo files,
-//   FreqProxTermsWriter.flush, Lucene103BlockTreeTermsWriter.TermsWriter.finish)
+//   FreqProxTermsWriter.flush, Lucene103BlockTreeTermsWriter.TermsWriter.finish;
+//   NumericUtils' sortable float and double encodings)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -798,6 +799,17 @@ pub fn double_to_sortable_long(d: f64) -> i64 {
     bits ^ ((bits >> 63) & 0x7fff_ffff_ffff_ffff)
 }
 
+/// NumericUtils.sortableIntToFloat: the inverse of float_to_sortable_int
+/// (the same bit flip).
+pub fn sortable_int_to_float(i: i32) -> f32 {
+    f32::from_bits((i ^ ((i >> 31) & 0x7fff_ffff)) as u32)
+}
+
+/// NumericUtils.sortableLongToDouble
+pub fn sortable_long_to_double(l: i64) -> f64 {
+    f64::from_bits((l ^ ((l >> 63) & 0x7fff_ffff_ffff_ffff)) as u64)
+}
+
 pub fn to_base36(mut n: u64) -> String {
     if n == 0 {
         return "0".into();
@@ -1275,6 +1287,18 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
 mod tests {
     use super::*;
     use crate::postings_writer::{IndexOpts, Posting};
+
+    #[test]
+    fn sortable_encodings_round_trip() {
+        for f in [0.0f32, -0.0, 1.1, -2.5, f32::MAX, f32::MIN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sortable_int_to_float(float_to_sortable_int(f)).to_bits(), f.to_bits());
+        }
+        for d in [0.0f64, -0.0, 1.1, -2.5, f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(sortable_long_to_double(double_to_sortable_long(d)).to_bits(), d.to_bits());
+        }
+        assert!(float_to_sortable_int(-1.0) < float_to_sortable_int(-0.0));
+        assert!(double_to_sortable_long(-0.0) < double_to_sortable_long(0.0));
+    }
 
     fn field(terms: &[&str]) -> FieldPostingsIn {
         FieldPostingsIn {
