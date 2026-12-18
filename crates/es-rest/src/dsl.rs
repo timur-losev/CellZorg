@@ -543,6 +543,21 @@ fn check_keys(name: &str, obj: &serde_json::Map<String, Value>, allowed: &[&str]
 }
 
 pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+    parse_query_in(v, types, &mut None)
+}
+
+/// A search's query, whose knn queries the caller builds against each
+/// shard: each becomes `Query::Rewrite(i)`, `i` counting them in the order
+/// met here (bool clauses: must, should, must_not, filter); returns the
+/// query and their number. Elsewhere (alias filters, a knn query's own
+/// filters) a knn query is refused.
+pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<(Query, usize), DslError> {
+    let mut knn = Some(0);
+    let q = parse_query_in(v, types, &mut knn)?;
+    Ok((q, knn.expect("counting")))
+}
+
+fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Result<Query, DslError> {
     let obj = v
         .as_object()
         .ok_or_else(|| err("parsing_exception", "query malformed, must start with start_object"))?;
@@ -725,11 +740,11 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
         "bool" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[bool] malformed"))?;
             check_keys("bool", o, &["must", "should", "must_not", "filter"])?;
-            let clauses = |key: &str| -> Result<Vec<Query>, DslError> {
+            let mut clauses = |key: &str| -> Result<Vec<Query>, DslError> {
                 match o.get(key) {
                     None => Ok(vec![]),
-                    Some(Value::Array(a)) => a.iter().map(|q| parse_query(q, types)).collect(),
-                    Some(q @ Value::Object(_)) => Ok(vec![parse_query(q, types)?]),
+                    Some(Value::Array(a)) => a.iter().map(|q| parse_query_in(q, types, knn)).collect(),
+                    Some(q @ Value::Object(_)) => Ok(vec![parse_query_in(q, types, knn)?]),
                     Some(_) => Err(err("parsing_exception", format!("[bool] malformed {key}"))),
                 }
             };
@@ -750,6 +765,17 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
             }
             Ok(Query::Bool { must, should, must_not, filter })
         }
+        "knn" => match knn {
+            // AbstractQueryBuilder.parseInnerQueryBuilder
+            Some(_) if !body.is_object() => {
+                Err(err("parsing_exception", "[knn] query malformed, no start_object after query name"))
+            }
+            Some(count) => {
+                *count += 1;
+                Ok(Query::Rewrite(*count - 1))
+            }
+            None => Err(unsupported("the [knn] query is not supported yet")),
+        },
         other if REGISTERED_QUERIES.contains(&other) => Err(unsupported(format!("the [{other}] query is not supported yet"))),
         other => Err(err(
             "parsing_exception",
@@ -886,6 +912,26 @@ mod tests {
 
     fn matches_none(q: Value) -> bool {
         matches!(parse(q).unwrap(), Query::MatchNone)
+    }
+
+    #[test]
+    fn knn_queries_of_a_search_are_numbered() {
+        let types = FieldTypes::Mapping(&FieldMap::new());
+        let knn = json!({"knn": {"field": "v", "query_vector": [1]}});
+        let q = json!({"bool": {"filter": knn, "should": [knn, {"bool": {"must": knn}}], "must_not": [knn]}});
+        let rw = Query::Rewrite;
+        let (parsed, count) = parse_search_query(&q, &types).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(
+            parsed,
+            Query::Bool { must: vec![], should: vec![rw(0), rw(1)], must_not: vec![rw(2)], filter: vec![rw(3)] }
+        );
+        assert_eq!(parse_search_query(&knn, &types).unwrap(), (rw(0), 1));
+        let e = parse_search_query(&json!({"knn": 5}), &types).unwrap_err();
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "[knn] query malformed, no start_object after query name"));
+        // alias filters and a knn query's own filters
+        let e = parse_query(&q, &types).unwrap_err();
+        assert_eq!((e.kind, e.reason.as_str()), ("unsupported_query_exception", "the [knn] query is not supported yet"));
     }
 
     #[test]

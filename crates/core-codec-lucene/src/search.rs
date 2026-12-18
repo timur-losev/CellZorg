@@ -127,6 +127,10 @@ pub enum Query {
     /// scores, by segment name (local docIDs ascending); the scores are
     /// final (any boost applied)
     DocScores(std::sync::Arc<BTreeMap<String, Vec<(i32, f32)>>>),
+    /// A query the caller rewrites against the index before searching
+    /// (Query.rewrite(IndexSearcher)), by its position in the caller's
+    /// list; a search that meets one fails
+    Rewrite(usize),
 }
 
 pub struct Hit {
@@ -218,7 +222,8 @@ fn build_scorers(
         | Query::MatchNone
         | Query::TermSet { .. }
         | Query::FieldExists { .. }
-        | Query::DocScores(_) => {}
+        | Query::DocScores(_)
+        | Query::Rewrite(_) => {}
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
@@ -350,6 +355,7 @@ fn eval_leaf(
         Query::DocScores(by_segment) => {
             Ok(by_segment.get(&seg.seg_name).map(|docs| docs.iter().copied().collect()).unwrap_or_default())
         }
+        Query::Rewrite(i) => Err(format!("query {i} was not rewritten before the search").into()),
         Query::TermSet { field, terms } => {
             let mut out = Matches::new();
             let states: Vec<_> = match seg.field_data(field)? {

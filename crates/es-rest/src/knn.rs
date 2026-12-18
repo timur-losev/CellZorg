@@ -327,6 +327,19 @@ pub(crate) fn build_section(requests: Vec<KnnRequest>, body_size: i32) -> Result
 /// KnnVectorQueryBuilder.PARSER over the query's object, then its
 /// constructor's checks (a failure there wrapped as the
 /// ConstructingObjectParser wraps it).
+/// The knn query inside another query: its parse error is the innermost
+/// cause, without a location, as the search DSL translator reports errors
+/// (DIVERGENCES D-0001).
+pub(crate) fn parse_nested_query(node: &JNode) -> Result<KnnRequest, EsException> {
+    parse_query(node).map_err(|mut e| {
+        while let Some(cause) = e.caused_by.take() {
+            e = *cause;
+        }
+        e.parse_location = None;
+        e
+    })
+}
+
 pub(crate) fn parse_query(node: &JNode) -> Result<KnnRequest, EsException> {
     let request = parse_fields(node, QUERY_FIELDS)?;
     let check = || -> Result<(), EsException> {

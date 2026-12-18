@@ -227,7 +227,9 @@ struct Translated {
 enum MainPlan {
     /// no query given
     None,
-    Query(Query),
+    /// a query, with the plan and boost of each knn query inside it
+    /// (Query::Rewrite(i) stands for the i-th)
+    Query(Query, Vec<(KnnPlan, f32)>),
     /// a knn query as the whole query, with its boost
     Knn(KnnPlan, f32),
 }
@@ -242,7 +244,7 @@ impl Translated {
         let mut clauses: Vec<Query> = Vec::with_capacity(1 + self.knn.len());
         match &self.main {
             MainPlan::None => {}
-            MainPlan::Query(q) => clauses.push(q.clone()),
+            MainPlan::Query(q, nested) => clauses.push(rewrite_knn(q, nested, reader)?),
             MainPlan::Knn(plan, boost) => clauses.push(crate::knn::shard_query(plan, reader, *boost, top_level)?),
         }
         for (i, (_, _, boost)) in self.knn.iter().enumerate() {
@@ -266,8 +268,27 @@ impl Translated {
                 _ => false,
             }
         }
-        matches!(&self.main, MainPlan::Query(q) if scored(q))
+        matches!(&self.main, MainPlan::Query(q, _) if scored(q))
     }
+}
+
+/// The knn queries inside a query as one shard runs them (each rewritten
+/// to its hits on the shard, AbstractKnnVectorQuery.rewrite).
+fn rewrite_knn(q: &Query, nested: &[(KnnPlan, f32)], reader: &mut IndexReader) -> Result<Query, EsException> {
+    Ok(match q {
+        Query::Rewrite(i) => {
+            let (plan, boost) = &nested[*i];
+            crate::knn::shard_query(plan, reader, *boost, false)?
+        }
+        Query::Bool { must, should, must_not, filter } => {
+            let mut all = |clauses: &[Query]| -> Result<Vec<Query>, EsException> {
+                clauses.iter().map(|c| rewrite_knn(c, nested, reader)).collect()
+            };
+            Query::Bool { must: all(must)?, should: all(should)?, must_not: all(must_not)?, filter: all(filter)? }
+        }
+        Query::ConstantScore(inner) => Query::ConstantScore(Box::new(rewrite_knn(inner, nested, reader)?)),
+        other => other.clone(),
+    })
 }
 
 /// The request as each shard runs it.
@@ -311,12 +332,23 @@ impl ShardRequest {
             let filter = alias_filter.as_ref();
             crate::knn::translate(request, k, num_candidates, mapping.as_deref(), &types, filter, &target.name, &uuid)
         };
+        let knn_query = |request: &KnnRequest| -> Result<(KnnPlan, f32), EsException> {
+            let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
+            Ok((plan(request, k, num_candidates)?, request.boost))
+        };
         let main = match &parsed.main {
-            MainQuery::Dsl(q) if parsed.has_query => MainPlan::Query(q.clone()),
-            MainQuery::Dsl(_) => MainPlan::None,
+            // a bool of one knn clause, which Lucene rewrites to the clause
+            MainQuery::Dsl(Query::Rewrite(0), nested) if parsed.has_query && nested.len() == 1 => {
+                let (plan, boost) = knn_query(&nested[0])?;
+                MainPlan::Knn(plan, boost)
+            }
+            MainQuery::Dsl(q, nested) if parsed.has_query => {
+                MainPlan::Query(q.clone(), nested.iter().map(knn_query).collect::<Result<_, _>>()?)
+            }
+            MainQuery::Dsl(..) => MainPlan::None,
             MainQuery::Knn(request) => {
-                let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
-                MainPlan::Knn(plan(request, k, num_candidates)?, request.boost)
+                let (plan, boost) = knn_query(request)?;
+                MainPlan::Knn(plan, boost)
             }
         };
         let mut knn = Vec::with_capacity(parsed.knn.len());
@@ -806,8 +838,10 @@ impl TotalHitsOptions {
 
 /// The request's query as parsed.
 enum MainQuery {
-    /// the body's or the URL's query (match_all when neither gives one)
-    Dsl(Query),
+    /// the body's or the URL's query (match_all when neither gives one),
+    /// with the knn queries inside it (Query::Rewrite(i) stands for the
+    /// i-th)
+    Dsl(Query, Vec<KnnRequest>),
     /// a knn query as the whole of the body's query
     Knn(KnnRequest),
 }
@@ -858,7 +892,15 @@ fn parse_request(
                 "query" => {
                     main = Some(match knn_query(node) {
                         Some(inner) => MainQuery::Knn(crate::knn::parse_query(inner)?),
-                        None => MainQuery::Dsl(dsl::parse_query(&crate::admin::to_value(node), types).map_err(dsl_exception)?),
+                        None => {
+                            let value = crate::admin::to_value(node);
+                            let (q, count) = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
+                            let mut bodies = Vec::with_capacity(count);
+                            nested_knn_bodies(node, &mut bodies);
+                            assert_eq!(bodies.len(), count, "the knn queries the DSL translator met");
+                            let nested = bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
+                            MainQuery::Dsl(q, nested)
+                        }
                     })
                 }
                 "size" | "from" => {
@@ -889,13 +931,13 @@ fn parse_request(
     let knn = crate::knn::build_section(knn_section, body_size.unwrap_or(-1))?;
     let mut has_query = main.is_some();
     if let Some(v) = q {
-        main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?));
+        main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?, Vec::new()));
         has_query = true;
     }
     // URL parameters take precedence over the body
     let request_size = size_param.or(body_size);
     Ok(Parsed {
-        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll)),
+        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new())),
         has_query,
         size: request_size.map_or(10, |n| n as usize),
         from: from_param.or(body_from).map_or(0, |n| n as usize),
@@ -910,6 +952,30 @@ fn knn_query(node: &JNode) -> Option<&JNode> {
     match &node.val {
         JVal::Obj(fields) if fields.len() == 1 && fields[0].0 == "knn" && matches!(fields[0].1.val, JVal::Obj(_)) => Some(&fields[0].1),
         _ => None,
+    }
+}
+
+/// The bodies of the knn queries inside a query, in the order the DSL
+/// translator meets them (dsl::parse_search_query): through bool clauses,
+/// must, should, must_not then filter, each the last of its repeated keys
+/// as serde_json keeps it.
+fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<&'a JNode>) {
+    let JVal::Obj(fields) = &node.val else { return };
+    let [(name, body)] = fields.as_slice() else { return };
+    match name.as_str() {
+        "knn" => out.push(body),
+        "bool" => {
+            let JVal::Obj(clauses) = &body.val else { return };
+            for key in ["must", "should", "must_not", "filter"] {
+                let Some((_, v)) = clauses.iter().rev().find(|(k, _)| k == key) else { continue };
+                match &v.val {
+                    JVal::Arr(items) => items.iter().for_each(|q| nested_knn_bodies(q, out)),
+                    JVal::Obj(_) => nested_knn_bodies(v, out),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
