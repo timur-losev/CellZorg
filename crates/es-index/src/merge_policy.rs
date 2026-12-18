@@ -6,6 +6,7 @@
 //   server/src/main/java/org/elasticsearch/index/MergePolicyConfig.java
 //   server/src/main/java/org/elasticsearch/index/engine/ShuffleForcedMergePolicy.java
 //   server/src/main/java/org/elasticsearch/index/engine/PrunePostingsMergePolicy.java
+//   server/src/main/java/org/elasticsearch/index/engine/PruningMergePolicy.java
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java
 //     (getIndexWriterConfig: the merge policy chain)
 //   server/src/main/java/org/elasticsearch/index/shard/IndexShard.java
@@ -28,8 +29,10 @@
 //   documents live in each input only (the writer applies it).
 // * SoftDeletesRetentionMergePolicy: applied by the writer
 //   (WriterConfig.retention_field).
-// * PruningMergePolicy: prunes _recovery_source, which this engine never
-//   writes; it changes nothing here.
+// * PruningMergePolicy: with synthetic recovery source a merge keeps the
+//   `_recovery_source_size` doc values of the documents the retention
+//   query matches only (the writer applies it). The `_recovery_source`
+//   it prunes otherwise is never written here.
 // * ShuffleForcedMergePolicy: the segments of a forced merge (and of a
 //   forced-deletes merge) are sorted by name and interleaved oldest/newest,
 //   the smaller of each pair first; the merged segment records
@@ -81,6 +84,10 @@ enum Base {
 #[derive(Debug, Clone)]
 pub struct EsMergePolicy {
     base: Base,
+    /// the numeric doc-values field PruningMergePolicy prunes
+    /// (SourceFieldMapper.RECOVERY_SOURCE_SIZE_NAME under synthetic
+    /// recovery source)
+    prune_numeric_dv: Option<&'static str>,
 }
 
 impl Default for EsMergePolicy {
@@ -102,7 +109,7 @@ impl EsMergePolicy {
                 max_cfs_segment_size: mb_to_bytes(DEFAULT_COMPOUND_FORMAT_MB),
                 ..LogByteSizeMergePolicy::default()
             };
-            return EsMergePolicy { base: Base::TimeBased(log) };
+            return EsMergePolicy { base: Base::TimeBased(log), prune_numeric_dv: None };
         }
         let tiered = TieredMergePolicy {
             max_merge_at_once: DEFAULT_MAX_MERGE_AT_ONCE,
@@ -116,7 +123,14 @@ impl EsMergePolicy {
             max_cfs_segment_size: mb_to_bytes(DEFAULT_COMPOUND_FORMAT_MB),
             ..TieredMergePolicy::default()
         };
-        EsMergePolicy { base: Base::Tiered(tiered) }
+        EsMergePolicy { base: Base::Tiered(tiered), prune_numeric_dv: None }
+    }
+
+    /// InternalEngine.getIndexWriterConfig: PruningMergePolicy prunes the
+    /// recovery source size of an index with synthetic recovery source.
+    pub fn with_synthetic_recovery_source(mut self, synthetic: bool) -> Self {
+        self.prune_numeric_dv = synthetic.then_some(es_data::synthetic::RECOVERY_SOURCE_SIZE);
+        self
     }
 }
 
@@ -203,6 +217,10 @@ impl MergePolicy for EsMergePolicy {
 
     fn prune_postings_field(&self) -> Option<&str> {
         Some(ID_FIELD)
+    }
+
+    fn prune_numeric_dv_field(&self) -> Option<&str> {
+        self.prune_numeric_dv
     }
 }
 

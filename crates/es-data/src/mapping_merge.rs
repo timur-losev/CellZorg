@@ -332,6 +332,15 @@ fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &s
     if incoming.explicit_enabled && existing.enabled != incoming.enabled {
         return Err(MergeError::Mapper(format!("the [enabled] parameter can't be updated for the object mapping [{path}]")));
     }
+    // ObjectMapper.Builder.merge (MAPPING_UPDATE): a given value must
+    // equal the existing one
+    if let Some(keep) = incoming.source_keep {
+        if existing.source_keep != Some(keep) {
+            return Err(MergeError::Mapper(format!(
+                "the [ synthetic_source_keep ] parameter can't be updated for the object mapping [{path}]"
+            )));
+        }
+    }
     if incoming.dynamic.is_some() {
         existing.dynamic = incoming.dynamic;
     }

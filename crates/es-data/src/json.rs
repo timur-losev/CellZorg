@@ -170,6 +170,37 @@ pub fn string(s: &str) -> String {
     out
 }
 
+/// XContentBuilder.copyCurrentStructure into a JSON builder: the value
+/// written compactly, each scalar as `copy_scalar` copies it, object keys
+/// in their order (a repeated key repeated).
+pub fn copy_structure(n: &Node, out: &mut String) {
+    match &n.val {
+        JVal::Obj(fields) => {
+            out.push('{');
+            for (i, (k, v)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&string(k));
+                out.push(':');
+                copy_structure(v, out);
+            }
+            out.push('}');
+        }
+        JVal::Arr(items) => {
+            out.push('[');
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                copy_structure(v, out);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&copy_scalar(scalar)),
+    }
+}
+
 /// A scalar as Jackson's generator copies a parser's token: an integer
 /// token is written as the int, long or BigInteger it holds (so `-0` is
 /// `0`), another number as the double it holds (Double.toString;

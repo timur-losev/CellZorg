@@ -67,6 +67,7 @@ use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
 use es_data::json::{JVal, Node as JNode};
+use es_data::synthetic::{SegmentColumns, SynthError, SyntheticSource};
 use serde_json::Value;
 
 use crate::action::{dsl_exception, Node, Resolved};
@@ -230,7 +231,13 @@ impl Target<'_> {
                         self.name
                     )));
                 }
-                return Ok(FetchPlan { loader: VectorSource::none(), source_phase, fields: None });
+                if e.synthetic_source && !matches!(source_phase, SourcePhase::Skip) {
+                    return Err(EsException::not_supported(format!(
+                        "fetching the synthetic _source of read-only index [{}] is not supported yet",
+                        self.name
+                    )));
+                }
+                return Ok(FetchPlan { loader: VectorSource::none(), source_phase, fields: None, synthetic: None });
             }
         };
         let mapping = svc.mapping();
@@ -247,7 +254,11 @@ impl Target<'_> {
             Some(f) if !f.is_empty() => Some(FieldFetcher::create(&mapping, &self.name, f)?),
             _ => None,
         };
-        Ok(FetchPlan { loader, source_phase, fields })
+        let synthetic = match mapping.source.mode {
+            es_data::mapping::SourceMode::Synthetic => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?),
+            _ => None,
+        };
+        Ok(FetchPlan { loader, source_phase, fields, synthetic })
     }
 
     /// The field types the queries and aggregations over this index see.
@@ -954,6 +965,8 @@ struct LeafFetch {
     vectors: Vec<(String, Vec<Option<Vec<u8>>>)>,
     /// the _version doc values, when a requested field reads them
     versions: Option<Vec<Vec<i64>>>,
+    /// the doc values a synthetic source is rebuilt from
+    columns: Option<SegmentColumns>,
 }
 
 /// How the fetch phase reads one index's hits.
@@ -962,6 +975,23 @@ struct FetchPlan {
     source_phase: SourcePhase,
     /// the `fields` option's fetcher (none when not given or empty)
     fields: Option<FieldFetcher>,
+    /// the index's synthetic source loader (SourceLoader.Synthetic), when
+    /// its source is synthetic
+    synthetic: Option<SyntheticSource>,
+}
+
+impl FetchPlan {
+    /// The source is read: rendered, or read by the fields fetch.
+    fn reads_source(&self) -> bool {
+        !matches!(self.source_phase, SourcePhase::Skip) || self.fields.is_some()
+    }
+}
+
+fn synth_exception(e: SynthError) -> EsException {
+    match e {
+        SynthError::Unsupported(reason) => EsException::not_supported(reason),
+        SynthError::Corrupt(reason) => internal(format!("synthetic _source: {reason}")),
+    }
 }
 
 /// FetchSourcePhase.getProcessor: no source when it is not fetched, the
@@ -1066,7 +1096,11 @@ fn fetch_hit(
                 }
             }
         }
-        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions });
+        let columns = match &plan.synthetic {
+            Some(synthetic) if plan.reads_source() => Some(SegmentColumns::load(synthetic, &leaf.seg).map_err(internal)?),
+            _ => None,
+        };
+        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions, columns });
     }
     let seg_fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
@@ -1085,9 +1119,15 @@ fn fetch_hit(
         match (name, &sf.value) {
             (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
             (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
-            (Some("_source"), StoredValue::Binary(b)) => loaded = source_phase.load(b, loader, &vectors, fields.is_some())?,
+            (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() => {
+                loaded = source_phase.load(b, loader, &vectors, fields.is_some())?
+            }
             _ => {}
         }
+    }
+    if let (Some(synthetic), Some(columns)) = (&plan.synthetic, &fetch.columns) {
+        let source = columns.source_of(synthetic, local, doc, seg_fields).map_err(synth_exception)?;
+        loaded = source_phase.load(&source, loader, &vectors, fields.is_some())?;
     }
     let source = match &loaded {
         Some(l) => source_phase.render(l, fields.is_some_and(FieldFetcher::reads_source))?,

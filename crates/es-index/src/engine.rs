@@ -17,7 +17,8 @@
 //   server/src/main/java/org/elasticsearch/index/store/Store.java (createEmpty, associateIndexWithNewTranslog)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java, VersionConflictEngineException.java (messages)
 //   server/src/main/java/org/elasticsearch/common/lucene/uid/VersionsAndSeqNoResolver.java (loadDocIdAndVersion)
-//   server/src/main/java/org/elasticsearch/index/engine/TranslogDirectoryReader.java (stored fields read directly)
+//   server/src/main/java/org/elasticsearch/index/engine/TranslogDirectoryReader.java (stored fields read directly;
+//     a synthetic source rebuilt from the operation indexed in memory)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -66,7 +67,8 @@ use core_codec_lucene::segment_writer::long_to_sortable_bytes;
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::{delete_tombstone, es_norm, noop_tombstone, parse_routed_document, DocError, SeqNos};
-use es_data::mapping::{DynamicUpdate, LeafKind, Mapping};
+use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
+use es_data::synthetic::{DocView, SegmentColumns, SynthError, SyntheticSource};
 use es_data::vector_value::VectorsError;
 
 use crate::translog::{Location, Translog};
@@ -425,6 +427,24 @@ impl SegmentDocs {
 struct StoredDoc {
     routing: Option<String>,
     source: Vec<u8>,
+    /// why a synthetic source cannot be rebuilt (only a read of it fails)
+    source_error: Option<SynthError>,
+}
+
+impl StoredDoc {
+    fn source(&self) -> Result<Vec<u8>, EngineError> {
+        match &self.source_error {
+            None => Ok(self.source.clone()),
+            Some(e) => Err(synth_error(e.clone())),
+        }
+    }
+}
+
+fn synth_error(e: SynthError) -> EngineError {
+    match e {
+        SynthError::Unsupported(reason) => EngineError::NotSupported(reason),
+        SynthError::Corrupt(reason) => EngineError::Internal(format!("synthetic _source: {reason}")),
+    }
 }
 
 pub struct Engine {
@@ -1099,7 +1119,8 @@ impl Engine {
         if !self.writer.take_merge_pending() {
             return;
         }
-        let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges);
+        let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)
+            .with_synthetic_recovery_source(self.mapping.source.mode == SourceMode::Synthetic && self.mapping.source.synthetic_recovery);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
@@ -1234,7 +1255,8 @@ impl Engine {
                 parse_location: None,
             }));
         }
-        let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges);
+        let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)
+            .with_synthetic_recovery_source(self.mapping.source.mode == SourceMode::Synthetic && self.mapping.source.synthetic_recovery);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         // asked only when a segment's deletes call for the retention query
@@ -1307,8 +1329,24 @@ impl Engine {
         let (id_no, routing_no, source_no) = (number("_id"), number("_routing"), number("_source"));
         let mut docs = SegmentDocs::default();
         let stored = handle.stored_documents().map_err(|e| format!("stored fields of segment [{}]: {e}", r.name))?;
+        // a synthetic source is rebuilt from the doc values and stored
+        // fields (SourceLoader.Synthetic)
+        let synthetic = match self.synthetic_source()? {
+            Some(loader) => {
+                let columns = SegmentColumns::load(&loader, &handle)
+                    .map_err(|e| format!("synthetic source doc values of segment [{}]: {e}", r.name))?;
+                Some((loader, columns))
+            }
+            None => None,
+        };
         for (doc, fields) in stored.into_iter().enumerate() {
             let mut d = StoredDoc::default();
+            if let Some((loader, columns)) = &synthetic {
+                match columns.source_of(loader, doc, &fields, &handle.fields) {
+                    Ok(source) => d.source = source,
+                    Err(e) => d.source_error = Some(e),
+                }
+            }
             for f in fields {
                 match f.value {
                     StoredValue::Binary(b) if Some(f.field_number) == source_no => d.source = b,
@@ -1397,7 +1435,12 @@ impl Engine {
                         // TranslogDirectoryReader: the source as sent (vector
                         // values included: a fetch's source loader filters
                         // them out or puts the doc values back over them),
-                        // the doc values from the operation parsed again
+                        // the doc values from the operation parsed again; a
+                        // synthetic source rebuilt from the operation parsed
+                        let source = match self.synthetic_source()? {
+                            Some(loader) => self.translog_synthetic_source(&loader, id, routing.as_deref(), &source)?,
+                            None => source,
+                        };
                         let vectors = self.translog_vectors(id, routing.as_deref(), &source);
                         return Ok(Some(GetResult { version, seq_no, primary_term, routing, source, vectors }));
                     }
@@ -1420,9 +1463,33 @@ impl Engine {
             seq_no: v.seq_no,
             primary_term: v.term,
             routing: d.routing.clone(),
-            source: d.source.clone(),
+            source: d.source()?,
             vectors: docs.vectors_of(loc.doc as usize),
         }))
+    }
+
+    /// The loader of the mapping's synthetic source (none when the index
+    /// stores its source).
+    fn synthetic_source(&self) -> Result<Option<SyntheticSource>, EngineError> {
+        if self.mapping.source.mode != SourceMode::Synthetic {
+            return Ok(None);
+        }
+        SyntheticSource::new(&self.mapping).map(Some).map_err(EngineError::NotSupported)
+    }
+
+    /// The synthetic source of a translog operation's document, rebuilt from
+    /// the operation parsed again with the current mapping.
+    fn translog_synthetic_source(
+        &self,
+        loader: &SyntheticSource,
+        id: &str,
+        routing: Option<&str>,
+        source: &[u8],
+    ) -> Result<Vec<u8>, EngineError> {
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
+        let parsed = parse_routed_document(&self.mapping, id, routing, source, &seq)
+            .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
+        loader.synthesize(&DocView::from_fields(&parsed.fields)).map_err(synth_error)
     }
 
     /// Lucene99HnswVectorsWriter.FieldWriter.addValue starts building a
@@ -1508,7 +1575,7 @@ impl Engine {
                     seq_no: docs.seq_no[d],
                     primary_term: docs.term[d],
                     routing: docs.stored[d].routing.clone(),
-                    source: docs.stored[d].source.clone(),
+                    source: docs.stored[d].source()?,
                     vectors: docs.vectors_of(d),
                 }));
             }
@@ -1740,6 +1807,38 @@ mod tests {
     /// Elasticsearch 9.6.0 step by step).
     fn segments_on_disk(shard: &Path) -> Vec<String> {
         files(&shard.join("index")).into_iter().filter_map(|f| f.strip_suffix(".si").map(str::to_string)).collect()
+    }
+
+    #[test]
+    fn synthetic_source_is_rebuilt_and_merges_prune_its_recovery_size() {
+        use es_data::mapping::{SourceConfig, SourceKeepMode};
+        let shard = temp_shard("synth");
+        let mut m = Mapping::parse(&serde_json::json!({"properties": {"t": {"type": "keyword"}, "n": {"type": "long"}}})).unwrap();
+        m.source = SourceConfig { mode: SourceMode::Synthetic, keep: SourceKeepMode::None, synthetic_recovery: true };
+        let mut e = Engine::create(&shard, 1, Arc::new(m), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"t": "a", "n": [2, 1]}"#)).unwrap();
+        // from the refreshed segment, then from the translog operation
+        assert_eq!(e.get("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
+        e.index(&op("2", br#"{"t": "b"}"#)).unwrap();
+        assert_eq!(e.get("2").unwrap().unwrap().source, br#"{"t":"b"}"#);
+        assert_eq!(segments_on_disk(&shard), ["_0"], "served from the translog");
+        e.flush(false).unwrap();
+        e.set_min_lease_retaining_seq_no(e.global_checkpoint() + 1);
+        e.index(&op("3", br#"{"n":3}"#)).unwrap();
+        e.flush(false).unwrap();
+        // the retention query keeps seq_no >= 2: only the last document
+        // keeps its _recovery_source_size
+        e.force_merge(true, 1, false, "u").unwrap();
+        let reader = e.open_reader(Scope::External).unwrap();
+        assert_eq!(reader.leaves.len(), 1);
+        let sizes = reader.leaves[0].seg.numeric_dv_by_doc(es_data::synthetic::RECOVERY_SOURCE_SIZE).unwrap().unwrap();
+        let kept: Vec<i64> = sizes.into_iter().flatten().collect();
+        assert_eq!(kept, [br#"{"n":3}"#.len() as i64]);
+        drop(reader);
+        assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
+        assert_eq!(e.get_from_searcher("3").unwrap().unwrap().source, br#"{"n":3}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
     }
 
     #[test]

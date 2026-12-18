@@ -147,6 +147,13 @@ pub trait MergePolicy {
     fn prune_postings_field(&self) -> Option<&str> {
         None
     }
+    /// A numeric doc-values field a merge keeps for the documents the
+    /// retention query matches in the merge reader only (a OneMerge
+    /// wrapper over the retention-wrapped reader, as Elasticsearch's
+    /// PruningMergePolicy is).
+    fn prune_numeric_dv_field(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// One merge a policy picked: its segments in merge order, and the
@@ -1193,6 +1200,35 @@ impl IndexWriter {
         Ok(out)
     }
 
+    /// PruningMergePolicy.wrapReader: the documents of a merging segment
+    /// that keep `field`'s values, those the retention query matches (its
+    /// scorer, which does not apply live documents); None when nothing is
+    /// pruned (no document has a value, or the query matches every
+    /// document). The retention query is asked for again here.
+    fn numeric_dv_keep(&self, s: &WriterSegment, field: &str, min_retained: &mut MinRetained) -> Result<Option<Vec<bool>>, BoxErr> {
+        let handle = SegmentHandle::open(&self.dir, &s.name, &s.id, s.del_gen, s.field_infos_gen)?;
+        let has_values = handle.numeric_dv_by_doc(field)?.is_some_and(|col| col.iter().any(|v| !v.is_empty()));
+        if !has_values {
+            return Ok(None);
+        }
+        let min_retained = min_retained();
+        let Some(retention) = &self.config.retention_field else {
+            return Ok(Some(vec![false; s.max_doc as usize]));
+        };
+        let mut keep = vec![false; s.max_doc as usize];
+        if let Some(col) = handle.numeric_dv_by_doc(retention)? {
+            for (d, values) in col.iter().enumerate() {
+                keep[d] = values.iter().any(|&v| v >= min_retained);
+            }
+        }
+        // the cardinality check: when every document is retained the
+        // reader stays as it is
+        if keep.iter().all(|&k| k) {
+            return Ok(None);
+        }
+        Ok(Some(keep))
+    }
+
     /// mergeInit + mergeMiddle + commitMerge for one merge. Returns the
     /// merged segment's name unless it was dropped.
     fn run_merge(
@@ -1239,6 +1275,7 @@ impl IndexWriter {
         }
         let mut lives = Vec::with_capacity(idx.len());
         let mut filters = Vec::with_capacity(idx.len());
+        let mut dv_filters = Vec::with_capacity(idx.len());
         let mut soft_del_count = 0i32;
         for &i in &idx {
             let s = &self.segments[i];
@@ -1262,14 +1299,20 @@ impl IndexWriter {
             if let Some(l) = &live {
                 soft_del_count += (0..s.max_doc as usize).filter(|&d| l[d] && s.soft_values[d]).count() as i32;
             }
+            let dv_filter = match policy.prune_numeric_dv_field() {
+                Some(field) => self.numeric_dv_keep(s, field, min_retained)?.map(|keep| (field.to_string(), keep)),
+                None => None,
+            };
             lives.push(live);
             filters.push(filter);
+            dv_filters.push(dv_filter);
         }
         let mut inputs: Vec<MergeInput> = handles
             .iter_mut()
             .zip(lives)
             .zip(filters)
-            .map(|((seg, live), postings_filter)| MergeInput { seg, live, postings_filter })
+            .zip(dv_filters)
+            .map(|(((seg, live), postings_filter), numeric_dv_filter)| MergeInput { seg, live, postings_filter, numeric_dv_filter })
             .collect();
         let merged = crate::merge::merge(&mut inputs, vector_schema)?;
         drop(inputs);

@@ -1,0 +1,163 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-src-a",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.source.mode": "bogus"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.source.mode": "columnar_stored"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.source.mode": ""
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.synthetic_source_keep": "all"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.synthetic_source_keep": "nope"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.recovery.use_synthetic_source": true
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.recovery.use_synthetic_source": "maybe"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.source.mode": "stored",
+    "index.recovery.use_synthetic_source": true
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "settings": {
+    "index.mapping.source.mode": "stored",
+    "index.mapping.synthetic_source_keep": "none"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-src-a/_settings"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-src-a",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "mappings": {
+    "synthetic_source_keep": "all"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "synthetic_source_keep": "bogus"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a",
+  "body": {
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "synthetic_source_keep": "none",
+      "properties": {
+       "k": {
+        "type": "keyword",
+        "synthetic_source_keep": "all"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-src-a/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-src-a/_mapping",
+  "body": {
+   "properties": {
+    "o": {
+     "type": "object",
+     "synthetic_source_keep": "all"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-src-a",
+  "compare": false
+ }
+]

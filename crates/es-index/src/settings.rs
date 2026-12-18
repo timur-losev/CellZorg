@@ -13,7 +13,9 @@
 //     and getRoutingFactor)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
 //     (validate: every key, the first failure with the others suppressed)
-//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (refresh_interval)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (refresh_interval,
+//     index.mapping.source.mode, index.recovery.use_synthetic_source)
+//   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
 //
 // Setting values the way Elasticsearch reads them: request settings are
@@ -27,6 +29,8 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+
+use es_data::mapping::{SourceConfig, SourceKeepMode, SourceMode};
 
 use crate::errors::EsException;
 
@@ -244,6 +248,10 @@ pub struct CreateIndexSettings {
     pub routing_shards: Option<u32>,
     /// the index.blocks.* settings given, with their (validated) text
     pub blocks: Vec<(String, String)>,
+    /// the source settings given, with their text
+    pub source_settings: Vec<(String, String)>,
+    /// how documents keep their source, those settings resolved
+    pub source: SourceConfig,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -258,9 +266,19 @@ pub const BLOCK_SETTINGS: [&str; 5] = [
     "index.blocks.metadata",
     "index.blocks.read_only_allow_delete",
 ];
+/// IndexSettings.INDEX_MAPPER_SOURCE_MODE_SETTING
+pub const INDEX_MAPPING_SOURCE_MODE: &str = "index.mapping.source.mode";
+/// Mapper.SYNTHETIC_SOURCE_KEEP_INDEX_SETTING
+pub const INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP: &str = "index.mapping.synthetic_source_keep";
+/// IndexSettings.RECOVERY_USE_SYNTHETIC_SOURCE_SETTING
+pub const INDEX_RECOVERY_USE_SYNTHETIC_SOURCE: &str = "index.recovery.use_synthetic_source";
+/// The settings that decide how documents keep their source.
+pub const SOURCE_SETTINGS: [&str; 3] =
+    [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
+
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 9] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 12] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -270,7 +288,86 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 9] = [
     BLOCK_SETTINGS[2],
     BLOCK_SETTINGS[3],
     BLOCK_SETTINGS[4],
+    SOURCE_SETTINGS[0],
+    SOURCE_SETTINGS[1],
+    SOURCE_SETTINGS[2],
 ];
+
+/// Setting.enumSetting's parser: Enum.valueOf of the upper-cased text,
+/// "No enum constant" and the class's canonical name when nothing matches.
+fn parse_enum<T: Copy>(text: &str, class: &str, values: &[(&str, T)]) -> Result<T, EsException> {
+    let upper = text.to_uppercase();
+    values
+        .iter()
+        .find(|(name, _)| *name == upper)
+        .map(|(_, v)| *v)
+        .ok_or_else(|| EsException::illegal_argument(format!("No enum constant {class}.{upper}")))
+}
+
+/// IndexSettings.INDEX_MAPPER_SOURCE_MODE_SETTING read and validated for
+/// a standard index (IndexMode.STANDARD.supportedSourceModes).
+fn parse_source_mode(text: &str) -> Result<SourceMode, EsException> {
+    // None: COLUMNAR_STORED, which the standard index mode refuses
+    let mode = parse_enum(
+        text,
+        "org.elasticsearch.index.mapper.SourceFieldMapper.Mode",
+        &[
+            ("DISABLED", Some(SourceMode::Disabled)),
+            ("STORED", Some(SourceMode::Stored)),
+            ("SYNTHETIC", Some(SourceMode::Synthetic)),
+            ("COLUMNAR_STORED", None),
+        ],
+    )?;
+    mode.ok_or_else(|| {
+        EsException::illegal_argument(
+            "unsupported source mode [COLUMNAR_STORED] for index mode [standard]; supported values: [DISABLED, STORED, SYNTHETIC]",
+        )
+    })
+}
+
+/// Mapper.SYNTHETIC_SOURCE_KEEP_INDEX_SETTING read and validated.
+fn parse_source_keep(text: &str) -> Result<SourceKeepMode, EsException> {
+    let keep = parse_enum(
+        text,
+        "org.elasticsearch.index.mapper.Mapper.SourceKeepMode",
+        &[("NONE", SourceKeepMode::None), ("ARRAYS", SourceKeepMode::Arrays), ("ALL", SourceKeepMode::All)],
+    )?;
+    if keep == SourceKeepMode::All {
+        return Err(EsException::illegal_argument(format!("{INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP} can't be set to [all]")));
+    }
+    Ok(keep)
+}
+
+/// The source settings of an index's (valid) settings, defaults applied:
+/// the mode defaults to the standard index mode's STORED, the keep mode to
+/// none, synthetic recovery to whether the mode is synthetic (indices
+/// created on or after USE_SYNTHETIC_SOURCE_FOR_RECOVERY_BY_DEFAULT).
+pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfig, EsException> {
+    let mode = get(INDEX_MAPPING_SOURCE_MODE).map(|t| parse_source_mode(&t)).transpose()?.unwrap_or(SourceMode::Stored);
+    let keep =
+        get(INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP).map(|t| parse_source_keep(&t)).transpose()?.unwrap_or(SourceKeepMode::None);
+    let synthetic_recovery = match get(INDEX_RECOVERY_USE_SYNTHETIC_SOURCE) {
+        Some(t) => parse_bool_setting(&t)?,
+        None => mode == SourceMode::Synthetic,
+    };
+    Ok(SourceConfig { mode, keep, synthetic_recovery })
+}
+
+/// The source settings this node cannot serve yet, as the
+/// feature_not_supported reason.
+pub fn unsupported_source_config(c: &SourceConfig) -> Option<String> {
+    match c.mode {
+        // the _recovery_source a merge prunes is not written here yet
+        SourceMode::Disabled => Some(format!("index setting [{INDEX_MAPPING_SOURCE_MODE}] set to [disabled] is not supported yet")),
+        SourceMode::Synthetic if c.keep == SourceKeepMode::Arrays => {
+            Some(format!("index setting [{INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP}] set to [arrays] is not supported yet"))
+        }
+        SourceMode::Synthetic if !c.synthetic_recovery => {
+            Some(format!("index setting [{INDEX_RECOVERY_USE_SYNTHETIC_SOURCE}] set to [false] is not supported yet"))
+        }
+        _ => None,
+    }
+}
 
 /// Setting.boolSetting's parser (Booleans.parseBoolean): only `true` and
 /// `false`.
@@ -302,6 +399,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         refresh_interval_ms: Some(DEFAULT_REFRESH_INTERVAL_MS),
         routing_shards: None,
         blocks: Vec::new(),
+        source_settings: Vec::new(),
+        source: SourceConfig::default(),
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
@@ -310,11 +409,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
                 return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
             }
-            _ if block && *raw == SettingRaw::Null => {
+            _ if (block || SOURCE_SETTINGS.contains(&key.as_str())) && *raw == SettingRaw::Null => {
                 return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
             }
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL => {}
-            _ if block => {}
+            _ if block || SOURCE_SETTINGS.contains(&key.as_str()) => {}
             other => return Err(EsException::not_supported(format!("index setting [{other}] is not supported yet"))),
         }
     }
@@ -375,6 +474,33 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_bool_setting(&text)?;
                     out.blocks.push((key.clone(), text));
                 }
+                INDEX_MAPPING_SOURCE_MODE => {
+                    let text = raw.as_text().expect("not null");
+                    parse_source_mode(&text)?;
+                    out.source_settings.push((key.clone(), text));
+                }
+                INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP => {
+                    let text = raw.as_text().expect("not null");
+                    parse_source_keep(&text)?;
+                    out.source_settings.push((key.clone(), text));
+                }
+                INDEX_RECOVERY_USE_SYNTHETIC_SOURCE => {
+                    let text = raw.as_text().expect("not null");
+                    // its validator reads the source mode again
+                    if parse_bool_setting(&text)? {
+                        let mode = match settings.get(INDEX_MAPPING_SOURCE_MODE).and_then(SettingRaw::as_text) {
+                            Some(t) => parse_source_mode(&t)?,
+                            None => SourceMode::Stored,
+                        };
+                        if mode != SourceMode::Synthetic {
+                            return Err(EsException::illegal_argument(format!(
+                                "The setting [{INDEX_RECOVERY_USE_SYNTHETIC_SOURCE}] is only permitted when [{INDEX_MAPPING_SOURCE_MODE}] is set to [SYNTHETIC]. Current mode: [{}].",
+                                mode.name()
+                            )));
+                        }
+                    }
+                    out.source_settings.push((key.clone(), text));
+                }
                 _ => unreachable!("checked above"),
             }
             Ok(())
@@ -385,6 +511,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     }
     if let Some(e) = EsException::first_suppressing_others(failures) {
         return Err(e);
+    }
+    out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
+    if let Some(reason) = unsupported_source_config(&out.source) {
+        return Err(EsException::not_supported(reason));
     }
     // an explicit null leaves the metadata builder without a shard count
     // (sic: a 500, once the settings validated)

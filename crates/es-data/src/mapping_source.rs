@@ -79,6 +79,9 @@ fn object_header(o: &ObjectMapping, out: &mut Map<String, Value>, is_root: bool)
     if !o.enabled {
         out.insert("enabled".into(), false.into());
     }
+    if let Some(keep) = o.source_keep {
+        out.insert("synthetic_source_keep".into(), keep.as_str().into());
+    }
 }
 
 /// ObjectMapper.serializeMappers: sorted by full path (String.compareTo).
@@ -172,6 +175,9 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             if let Some(fields) = multi_fields(f) {
                 put("fields", fields);
+            }
+            if let Some(keep) = f.source_keep {
+                put("synthetic_source_keep", keep.as_str().into());
             }
             meta(e, &mut put);
             if *index_options != IndexOptionsParam::Positions {
@@ -340,6 +346,10 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
     if !matches!(f.kind, LeafKind::Text { .. }) {
         if let Some(fields) = multi_fields(f) {
             out.insert("fields".into(), fields);
+        }
+        // FieldMapper.doXContentBody: copy_to, then synthetic_source_keep
+        if let Some(keep) = f.source_keep {
+            out.insert("synthetic_source_keep".into(), keep.as_str().into());
         }
     }
 }

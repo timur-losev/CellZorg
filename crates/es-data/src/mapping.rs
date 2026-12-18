@@ -210,6 +210,8 @@ pub struct FieldMapping {
     /// parameters that change no indexing behaviour here but are part of
     /// the mapping source Elasticsearch stores and returns
     pub echo: Echo,
+    /// synthetic_source_keep as given (FieldMapper.BuilderParams)
+    pub source_keep: Option<SourceKeepMode>,
     /// Position among the mappers parsed from one mapping (MappingParser
     /// order). A put-mapping merge visits incoming siblings in the order a
     /// java.util.HashMap filled in this order iterates
@@ -270,6 +272,8 @@ pub struct ObjectMapping {
     /// None = inherit from the parent (the root inherits `true`)
     pub dynamic: Option<Dynamic>,
     pub properties: BTreeMap<String, Mapper>,
+    /// synthetic_source_keep as given
+    pub source_keep: Option<SourceKeepMode>,
     /// see FieldMapping::seq
     pub seq: u32,
 }
@@ -283,6 +287,7 @@ impl ObjectMapping {
             explicit_enabled: false,
             dynamic: None,
             properties: BTreeMap::new(),
+            source_keep: None,
             seq: 0,
         }
     }
@@ -302,9 +307,71 @@ pub struct DynamicUpdate {
     pub mappers: Vec<(String, Mapper)>,
 }
 
+/// SourceFieldMapper.Mode (COLUMNAR_STORED, which no index mode served
+/// here supports, is left out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceMode {
+    Disabled,
+    Stored,
+    Synthetic,
+}
+
+impl SourceMode {
+    /// Mode.name()
+    pub fn name(self) -> &'static str {
+        match self {
+            SourceMode::Disabled => "DISABLED",
+            SourceMode::Stored => "STORED",
+            SourceMode::Synthetic => "SYNTHETIC",
+        }
+    }
+}
+
+/// Mapper.SourceKeepMode
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKeepMode {
+    None,
+    Arrays,
+    All,
+}
+
+impl SourceKeepMode {
+    /// SourceKeepMode.toString
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKeepMode::None => "none",
+            SourceKeepMode::Arrays => "arrays",
+            SourceKeepMode::All => "all",
+        }
+    }
+}
+
+/// How documents keep their source: the index settings
+/// index.mapping.source.mode, index.mapping.synthetic_source_keep and
+/// index.recovery.use_synthetic_source, as the index's SourceFieldMapper
+/// and document parsing resolve them. Not part of the mapping source: the
+/// index applies them to every mapping it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceConfig {
+    pub mode: SourceMode,
+    /// IndexSettings.sourceKeepMode: the default of mappers without their
+    /// own synthetic_source_keep
+    pub keep: SourceKeepMode,
+    /// IndexSettings.isRecoverySourceSyntheticEnabled
+    pub synthetic_recovery: bool,
+}
+
+impl Default for SourceConfig {
+    fn default() -> Self {
+        SourceConfig { mode: SourceMode::Stored, keep: SourceKeepMode::None, synthetic_recovery: false }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Mapping {
     pub root: ObjectMapping,
+    /// the index's source settings (not parsed from the mapping)
+    pub source: SourceConfig,
     /// the root `_meta` object, if given
     pub meta: Option<serde_json::Map<String, Value>>,
     /// RootObjectMapper date_detection / numeric_detection when explicit
@@ -477,10 +544,13 @@ fn parse_subobjects(v: &Value) -> Result<(), MappingError> {
 }
 
 /// Mapper.SourceKeepMode.from
-fn source_keep_mode(v: &Value) -> Result<String, MappingError> {
+/// SourceKeepMode.from
+fn source_keep_mode(v: &Value) -> Result<SourceKeepMode, MappingError> {
     let s = java_text(v);
     match s.as_str() {
-        "none" | "arrays" | "all" => Ok(s),
+        "none" => Ok(SourceKeepMode::None),
+        "arrays" => Ok(SourceKeepMode::Arrays),
+        "all" => Ok(SourceKeepMode::All),
         _ => Err(iae(format!("Unknown synthetic_source_keep value [{s}], accepted values are [none,arrays,all]"))),
     }
 }
@@ -553,7 +623,13 @@ impl Mapping {
     fn parse_root(obj: &serde_json::Map<String, Value>) -> Result<Mapping, MappingError> {
         let mut pending = Pending::default();
         let mut root = ObjectMapping::new("");
-        let mut m = Mapping { root: root.clone(), meta: None, date_detection: None, numeric_detection: None };
+        let mut m = Mapping {
+            root: root.clone(),
+            source: SourceConfig::default(),
+            meta: None,
+            date_detection: None,
+            numeric_detection: None,
+        };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
         if let Some(sub) = obj.get("subobjects") {
@@ -572,10 +648,11 @@ impl Mapping {
                 }
                 "properties" => parse_properties(val, "", &mut root.properties, &mut pending)?,
                 "synthetic_source_keep" => {
-                    if source_keep_mode(val)? == "all" {
+                    let keep = source_keep_mode(val)?;
+                    if keep == SourceKeepMode::All {
                         return Err(mpe("root object can't be configured with [synthetic_source_keep:all]"));
                     }
-                    pending.unsupported(root_unsupported(k));
+                    root.source_keep = Some(keep);
                 }
                 // include_in_all only logs a deprecation warning
                 "store_array_source" | "include_in_all" => pending.unsupported(root_unsupported(k)),
@@ -997,10 +1074,7 @@ fn parse_object(
                 o.explicit_enabled = true;
             }
             "properties" => parse_properties(v, full, &mut o.properties, pending)?,
-            "synthetic_source_keep" => {
-                source_keep_mode(v)?;
-                pending.unsupported(unsupported(k));
-            }
+            "synthetic_source_keep" => o.source_keep = Some(source_keep_mode(v)?),
             "store_array_source" | "include_in_all" => pending.unsupported(unsupported(k)),
             _ => remaining.push((k, v)),
         }
@@ -1084,6 +1158,7 @@ fn builder_param(
     name: &str,
     in_multi_field: bool,
     multi_fields: &mut Vec<FieldMapping>,
+    source_keep: &mut Option<SourceKeepMode>,
     pending: &mut Pending,
     unsupported: &dyn Fn(&str) -> String,
 ) -> Result<bool, MappingError> {
@@ -1106,10 +1181,7 @@ fn builder_param(
             }
         }
         "boost" => return Err(mpe(format!("Unknown parameter [boost] on mapper [{name}]"))),
-        "synthetic_source_keep" => {
-            source_keep_mode(v)?;
-            pending.unsupported(unsupported(k));
-        }
+        "synthetic_source_keep" => *source_keep = Some(source_keep_mode(v)?),
         _ => return Ok(false),
     }
     Ok(true)
@@ -1175,6 +1247,7 @@ fn parse_leaf(
         store: false,
         multi_fields: Vec::new(),
         echo: Echo::default(),
+        source_keep: None,
         seq: pending.next_seq(),
     };
     let params: &[&str] = match ty {
@@ -1196,7 +1269,7 @@ fn parse_leaf(
     let mut index_terms = false;
     let mut format_supported = true;
     for (k, v) in obj {
-        if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, pending, &unsupported)? {
+        if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, &mut f.source_keep, pending, &unsupported)? {
             continue;
         }
         let k = k.as_str();

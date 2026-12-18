@@ -34,6 +34,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse,
 //     getKnnVectorsFormatForField)
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (getDefaultKnnVectorsFormat)
+//   server/src/main/java/org/elasticsearch/index/mapper/FallbackPostMapper.java (resolvePrecaptureReason, parseField,
+//     capture, captureParent, captureScope), IgnoredSourceFieldMapper.java (NameValue.fromContext, postParse),
+//     SourceFieldMapper.java (preParse under synthetic source)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -81,13 +84,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::date::DateParseError;
+use crate::ignored_source::{self, NameValue};
 use crate::json::{self, JVal, Node};
 use crate::mapping::dense_vector::{DenseVector, ElementType, IndexType};
 use crate::mapping::{
     Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
-    ObjectMapping, MAX_TERM_LENGTH,
+    ObjectMapping, SourceKeepMode, SourceMode, MAX_TERM_LENGTH,
 };
-use crate::vector_value;
+use crate::{vector_value, xcontent_data};
 
 /// Lucene Analyzer.getOffsetGap default
 const OFFSET_GAP: u32 = 1;
@@ -169,6 +173,20 @@ struct Ctx<'a> {
     /// the dense_vector fields this document gave a value
     /// (context.doc().getByKey)
     vectors: HashSet<String>,
+    /// the index's source is synthetic (MappingLookup.isSourceSynthetic)
+    synthetic: bool,
+    /// IndexSettings.sourceKeepMode
+    keep_default: SourceKeepMode,
+    /// DocumentParserContext.recordedSource: the value being parsed is
+    /// kept in _ignored_source already, nothing below it is captured again
+    recorded: bool,
+    /// a multi-field is being parsed (FieldType.isWithinMultiField)
+    in_multi_field: bool,
+    /// DocumentParserContext.ignoredFieldValues, in capture order
+    ignored_source: Vec<NameValue>,
+    /// the first value this node cannot index yet where Elasticsearch
+    /// would (reported once the document parsed without other failures)
+    unsupported: Option<String>,
 }
 
 /// The mappers dynamic mapping creates while parsing one document
@@ -313,6 +331,29 @@ pub(crate) fn failed_to_parse(location: &str, cause: DocError) -> DocError {
 }
 
 impl Ctx<'_> {
+    /// DocumentParserContext.canAddIgnoredField
+    fn can_add_ignored(&self) -> bool {
+        self.synthetic && !self.recorded
+    }
+
+    /// DocumentParserContext.addIgnoredField: a value for _ignored_source
+    fn add_ignored_source(&mut self, name: &str, parent_offset: usize, value: Vec<u8>) {
+        if self.can_add_ignored() {
+            self.ignored_source.push(NameValue { name: name.to_string(), parent_offset, value });
+        }
+    }
+
+    /// A value ignore_malformed drops: under synthetic source Elasticsearch
+    /// keeps a copy in binary doc values with a skip-indexed count field,
+    /// which this node cannot write yet.
+    fn add_malformed(&mut self, name: &str) {
+        if self.synthetic && self.unsupported.is_none() {
+            self.unsupported =
+                Some(format!("ignoring a malformed value of field [{name}] under synthetic _source is not supported yet"));
+        }
+        self.add_ignored(name);
+    }
+
     fn add_ignored(&mut self, name: &str) {
         if !self.ignored.iter().any(|n| n == name) {
             self.ignored.push(name.to_string());
@@ -373,7 +414,20 @@ pub fn parse_routed_document(
         // MappingLookup.remainingFieldsUntilLimit
         budget: TOTAL_FIELDS_LIMIT - mapping.total_fields_count() as i64,
     };
-    let mut ctx = Ctx { id, fields: Vec::new(), ignored: Vec::new(), dynamic, binary_dv: Vec::new(), vectors: HashSet::new() };
+    let mut ctx = Ctx {
+        id,
+        fields: Vec::new(),
+        ignored: Vec::new(),
+        dynamic,
+        binary_dv: Vec::new(),
+        vectors: HashSet::new(),
+        synthetic: mapping.source.mode == SourceMode::Synthetic,
+        keep_default: mapping.source.keep,
+        recorded: false,
+        in_multi_field: false,
+        ignored_source: Vec::new(),
+        unsupported: None,
+    };
 
     // preParse, metadata mappers sorted by name
     let uid = es_codec::uid::encode_id(id);
@@ -389,15 +443,32 @@ pub fn parse_routed_document(
         ctx.fields.push(routing_field);
         ctx.add_to_field_names("_routing");
     }
-    let mut source_field = DocField::new("_source");
-    source_field.stored = Some(StoredW::Bin(stored_source_of(mapping, &root, source)));
-    ctx.fields.push(source_field);
+    if ctx.synthetic {
+        // SourceFieldMapper.preParse: no _source; with synthetic recovery
+        // only the size of the source (BytesSource.estimatedSizeInBytes)
+        if mapping.source.synthetic_recovery {
+            let mut size = DocField::new(crate::synthetic::RECOVERY_SOURCE_SIZE);
+            size.doc_value = Some(DocValue::Numeric(source.len() as i64));
+            ctx.fields.push(size);
+        }
+    } else {
+        let mut source_field = DocField::new("_source");
+        source_field.stored = Some(StoredW::Bin(stored_source_of(mapping, &root, source)));
+        ctx.fields.push(source_field);
+    }
     let mut version = DocField::new("_version");
     version.doc_value = Some(DocValue::Numeric(seq.version));
     ctx.fields.push(version);
 
-    if mapping.root.enabled && !entries.is_empty() {
+    if !mapping.root.enabled {
+        // the whole document is kept as the root's single ignored value
+        // (FallbackPostMapper.capture, Reason.OBJECT_DISABLED)
+        ctx.add_ignored_source("_doc", 0, xcontent_data::encode_token(&root));
+    } else if !entries.is_empty() {
         parse_object(&mut ctx, &mapping.root, entries, Dynamic::True)?;
+    }
+    if let Some(reason) = ctx.unsupported.take() {
+        return Err(DocError::new("feature_not_supported", reason));
     }
 
     // CustomBinaryDocValuesField.binaryValue, when the document is indexed
@@ -413,6 +484,15 @@ pub fn parse_routed_document(
         let mut term = DocField::new("_ignored");
         term.invert = Some((IndexOptions::Docs, true, InvertValue::Term(name.into_bytes())));
         ctx.fields.push(term);
+    }
+    // IgnoredSourceFieldMapper.postParse (COALESCED_SINGLE_IGNORED_SOURCE)
+    if ctx.synthetic && !ctx.ignored_source.is_empty() {
+        let values = ignored_source::Format::CoalescedSingle.write(&ctx.ignored_source).map_err(DocError::iae)?;
+        for value in values {
+            let mut stored = DocField::new(ignored_source::NAME);
+            stored.stored = Some(StoredW::Bin(value));
+            ctx.fields.push(stored);
+        }
     }
     let mut seq_no = DocField::new("_seq_no");
     seq_no.point = Some(long_to_sortable_bytes(seq.seq_no));
@@ -479,6 +559,79 @@ fn object_name(o: &ObjectMapping) -> &str {
     } else {
         &o.full_path
     }
+}
+
+/// String.length(): UTF-16 units
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// NameValue.fromContext's parent offset for a field of the object at
+/// `parent` (`""` for the root): where the parent's path and its dot end.
+fn offset_in(parent: &str) -> usize {
+    if parent.is_empty() {
+        0
+    } else {
+        utf16_len(parent) + 1
+    }
+}
+
+/// The parent offset of a mapper at `full` (path.lastIndexOf(leafName)).
+fn offset_of(full: &str) -> usize {
+    full.rfind('.').map_or(0, |i| utf16_len(&full[..i]) + 1)
+}
+
+/// The value the parser hands a mapper for a dotted key's remaining
+/// parts: DotExpandingXContentParser turns "a.b": v into {"b": v} below
+/// "a" (the made-up tokens located at the key).
+fn expanded(node: &Node, rest: &[&str]) -> Node {
+    let (line, column) = node.key.unwrap_or((node.line, node.column));
+    let mut inner = node.clone();
+    for p in rest.iter().rev() {
+        inner = Node { val: JVal::Obj(vec![(p.to_string(), inner)]), line, column, end: node.end, key: None };
+    }
+    inner
+}
+
+/// What a capture copies for a dotted key's remaining parts: a copy turns
+/// dot expansion off (DocumentParserContext.encodeFlattenedToken,
+/// XContentDataHelper.cloneSubContext), so DotExpandingXContentParser
+/// names the rest of the key as one field: "a.b.c": v captured at "a" is
+/// {"b.c": v}.
+fn collapsed(node: &Node, rest: &[&str]) -> Node {
+    if rest.is_empty() {
+        return node.clone();
+    }
+    let (line, column) = node.key.unwrap_or((node.line, node.column));
+    Node { val: JVal::Obj(vec![(rest.join("."), node.clone())]), line, column, end: node.end, key: None }
+}
+
+/// The synthetic_source_keep mode in force for a mapper
+/// (FallbackPostMapper.effectiveKeepMode).
+fn keep_mode(own: Option<SourceKeepMode>, ctx: &Ctx) -> SourceKeepMode {
+    own.unwrap_or(ctx.keep_default)
+}
+
+/// DocumentParserContext.addIgnoredFieldFromContext: the value copied as
+/// it is (a JSON builder's bytes) under `name`, then parsed by `parse`
+/// with nothing below it captured again.
+fn precaptured(
+    ctx: &mut Ctx,
+    name: &str,
+    parent_offset: usize,
+    node: &Node,
+    parse: impl FnOnce(&mut Ctx) -> Result<(), DocError>,
+) -> Result<(), DocError> {
+    if !ctx.can_add_ignored() {
+        return parse(ctx);
+    }
+    let mut copy = String::new();
+    json::copy_structure(node, &mut copy);
+    ctx.add_ignored_source(name, parent_offset, xcontent_data::encode_json(&copy));
+    ctx.recorded = true;
+    let result = parse(ctx);
+    ctx.recorded = false;
+    result
 }
 
 fn parse_object(ctx: &mut Ctx, obj: &ObjectMapping, entries: &[(String, Node)], inherited: Dynamic) -> Result<(), DocError> {
@@ -556,23 +709,26 @@ fn parse_mapped(
     in_array: bool,
 ) -> Result<(), DocError> {
     match m {
-        // a disabled object skips everything below it
-        Mapper::Object(child) if !rest.is_empty() && !child.enabled => Ok(()),
+        // a disabled object skips everything below it (kept whole in
+        // _ignored_source: FallbackPostMapper.captureParent)
+        Mapper::Object(child) if !rest.is_empty() && !child.enabled => {
+            let value = xcontent_data::encode_token(&collapsed(node, rest));
+            ctx.add_ignored_source(&child.full_path, offset_of(&child.full_path), value);
+            Ok(())
+        }
         Mapper::Object(child) if !rest.is_empty() => {
             let d = child.dynamic.unwrap_or(dynamic);
+            if keep_mode(child.source_keep, ctx) == SourceKeepMode::All {
+                return precaptured(ctx, &child.full_path, offset_of(&child.full_path), &collapsed(node, rest), |ctx| {
+                    parse_path(ctx, child, rest, node, d)
+                });
+            }
             parse_path(ctx, child, rest, node, d)
         }
-        Mapper::Leaf(f) if !rest.is_empty() => {
-            // a dotted key below a leaf: ES hands the leaf an object
-            let (line, column) = node.key.unwrap_or((node.line, node.column));
-            let mut inner = node.clone();
-            for p in rest.iter().rev() {
-                inner = Node { val: JVal::Obj(vec![(p.to_string(), inner)]), line, column, end: node.end, key: None };
-            }
-            parse_leaf(ctx, f, &inner)
-        }
+        // a dotted key below a leaf: ES hands the leaf an object
+        Mapper::Leaf(f) if !rest.is_empty() => parse_leaf(ctx, f, &expanded(node, rest), &collapsed(node, rest)),
         Mapper::Object(child) => parse_object_value(ctx, child, node, dynamic, in_array),
-        Mapper::Leaf(f) => parse_leaf(ctx, f, node),
+        Mapper::Leaf(f) => parse_leaf(ctx, f, node, node),
     }
 }
 
@@ -588,8 +744,28 @@ fn parse_object_value(
     // at it: an object, a concrete value, or (element by element, through
     // parseArrayElements) an array of anything
     if !child.enabled {
+        // kept whole in _ignored_source (captureParent, or capture of the
+        // whole array in parseArrayElements), Reason.OBJECT_DISABLED
+        ctx.add_ignored_source(&child.full_path, offset_of(&child.full_path), xcontent_data::encode_token(node));
         return Ok(());
     }
+    // synthetic_source_keep: all keeps the object (or the array of them) as
+    // sent (captureScope)
+    if keep_mode(child.source_keep, ctx) == SourceKeepMode::All && !matches!(node.val, JVal::Null) {
+        return precaptured(ctx, &child.full_path, offset_of(&child.full_path), node, |ctx| {
+            parse_object_contents(ctx, child, node, dynamic, in_array)
+        });
+    }
+    parse_object_contents(ctx, child, node, dynamic, in_array)
+}
+
+fn parse_object_contents(
+    ctx: &mut Ctx,
+    child: &ObjectMapping,
+    node: &Node,
+    dynamic: Dynamic,
+    in_array: bool,
+) -> Result<(), DocError> {
     match &node.val {
         JVal::Null => Ok(()),
         JVal::Obj(entries) => parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic)),
@@ -638,7 +814,16 @@ fn parse_unmapped(
                 ),
             ))
         }
-        Dynamic::False => return Ok(()),
+        Dynamic::False => {
+            // kept in _ignored_source (Reason.DYNAMIC_DISABLED); a null
+            // (parseNullValue) is not
+            if !rest.is_empty() || !matches!(node.val, JVal::Null) {
+                let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
+                let value = xcontent_data::encode_token(&collapsed(node, rest));
+                ctx.add_ignored_source(&full, offset_in(&obj.full_path), value);
+            }
+            return Ok(());
+        }
         Dynamic::True | Dynamic::Runtime => {}
     }
     let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
@@ -927,7 +1112,18 @@ pub fn mapped_vector_schema(mapping: &crate::mapping::Mapping, path: &str) -> Op
 
 /// A leaf mapper's value: arrays are flattened into their elements
 /// (geo_point and dense_vector read arrays themselves: parsesArrayValue).
-fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+/// `captured` is the value as a capture copies it (see collapsed).
+fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node, captured: &Node) -> Result<(), DocError> {
+    // FallbackPostMapper.resolvePrecaptureReason: a field without synthetic
+    // source of its own (SYNTHETIC_FALLBACK) or keeping all of its source
+    // (SOURCE_KEEP_ALL) keeps each value, an array as a whole
+    if ctx.can_add_ignored() && (crate::synthetic::is_fallback(f) || keep_mode(f.source_keep, ctx) == SourceKeepMode::All) {
+        return precaptured(ctx, &f.full_path, offset_of(&f.full_path), captured, |ctx| parse_leaf_values(ctx, f, node));
+    }
+    parse_leaf_values(ctx, f, node)
+}
+
+fn parse_leaf_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
     if let LeafKind::DenseVector(dv) = &f.kind {
         return parse_dense_vector(ctx, f, dv, node);
     }
@@ -936,15 +1132,16 @@ fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocErr
     }
     if let JVal::Arr(items) = &node.val {
         for item in items {
-            parse_leaf(ctx, f, item)?;
+            parse_leaf_values(ctx, f, item)?;
         }
         return Ok(());
     }
     parse_field(ctx, f, node)?;
-    for sub in &f.multi_fields {
-        parse_field(ctx, sub, node)?;
-    }
-    Ok(())
+    let outer = ctx.in_multi_field;
+    ctx.in_multi_field = true;
+    let result = f.multi_fields.iter().try_for_each(|sub| parse_field(ctx, sub, node));
+    ctx.in_multi_field = outer;
+    result
 }
 
 /// AbstractGeometryFieldMapper.parse with GeoPointParser (PointParser
@@ -1029,7 +1226,7 @@ fn consume_geo_value(
         Ok(()) => Ok(()),
         Err(e) if e.error_type == "feature_not_supported" => Err(e),
         Err(_) if ignore_malformed => {
-            ctx.add_ignored(&f.full_path);
+            ctx.add_malformed(&f.full_path);
             Ok(())
         }
         Err(cause) => {
@@ -1641,6 +1838,13 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if let Some(limit) = ignore_above {
                 if value.encode_utf16().count() > *limit {
                     ctx.add_ignored(name);
+                    // storeIgnoredValuesForSyntheticSource: a stored copy
+                    // (standard indices keep it in a stored field)
+                    if ctx.synthetic && !ctx.in_multi_field {
+                        let mut copy = DocField::new(format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX));
+                        copy.stored = Some(StoredW::Bin(value.into_bytes()));
+                        ctx.fields.push(copy);
+                    }
                     return Ok(());
                 }
             }
@@ -1710,11 +1914,25 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     ));
                 }
                 if f.store {
-                    field.stored = Some(StoredW::Str(value));
+                    field.stored = Some(StoredW::Str(value.clone()));
                 }
                 ctx.fields.push(field);
                 if !norms {
                     ctx.add_to_field_names(name);
+                }
+            }
+            // needsFallbackStorageForSyntheticSource: an unstored text field
+            // outside a multi-field rebuilds from its keyword delegate when
+            // that keeps the value, else from a stored copy
+            if ctx.synthetic && !f.store && !ctx.in_multi_field {
+                let delegate_keeps = crate::synthetic::text_delegate(f).is_some_and(|d| match &d.kind {
+                    LeafKind::Keyword { ignore_above, .. } => ignore_above.is_none_or(|l| value.encode_utf16().count() <= l),
+                    _ => false,
+                });
+                if !delegate_keeps {
+                    let mut copy = DocField::new(format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX));
+                    copy.stored = Some(StoredW::Str(value));
+                    ctx.fields.push(copy);
                 }
             }
         }
@@ -1740,7 +1958,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 Err(e) => {
                     let is_value = !matches!(node.val, JVal::Obj(_) | JVal::Arr(_));
                     if *ignore_malformed && is_value && e.error_type != "feature_not_supported" {
-                        ctx.add_ignored(name);
+                        ctx.add_malformed(name);
                         return Ok(());
                     }
                     return Err(e);
@@ -1796,7 +2014,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 Err(e) => {
                     let is_value = !matches!(node.val, JVal::Obj(_) | JVal::Arr(_));
                     if *ignore_malformed && is_value && e.error_type != "feature_not_supported" {
-                        ctx.add_ignored(name);
+                        ctx.add_malformed(name);
                         return Ok(());
                     }
                     return Err(e);
@@ -1865,7 +2083,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 Ok(v) => v,
                 Err(e) => {
                     if *ignore_malformed && e.error_type != "feature_not_supported" {
-                        ctx.add_ignored(name);
+                        ctx.add_malformed(name);
                         return Ok(());
                     }
                     return Err(e);
@@ -1902,7 +2120,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         Ok(b) => Some(b),
                         Err(m) => {
                             if *ignore_malformed {
-                                ctx.add_ignored(name);
+                                ctx.add_malformed(name);
                                 return Ok(());
                             }
                             return Err(DocError::iae(m));

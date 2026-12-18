@@ -61,7 +61,7 @@ use es_codec::index_metadata::{
     INDEX_VERSION_CURRENT, NODE_STATE_PREFIX, NODE_VERSION_CURRENT, TRANSPORT_VERSION,
 };
 use es_codec::state_format;
-use es_data::mapping::{DynamicUpdate, Mapping, MappingError};
+use es_data::mapping::{DynamicUpdate, Mapping, MappingError, SourceMode};
 use es_data::mapping_merge::MergeError;
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
@@ -850,7 +850,9 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
     // the index.mapping.* settings change how documents are parsed and
     // mapped (limits, coerce, ignore_malformed, dynamic strings); only the
     // defaults are implemented
-    if let Some(key) = meta.settings.keys().find(|k| k.starts_with("index.mapping.") && k.as_str() != RETAINS_UNMAPPED_FIELDS) {
+    if let Some(key) = meta.settings.keys().find(|k| {
+        k.starts_with("index.mapping.") && k.as_str() != RETAINS_UNMAPPED_FIELDS && !crate::settings::SOURCE_SETTINGS.contains(&k.as_str())
+    }) {
         return Err(format!("index setting [{key}] is not supported yet"));
     }
     IndexRouting::from_metadata(&meta)?;
@@ -868,6 +870,19 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
         }
     }
     let mapping = load_mapping(&meta).map_err(|e| e.to_string())?;
+    if let Some(reason) = crate::settings::unsupported_source_config(&mapping.source) {
+        return Err(reason);
+    }
+    if mapping.source.mode == SourceMode::Synthetic {
+        // synthetic source reads the _ignored_source layout and fallback
+        // copies of the version this node writes
+        if meta.setting("index.version.created") != Some(INDEX_VERSION_CURRENT.to_string().as_str()) {
+            return Err("synthetic _source of an index created by another version is not supported yet".into());
+        }
+        if let Some(reason) = es_data::synthetic::unsupported_reason(&mapping) {
+            return Err(reason);
+        }
+    }
     Ok((meta, mapping))
 }
 
@@ -1202,6 +1217,9 @@ impl IndicesService {
             }
             None => (Mapping::parse(&serde_json::json!({})).map_err(mapping_exception)?, None),
         };
+        let mut mapping = mapping;
+        mapping.source = settings.source;
+        check_synthetic_mapping(&mapping)?;
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -1216,7 +1234,7 @@ impl IndicesService {
         if let Some(r) = &settings.refresh_interval {
             put(INDEX_REFRESH_INTERVAL, r.clone());
         }
-        for (k, v) in &settings.blocks {
+        for (k, v) in settings.blocks.iter().chain(&settings.source_settings) {
             put(k, v.clone());
         }
         // MetadataCreateIndexService.buildIndexMetadata
@@ -1541,6 +1559,7 @@ impl IndicesService {
             _ => return Err(EsException::index_not_found(svc.name())),
         }
         let merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
+        check_synthetic_mapping(&merged)?;
         let source = mapping_source_bytes(&merged);
         let meta = svc.metadata();
         if meta.mapping.as_deref() == Some(source.as_slice()) {
@@ -1570,11 +1589,13 @@ impl IndicesService {
         let mut changes = Vec::new();
         for svc in &services {
             let meta = svc.metadata();
-            let merged = match meta.mapping {
+            let mut merged = match meta.mapping {
                 Some(_) => svc.mapping().merge_update(incoming),
                 None => Mapping::first_update(incoming),
             }
             .map_err(merge_exception)?;
+            merged.source = svc.mapping().source;
+            check_synthetic_mapping(&merged)?;
             let source = mapping_source_bytes(&merged);
             if meta.mapping.as_deref() == Some(source.as_slice()) {
                 continue;
@@ -1896,13 +1917,25 @@ fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
     meta.setting("index.version.created").and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v >= TRACKS_UNMAPPED_FIELD_RETENTION)
 }
 
+/// A mapping whose synthetic _source this node cannot write or rebuild yet
+/// is refused.
+fn check_synthetic_mapping(mapping: &Mapping) -> Result<(), EsException> {
+    match es_data::synthetic::unsupported_reason(mapping) {
+        Some(reason) => Err(EsException::not_supported(reason)),
+        None => Ok(()),
+    }
+}
+
 /// The mapping an index was created with (empty when it has none).
 fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     let v: Value = match &meta.mapping {
         Some(bytes) => serde_json::from_slice(bytes)?,
         None => serde_json::json!({}),
     };
-    Mapping::parse(&v).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason).into())
+    let mut mapping = Mapping::parse(&v).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
+    mapping.source = crate::settings::source_config(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    Ok(mapping)
 }
 
 #[cfg(test)]
