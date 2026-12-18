@@ -248,8 +248,18 @@ pub fn merge(
 
     let numbers: Vec<i32> = fields.iter().map(|f| f.number).collect();
     let vector_order: Vec<i32> = fields.iter().filter(|f| f.vector.is_some()).map(|f| f.number).collect();
+    // IndexWriter._mergeInit: the merged segment has blocks when any of the
+    // merged segments has them, whatever their deletions
+    let has_blocks = inputs.iter().any(|i| i.seg.has_blocks);
     Ok(MergedSegment {
-        segment: InvertedSegment { max_doc: total, fields, flush_order: numbers, stored: Vec::new(), vector_order },
+        segment: InvertedSegment {
+            max_doc: total,
+            fields,
+            flush_order: numbers,
+            stored: Vec::new(),
+            vector_order,
+            has_blocks,
+        },
         stored,
         postings_fields,
         doc_maps,

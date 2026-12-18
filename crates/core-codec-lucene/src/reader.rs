@@ -72,6 +72,8 @@ pub struct SegmentHandle {
     pub seg_id: [u8; ID_LENGTH],
     pub max_doc: i32,
     pub is_compound: bool,
+    /// SegmentInfo.hasBlocks
+    pub has_blocks: bool,
     pub del_gen: i64,
     pub fields: Vec<FieldInfo>,
     field_cache: BTreeMap<String, Option<FieldSearchData>>,
@@ -123,6 +125,7 @@ impl SegmentHandle {
             seg_id: *id,
             max_doc: si.max_doc,
             is_compound: si.is_compound_file,
+            has_blocks: si.has_blocks,
             del_gen,
             fields,
             field_cache: BTreeMap::new(),

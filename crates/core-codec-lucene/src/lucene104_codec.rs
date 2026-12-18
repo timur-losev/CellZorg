@@ -201,6 +201,7 @@ pub fn write_segment(
         max_doc,
         files,
         compound,
+        seg_data.has_blocks,
         vec![("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into())],
         flush_diagnostics(),
     )

@@ -563,6 +563,8 @@ pub struct SiParams<'a> {
     /// SegmentInfo.files() in its iteration order (see segment_file_set)
     pub files: Vec<String>,
     pub compound: bool,
+    /// SegmentInfo.hasBlocks
+    pub has_blocks: bool,
     pub attributes: Vec<(String, String)>,
     pub diagnostics: Vec<(String, String)>,
 }
@@ -581,7 +583,7 @@ pub fn build_si(p: &SiParams) -> Vec<u8> {
     si.write_le_i32(p.max_doc);
     // SegmentInfo.YES = 1, NO = -1
     si.write_u8(if p.compound { 1 } else { 0xFF }); // isCompoundFile
-    si.write_u8(0xFF); // hasBlocks: NO
+    si.write_u8(if p.has_blocks { 1 } else { 0xFF }); // hasBlocks
     // diagnostics and attributes are Map.copyOf maps in Lucene, whose
     // iteration order is randomized per JVM run: any order is faithful
     let diags: Vec<(&str, &str)> = p.diagnostics.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -626,6 +628,7 @@ pub fn seal_flushed_segment(
     max_doc: i32,
     files: Vec<(String, Vec<u8>)>,
     compound: bool,
+    has_blocks: bool,
     attributes: Vec<(String, String)>,
     diagnostics: Vec<(String, String)>,
 ) -> Vec<(String, Vec<u8>)> {
@@ -652,6 +655,7 @@ pub fn seal_flushed_segment(
         max_doc,
         files: si_files.iter().map(str::to_string).collect(),
         compound,
+        has_blocks,
         attributes,
         diagnostics,
     });
@@ -1254,6 +1258,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         max_doc: docs.len() as i32,
         files: all_files,
         compound: false,
+        has_blocks: false,
         attributes: vec![("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into())],
         diagnostics: vec![
             ("lucene.version".into(), "10.5.2".into()),

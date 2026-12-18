@@ -747,6 +747,11 @@ impl IndexWriter {
                 }
             }
         }
+        // DocumentsWriterPerThread.updateDocuments: set once the whole block
+        // is in, not for a block that failed part way
+        if docs.len() > 1 {
+            self.buffer.set_has_blocks();
+        }
         last.ok_or_else(|| "a block holds at least one document".to_string())
     }
 

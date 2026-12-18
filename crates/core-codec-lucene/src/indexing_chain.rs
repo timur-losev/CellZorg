@@ -325,6 +325,10 @@ pub struct InvertedSegment {
     /// (VectorValuesConsumer.addField: the order the vectors writer holds
     /// its fields in)
     pub vector_order: Vec<i32>,
+    /// SegmentInfo.hasBlocks: a block of more than one document was added
+    /// (DocumentsWriterPerThread.updateDocuments), or, at a merge, a merged
+    /// segment had blocks (IndexWriter._mergeInit)
+    pub has_blocks: bool,
 }
 
 pub struct IndexingChain {
@@ -337,6 +341,7 @@ pub struct IndexingChain {
     max_doc: i32,
     stored: Vec<(Vec<u8>, u32)>,
     vector_order: Vec<i32>,
+    has_blocks: bool,
 }
 
 impl Default for IndexingChain {
@@ -387,7 +392,14 @@ impl IndexingChain {
             max_doc: 0,
             stored: Vec::new(),
             vector_order: Vec::new(),
+            has_blocks: false,
         }
+    }
+
+    /// SegmentInfo.setHasBlocks, once a block of more than one document is
+    /// in the buffer whole.
+    pub fn set_has_blocks(&mut self) {
+        self.has_blocks = true;
     }
 
     pub fn max_doc(&self) -> i32 {
@@ -673,7 +685,14 @@ impl IndexingChain {
         let mut fields = self.fields;
         fields.sort_by_key(|f| f.number);
         (
-            InvertedSegment { max_doc: self.max_doc, fields, flush_order, stored: self.stored, vector_order: self.vector_order },
+            InvertedSegment {
+                max_doc: self.max_doc,
+                fields,
+                flush_order,
+                stored: self.stored,
+                vector_order: self.vector_order,
+                has_blocks: self.has_blocks,
+            },
             self.numbers,
         )
     }

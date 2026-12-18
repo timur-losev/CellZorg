@@ -389,6 +389,7 @@ fn write_segment(
         max_doc,
         files,
         compound,
+        seg_data.has_blocks,
         vec![
             ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
             ("es.stored_fields.mode".into(), "LUCENE".into()),

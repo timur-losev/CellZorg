@@ -1948,9 +1948,18 @@ mod tests {
         assert_eq!(joined(&mut e, "x"), ["1"]);
         // a merge keeps the blocks together
         e.force_merge(true, 1, false, "u").unwrap();
+        // SegmentInfo.hasBlocks: set by a block of more than one document
+        // and carried through the merge; a segment of single documents
+        // has none
+        let has_blocks = |e: &mut Engine| -> Vec<bool> {
+            e.refresh(Scope::External).unwrap();
+            e.open_reader(Scope::External).unwrap().leaves.iter().map(|l| l.seg.has_blocks).collect()
+        };
+        assert_eq!(has_blocks(&mut e), [true]);
         e.index(&op("1", br#"{"t": "a"}"#)).unwrap();
         assert_eq!(live_docs(&mut e), 1);
         assert!(joined(&mut e, "x").is_empty());
+        assert_eq!(has_blocks(&mut e).last(), Some(&false));
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

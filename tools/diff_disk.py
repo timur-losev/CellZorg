@@ -633,6 +633,29 @@ CLOSE_STEPS = [
     ("open", "POST", "/_open", None, None),
     ("get 1", "GET", "/_doc/1", None, None),
 ]
+# nested objects: each document is a block (nested documents, then the
+# root) added, soft-updated and soft-deleted whole; SegmentInfo.hasBlocks
+# is set by a block of more than one document and carried through merges
+MAPPINGS["nested"] = {"properties": {
+    "n": {"type": "long"},
+    "t": {"type": "keyword"},
+    "p": {"type": "nested", "properties": {"k": {"type": "keyword"}, "v": {"type": "long"}}},
+}}
+SCENARIOS["nested"] = [
+    ("index 1 (2 nested), 2 (none)", "POST", "/_bulk", None,
+     '{"index":{"_id":"1"}}\n{"n":1,"p":[{"k":"a","v":1},{"k":"b","v":2}]}\n'
+     '{"index":{"_id":"2"}}\n{"n":2,"t":"x"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 3 (no nested) alone", "PUT", "/_doc/3", {"n": 3}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("overwrite 1 (3 nested)", "PUT", "/_doc/1", {"n": 10, "p": [{"k": "c"}, {"k": "d"}, {"v": 5}]}, None),
+    ("overwrite 2 (1 nested)", "PUT", "/_doc/2", {"n": 20, "p": {"k": "e", "v": 7}}, None),
+    ("delete 1", "DELETE", "/_doc/1", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 SCENARIOS["close"] = CLOSE_STEPS
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
