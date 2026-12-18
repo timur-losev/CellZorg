@@ -1,0 +1,574 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-up-f",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-g",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-h",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-i",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-j",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-k",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-f",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-g",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "number_of_shards": 2
+   },
+   "aliases": {
+    "zz-up-gl": {
+     "is_write_index": true
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1,\"b\":{\"c\":2}},\"doc_as_upsert\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"b\":{\"d\":3},\"zz\":1,\"aa\":2}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1},\"detect_noop\":false}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-f/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?refresh=true",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?refresh=wait_for",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?refresh=true",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n{\"index\":{\"_id\":\"9\"}}\n{\"x\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?refresh=wait_for",
+  "raw": "{\"update\":{\"_id\":\"9\"}}\n{\"doc\":{\"x\":2}}\n{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"index\":{\"_id\":\"2\"}}\n{\"p\":1}\n{\"update\":{\"_id\":\"2\"}}\n{\"doc\":{\"q\":2}}\n{\"update\":{\"_id\":\"2\"}}\n{\"doc\":{\"q\":2}}\n{\"update\":{\"_id\":\"2\"}}\n{\"doc\":{\"q\":3},\"_source\":true}\n{\"delete\":{\"_id\":\"2\"}}\n{\"update\":{\"_id\":\"2\"}}\n{\"doc\":{\"q\":4}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":1},\"upsert\":{\"y\":2,\"zz\":1,\"aa\":1},\"_source\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":1},\"upsert\":{\"y\":2},\"_source\":true}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-f/_doc/3"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":1,\"b\":2},\"doc_as_upsert\":true,\"_source\":\"a\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":true}}\n{\"doc\":{\"a\":2},\"_source\":\"a\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":\"b\"}}\n{\"doc\":{\"a\":3},\"_source\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":false}}\n{\"doc\":{\"a\":4},\"_source\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":{\"includes\":[\"a\"],\"excludes\":[\"b\"]}}}\n{\"doc\":{\"a\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":\"true\"}}\n{\"doc\":{\"a\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":null}}\n{\"doc\":{\"a\":7},\"_source\":\"b\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?_source=a",
+  "raw": "{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":8},\"_source\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?_source=true",
+  "raw": "{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":9}}\n{\"update\":{\"_id\":\"4\",\"_source\":\"b\"}}\n{\"doc\":{\"a\":10}}\n{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":10}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?_source_includes=a,b&_source_excludes=b",
+  "raw": "{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":11}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?_source=false",
+  "raw": "{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":12},\"_source\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?_source=b",
+  "raw": "{\"index\":{\"_id\":\"5\"}}\n{\"a\":1}\n{\"delete\":{\"_id\":\"5\"}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?_source_exclude_vectors=bogus",
+  "raw": "{\"update\":{\"_id\":\"4\"}}\n{\"doc\":{\"a\":13}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":5}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"index\":{\"_id\":\"5\",\"_source\":5}}\n{\"a\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":[\"a\"]}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":{\"bogus\":[\"a\"]}}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":{\"includes\":[1]}}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"4\",\"_source\":{\"exclude_vectors\":\"x\"}}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"delete\":{\"_id\":\"4\",\"_source\":5.5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":99,\"if_primary_term\":1}}\n{\"doc\":{\"x\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":1,\"if_primary_term\":1}}\n{\"doc\":{\"x\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":1,\"if_primary_term\":2}}\n{\"doc\":{\"x\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":-1}}\n{\"doc\":{\"x\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":1}}\n{\"doc\":{\"x\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":1,\"if_primary_term\":1}}\n{\"doc\":{\"x\":5},\"upsert\":{\"x\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"if_seq_no\":1,\"if_primary_term\":1,\"retry_on_conflict\":2}}\n{\"doc\":{\"x\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":3}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"3\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"1.9\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":3.7}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":-1}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"abc\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\" 2 \"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"1e1\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"3000000000\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"NaN\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":\"0x10\"}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"version\":2}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"require_data_stream\":true}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"dynamic_templates\":{\"a\":\"b\"}}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"dynamic_template_params\":{\"a\":{\"b\":\"c\"}}}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"dynamic_templates\":{},\"dynamic_template_params\":{}}}\n{\"doc\":{\"x\":7}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"delete\":{\"_id\":\"8\",\"dynamic_templates\":{\"a\":\"b\"}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"delete\":{\"_id\":\"8\",\"dynamic_template_params\":{\"a\":{\"b\":\"c\"}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"delete\":{\"_id\":\"8\",\"dynamic_templates\":{}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n  \n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n[]\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"dac\":{\"x\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":5}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc_as_upsert\":\"maybe\",\"doc\":{}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":8}}\n{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":1},\"x\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\": {\"x\": 8}} trailing\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\": {\"x\": 8}, \"_source\": 5}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\": {\"x\": 8}, \"_source\": {\"bogus\": 1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{}}\n{\"doc\":{\"x\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc_as_upsert\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":1},\"script\":\"ctx._source.x = 1\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}\n{\"doc\":{\"x\":1}}\n{\"index\":{\"_id\":\"6\",\"version\":1}}\n{\"a\":1}\n{\"update\":{}}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"n\":\"abc\"}}\n{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"n\":5}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-g/_bulk",
+  "raw": "{\"update\":{\"_id\":\"r1\",\"routing\":\"k\"}}\n{\"doc\":{\"a\":1},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"r1\",\"routing\":\"k\"}}\n{\"doc\":{\"a\":2},\"_source\":true}\n{\"update\":{\"_id\":\"r1\"}}\n{\"doc\":{\"a\":3}}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-g/_doc/r1?routing=k"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-g/_bulk?routing=k",
+  "raw": "{\"update\":{\"_id\":\"r1\"}}\n{\"doc\":{\"a\":4}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-g/_bulk",
+  "raw": "{\"update\":{\"_id\":\"m0\"}}\n{\"doc\":{\"i\":0},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"m1\"}}\n{\"doc\":{\"i\":1},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"m2\"}}\n{\"doc\":{\"i\":2},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"m3\"}}\n{\"doc\":{\"i\":3},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"m4\"}}\n{\"doc\":{\"i\":4},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"m5\"}}\n{\"doc\":{\"i\":5},\"doc_as_upsert\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-g/_bulk",
+  "raw": "{\"update\":{\"_id\":\"m0\"}}\n{\"doc\":{\"i\":0}}\n{\"update\":{\"_id\":\"m1\"}}\n{\"doc\":{\"i\":1}}\n{\"update\":{\"_id\":\"m2\"}}\n{\"doc\":{\"i\":0}}\n{\"update\":{\"_id\":\"m3\"}}\n{\"doc\":{\"i\":1}}\n{\"update\":{\"_id\":\"m4\"}}\n{\"doc\":{\"i\":0}}\n{\"update\":{\"_id\":\"m5\"}}\n{\"doc\":{\"i\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-gl/_bulk",
+  "raw": "{\"update\":{\"_id\":\"m0\"}}\n{\"doc\":{\"j\":1}}\n{\"update\":{\"_id\":\"m9\",\"require_alias\":true}}\n{\"doc\":{\"j\":1},\"doc_as_upsert\":true}\n{\"update\":{\"_id\":\"m9\",\"_index\":\"zz-up-f\",\"require_alias\":true}}\n{\"doc\":{\"j\":1},\"doc_as_upsert\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?require_alias=true",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-h/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1},\"doc_as_upsert\":true,\"_source\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-i/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1}}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-i/_doc/1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-up-j",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "number_of_shards": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-j/_close",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-j/_bulk",
+  "raw": "{\"update\":{\"_id\":\"1\"}}\n{\"doc\":{\"a\":1},\"doc_as_upsert\":true}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"pipeline\":\"zz-no-such-pipeline\"}}\n{\"doc\":{\"x\":9}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-f/_bulk?pipeline=zz-no-such-pipeline",
+  "raw": "{\"update\":{\"_id\":\"3\"}}\n{\"doc\":{\"x\":10}}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-f/_doc/3"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-up-f/_doc/4"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-f",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-g",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-h",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-i",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-j",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-k",
+  "compare": false
+ }
+]

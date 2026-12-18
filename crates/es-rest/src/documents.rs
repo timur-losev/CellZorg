@@ -15,7 +15,12 @@
 //     (the data stream template check, resolveTemplate)
 //   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java
 //     (shouldAutoCreate: a template's allow_auto_create)
-//   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines)
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines,
+//     update body lines, the per-line FetchSourceContext)
+//   server/src/main/java/org/elasticsearch/action/bulk/TransportShardBulkAction.java
+//     (executeBulkItemRequest: update items, onComplete retries), BulkPrimaryExecutionContext.java
+//   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java
+//     (intValue, parseInt)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequest.java (validate)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkItemResponse.java, BulkResponse.java (toXContent)
 //   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java (validate, opType, autoGenerateId)
@@ -40,11 +45,11 @@
 // bulk. A single-document index or delete request runs as a one-item bulk,
 // as in Elasticsearch; writes to missing indices create them first
 // (action.auto_create_index, or the allow_auto_create of the composable
-// template that matches). What this node cannot do yet (versioning
-// other than internal, ingest pipelines, update items, writes to indices
-// served read-only or through aliases and data streams, date math index
-// names, waiting for more than one active copy, auto-creating a data
-// stream) is an explicit
+// template that matches). Bulk update items are translated on their shard
+// in item order (crate::update::prepare). What this node cannot do yet
+// (versioning other than internal, ingest pipelines, scripted updates,
+// writes to indices served read-only, date math index names, waiting for
+// more than one active copy, auto-creating a data stream) is an explicit
 // feature_not_supported error.
 
 use std::sync::Arc;
@@ -53,8 +58,8 @@ use std::time::Instant;
 use core_codec_lucene::java_hash::hash_map_order;
 use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::string_long_value;
-use es_data::json::{parse_prefix, JVal};
-use es_index::engine::{DeleteOp, EngineError, IndexOp, OpType, WriteOp, WriteResult};
+use es_data::json::{parse_prefix, JVal, Node as JNode};
+use es_index::engine::{DeleteOp, DocResult, EngineError, IndexOp, OpType, WriteOp, WriteResult};
 use es_index::errors::EsException;
 use es_index::index_templates::{index_not_found_named, patterns_string, ComposableIndexTemplate};
 use es_index::indices::{CreateIndexRequest, IndexService};
@@ -70,6 +75,7 @@ use crate::indices_options::IndicesOptions;
 use crate::resolver::{concrete_index_names, resolve_index_routing, resolve_write_index, resolve_write_index_routing, Project};
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
 use crate::source_filter::{detected_as_json, fetched_source, not_x_content, FetchSourceContext};
+use crate::update::{get_result, prepare, Prepared, UpdateRequest};
 
 /// Versions.MATCH_ANY / MATCH_DELETED
 pub const MATCH_ANY: i64 = -3;
@@ -200,6 +206,9 @@ pub struct WriteItem {
     pub source: Vec<u8>,
     /// no `_index` in the action line and no default index in the path
     index_missing: bool,
+    /// an update item (a bulk `update` action): the request its body line
+    /// parsed to
+    pub(crate) update: Option<Box<UpdateRequest>>,
 }
 
 impl WriteItem {
@@ -221,11 +230,14 @@ impl WriteItem {
             dynamic_templates: false,
             source: Vec::new(),
             index_missing: false,
+            update: None,
         }
     }
 
     fn op_name(&self) -> &'static str {
-        if self.delete {
+        if self.update.is_some() {
+            "update"
+        } else if self.delete {
             "delete"
         } else if self.create {
             "create"
@@ -259,6 +271,9 @@ impl WriteItem {
     /// IndexRequest.validate / DeleteRequest.validate (ReplicationRequest
     /// .validate first)
     pub(crate) fn validate(&self) -> Vec<String> {
+        if let Some(update) = &self.update {
+            return update.validate();
+        }
         let mut errors = Vec::new();
         if self.delete {
             if self.index_missing {
@@ -320,6 +335,8 @@ pub struct ItemOutcome {
     pub(crate) routing: Option<String>,
     pub(crate) result: Result<(WriteResult, u32), EsException>,
     forced_refresh: bool,
+    /// an update item's get result (UpdateResponse.getGetResult)
+    get: Option<String>,
 }
 
 impl ItemOutcome {
@@ -340,7 +357,12 @@ impl ItemOutcome {
     /// BulkItemResponse.toXContent
     fn bulk_item(&self) -> String {
         let inner = match &self.result {
-            Ok((r, total)) => format!(r#"{},"status":{}"#, self.response_fields(r, *total), r.result.status()),
+            Ok((r, total)) => format!(
+                r#"{}{},"status":{}"#,
+                self.response_fields(r, *total),
+                self.get.as_ref().map(|g| format!(r#","get":{g}"#)).unwrap_or_default(),
+                r.result.status()
+            ),
             Err(e) => format!(
                 r#""_index":{},"_id":{},"status":{},"error":{{{}}}"#,
                 string(&self.index),
@@ -388,16 +410,21 @@ fn check_active_shards(wait_for: Option<i32>, svc: &IndexService) -> Result<(), 
     Ok(())
 }
 
-/// An item refused before it reaches its index.
-pub struct Rejected {
-    pub op: &'static str,
-    pub index: String,
-    pub id: Option<String>,
-    pub error: EsException,
-}
-
 /// What this node cannot do yet for an item that reached its index.
 fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
+    if let Some(update) = &item.update {
+        // BulkRequestParser gives the pipeline and list_executed_pipelines
+        // to the upsert request only
+        return if !update.has_upsert() {
+            None
+        } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
+            Some("ingest pipelines are not supported yet")
+        } else if item.list_executed_pipelines {
+            Some("[list_executed_pipelines] is not supported yet")
+        } else {
+            None
+        };
+    }
     if item.version_type != VersionType::Internal {
         Some("external versioning is not supported yet")
     } else if item.delete {
@@ -428,7 +455,7 @@ pub(crate) fn is_date_math(index: &str) -> bool {
 /// result holds the failed creations; each fails all items of its index.
 /// Items this node refuses anyway trigger no creation (an ingest pipeline,
 /// for one, may send its document elsewhere first).
-fn auto_create_missing(node: &Node, items: &[Result<WriteItem, Rejected>]) -> Vec<(String, EsException)> {
+fn auto_create_missing(node: &Node, items: &[WriteItem]) -> Vec<(String, EsException)> {
     let Some(indices) = node.indices.as_ref() else {
         return Vec::new();
     };
@@ -445,7 +472,7 @@ fn auto_create_missing(node: &Node, items: &[Result<WriteItem, Rejected>]) -> Ve
     // (index, requireDataStream)
     let mut to_create: Vec<(String, bool)> = Vec::new();
     let mut require_alias: Vec<String> = Vec::new();
-    for item in items.iter().flatten() {
+    for item in items {
         // deletes never create their index (external versioning would)
         if item.delete || is_date_math(&item.index) || exists(&item.index) {
             continue;
@@ -535,7 +562,7 @@ fn missing_write_target(node: &Node, item: &WriteItem) -> EsException {
 /// refresh policy to the shards written. Items keep their order.
 pub fn execute_writes(
     node: &Node,
-    items: Vec<Result<WriteItem, Rejected>>,
+    items: Vec<WriteItem>,
     refresh: RefreshPolicy,
     wait_for_active_shards: Option<i32>,
 ) -> Vec<ItemOutcome> {
@@ -549,13 +576,6 @@ pub fn execute_writes(
     let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64)>)> = Vec::new();
     for item in items {
         let pos = outcomes.len();
-        let item = match item {
-            Ok(i) => i,
-            Err(Rejected { op, index, id, error }) => {
-                outcomes.push(Some(ItemOutcome { op, index, id, routing: None, result: Err(error), forced_refresh: false }));
-                continue;
-            }
-        };
         let fail = |item: &WriteItem, e: EsException| ItemOutcome {
             op: item.op_name(),
             index: item.index.clone(),
@@ -563,6 +583,7 @@ pub fn execute_writes(
             routing: item.routing.clone(),
             result: Err(e),
             forced_refresh: false,
+            get: None,
         };
         let read_only = |name: &str| {
             EsException::not_supported(format!("writing to index [{name}], which this node serves read-only, is not supported yet"))
@@ -657,32 +678,41 @@ pub fn execute_writes(
     // Elasticsearch runs the shard requests concurrently; here they run
     // one after the other, in the order their first item came
     for (svc, shard, list) in groups {
-        let ops: Vec<WriteOp> = list
-            .iter()
-            .map(|(_, item, ts)| {
-                let id = item.id.as_deref().expect("assigned");
-                let if_seq_no = (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term));
-                if item.delete {
-                    WriteOp::Delete(DeleteOp { id, if_seq_no })
-                } else {
-                    WriteOp::Index(IndexOp {
-                        id,
-                        source: &item.source,
-                        routing: item.routing.as_deref(),
-                        op_type: if item.create { OpType::Create } else { OpType::Index },
-                        if_seq_no,
-                        auto_generated_id_timestamp: *ts,
-                    })
-                }
-            })
-            .collect();
         let total = 1 + svc.number_of_replicas();
         let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
-        let results = match indices.write(&svc, shard, &ops) {
-            Ok(r) => r,
-            Err(e) => ops.iter().map(|_| Err(e.clone())).collect(),
-        };
-        let max_seq_no = results.iter().filter_map(|r| r.as_ref().ok()).map(|r| r.seq_no).max();
+        // TransportShardBulkAction: the items in order, an update item
+        // translated against the shard as the items before it left it
+        let mut results: Vec<Result<(WriteResult, Option<String>), EsException>> = Vec::with_capacity(list.len());
+        let mut batch: Vec<usize> = Vec::new();
+        for i in 0..=list.len() {
+            if i < list.len() && list[i].1.update.is_none() {
+                batch.push(i);
+                continue;
+            }
+            if !batch.is_empty() {
+                let ops: Vec<WriteOp> = batch.iter().map(|&b| write_op(&list[b].1, list[b].2)).collect();
+                match indices.write_ops(&svc, shard, &ops) {
+                    Ok(r) => results.extend(r.into_iter().map(|r| r.map(|w| (w, None)))),
+                    Err(e) => results.extend(ops.iter().map(|_| Err(e.clone()))),
+                }
+                batch.clear();
+            }
+            if i < list.len() {
+                results.push(execute_update(indices, &svc, shard, &list[i].1));
+            }
+        }
+        if let Err(e) = indices.finish_shard_request(&svc, shard) {
+            for r in results.iter_mut() {
+                *r = Err(e.clone());
+            }
+        }
+        // the last operation written (a noop writes none)
+        let max_seq_no = results
+            .iter()
+            .filter_map(|r| r.as_ref().ok())
+            .filter(|(w, _)| w.result != DocResult::Noop)
+            .map(|(w, _)| w.seq_no)
+            .max();
         // PostWriteRefresh, on the shard of this shard request
         let forced = match refresh {
             RefreshPolicy::None => Ok(false),
@@ -697,9 +727,10 @@ pub fn execute_writes(
             Err(e) => (false, Some(e)),
         };
         for ((pos, item, _), result) in list.into_iter().zip(results) {
-            let result = match (&refresh_error, result) {
-                (Some(e), Ok(_)) => Err(e.clone()),
-                (_, r) => r.map(|r| (r, total)),
+            let (result, get) = match (&refresh_error, result) {
+                (Some(e), Ok(_)) => (Err(e.clone()), None),
+                (_, Ok((w, get))) => (Ok((w, total)), get),
+                (_, Err(e)) => (Err(e), None),
             };
             outcomes[pos] = Some(ItemOutcome {
                 op: item.op_name(),
@@ -708,10 +739,69 @@ pub fn execute_writes(
                 routing: item.routing,
                 result,
                 forced_refresh: forced,
+                get,
             });
         }
     }
     outcomes.into_iter().map(|o| o.expect("every item answered")).collect()
+}
+
+/// The engine operation of an index, create or delete item.
+fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
+    let id = item.id.as_deref().expect("assigned");
+    let if_seq_no = (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term));
+    if item.delete {
+        WriteOp::Delete(DeleteOp { id, if_seq_no })
+    } else {
+        WriteOp::Index(IndexOp {
+            id,
+            source: &item.source,
+            routing: item.routing.as_deref(),
+            op_type: if item.create { OpType::Create } else { OpType::Index },
+            if_seq_no,
+            auto_generated_id_timestamp,
+        })
+    }
+}
+
+/// TransportShardBulkAction.executeBulkItemRequest for an update item:
+/// UpdateHelper.prepare against the shard, the translated index request
+/// run on it, again from the read while a version conflict leaves
+/// retry_on_conflict retries (onComplete's resetForUpdateRetry); then
+/// processUpdateResponse's get result. A failure to translate fails the
+/// item.
+fn execute_update(
+    indices: &es_index::indices::IndicesService,
+    svc: &IndexService,
+    shard: u32,
+    item: &WriteItem,
+) -> Result<(WriteResult, Option<String>), EsException> {
+    let mut update = (**item.update.as_ref().expect("an update item")).clone();
+    // the concrete index and the routing as BulkOperation resolved them
+    update.index = item.index.clone();
+    update.routing = item.routing.clone();
+    let mut retries = 0;
+    loop {
+        match prepare(&update, svc)? {
+            Prepared::Noop { version, seq_no, primary_term, get } => {
+                return Ok((WriteResult { version, seq_no, primary_term, result: DocResult::Noop }, get));
+            }
+            Prepared::Index(translated) => {
+                let op = write_op(&translated, UNSET_AUTO_GENERATED_TIMESTAMP);
+                let result = indices.write_ops(svc, shard, std::slice::from_ref(&op))?.pop().expect("one operation");
+                match result {
+                    Err(e) if e.error_type == "version_conflict_engine_exception" && retries < update.retry_on_conflict => {
+                        retries += 1;
+                    }
+                    Err(e) => return Err(e),
+                    Ok(w) => {
+                        let get = get_result(&update, w.seq_no, w.primary_term, &translated.source, &translated.source)?;
+                        return Ok((w, get));
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------- index API
@@ -783,7 +873,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     if !include_source_on_error {
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
-    let mut outcome = execute_writes(node, vec![Ok(item)], refresh, wait_for);
+    let mut outcome = execute_writes(node, vec![item], refresh, wait_for);
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
@@ -834,7 +924,7 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
     }
-    let mut outcome = execute_writes(node, vec![Ok(item)], refresh, wait_for);
+    let mut outcome = execute_writes(node, vec![item], refresh, wait_for);
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
@@ -1060,6 +1150,102 @@ pub(crate) fn long_value(v: &JVal) -> Result<i64, EsException> {
     }
 }
 
+/// A failure of Jackson's numeric accessors on an action line's value:
+/// ES wraps it in an x_content_parse_exception located after the token.
+/// The message leaves out Jackson's `at [Source: ...]` suffix
+/// (DIVERGENCES D-0001).
+fn jackson_numeric_error(v: &JNode, kind: &str, message: String) -> EsException {
+    let width = match &v.val {
+        JVal::Num { raw, .. } => raw.chars().count(),
+        JVal::Bool(true) => 4,
+        JVal::Bool(false) => 5,
+        _ => 0,
+    };
+    EsException::java("x_content_parse_exception", format!("[{}:{}] {message}", v.line, v.column + width))
+        .with_cause(EsException::java(kind, message))
+}
+
+/// Jackson's "Current token (VALUE_TRUE) not numeric" for a boolean.
+fn not_numeric(v: &JNode) -> EsException {
+    let token = if matches!(v.val, JVal::Bool(true)) { "VALUE_TRUE" } else { "VALUE_FALSE" };
+    jackson_numeric_error(v, "json_parse_exception", format!("Current token ({token}) not numeric, can not use numeric value accessors"))
+}
+
+/// XContentParser.longValue (coercing) on an action line's value: a string
+/// through Numbers.toLong, a number through Jackson's getLongValue (a
+/// float truncated).
+fn action_long_value(v: &JNode) -> Result<i64, EsException> {
+    let out_of_range =
+        |raw: &str| format!("Numeric value ({raw}) out of range of long (-9223372036854775808 - 9223372036854775807)");
+    match &v.val {
+        JVal::Num { raw, is_int: true } => {
+            raw.parse::<i64>().map_err(|_| jackson_numeric_error(v, "input_coercion_exception", out_of_range(raw)))
+        }
+        JVal::Num { raw, .. } => {
+            let d: f64 = raw.parse().unwrap_or(0.0);
+            if d < i64::MIN as f64 || d > i64::MAX as f64 {
+                return Err(jackson_numeric_error(v, "input_coercion_exception", out_of_range(raw)));
+            }
+            Ok(d as i64)
+        }
+        JVal::Bool(_) => Err(not_numeric(v)),
+        other => long_value(other),
+    }
+}
+
+/// XContentParser.intValue (coercing): a string through
+/// AbstractXContentParser.parseInt (Double.parseDouble, range-checked,
+/// truncated), a number through Jackson's getIntValue.
+fn int_value(v: &JNode) -> Result<i32, EsException> {
+    match &v.val {
+        JVal::Str(s) => {
+            let d = java_parse_double(s)?;
+            if d < i32::MIN as f64 || d > i32::MAX as f64 {
+                return Err(EsException::illegal_argument(format!("Value [{s}] is out of range for an integer")));
+            }
+            Ok(d as i32)
+        }
+        JVal::Num { raw, is_int } => {
+            let in_range = if *is_int {
+                raw.parse::<i64>().ok().and_then(|n| i32::try_from(n).ok())
+            } else {
+                let d = raw.parse::<f64>().unwrap_or(f64::NAN);
+                (d >= i32::MIN as f64 && d <= i32::MAX as f64).then_some(d as i32)
+            };
+            in_range.ok_or_else(|| {
+                jackson_numeric_error(
+                    v,
+                    "input_coercion_exception",
+                    format!("Numeric value ({raw}) out of range of int ({} - {})", i32::MIN, i32::MAX),
+                )
+            })
+        }
+        JVal::Bool(_) => Err(not_numeric(v)),
+        other => long_value(other).map(|n| n as i32),
+    }
+}
+
+/// Double.parseDouble over decimal literals (surrounding whitespace
+/// trimmed, an f/d suffix allowed, NaN and Infinity); a failure is its
+/// NumberFormatException.
+fn java_parse_double(s: &str) -> Result<f64, EsException> {
+    let t = s.trim_matches(|c: char| c <= ' ');
+    if t.is_empty() {
+        return Err(EsException::java("number_format_exception", "empty String"));
+    }
+    let body = t.strip_suffix(['d', 'D', 'f', 'F']).unwrap_or(t);
+    let unsigned = body.strip_prefix(['+', '-']).unwrap_or(body);
+    let parsed = match unsigned {
+        "NaN" => Some(f64::NAN),
+        "Infinity" => Some(if body.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY }),
+        u if !u.is_empty() && u.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) => {
+            body.parse().ok()
+        }
+        _ => None,
+    };
+    parsed.ok_or_else(|| EsException::java("number_format_exception", format!("For input string: \"{s}\"")))
+}
+
 /// XContentParser.booleanValue (strings "true"/"false" accepted)
 fn bool_value(v: &JVal) -> Result<bool, EsException> {
     match v {
@@ -1072,13 +1258,6 @@ fn bool_value(v: &JVal) -> Result<bool, EsException> {
     }
 }
 
-/// A line of the bulk body that is an action we cannot run: its response
-/// key and target index are still known.
-enum Parsed {
-    Write(WriteItem),
-    Other { op: &'static str, index: String, id: Option<String>, index_missing: bool },
-}
-
 struct BulkDefaults {
     index: Option<String>,
     routing: Option<String>,
@@ -1086,6 +1265,21 @@ struct BulkDefaults {
     require_alias: bool,
     require_data_stream: bool,
     list_executed_pipelines: bool,
+    /// the REST `_source*` parameters (currentFetchSourceContext's reset)
+    fetch: Option<FetchSourceContext>,
+}
+
+/// FetchSourceContext.fromXContent on an action line's `_source`: a
+/// ParsingException is not an IllegalArgumentException, so
+/// RestBulkAction.parseFailureException wraps it.
+fn action_line_fetch(v: &JNode) -> Result<FetchSourceContext, EsException> {
+    FetchSourceContext::from_xcontent_located(v).map_err(|(e, _)| {
+        if e.error_type == "parsing_exception" {
+            EsException::new("parse_exception", "could not parse bulk request body", 400).with_cause(e)
+        } else {
+            e
+        }
+    })
 }
 
 fn malformed(line: usize, what: String) -> EsException {
@@ -1093,7 +1287,9 @@ fn malformed(line: usize, what: String) -> EsException {
 }
 
 /// BulkRequestParser.parseActionLine for one line; None for a blank line.
-fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Option<Parsed>, EsException> {
+/// An update item's request carries the line's FetchSourceContext, which
+/// its body line then overrides the body's `_source` with.
+fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Option<WriteItem>, EsException> {
     if bytes.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
         return Ok(None);
     }
@@ -1126,6 +1322,9 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
     item.require_data_stream = d.require_data_stream;
     item.list_executed_pipelines = d.list_executed_pipelines;
     let mut op_type: Option<String> = None;
+    let mut retry_on_conflict = 0;
+    let mut fetch = d.fetch.clone();
+    let (mut dynamic_templates, mut dynamic_template_params) = (false, false);
     match &value.val {
         JVal::Obj(meta) => {
             for (k, v) in meta {
@@ -1136,8 +1335,9 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
                         return Err(malformed(line, format!("expected a simple value for field [{key}] but found [START_ARRAY]")))
                     }
                     JVal::Obj(o) => match key {
-                        "dynamic_templates" | "dynamic_template_params" => item.dynamic_templates |= !o.is_empty(),
-                        "_source" => {}
+                        "dynamic_templates" => dynamic_templates = !o.is_empty(),
+                        "dynamic_template_params" => dynamic_template_params = !o.is_empty(),
+                        "_source" => fetch = Some(action_line_fetch(v)?),
                         _ => {
                             return Err(malformed(
                                 line,
@@ -1156,15 +1356,13 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
                             "routing" => item.routing = Some(text),
                             "_slice" => return Err(EsException::illegal_argument("request does not support [_slice]")),
                             "op_type" => op_type = Some(text),
-                            "version" => item.version = long_value(scalar)?,
+                            "version" => item.version = action_long_value(v)?,
                             "version_type" => item.version_type = VersionType::from_string(&text)?,
-                            "if_seq_no" => item.if_seq_no = check_if_seq_no(long_value(scalar)?)?,
-                            "if_primary_term" => item.if_primary_term = check_if_primary_term(long_value(scalar)?)?,
-                            "retry_on_conflict" => {
-                                long_value(scalar)?;
-                            }
+                            "if_seq_no" => item.if_seq_no = check_if_seq_no(action_long_value(v)?)?,
+                            "if_primary_term" => item.if_primary_term = check_if_primary_term(action_long_value(v)?)?,
+                            "retry_on_conflict" => retry_on_conflict = int_value(v)?,
                             "pipeline" => item.pipeline = Some(text),
-                            "_source" => {}
+                            "_source" => fetch = Some(action_line_fetch(v)?),
                             "require_alias" => item.require_alias = bool_value(scalar)?,
                             "require_data_stream" => item.require_data_stream = bool_value(scalar)?,
                             "list_executed_pipelines" => item.list_executed_pipelines = bool_value(scalar)?,
@@ -1190,14 +1388,25 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
     if es_data::json::skip_insignificant(bytes, end).map_err(body_parse_error)? < bytes.len() {
         return Err(malformed(line, "unexpected data after the closing brace".into()));
     }
+    let refuse_dynamic = |request: &str, field: &str| {
+        Err(EsException::illegal_argument(format!("{request} request in line [{line}] does not accept {field}")))
+    };
     Ok(Some(match op {
         "index" | "create" => {
             item.create = op == "create" || op_type.as_deref() == Some("create");
-            Parsed::Write(item)
+            item.dynamic_templates = dynamic_templates || dynamic_template_params;
+            item
         }
         "delete" => {
+            if dynamic_templates {
+                return refuse_dynamic("Delete", "dynamic_templates");
+            }
+            if dynamic_template_params {
+                // sic: the delete branch names an update request
+                return refuse_dynamic("Update", "dynamic_template_params");
+            }
             item.delete = true;
-            Parsed::Write(item)
+            item
         }
         "update" => {
             if item.version != MATCH_ANY || item.version_type != VersionType::Internal {
@@ -1210,10 +1419,69 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
                     "Update requests do not support the `require_data_stream` flag, as data streams do not support update operations",
                 ));
             }
-            Parsed::Other { op, index: item.index, id: item.id, index_missing: item.index_missing }
+            if dynamic_templates {
+                return refuse_dynamic("Update", "dynamic_templates");
+            }
+            if dynamic_template_params {
+                return refuse_dynamic("Update", "dynamic_template_params");
+            }
+            let mut update = UpdateRequest::new(item.index.clone(), item.id.clone().unwrap_or_default());
+            update.index_missing = item.index_missing;
+            update.routing = item.routing.clone();
+            update.retry_on_conflict = retry_on_conflict;
+            update.if_seq_no = item.if_seq_no;
+            update.if_primary_term = item.if_primary_term;
+            update.require_alias = item.require_alias;
+            update.fetch = fetch;
+            item.update = Some(Box::new(update));
+            item
         }
         _ => unreachable!("op is one of the four actions"),
     }))
+}
+
+/// BulkRequestParser.parse over newline-delimited lines: an action line,
+/// then (but for a delete) its document line. An update item's body line
+/// is parsed as it comes (UpdateRequest.fromXContent; its failure fails
+/// the request), then the line's FetchSourceContext, if any, replaces the
+/// body's `_source`. An action line whose document line never came is
+/// dropped (the parser stops at the missing newline).
+fn parse_bulk_lines(content: &[u8], defaults: &BulkDefaults) -> Result<Vec<WriteItem>, EsException> {
+    let mut parsed: Vec<WriteItem> = Vec::new();
+    let mut pending: Option<WriteItem> = None;
+    let mut from = 0usize;
+    let mut line = 0usize;
+    while from < content.len() {
+        let Some(rel) = content[from..].iter().position(|b| *b == b'\n') else {
+            return Err(EsException::illegal_argument("The bulk request must be terminated by a newline [\\n]"));
+        };
+        let next = from + rel;
+        line += 1;
+        let slice = &content[from..next];
+        match pending.take() {
+            None => match parse_action_line(slice, line, defaults)? {
+                None => {}
+                Some(item) if item.delete => parsed.push(item),
+                Some(item) => pending = Some(item),
+            },
+            Some(mut item) => {
+                // sliceTrimmingCarriageReturn
+                let doc = slice.strip_suffix(b"\r").unwrap_or(slice);
+                if let Some(update) = item.update.as_mut() {
+                    let line_fetch = update.fetch.take();
+                    update.from_body(doc)?;
+                    if line_fetch.is_some() {
+                        update.fetch = line_fetch;
+                    }
+                } else {
+                    item.source = doc.to_vec();
+                }
+                parsed.push(item);
+            }
+        }
+        from = next + 1;
+    }
+    Ok(parsed)
 }
 
 /// RestBulkAction.prepareRequest + BulkRequest.validate + TransportBulkAction.
@@ -1221,11 +1489,8 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let started = Instant::now();
     let default_index = req.param("index");
     let default_routing = parse_routing(req)?;
-    // FetchSourceContext defaults apply to update items only
-    let _ = req.param("_source");
-    let _ = req.param("_source_includes");
-    let _ = req.param("_source_excludes");
-    let _ = req.param_as_opt_bool("_source_exclude_vectors")?;
+    // the FetchSourceContext of update items with no `_source` of their own
+    let default_fetch = FetchSourceContext::parse_from_rest_request(req)?;
     let default_pipeline = req.param("pipeline");
     let list_executed_pipelines = req.param_as_bool("list_executed_pipelines", false)?;
     let wait_for = match req.param("wait_for_active_shards") {
@@ -1245,58 +1510,22 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         require_alias,
         require_data_stream,
         list_executed_pipelines,
+        fetch: default_fetch,
     };
 
-    // BulkRequestParser over newline-delimited lines
-    let mut parsed: Vec<(Parsed, Vec<u8>)> = Vec::new();
-    let mut pending: Option<Parsed> = None;
-    let mut from = 0usize;
-    let mut line = 0usize;
-    while from < content.len() {
-        let Some(rel) = content[from..].iter().position(|b| *b == b'\n') else {
-            return Err(EsException::illegal_argument("The bulk request must be terminated by a newline [\\n]"));
-        };
-        let next = from + rel;
-        line += 1;
-        let slice = &content[from..next];
-        match pending.take() {
-            None => match parse_action_line(slice, line, &defaults)? {
-                None => {}
-                Some(p @ Parsed::Write(WriteItem { delete: true, .. })) => parsed.push((p, Vec::new())),
-                Some(p) => pending = Some(p),
-            },
-            Some(p) => {
-                // sliceTrimmingCarriageReturn
-                let doc = slice.strip_suffix(b"\r").unwrap_or(slice);
-                parsed.push((p, doc.to_vec()));
-            }
-        }
-        from = next + 1;
-    }
+    // BulkRequestParser over newline-delimited lines; RestBulkAction hands
+    // a parse failure to the channel, after the parameters are checked
+    let parsed = parse_bulk_lines(content, &defaults);
     req.finish_prepare()?;
+    let parsed = parsed?;
 
     // BulkRequest.validate
     let mut errors = Vec::new();
-    // An action line whose source line never came is dropped (the parser
-    // stops at the missing newline).
-    drop(pending);
     if parsed.is_empty() {
         errors.push("no requests added".to_string());
     }
-    for (p, _) in &parsed {
-        match p {
-            Parsed::Write(item) => errors.extend(item.validate()),
-            // UpdateRequest.validate, as far as it goes before the item is
-            // refused as unsupported
-            Parsed::Other { index_missing, id, .. } => {
-                if *index_missing {
-                    errors.push("index is missing".to_string());
-                }
-                if id.as_deref().unwrap_or("").is_empty() {
-                    errors.push("id is missing".to_string());
-                }
-            }
-        }
+    for item in &parsed {
+        errors.extend(item.validate());
     }
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
@@ -1304,22 +1533,7 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     if !include_source_on_error {
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
-    let items: Vec<Result<WriteItem, Rejected>> = parsed
-        .into_iter()
-        .map(|(p, doc)| match p {
-            Parsed::Write(mut item) => {
-                item.source = doc;
-                Ok(item)
-            }
-            Parsed::Other { op, index, id, .. } => Err(Rejected {
-                op,
-                index,
-                id,
-                error: EsException::not_supported(format!("bulk [{op}] items are not supported yet")),
-            }),
-        })
-        .collect();
-    let outcomes = execute_writes(node, items, refresh, wait_for);
+    let outcomes = execute_writes(node, parsed, refresh, wait_for);
     let errors = outcomes.iter().any(|o| o.result.is_err());
     let items: Vec<String> = outcomes.iter().map(ItemOutcome::bulk_item).collect();
     Ok(Response::json(
@@ -1340,6 +1554,7 @@ mod tests {
             require_alias: false,
             require_data_stream: false,
             list_executed_pipelines: false,
+            fetch: None,
         }
     }
 
@@ -1361,7 +1576,7 @@ mod tests {
         assert_eq!(err("[]"), "Malformed action/metadata line [1], expected START_OBJECT but found [START_ARRAY]");
         assert_eq!(err("{}"), "Malformed action/metadata line [1], expected FIELD_NAME but found [END_OBJECT]");
         assert_eq!(err("   "), "ok");
-        let Ok(Some(Parsed::Write(item))) = parse_action_line(br#"{"index":{"_id":7,"op_type":"create"}}"#, 1, &defaults()) else {
+        let Ok(Some(item)) = parse_action_line(br#"{"index":{"_id":7,"op_type":"create"}}"#, 1, &defaults()) else {
             panic!()
         };
         assert_eq!((item.index.as_str(), item.id.as_deref(), item.create), ("d", Some("7"), true));
@@ -1385,5 +1600,77 @@ mod tests {
             ]
         );
         assert_eq!(url_encode("a b/é"), "a+b%2F%C3%A9");
+    }
+
+    #[test]
+    fn int_values_coerce_like_the_x_content_parser() {
+        let int = |json: &str| {
+            let (node, _) = parse_prefix(json.as_bytes()).unwrap();
+            int_value(&node).map_err(|e| (e.error_type, e.reason))
+        };
+        assert_eq!(int("3"), Ok(3));
+        assert_eq!(int("3.7"), Ok(3));
+        assert_eq!(int(r#""1.9""#), Ok(1));
+        assert_eq!(int(r#"" 2 ""#), Ok(2));
+        assert_eq!(int(r#""1e1""#), Ok(10));
+        assert_eq!(int(r#""NaN""#), Ok(0));
+        assert_eq!(int(r#""abc""#), Err(("number_format_exception".into(), r#"For input string: "abc""#.into())));
+        assert_eq!(int(r#""""#), Err(("number_format_exception".into(), "empty String".into())));
+        assert_eq!(int(r#""0x10""#), Err(("number_format_exception".into(), r#"For input string: "0x10""#.into())));
+        assert_eq!(
+            int(r#""3000000000""#),
+            Err(("illegal_argument_exception".into(), "Value [3000000000] is out of range for an integer".into()))
+        );
+        assert_eq!(
+            int("3000000000"),
+            Err((
+                "x_content_parse_exception".into(),
+                "[1:11] Numeric value (3000000000) out of range of int (-2147483648 - 2147483647)".into()
+            ))
+        );
+        assert_eq!(
+            int("true"),
+            Err(("x_content_parse_exception".into(), "[1:5] Current token (VALUE_TRUE) not numeric, can not use numeric value accessors".into()))
+        );
+    }
+
+    #[test]
+    fn update_action_lines_build_update_requests() {
+        assert_eq!(err(r#"{"update":{"_id":"1","dynamic_templates":{"a":"b"}}}"#), "Update request in line [1] does not accept dynamic_templates");
+        assert_eq!(
+            err(r#"{"update":{"_id":"1","dynamic_template_params":{"a":{}}}}"#),
+            "Update request in line [1] does not accept dynamic_template_params"
+        );
+        assert_eq!(err(r#"{"delete":{"_id":"1","dynamic_templates":{"a":"b"}}}"#), "Delete request in line [1] does not accept dynamic_templates");
+        assert_eq!(
+            err(r#"{"delete":{"_id":"1","dynamic_template_params":{"a":{}}}}"#),
+            "Update request in line [1] does not accept dynamic_template_params"
+        );
+        assert_eq!(err(r#"{"update":{"_id":"1","dynamic_templates":{}}}"#), "ok");
+        match parse_action_line(br#"{"update":{"_id":"1","_source":5}}"#, 1, &defaults()) {
+            Err(e) => {
+                assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("parse_exception", "could not parse bulk request body"));
+                assert_eq!(e.caused_by.map(|c| c.error_type), Some("parsing_exception".into()));
+            }
+            Ok(_) => panic!(),
+        }
+        let Ok(Some(item)) = parse_action_line(br#"{"update":{"_id":"1","retry_on_conflict":"2","_source":"a","routing":"r"}}"#, 1, &defaults())
+        else {
+            panic!()
+        };
+        assert_eq!(item.op_name(), "update");
+        let update = item.update.expect("an update item");
+        assert_eq!((update.retry_on_conflict, update.routing.as_deref()), (2, Some("r")));
+        assert_eq!(update.fetch.map(|f| f.includes), Some(vec!["a".to_string()]));
+
+        // the line's FetchSourceContext replaces the body's
+        let lines = b"{\"update\":{\"_id\":\"1\",\"_source\":false}}\n{\"doc\":{\"a\":1},\"_source\":true}\n{\"update\":{\"_id\":\"2\"}}\n{\"doc\":{},\"_source\":\"b\"}\n";
+        let items = parse_bulk_lines(lines, &defaults()).unwrap();
+        let fetch: Vec<_> = items.iter().map(|i| i.update.as_ref().unwrap().fetch.clone().map(|f| (f.fetch, f.includes))).collect();
+        assert_eq!(fetch, [Some((false, vec![])), Some((true, vec!["b".to_string()]))]);
+        match parse_bulk_lines(b"{\"update\":{\"_id\":\"1\"}}\n \n", &defaults()) {
+            Err(e) => assert_eq!(e.reason, "[1:0] [UpdateRequest] Expected START_OBJECT but was: null"),
+            Ok(_) => panic!(),
+        }
     }
 }

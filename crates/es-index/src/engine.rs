@@ -189,6 +189,9 @@ pub enum DocResult {
     Updated,
     Deleted,
     NotFound,
+    /// DocWriteResponse.Result.NOOP: an update that changed nothing (never
+    /// an engine result)
+    Noop,
 }
 
 impl DocResult {
@@ -198,6 +201,7 @@ impl DocResult {
             DocResult::Updated => "updated",
             DocResult::Deleted => "deleted",
             DocResult::NotFound => "not_found",
+            DocResult::Noop => "noop",
         }
     }
 
@@ -205,7 +209,7 @@ impl DocResult {
     pub fn status(self) -> u16 {
         match self {
             DocResult::Created => 201,
-            DocResult::Updated | DocResult::Deleted => 200,
+            DocResult::Updated | DocResult::Deleted | DocResult::Noop => 200,
             DocResult::NotFound => 404,
         }
     }

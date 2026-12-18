@@ -60,14 +60,18 @@ use crate::token_filter::write_node;
 
 // ------------------------------------------------------------ the request
 
-/// An UpdateRequest as the REST layer builds it.
-struct UpdateRequest {
-    index: String,
-    id: String,
+/// An UpdateRequest as the REST layer (or a bulk line) builds it.
+#[derive(Clone, Debug)]
+pub(crate) struct UpdateRequest {
+    pub(crate) index: String,
+    /// a bulk item with neither `_index` nor a default index
+    pub(crate) index_missing: bool,
+    pub(crate) id: String,
     /// the request's routing: as given, then as resolveRequest resolves it
     /// for an alias
-    routing: Option<String>,
-    /// the routing RestUpdateAction gives the doc request (as given)
+    pub(crate) routing: Option<String>,
+    /// the routing RestUpdateAction gives the doc request (as given; a
+    /// bulk line gives it none)
     doc_routing: Option<String>,
     /// parsed, never run
     script: Option<Script>,
@@ -81,11 +85,11 @@ struct UpdateRequest {
     doc_version: i64,
     doc_as_upsert: bool,
     detect_noop: bool,
-    fetch: Option<FetchSourceContext>,
-    retry_on_conflict: i32,
-    if_seq_no: i64,
-    if_primary_term: i64,
-    require_alias: bool,
+    pub(crate) fetch: Option<FetchSourceContext>,
+    pub(crate) retry_on_conflict: i32,
+    pub(crate) if_seq_no: i64,
+    pub(crate) if_primary_term: i64,
+    pub(crate) require_alias: bool,
 }
 
 /// UpdateRequest.PARSER's fields
@@ -112,6 +116,46 @@ fn supports(field: &str, kind: Option<Kind>) -> bool {
 }
 
 impl UpdateRequest {
+    pub(crate) fn new(index: String, id: String) -> UpdateRequest {
+        UpdateRequest {
+            index,
+            index_missing: false,
+            id,
+            routing: None,
+            doc_routing: None,
+            script: None,
+            scripted_upsert: false,
+            upsert: None,
+            upsert_version: MATCH_ANY,
+            doc: None,
+            doc_version: MATCH_ANY,
+            doc_as_upsert: false,
+            detect_noop: true,
+            fetch: None,
+            retry_on_conflict: 0,
+            if_seq_no: UNASSIGNED_SEQ_NO,
+            if_primary_term: UNASSIGNED_PRIMARY_TERM,
+            require_alias: false,
+        }
+    }
+
+    /// The upsert document, if any.
+    pub(crate) fn has_upsert(&self) -> bool {
+        self.upsert.is_some()
+    }
+
+    /// UpdateRequest.fromXContent over a request body or a bulk line: the
+    /// parser stops at the end of the root object.
+    pub(crate) fn from_body(&mut self, body: &[u8]) -> Result<(), EsException> {
+        if es_data::json::skip_insignificant(body, 0).map_err(body_parse_error)? == body.len() {
+            // ObjectParser.parse finds no token (Jackson's token location
+            // before the first token)
+            return Err(xcp((1, 0), "[UpdateRequest] Expected START_OBJECT but was: null"));
+        }
+        let (root, _) = parse_prefix(body).map_err(body_parse_error)?;
+        self.parse_body(&root)
+    }
+
     /// UpdateRequest.fromXContent: PARSER.parse over the body.
     fn parse_body(&mut self, root: &JNode) -> Result<(), EsException> {
         const P: &str = "UpdateRequest";
@@ -168,8 +212,11 @@ impl UpdateRequest {
     }
 
     /// UpdateRequest.validate
-    fn validate(&self) -> Vec<String> {
+    pub(crate) fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
+        if self.index_missing {
+            errors.push("index is missing".to_string());
+        }
         if self.upsert.is_some() && self.upsert_version != MATCH_ANY {
             errors.push("can't provide version in upsert request".to_string());
         }
@@ -233,25 +280,7 @@ fn copy_structure(n: &JNode) -> Vec<u8> {
 
 /// RestUpdateAction.prepareRequest, then the transport action.
 pub fn update_document(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
-    let mut r = UpdateRequest {
-        index: req.param("index").unwrap_or_default(),
-        id: req.param("id").unwrap_or_default(),
-        routing: None,
-        doc_routing: None,
-        script: None,
-        scripted_upsert: false,
-        upsert: None,
-        upsert_version: MATCH_ANY,
-        doc: None,
-        doc_version: MATCH_ANY,
-        doc_as_upsert: false,
-        detect_noop: true,
-        fetch: None,
-        retry_on_conflict: 0,
-        if_seq_no: UNASSIGNED_SEQ_NO,
-        if_primary_term: UNASSIGNED_PRIMARY_TERM,
-        require_alias: false,
-    };
+    let mut r = UpdateRequest::new(req.param("index").unwrap_or_default(), req.param("id").unwrap_or_default());
     r.routing = parse_routing(req)?;
     r.doc_routing = r.routing.clone();
     let _timeout = req.param_as_time("timeout")?;
@@ -283,15 +312,7 @@ pub fn update_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     // applyContentParser: only with a body (a `source` parameter is not
     // read, so it is unrecognized)
     if req.has_content() {
-        let body = req.content();
-        if es_data::json::skip_insignificant(body, 0).map_err(body_parse_error)? == body.len() {
-            // ObjectParser.parse finds no token (Jackson's token location
-            // before the first token)
-            return Err(xcp((1, 0), "[UpdateRequest] Expected START_OBJECT but was: null"));
-        }
-        // the parser stops at the end of the root object
-        let (root, _) = parse_prefix(body).map_err(body_parse_error)?;
-        r.parse_body(&root)?;
+        r.from_body(req.content())?;
         if r.upsert.is_some() {
             r.upsert_version = parse_version(req)?;
         }
@@ -418,44 +439,38 @@ enum Failure {
     Write(EsException),
 }
 
-/// TransportUpdateAction.shardOperation: UpdateHelper.prepare over the
-/// document as getForUpdate reads it, then the single-item bulk.
-fn shard_operation(
-    node: &Node,
-    r: &UpdateRequest,
-    svc: &Arc<IndexService>,
-    refresh: RefreshPolicy,
-    wait_for: Option<i32>,
-) -> Result<Response, Failure> {
+/// UpdateHelper.prepare's outcome.
+pub(crate) enum Prepared {
+    /// NOOP: the document as read, and the get result
+    Noop { version: i64, seq_no: i64, primary_term: i64, get: Option<String> },
+    /// CREATED (an upsert) or UPDATED (a merge): the index request to run
+    Index(WriteItem),
+}
+
+/// UpdateHelper.prepare over the document as ShardGetService.getForUpdate
+/// reads it (realtime, the request's seq_no and primary term checked
+/// against a found document): prepareUpsert for a missing document, else
+/// prepareUpdateIndexRequest. `r.routing` is the routing as resolved.
+pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared, EsException> {
     let shard = svc.shard_for(&r.id, r.routing.as_deref());
     let shard_error = |e: EsException| e.with_shard(svc.name(), svc.uuid(), shard);
-    // ShardGetService.getForUpdate: realtime, with the request's seq_no
-    // and primary term checked against a found document
-    let found =
-        shard_get(svc, &r.id, r.routing.as_deref(), true, false, MATCH_ANY, VersionType::Internal).map_err(Failure::Get)?;
+    let found = shard_get(svc, &r.id, r.routing.as_deref(), true, false, MATCH_ANY, VersionType::Internal)?;
     if let Some(g) = &found {
         if r.if_seq_no != UNASSIGNED_SEQ_NO && (r.if_seq_no != g.seq_no || r.if_primary_term != g.primary_term) {
             let reason = format!(
                 "[{}]: version conflict, required seqNo [{}], primary term [{}]. current document has seqNo [{}] and primary term [{}]",
                 r.id, r.if_seq_no, r.if_primary_term, g.seq_no, g.primary_term
             );
-            return Err(Failure::Get(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard)));
+            return Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard));
         }
     }
     let Some(g) = found else {
         // prepareUpsert
         if r.upsert.is_none() && !r.doc_as_upsert {
-            return Err(Failure::Get(shard_error(EsException::new(
-                "document_missing_exception",
-                format!("[{}]: document missing", r.id),
-                404,
-            ))));
+            return Err(shard_error(EsException::new("document_missing_exception", format!("[{}]: document missing", r.id), 404)));
         }
         if let Some(script) = r.script.as_ref().filter(|_| r.scripted_upsert) {
-            return Err(Failure::Get(EsException::not_supported(format!(
-                "a scripted upsert (running {}) is not supported yet",
-                script.describe()
-            ))));
+            return Err(EsException::not_supported(format!("a scripted upsert (running {}) is not supported yet", script.describe())));
         }
         let (source, version) = match (&r.doc, &r.upsert) {
             (Some((doc, _)), _) if r.doc_as_upsert => (doc.clone(), r.doc_version),
@@ -467,54 +482,36 @@ fn shard_operation(
         item.routing = r.routing.clone();
         item.create = true;
         item.version = version;
-        item.source = source.clone();
-        let outcome = write(node, item, refresh, wait_for)?;
-        // the get result reads the upsert source back as an ordered map
-        return respond(r, outcome, &source);
+        item.source = source;
+        return Ok(Prepared::Index(item));
     };
     if g.source.is_empty() {
-        return Err(Failure::Get(shard_error(EsException::new(
-            "document_source_missing_exception",
-            format!("[{}]: document source missing", r.id),
-            400,
-        ))));
+        return Err(shard_error(EsException::new("document_source_missing_exception", format!("[{}]: document source missing", r.id), 400)));
     }
     let (Some((_, changes)), None) = (&r.doc, &r.script) else {
         let script = r.script.as_ref().expect("validated: a script or a doc");
-        return Err(Failure::Get(EsException::not_supported(format!(
+        return Err(EsException::not_supported(format!(
             "updating a document with a script (running {}) is not supported yet",
             script.describe()
-        ))));
+        )));
     };
     // prepareUpdateIndexRequest
     if !detected_as_json(&g.source) {
-        return Err(Failure::Get(EsException::not_supported(
+        return Err(EsException::not_supported(
             "updating a document whose _source does not start with an object (a leading comment) is not supported yet",
-        )));
+        ));
     }
-    let stored = parse(&g.source).map_err(|e| Failure::Get(body_parse_error(e)))?;
+    let stored = parse(&g.source).map_err(body_parse_error)?;
     let Value::Map(mut merged) = from_node(&stored, false) else {
-        return Err(Failure::Get(EsException::not_supported("updating a document whose _source is not a JSON object is not supported yet")));
+        return Err(EsException::not_supported("updating a document whose _source is not a JSON object is not supported yet"));
     };
     let noop = !update(&mut merged, changes, r.detect_noop);
     let mut merged_bytes = String::new();
     write_map(&merged, &mut merged_bytes);
     let merged_bytes = merged_bytes.into_bytes();
     if r.detect_noop && noop {
-        let get = get_result(r, g.seq_no, g.primary_term, &g.source, &merged_bytes).map_err(Failure::Get)?;
-        let mut body = format!(
-            r#"{{"_index":{},"_id":{},"_version":{},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
-            string(svc.name()),
-            string(&r.id),
-            g.version,
-            g.seq_no,
-            g.primary_term
-        );
-        if let Some(get) = get {
-            body.push_str(&format!(r#","get":{get}"#));
-        }
-        body.push('}');
-        return Ok(Response::json(200, body));
+        let get = get_result(r, g.seq_no, g.primary_term, &g.source, &merged_bytes)?;
+        return Ok(Prepared::Noop { version: g.version, seq_no: g.seq_no, primary_term: g.primary_term, get });
     }
     // calculateRouting: the doc request's routing, else the stored one,
     // else the request's as resolved
@@ -523,9 +520,40 @@ fn shard_operation(
     item.routing = r.doc_routing.clone().or(g.routing.clone()).or(r.routing.clone());
     item.if_seq_no = g.seq_no;
     item.if_primary_term = g.primary_term;
-    item.source = merged_bytes.clone();
-    let outcome = write(node, item, refresh, wait_for)?;
-    respond(r, outcome, &merged_bytes)
+    item.source = merged_bytes;
+    Ok(Prepared::Index(item))
+}
+
+/// TransportUpdateAction.shardOperation: UpdateHelper.prepare, then the
+/// single-item bulk.
+fn shard_operation(
+    node: &Node,
+    r: &UpdateRequest,
+    svc: &Arc<IndexService>,
+    refresh: RefreshPolicy,
+    wait_for: Option<i32>,
+) -> Result<Response, Failure> {
+    match prepare(r, svc).map_err(Failure::Get)? {
+        Prepared::Noop { version, seq_no, primary_term, get } => {
+            // a noop's UpdateResponse has an empty ShardInfo
+            let mut body = format!(
+                r#"{{"_index":{},"_id":{},"_version":{version},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{seq_no},"_primary_term":{primary_term}"#,
+                string(svc.name()),
+                string(&r.id),
+            );
+            if let Some(get) = get {
+                body.push_str(&format!(r#","get":{get}"#));
+            }
+            body.push('}');
+            Ok(Response::json(200, body))
+        }
+        Prepared::Index(item) => {
+            // the get result reads the source written back as an ordered map
+            let source = item.source.clone();
+            let outcome = write(node, item, refresh, wait_for)?;
+            respond(r, outcome, &source)
+        }
+    }
 }
 
 /// toSingleItemBulkRequest: the write as a one-item bulk (BulkRequest
@@ -535,7 +563,7 @@ fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait_for: Option<
     if !errors.is_empty() {
         return Err(Failure::Write(EsException::validation(&errors)));
     }
-    let mut outcomes = execute_writes(node, vec![Ok(item)], refresh, wait_for);
+    let mut outcomes = execute_writes(node, vec![item], refresh, wait_for);
     let outcome = outcomes.pop().expect("one item");
     if let Err(e) = &outcome.result {
         return Err(Failure::Write(e.clone()));
@@ -571,7 +599,7 @@ fn respond(r: &UpdateRequest, outcome: ItemOutcome, source: &[u8]) -> Result<Res
 /// unless the source is fetched; unfiltered, the source as bytes
 /// (`raw`); filtered, the map (`as_map`, written in its iteration order)
 /// through SourceFilter.filterMap.
-fn get_result(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw: &[u8], as_map: &[u8]) -> Result<Option<String>, EsException> {
+pub(crate) fn get_result(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw: &[u8], as_map: &[u8]) -> Result<Option<String>, EsException> {
     let Some(fetch) = r.fetch.as_ref().filter(|f| f.fetch) else {
         return Ok(None);
     };

@@ -1,0 +1,37 @@
+[
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":3000000000}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_bulk",
+  "raw": "{\"update\":{\"_id\":\"3\",\"retry_on_conflict\":true}}\n{\"doc\":{\"x\":6}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_bulk",
+  "raw": "{\"index\":{\"_id\":\"7\",\"version\":true}}\n{\"a\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_bulk",
+  "raw": "{\"index\":{\"_id\":\"7\",\"if_seq_no\":99999999999999999999,\"if_primary_term\":1}}\n{\"a\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_bulk",
+  "raw": "{\"index\":{\"_id\":\"7\",\"if_seq_no\":1,\"if_primary_term\":1e+30}}\n{\"a\":1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-up-k/_bulk",
+  "raw": "{\"index\":{\"_id\":\"7\",\"if_seq_no\":1,\"if_primary_term\":false}}\n{\"a\":1}\n"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-up-k",
+  "compare": false
+ }
+]

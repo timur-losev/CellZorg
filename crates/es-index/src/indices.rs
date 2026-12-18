@@ -513,6 +513,20 @@ impl IndexService {
         ops: &[WriteOp],
         update_mapping: &dyn Fn(&IndexService, &DynamicUpdate) -> Result<(), EsException>,
     ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+        let results = self.write_ops(shard_id, ops, update_mapping)?;
+        self.finish_shard_request(shard_id)?;
+        Ok(results)
+    }
+
+    /// The operations of `write`, without the translog fsync and the
+    /// after-write check that end a shard request (a bulk request reads
+    /// the shard between them for its update items).
+    fn write_ops(
+        &self,
+        shard_id: u32,
+        ops: &[WriteOp],
+        update_mapping: &dyn Fn(&IndexService, &DynamicUpdate) -> Result<(), EsException>,
+    ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
         let mut shard = self.shard(shard_id)?;
         let mut results = Vec::with_capacity(ops.len());
         for op in ops {
@@ -533,9 +547,16 @@ impl IndexService {
             };
             results.push(result);
         }
+        Ok(results)
+    }
+
+    /// The end of a shard request: one translog fsync (durability=request)
+    /// and the after-write flush/roll check.
+    fn finish_shard_request(&self, shard_id: u32) -> Result<(), EsException> {
+        let mut shard = self.shard(shard_id)?;
         shard.engine.sync_translog().map_err(|e| self.engine_error(shard_id, e))?;
         shard.after_write_operation().map_err(|e| self.engine_error(shard_id, e))?;
-        Ok(results)
+        Ok(())
     }
 
     /// Take a merged mapping and the index metadata that records it.
@@ -1402,6 +1423,23 @@ impl IndicesService {
         ops: &[WriteOp],
     ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
         svc.write(shard_id, ops, &|svc, update| self.update_mapping(svc, update))
+    }
+
+    /// `write` in steps: operations of the shard request, as many calls
+    /// as needed, then finish_shard_request once.
+    pub fn write_ops(
+        &self,
+        svc: &IndexService,
+        shard_id: u32,
+        ops: &[WriteOp],
+    ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+        svc.write_ops(shard_id, ops, &|svc, update| self.update_mapping(svc, update))
+    }
+
+    /// The translog fsync and after-write check ending a shard request run
+    /// through write_ops.
+    pub fn finish_shard_request(&self, svc: &IndexService, shard_id: u32) -> Result<(), EsException> {
+        svc.finish_shard_request(shard_id)
     }
 
     /// MetadataMappingService for a dynamic mapping update (the master's
