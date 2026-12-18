@@ -15,7 +15,10 @@
 // ES93GenericFlatVectorsFormat, which records per field the raw format it
 // stores the vectors with (.vfi) and delegates them to it: Lucene's flat
 // format for float and byte vectors, the same files under another name for
-// bit vectors. The format searches by scoring every vector.
+// bit vectors. The format searches by scoring every vector. A search
+// reads a field's raw vectors and the raw format they were written with
+// (whose scorer it takes) from the flat format, or from the HNSW format
+// when the segment holds no graph for the field.
 
 use std::collections::HashMap;
 
@@ -119,6 +122,44 @@ pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<Flat
     let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
     let mut fields = read_flat_format(&load, &seg.seg_id, &suffix)?;
     Ok(Some(fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?))
+}
+
+/// A field's vectors as a knn search of one segment reads them.
+pub enum SearchVectors {
+    /// the raw format named in the .vfi, and the raw vectors
+    Raw { raw_format: String, vectors: FlatVectors },
+    /// a format or segment shape the search does not read (the reason)
+    NotSupported(String),
+}
+
+/// The raw vectors a search scores for a field of the flat format or of
+/// the HNSW format without a graph in this segment (ES93FlatVectorFormat
+/// and ES93HnswVectorsFormat fieldsReader, through
+/// ES93GenericFlatVectorsReader); the scalar-quantized formats score
+/// their quantized vectors, which is not served.
+pub fn search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVectors, BoxErr> {
+    let Some((format, suffix)) = knn_field_format(info) else {
+        return Ok(SearchVectors::NotSupported(format!("field [{}] of segment [{}] indexes no vectors", info.name, seg.seg_name)));
+    };
+    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME {
+        return Ok(SearchVectors::NotSupported(format!("vectors of the format [{format}]")));
+    }
+    let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
+    let get = |ext: &str| load(ext).ok_or_else(|| format!("missing .{ext} of vector format {suffix}"));
+    if format == crate::hnsw_vectors::HNSW_FORMAT_NAME {
+        let (entries, _) = core_codec_lucene::hnsw::read_hnsw_entries(&get("vem")?, &get("vex")?, &seg.seg_id, &suffix)?;
+        if !entries.contains_key(&info.number) {
+            return Ok(SearchVectors::NotSupported(format!("a segment holding an HNSW graph for field [{}]", info.name)));
+        }
+    }
+    let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, &seg.seg_id, &suffix)?;
+    let raw_format = raw.get(&info.number).cloned().ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
+    if raw_format != RAW_FLOAT_BYTE_FORMAT && raw_format != RAW_BIT_FORMAT {
+        return Ok(SearchVectors::NotSupported(format!("vectors of the raw format [{raw_format}]")));
+    }
+    let mut fields = read_flat_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?;
+    let vectors = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
+    Ok(SearchVectors::Raw { raw_format, vectors })
 }
 
 #[cfg(test)]

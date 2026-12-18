@@ -1209,7 +1209,7 @@ pub(crate) fn java_parse_double(text: &str) -> Result<f64, DocError> {
 }
 
 /// Float.parseFloat: rounded once, straight from the decimal digits.
-pub(crate) fn java_parse_float(text: &str) -> Result<f32, DocError> {
+pub fn java_parse_float(text: &str) -> Result<f32, DocError> {
     Ok(match java_float_literal(text)? {
         JavaFloat::NaN => f32::NAN,
         JavaFloat::Infinity { neg } => if neg { f32::NEG_INFINITY } else { f32::INFINITY },

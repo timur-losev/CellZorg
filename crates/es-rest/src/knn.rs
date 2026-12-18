@@ -1,0 +1,694 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   search/vectors/{KnnSearchBuilder,KnnVectorQueryBuilder,VectorData,KnnScoreDocQueryBuilder,
+//     KnnScoreDocQuery,VectorSimilarityQuery,DenseVectorQuery,FilteredDenseVectorQuery}.java
+//   search/builder/SearchSourceBuilder.java (the knn section)
+//   search/dfs/DfsPhase.java (executeKnnVectorQuery, singleKnnSearch)
+//   search/internal/{ContextIndexSearcher (searchLeaf),CancellableBulkScorer}.java
+//   index/mapper/vectors/DenseVectorFieldMapper.java (createKnnQuery, createKnn{Float,Byte,Bit}Query)
+//   common/lucene/search/function/MinScoreScorer.java
+//
+// k-nearest-neighbour search: the `knn` section of a search (one object or
+// an array of them) and the `knn` query. A section entry runs on every
+// shard before the query phase (search_type is then always
+// dfs_query_then_fetch): each shard collects its best k of the knn query
+// with boost 1, the coordinator keeps the best k of them all, and each
+// shard's query phase scores those of its documents with the kept scores
+// times the entry's boost, alone or as one more `should` clause beside the
+// request's query and the other entries. The knn query runs on each shard
+// on its own, as any query.
+//
+// The field's index type decides the search. A flat field is searched
+// exactly: every vector of a live document that passes the filters is
+// scored (DenseVectorQuery). As the only query of a search, its documents
+// are scored in batches of at most 64 within the windows the cancellable
+// bulk scorer opens (4096 documents, doubling to 16384, each starting at
+// the first document with a vector at or after the previous bound); with a
+// similarity threshold (a two-phase MinScoreScorer), under another query,
+// or in a segment with fewer live documents than maxDoc / 128, one by one.
+// The scorer's batched and single kernels round differently, so the path
+// shows in a score's last bits. An `hnsw` field (the default of byte and
+// bit fields) is searched approximately, num_candidates per segment, best
+// k per shard; segments without a graph are scored exhaustively, which is
+// exact (core_codec_lucene::knn). A similarity threshold keeps the
+// documents whose score reaches the threshold's score.
+//
+// Not served, each an explicit error: the quantized and bbq index types
+// and bfloat16 vectors (they score quantized or other vectors), segments
+// holding an HNSW graph, a filter on an hnsw field (Elasticsearch
+// post-filters it with a selectivity heuristic), query_vector_builder,
+// rescore_vector, inner_hits, _name, a flat knn query under another query,
+// and read-only indices (no mapping).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use core_codec_lucene::java_math::{min_f32, round_f32};
+use core_codec_lucene::knn::{exhaustive_top_k, merge_top_docs, next_bulk_batch};
+use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::search::{matching_docs_with_deleted, Query};
+use core_codec_lucene::vectors::knn_field_format;
+use es_codec::flat_vectors::{search_vectors, SearchVectors, FLAT_FORMAT_NAME};
+use es_codec::knn_scorer::{similarity_threshold, QueryVector, VectorScorer};
+use es_data::json::{JVal, Node as JNode};
+use es_data::mapping::dense_vector::{ElementType, IndexType};
+use es_data::mapping::{LeafKind, Mapping};
+use es_data::vector_value::{resolve_query_vector, QueryVectorInput, ResolvedQueryVector};
+use es_index::errors::EsException;
+use serde_json::Value;
+
+use crate::aliases::{unknown_field, xcp};
+use crate::dsl;
+
+/// KnnSearchBuilder.NUM_CANDS_LIMIT
+const NUM_CANDS_LIMIT: i32 = 10_000;
+/// KnnSearchBuilder.NUM_CANDS_MULTIPLICATIVE_FACTOR
+const NUM_CANDS_MULTIPLICATIVE_FACTOR: f32 = 1.5;
+/// SearchService.DEFAULT_SIZE
+const DEFAULT_SIZE: i32 = 10;
+/// CancellableBulkScorer.INITIAL_INTERVAL / MAX_INTERVAL
+const INITIAL_INTERVAL: i64 = 1 << 12;
+const MAX_INTERVAL: i64 = 1 << 14;
+
+/// The fields the section's parser declares (KnnSearchBuilder.PARSER).
+const SECTION_FIELDS: &[&str] = &[
+    "field",
+    "query_vector",
+    "k",
+    "num_candidates",
+    "visit_percentage",
+    "query_vector_builder",
+    "similarity",
+    "rescore_vector",
+    "filter",
+    "_name",
+    "boost",
+    "inner_hits",
+];
+
+/// The fields the query's parser declares (KnnVectorQueryBuilder.PARSER).
+const QUERY_FIELDS: &[&str] = &[
+    "field",
+    "query_vector",
+    "k",
+    "num_candidates",
+    "visit_percentage",
+    "similarity",
+    "query_vector_builder",
+    "rescore_vector",
+    "filter",
+    "boost",
+    "_name",
+];
+
+/// A knn section entry or a knn query as parsed.
+#[derive(Clone, Debug)]
+pub(crate) struct KnnRequest {
+    pub field: Option<String>,
+    pub vector: Option<QueryVectorInput>,
+    pub k: Option<i32>,
+    pub num_candidates: Option<i32>,
+    pub visit_percentage: Option<f32>,
+    pub similarity: Option<f32>,
+    /// the filter queries, built against each index's mapping
+    pub filters: Vec<Value>,
+    pub boost: f32,
+    /// a declared parameter not served (the first one given)
+    unsupported: Option<&'static str>,
+}
+
+/// A knn section entry with its k and num_candidates resolved
+/// (KnnSearchBuilder).
+#[derive(Clone, Debug)]
+pub(crate) struct KnnSearch {
+    pub request: KnnRequest,
+    pub k: i32,
+    pub num_candidates: i32,
+}
+
+/// A failure while parsing a field's value, where the parser stood.
+struct Fail {
+    loc: (usize, usize),
+    e: EsException,
+}
+
+fn at(v: &JNode) -> (usize, usize) {
+    (v.line, v.column)
+}
+
+fn fail(v: &JNode, e: EsException) -> Fail {
+    Fail { loc: at(v), e }
+}
+
+/// ObjectParser.ValueType of each declared field: whether it takes a
+/// value of this token.
+fn supports(name: &str, v: &JVal) -> bool {
+    match name {
+        "field" | "_name" => matches!(v, JVal::Str(_)),
+        "k" | "num_candidates" | "visit_percentage" | "similarity" | "boost" => matches!(v, JVal::Num { .. } | JVal::Str(_)),
+        "query_vector" => matches!(v, JVal::Obj(_) | JVal::Arr(_) | JVal::Str(_) | JVal::Num { .. }),
+        "filter" => matches!(v, JVal::Obj(_) | JVal::Arr(_)),
+        _ => matches!(v, JVal::Obj(_)),
+    }
+}
+
+/// XContentParser.floatValue: Float.parseFloat of a string's or a number's
+/// text.
+fn float_value(v: &JNode) -> Result<f32, Fail> {
+    let text = match &v.val {
+        JVal::Num { raw, .. } => raw.as_str(),
+        JVal::Str(s) => s.as_str(),
+        _ => unreachable!("checked by supports"),
+    };
+    es_data::document::java_parse_float(text).map_err(|e| fail(v, e.into()))
+}
+
+/// VectorData.parseXContent
+fn vector_value(v: &JNode) -> Result<QueryVectorInput, Fail> {
+    match &v.val {
+        JVal::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match &item.val {
+                    JVal::Num { .. } | JVal::Str(_) => out.push(float_value(item)?),
+                    other => {
+                        let reason = format!("Type [{}] not supported for query vector", other.token_name());
+                        return Err(fail(item, EsException::parsing(item.line, item.column, reason)));
+                    }
+                }
+            }
+            Ok(QueryVectorInput::Floats(out))
+        }
+        JVal::Str(s) => Ok(QueryVectorInput::Encoded(s.clone())),
+        JVal::Num { .. } => Ok(QueryVectorInput::Floats(vec![float_value(v)?])),
+        other => {
+            let reason = format!("Unknown type [{}] for parsing vector", other.token_name());
+            Err(fail(v, EsException::parsing(v.line, v.column, reason)))
+        }
+    }
+}
+
+/// declareFieldArray of queries: one query object or an array of them.
+fn filter_values(v: &JNode) -> Result<Vec<Value>, Fail> {
+    let items: Vec<&JNode> = match &v.val {
+        JVal::Arr(items) => items.iter().collect(),
+        _ => vec![v],
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if !matches!(item.val, JVal::Obj(_)) {
+            let e = EsException::parsing(item.line, item.column, "[_na] query malformed, must start with start_object");
+            return Err(fail(item, e));
+        }
+        out.push(crate::admin::to_value(item));
+    }
+    Ok(out)
+}
+
+/// The ObjectParser loop of the section's or the query's parser over an
+/// object: unknown fields, value types, and each value's parse failure
+/// wrapped in "[knn] failed to parse field [...]".
+fn parse_fields(node: &JNode, declared: &[&'static str]) -> Result<KnnRequest, EsException> {
+    let mut r = KnnRequest {
+        field: None,
+        vector: None,
+        k: None,
+        num_candidates: None,
+        visit_percentage: None,
+        similarity: None,
+        filters: Vec::new(),
+        boost: 1.0,
+        unsupported: None,
+    };
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    for (name, v) in fields {
+        let Some(&declared_name) = declared.iter().find(|d| **d == name) else {
+            return Err(xcp(v.key.unwrap_or(at(v)), unknown_field("knn", name, declared)));
+        };
+        if !supports(name, &v.val) {
+            return Err(xcp(at(v), format!("[knn] {name} doesn't support values of type: {}", v.val.token_name())));
+        }
+        let parsed = (|| -> Result<(), Fail> {
+            match declared_name {
+                "field" => {
+                    let JVal::Str(s) = &v.val else { unreachable!("checked") };
+                    r.field = Some(s.clone());
+                }
+                "query_vector" => r.vector = Some(vector_value(v)?),
+                "k" => r.k = Some(crate::documents::int_value(v).map_err(|e| fail(v, e))?),
+                "num_candidates" => r.num_candidates = Some(crate::documents::int_value(v).map_err(|e| fail(v, e))?),
+                "visit_percentage" => r.visit_percentage = Some(float_value(v)?),
+                "similarity" => r.similarity = Some(float_value(v)?),
+                "boost" => r.boost = float_value(v)?,
+                "filter" => r.filters.extend(filter_values(v)?),
+                other => {
+                    r.unsupported.get_or_insert(other);
+                }
+            }
+            Ok(())
+        })();
+        if let Err(Fail { loc, e }) = parsed {
+            return Err(xcp(loc, format!("[knn] failed to parse field [{name}]")).with_cause(e));
+        }
+    }
+    if r.field.is_none() {
+        // ConstructingObjectParser: a required constructor argument
+        return Err(EsException::illegal_argument("Required [field]"));
+    }
+    Ok(r)
+}
+
+fn not_served(parameter: &str) -> EsException {
+    EsException::not_supported(format!("parameter [{parameter}] of a knn search is not supported yet"))
+}
+
+/// SearchSourceBuilder's `knn` key: one entry object, or an array of
+/// them.
+pub(crate) fn parse_section(node: &JNode) -> Result<Vec<KnnRequest>, EsException> {
+    match &node.val {
+        JVal::Obj(_) => Ok(vec![parse_fields(node, SECTION_FIELDS)?]),
+        JVal::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if !matches!(item.val, JVal::Obj(_)) {
+                    return Err(xcp(
+                        at(item),
+                        format!(
+                            "malformed knn format, within the knn search array only objects are allowed; found {}",
+                            item.val.token_name()
+                        ),
+                    ));
+                }
+                out.push(parse_fields(item, SECTION_FIELDS)?);
+            }
+            Ok(out)
+        }
+        other => Err(EsException::parsing(node.line, node.column, format!("Unknown key for a {} in [knn].", other.token_name()))),
+    }
+}
+
+/// KnnSearchBuilder.Builder.build(size), size being the body's (-1 when
+/// it sets none): k defaults to the size, num_candidates to 1.5 k capped
+/// at 10000; then the constructor's checks.
+pub(crate) fn build_section(requests: Vec<KnnRequest>, body_size: i32) -> Result<Vec<KnnSearch>, EsException> {
+    let mut out = Vec::with_capacity(requests.len());
+    for request in requests {
+        let request_size = if body_size < 0 { DEFAULT_SIZE } else { body_size };
+        let k = request.k.unwrap_or(request_size);
+        let num_candidates = request
+            .num_candidates
+            .unwrap_or_else(|| round_f32(min_f32(NUM_CANDS_LIMIT as f32, NUM_CANDS_MULTIPLICATIVE_FACTOR * k as f32)));
+        if k < 1 {
+            return Err(EsException::illegal_argument("[k] must be greater than 0"));
+        }
+        if num_candidates < k {
+            return Err(EsException::illegal_argument("[num_candidates] cannot be less than [k]"));
+        }
+        if num_candidates > NUM_CANDS_LIMIT {
+            return Err(EsException::illegal_argument(format!("[num_candidates] cannot exceed [{NUM_CANDS_LIMIT}]")));
+        }
+        if request.visit_percentage.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
+            return Err(EsException::illegal_argument("[visit_percentage] must be between 0 and 100"));
+        }
+        if request.vector.is_none() && request.unsupported != Some("query_vector_builder") {
+            return Err(EsException::illegal_argument("either [query_vector_builder] or [query_vector] must be provided"));
+        }
+        if let Some(p) = request.unsupported {
+            return Err(not_served(p));
+        }
+        out.push(KnnSearch { request, k, num_candidates });
+    }
+    Ok(out)
+}
+
+/// KnnVectorQueryBuilder.PARSER over the query's object, then its
+/// constructor's checks (a failure there wrapped as the
+/// ConstructingObjectParser wraps it).
+pub(crate) fn parse_query(node: &JNode) -> Result<KnnRequest, EsException> {
+    let request = parse_fields(node, QUERY_FIELDS)?;
+    let check = || -> Result<(), EsException> {
+        if request.k.is_some_and(|k| k < 1) {
+            return Err(EsException::illegal_argument("[k] must be greater than 0"));
+        }
+        if request.num_candidates.is_some_and(|n| n > NUM_CANDS_LIMIT) {
+            return Err(EsException::illegal_argument(format!("[num_candidates] cannot exceed [{NUM_CANDS_LIMIT}]")));
+        }
+        if let (Some(k), Some(n)) = (request.k, request.num_candidates) {
+            if n < k {
+                return Err(EsException::illegal_argument("[num_candidates] cannot be less than [k]"));
+            }
+        }
+        if request.visit_percentage.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
+            return Err(EsException::illegal_argument("[visit_percentage] must be between 0.0 and 100.0"));
+        }
+        if request.vector.is_none() && request.unsupported != Some("query_vector_builder") {
+            return Err(EsException::illegal_argument("either [query_vector] or [query_vector_builder] must be provided"));
+        }
+        Ok(())
+    };
+    check().map_err(|e| {
+        EsException::java("x_content_parse_exception", "Failed to build [knn] after last required field arrived").with_cause(e)
+    })?;
+    if let Some(p) = request.unsupported {
+        return Err(not_served(p));
+    }
+    Ok(request)
+}
+
+/// KnnVectorQueryBuilder.doToQuery's k and num_candidates for a query
+/// that may set neither: k from the request's size (10 when it sets none),
+/// no more than num_candidates; num_candidates 1.5 k capped at 10000.
+pub(crate) fn query_k(request: &KnnRequest, request_size: Option<i32>) -> (i32, i32) {
+    let k = match request.k {
+        Some(k) => k,
+        None => {
+            let k = match request_size {
+                Some(size) if size >= 0 => size,
+                _ => DEFAULT_SIZE,
+            };
+            request.num_candidates.map_or(k, |n| k.min(n))
+        }
+    };
+    let num_candidates = request
+        .num_candidates
+        .unwrap_or_else(|| round_f32(min_f32(NUM_CANDS_MULTIPLICATIVE_FACTOR * k as f32, NUM_CANDS_LIMIT as f32)));
+    (k, num_candidates)
+}
+
+/// One knn search as an index runs it.
+pub(crate) enum KnnPlan {
+    /// the field is unmapped, or no document has set its dimensions
+    NoDocs,
+    Field(FieldPlan),
+}
+
+pub(crate) struct FieldPlan {
+    field: String,
+    /// an approximate (hnsw) index type; else flat, scored exactly
+    hnsw: bool,
+    query: QueryVector,
+    filter: Option<Query>,
+    /// VectorSimilarityQuery's docScore
+    min_score: Option<f32>,
+    k: usize,
+    num_candidates: usize,
+}
+
+/// KnnVectorQueryBuilder.doToQuery, then DenseVectorFieldType.createKnnQuery,
+/// against one index's mapping: `alias_filter` is the filter of the aliases
+/// the index was reached through, added to the knn filters.
+pub(crate) fn translate(
+    request: &KnnRequest,
+    k: i32,
+    num_candidates: i32,
+    mapping: Option<&Mapping>,
+    types: &dsl::FieldTypes,
+    alias_filter: Option<&Query>,
+    index: &str,
+    index_uuid: &str,
+) -> Result<KnnPlan, EsException> {
+    // SearchExecutionContext.toQuery: a failure building the query
+    let shard_failure = |e: EsException| {
+        EsException::new("query_shard_exception", format!("failed to create query: {}", e.reason), 400)
+            .with_index(index, index_uuid)
+            .with_cause(e)
+    };
+    let Some(mapping) = mapping else {
+        return Err(EsException::not_supported(format!("a knn search of read-only index [{index}] is not supported yet")));
+    };
+    let field = request.field.clone().expect("checked by the parser");
+    let Some(mapped) = mapping.lookup(&field) else {
+        return Ok(KnnPlan::NoDocs);
+    };
+    let LeafKind::DenseVector(dv) = &mapped.kind else {
+        return Err(shard_failure(EsException::illegal_argument("[knn] queries are only supported on [dense_vector] fields")));
+    };
+    let mut filters = Vec::with_capacity(request.filters.len() + 1);
+    for f in &request.filters {
+        filters.push(dsl::parse_query(f, types).map_err(crate::action::dsl_exception)?);
+    }
+    if let Some(f) = alias_filter {
+        filters.push(f.clone());
+    }
+    if !mapped.index {
+        return Err(shard_failure(EsException::illegal_argument(format!(
+            "to perform knn search on field [{field}], its mapping must have [index] set to [true]"
+        ))));
+    }
+    let Some(dims) = dv.dims else {
+        return Ok(KnnPlan::NoDocs);
+    };
+    let element = dv.element_type;
+    if element == ElementType::Bfloat16 {
+        return Err(EsException::not_supported(format!(
+            "a knn search on dense_vector field [{field}] of element type [bfloat16] is not supported yet"
+        )));
+    }
+    let vector = request.vector.as_ref().expect("checked by the parser");
+    let resolved = resolve_query_vector(dv, dims, vector).map_err(|e| shard_failure(EsException::illegal_argument(e)))?;
+    let query = match resolved {
+        ResolvedQueryVector::Floats(v) => QueryVector::Float(v),
+        ResolvedQueryVector::Bytes(b) => QueryVector::Byte(b.into_iter().map(|x| x as i8).collect()),
+    };
+    let hnsw = match dv.index_options.as_ref().map(|io| io.ty) {
+        Some(IndexType::Flat) => false,
+        Some(IndexType::Hnsw) => true,
+        None if matches!(element, ElementType::Byte | ElementType::Bit) => true,
+        other => {
+            let what = other.map_or("the default vectors format".to_string(), |t| format!("the [{}] index type", t.name()));
+            return Err(EsException::not_supported(format!(
+                "a knn search on dense_vector field [{field}] with {what} is not supported yet"
+            )));
+        }
+    };
+    let filter = match filters.len() {
+        0 => None,
+        _ => Some(Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: filters }),
+    };
+    if hnsw && filter.is_some() {
+        return Err(EsException::not_supported(format!(
+            "a filtered knn search on dense_vector field [{field}] with the [hnsw] index type is not supported yet"
+        )));
+    }
+    if hnsw && num_candidates < 1 {
+        // AbstractKnnVectorQuery's constructor (Lucene's k is num_candidates)
+        return Err(shard_failure(EsException::illegal_argument(format!("k must be at least 1, got: {num_candidates}"))));
+    }
+    let similarity = dv.similarity.expect("an indexed dense_vector field has a similarity");
+    let min_score = request.similarity.map(|s| similarity_threshold(similarity.name(), element.name(), dims as usize, s));
+    Ok(KnnPlan::Field(FieldPlan {
+        field,
+        hnsw,
+        query,
+        filter,
+        min_score,
+        k: k.max(0) as usize,
+        num_candidates: num_candidates.max(0) as usize,
+    }))
+}
+
+/// (leaf, local doc, score)
+pub(crate) type LeafHit = (usize, i32, f32);
+
+fn read_error(e: impl std::fmt::Display) -> EsException {
+    EsException::internal(e.to_string())
+}
+
+/// The documents of one shard the plan's query matches, with its scores
+/// (boost 1): every accepted vector of a flat field, the best k of an
+/// hnsw field; then the similarity threshold. `top_level`: the query is
+/// the whole of what the shard searches (the bulk scoring path).
+fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) -> Result<Vec<LeafHit>, EsException> {
+    let filtered = match &plan.filter {
+        Some(f) => Some(matching_docs_with_deleted(reader, f).map_err(read_error)?),
+        None => None,
+    };
+    let mut flat_hits: Vec<LeafHit> = Vec::new();
+    let mut hnsw_lists: Vec<Vec<(i32, f32)>> = Vec::new();
+    let mut hnsw_leaves: Vec<usize> = Vec::new();
+    for (li, leaf) in reader.leaves.iter().enumerate() {
+        let Some(info) = leaf.seg.field(&plan.field) else { continue };
+        let Some((format, _)) = knn_field_format(info) else { continue };
+        if plan.hnsw && format == FLAT_FORMAT_NAME {
+            return Err(EsException::not_supported(format!(
+                "an approximate knn search of field [{}] over a segment written with the [flat] index type is not supported yet",
+                plan.field
+            )));
+        }
+        let (raw_format, vectors) = match search_vectors(&leaf.seg, info).map_err(read_error)? {
+            SearchVectors::Raw { raw_format, vectors } => (raw_format, vectors),
+            SearchVectors::NotSupported(what) => {
+                return Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")));
+            }
+        };
+        let scorer = VectorScorer::new(&vectors, &raw_format, plan.query.clone()).map_err(read_error)?;
+        let live = leaf.live.as_deref();
+        let is_live = |doc: i32| live.is_none_or(|bits| bits[doc as usize]);
+        if plan.hnsw {
+            // Lucene99HnswVectorsReader.search: the live documents' ordinals
+            let accepted = |ord: usize| is_live(vectors.docs[ord]);
+            hnsw_lists.push(exhaustive_top_k(&scorer, &accepted, plan.num_candidates));
+            hnsw_leaves.push(li);
+            continue;
+        }
+        // the vectors' documents that pass the filter (deleted ones
+        // included: the iterators do not know of deletions)
+        let docs: Vec<(i32, usize)> = match &filtered {
+            Some(per_leaf) => {
+                let mut passing = per_leaf[li].iter().peekable();
+                let mut out = Vec::new();
+                for (ord, &doc) in vectors.docs.iter().enumerate() {
+                    while passing.next_if(|d| **d < doc).is_some() {}
+                    if passing.peek().is_some_and(|d| **d == doc) {
+                        out.push((doc, ord));
+                    }
+                }
+                out
+            }
+            None => vectors.docs.iter().enumerate().map(|(ord, &doc)| (doc, ord)).collect(),
+        };
+        let num_docs = live.map_or(leaf.seg.max_doc as usize, |bits| bits.iter().filter(|b| **b).count());
+        let bulk = top_level && plan.min_score.is_none() && num_docs >= (leaf.seg.max_doc >> 7) as usize;
+        if bulk {
+            // CancellableBulkScorer over DenseVectorBulkScorer: windows
+            // from doc 0, each scored in VectorScorer.Bulk batches; a window
+            // ends where its scoring left the iterator
+            let mut pos = 0usize;
+            let mut min: i64 = 0;
+            let mut interval = INITIAL_INTERVAL;
+            while min < i32::MAX as i64 {
+                let up_to = (min + interval).min(i32::MAX as i64) as i32;
+                loop {
+                    let batch = next_bulk_batch(&docs, live, &mut pos, up_to);
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let ords: Vec<usize> = batch.iter().map(|&(_, ord)| ord).collect();
+                    for (&(doc, _), score) in batch.iter().zip(scorer.bulk_score(&ords)) {
+                        flat_hits.push((li, doc, score));
+                    }
+                }
+                min = docs.get(pos).map_or(i32::MAX as i64, |&(doc, _)| doc as i64);
+                interval = (interval << 1).min(MAX_INTERVAL);
+            }
+        } else {
+            for &(doc, ord) in &docs {
+                if is_live(doc) {
+                    let score = scorer.score(ord);
+                    if plan.min_score.is_none_or(|m| score >= m) {
+                        flat_hits.push((li, doc, score));
+                    }
+                }
+            }
+        }
+    }
+    if !plan.hnsw {
+        return Ok(flat_hits);
+    }
+    // ESKnnFloatVectorQuery.mergeLeafResults: the best k of the leaves
+    let merged = merge_top_docs(&hnsw_lists, plan.k);
+    Ok(merged
+        .into_iter()
+        .map(|(i, doc, score)| (hnsw_leaves[i], doc, score))
+        .filter(|&(_, _, score)| plan.min_score.is_none_or(|m| score >= m))
+        .collect())
+}
+
+/// The global order of a shard's hits (TopScoreDocCollector): score
+/// descending, then doc.
+fn by_score_then_doc(reader: &IndexReader) -> impl Fn(&LeafHit, &LeafHit) -> std::cmp::Ordering + '_ {
+    move |a, b| {
+        let doc = |h: &LeafHit| reader.leaves[h.0].doc_base + h.1;
+        b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal).then(doc(a).cmp(&doc(b)))
+    }
+}
+
+/// DfsPhase.singleKnnSearch: the shard's best k of the knn query (boost
+/// 1), in score order.
+pub(crate) fn dfs_top_k(plan: &KnnPlan, reader: &mut IndexReader, k: usize) -> Result<Vec<LeafHit>, EsException> {
+    let KnnPlan::Field(plan) = plan else { return Ok(Vec::new()) };
+    let mut hits = shard_matches(plan, reader, true)?;
+    hits.sort_by(by_score_then_doc(reader));
+    hits.truncate(k);
+    Ok(hits)
+}
+
+/// KnnScoreDocQuery: the given hits with their scores times `boost`.
+pub(crate) fn doc_scores(reader: &IndexReader, hits: &[LeafHit], boost: f32) -> Query {
+    let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
+    for &(li, doc, score) in hits {
+        by_segment.entry(reader.leaves[li].seg.seg_name.clone()).or_default().push((doc, score * boost));
+    }
+    for docs in by_segment.values_mut() {
+        docs.sort_by_key(|&(doc, _)| doc);
+    }
+    Query::DocScores(Arc::new(by_segment))
+}
+
+/// The knn query as one shard runs it: its matches scored times `boost`.
+/// A flat field's query under another query is refused (its scores would
+/// come from the per-document path of a Lucene scorer not ported).
+pub(crate) fn shard_query(plan: &KnnPlan, reader: &mut IndexReader, boost: f32, top_level: bool) -> Result<Query, EsException> {
+    let KnnPlan::Field(plan) = plan else { return Ok(Query::MatchNone) };
+    if !plan.hnsw && !top_level {
+        return Err(EsException::not_supported(format!(
+            "a knn query on flat-indexed field [{}] combined with other queries or alias filters is not supported yet",
+            plan.field
+        )));
+    }
+    let hits = shard_matches(plan, reader, top_level)?;
+    Ok(doc_scores(reader, &hits, boost))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> JNode {
+        es_data::json::parse(json.as_bytes()).unwrap()
+    }
+
+    fn section(json: &str, size: i32) -> Result<Vec<KnnSearch>, String> {
+        let node = parse(json);
+        parse_section(&node).and_then(|r| build_section(r, size)).map_err(|e| format!("{}: {}", e.error_type, e.reason))
+    }
+
+    #[test]
+    fn section_defaults_and_checks() {
+        let s = section(r#"{"field":"v","query_vector":[1,2]}"#, -1).unwrap();
+        assert_eq!((s[0].k, s[0].num_candidates), (10, 15));
+        let s = section(r#"{"field":"v","query_vector":[1,2]}"#, 3).unwrap();
+        assert_eq!((s[0].k, s[0].num_candidates), (3, 5));
+        let s = section(r#"[{"field":"v","query_vector":"0102","k":20000,"num_candidates":10000}]"#, -1);
+        assert_eq!(s.unwrap_err(), "illegal_argument_exception: [num_candidates] cannot be less than [k]");
+        let s = section(r#"{"field":"v","query_vector":[1],"k":0}"#, -1);
+        assert_eq!(s.unwrap_err(), "illegal_argument_exception: [k] must be greater than 0");
+        let s = section(r#"{"field":"v"}"#, -1);
+        assert_eq!(s.unwrap_err(), "illegal_argument_exception: either [query_vector_builder] or [query_vector] must be provided");
+        let s = section(r#"{"query_vector":[1]}"#, -1);
+        assert_eq!(s.unwrap_err(), "illegal_argument_exception: Required [field]");
+        let s = section(r#"{"field":"v","num_candidate":3}"#, -1);
+        assert_eq!(s.unwrap_err(), "x_content_parse_exception: [1:14] [knn] unknown field [num_candidate] did you mean [num_candidates]?");
+        let s = section(r#"{"field":"v","k":true}"#, -1);
+        assert_eq!(s.unwrap_err(), "x_content_parse_exception: [1:18] [knn] k doesn't support values of type: VALUE_BOOLEAN");
+        let s = section(r#"{"field":"v","query_vector":[1,{}]}"#, -1);
+        assert_eq!(s.unwrap_err(), "x_content_parse_exception: [1:32] [knn] failed to parse field [query_vector]");
+    }
+
+    #[test]
+    fn query_k_follows_the_request_size() {
+        let node = parse(r#"{"field":"v","query_vector":[1],"num_candidates":4}"#);
+        let r = parse_query(&node).unwrap();
+        assert_eq!(query_k(&r, None), (4, 4));
+        assert_eq!(query_k(&r, Some(2)), (2, 4));
+        let node = parse(r#"{"field":"v","query_vector":[1]}"#);
+        let r = parse_query(&node).unwrap();
+        assert_eq!(query_k(&r, Some(0)), (0, 0));
+        let node = parse(r#"{"field":"v","query_vector":[1],"k":5,"num_candidates":4}"#);
+        let e = parse_query(&node).unwrap_err();
+        assert_eq!(e.reason, "Failed to build [knn] after last required field arrived");
+    }
+}

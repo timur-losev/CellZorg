@@ -123,6 +123,10 @@ pub enum Query {
     FieldExists { field: String },
     /// ConstantScoreQuery: the inner query's matches, each scoring 1.0
     ConstantScore(Box<Query>),
+    /// AbstractKnnVectorQuery.DocAndScoreQuery: given documents with given
+    /// scores, by segment name (local docIDs ascending); the scores are
+    /// final (any boost applied)
+    DocScores(std::sync::Arc<BTreeMap<String, Vec<(i32, f32)>>>),
 }
 
 pub struct Hit {
@@ -213,7 +217,8 @@ fn build_scorers(
         | Query::MatchAll
         | Query::MatchNone
         | Query::TermSet { .. }
-        | Query::FieldExists { .. } => {}
+        | Query::FieldExists { .. }
+        | Query::DocScores(_) => {}
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
@@ -342,6 +347,9 @@ fn eval_leaf(
         }
         Query::ConstantScore(inner) => Ok(eval_leaf(seg, inner, scorers)?.into_keys().map(|d| (d, 1.0f32)).collect()),
         Query::MatchNone => Ok(Matches::new()),
+        Query::DocScores(by_segment) => {
+            Ok(by_segment.get(&seg.seg_name).map(|docs| docs.iter().copied().collect()).unwrap_or_default())
+        }
         Query::TermSet { field, terms } => {
             let mut out = Matches::new();
             let states: Vec<_> = match seg.field_data(field)? {
@@ -447,6 +455,18 @@ pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>
             .filter(|d| leaf.live.as_ref().is_none_or(|bits| bits[*d as usize]))
             .collect();
         out.push(docs);
+    }
+    Ok(out)
+}
+
+/// The matching local docIDs per leaf, deleted documents included (what a
+/// Weight's iterator yields; live docs are applied by the caller).
+pub fn matching_docs_with_deleted(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, Similarity::LUCENE_BM25, &mut scorers)?;
+    let mut out = Vec::with_capacity(reader.leaves.len());
+    for leaf in reader.leaves.iter_mut() {
+        out.push(eval_leaf(&mut leaf.seg, q, &scorers)?.into_keys().collect());
     }
     Ok(out)
 }

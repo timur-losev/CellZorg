@@ -14,6 +14,7 @@
 //     computeSquaredMagnitude, createByteBuffer, writeValues, readValue,
 //     syntheticVectorsLoader, IndexedSyntheticFieldLoader.docValuesLoader / copyVectorAsList)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DecodedVector.java
+//   server/src/main/java/org/elasticsearch/search/vectors/VectorData.java (asFloatVector, asByteVector)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/BFloat16.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/BFloat16Support.java
 //   libs/simdvec/native/src/vec/c/amd64/vec_f32_1.cpp (vec_dotf32)
@@ -26,7 +27,9 @@
 // vector's magnitude as a float (little-endian after floats and bfloat16,
 // big-endian after bytes: the byte buffer's order, which only the float
 // elements set). Fetching reads the doc value back into the list of values
-// the source shows.
+// the source shows. A knn query's vector is resolved against the field
+// the same way (Element.resolveAndValidate): decoded, checked, and a
+// cosine float query normalized.
 //
 // The value of an indexed field (index: true) is checked against the
 // field's similarity too and becomes the vector of the field's vector index
@@ -736,9 +739,136 @@ pub fn doc_value_json(dv: &DenseVector, bytes: &[u8]) -> Option<String> {
     Some(format!("[{}]", parts.join(",")))
 }
 
+/// A knn query vector as the request gives it (VectorData): floats, or an
+/// encoded (hex or base64) string resolved against the field.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueryVectorInput {
+    Floats(Vec<f32>),
+    Encoded(String),
+}
+
+/// A knn query vector resolved against its field: floats for float fields,
+/// bytes for byte and bit fields (eight dimensions a byte).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResolvedQueryVector {
+    Floats(Vec<f32>),
+    Bytes(Vec<u8>),
+}
+
+/// Element.checkDimensions (BitElement: eight dimensions a query byte).
+fn check_query_dimensions(element: ElementType, dims: i32, query_length: usize) -> Result<(), String> {
+    let qv = if element == ElementType::Bit { query_length * 8 } else { query_length };
+    if dims as usize != qv {
+        return Err(format!("The query vector has a different number of dimensions [{qv}] than the document vectors [{dims}]."));
+    }
+    Ok(())
+}
+
+/// VectorData.asByteVector of float values: ByteElement.checkVectorBounds
+/// (NaN and infinite values, then decimals and the byte range, the first
+/// failing dimension previewed), then a cast of each value.
+fn floats_as_bytes(v: &[f32]) -> Result<Vec<u8>, String> {
+    check_vector_bounds(ElementType::Byte, v)?;
+    for (index, &value) in v.iter().enumerate() {
+        let mut msg = if value % 1.0 != 0.0 {
+            format!(
+                "element_type [byte] vectors only support non-decimal values but found decimal value [{}] at dim [{index}];",
+                java_float(value)
+            )
+        } else if !(-128.0..=127.0).contains(&value) {
+            format!(
+                "element_type [byte] vectors only support integers between [-128, 127] but found [{}] at dim [{index}];",
+                java_float(value)
+            )
+        } else {
+            continue;
+        };
+        append_error_elements(&mut msg, v);
+        return Err(msg);
+    }
+    Ok(v.iter().map(|&x| x as i8 as u8).collect())
+}
+
+/// DenseVectorFieldType.resolveQueryVector, then Element.resolveAndValidate
+/// for the field's own similarity: an encoded vector is decoded (hex when
+/// it is hex of the vector's length, else base64); byte values widen to
+/// floats for a float field, float values narrow to bytes for a byte or
+/// bit field; the dimensions are checked; float fields refuse NaN and
+/// infinite values; dot_product and cosine fields check the magnitude
+/// (computed with ESVectorUtil.dotProduct), and a cosine float query that
+/// is not unit length is normalized (normalizeQueryVector). Err is the
+/// IllegalArgumentException message. bfloat16 fields are not served.
+pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInput) -> Result<ResolvedQueryVector, String> {
+    enum Data {
+        Floats(Vec<f32>),
+        Bytes(Vec<u8>),
+    }
+    let data = match input {
+        QueryVectorInput::Floats(v) => Data::Floats(v.clone()),
+        QueryVectorInput::Encoded(text) => match decode(text, dv.element_type, dims as usize, true)? {
+            Decoded::Bytes(b) => Data::Bytes(b),
+            Decoded::Floats(f) => Data::Floats(f),
+        },
+    };
+    let similarity = dv.similarity;
+    match dv.element_type {
+        ElementType::Float => {
+            let mut v = match data {
+                Data::Floats(f) => f,
+                Data::Bytes(b) => b.iter().map(|&x| x as i8 as f32).collect(),
+            };
+            check_query_dimensions(ElementType::Float, dims, v.len())?;
+            check_vector_bounds(ElementType::Float, &v)?;
+            if matches!(similarity, Some(VectorSimilarity::DotProduct | VectorSimilarity::Cosine)) {
+                let squared = squared_magnitude(&v);
+                check_float_magnitude(&v, squared, similarity)?;
+                if is_normalized(similarity) && !is_unit_vector(squared) {
+                    let length = (squared as f64).sqrt() as f32;
+                    for x in &mut v {
+                        *x /= length;
+                    }
+                }
+            }
+            Ok(ResolvedQueryVector::Floats(v))
+        }
+        ElementType::Byte | ElementType::Bit => {
+            let element = dv.element_type;
+            let b = match data {
+                Data::Bytes(b) => b,
+                Data::Floats(f) => floats_as_bytes(&f)?,
+            };
+            check_query_dimensions(element, dims, b.len())?;
+            if element == ElementType::Byte && matches!(similarity, Some(VectorSimilarity::DotProduct | VectorSimilarity::Cosine)) {
+                let squared = b.iter().map(|&x| (x as i8 as i32) * (x as i8 as i32)).sum::<i32>() as f32;
+                check_byte_magnitude(&b, squared, similarity)?;
+            }
+            Ok(ResolvedQueryVector::Bytes(b))
+        }
+        ElementType::Bfloat16 => Err("a knn query on a bfloat16 dense_vector field is not supported yet".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_vectors() {
+        let dv = |element, similarity| DenseVector { element_type: element, dims: Some(2), similarity, index_options: None };
+        let cosine = dv(ElementType::Float, Some(VectorSimilarity::Cosine));
+        let r = resolve_query_vector(&cosine, 2, &QueryVectorInput::Floats(vec![3.0, 4.0])).unwrap();
+        assert_eq!(r, ResolvedQueryVector::Floats(vec![0.6, 0.8]));
+        let e = resolve_query_vector(&cosine, 2, &QueryVectorInput::Floats(vec![3.0])).unwrap_err();
+        assert_eq!(e, "The query vector has a different number of dimensions [1] than the document vectors [2].");
+        let bytes = dv(ElementType::Byte, Some(VectorSimilarity::L2Norm));
+        let e = resolve_query_vector(&bytes, 2, &QueryVectorInput::Floats(vec![1.5, 2.0])).unwrap_err();
+        assert!(e.starts_with("element_type [byte] vectors only support non-decimal values but found decimal value [1.5] at dim [0];"));
+        let r = resolve_query_vector(&bytes, 2, &QueryVectorInput::Encoded("01ff".into())).unwrap();
+        assert_eq!(r, ResolvedQueryVector::Bytes(vec![1, 255]));
+        let bits = DenseVector { dims: Some(16), ..dv(ElementType::Bit, Some(VectorSimilarity::L2Norm)) };
+        let e = resolve_query_vector(&bits, 16, &QueryVectorInput::Floats(vec![1.0])).unwrap_err();
+        assert_eq!(e, "The query vector has a different number of dimensions [8] than the document vectors [16].");
+    }
 
     #[test]
     fn bfloat16_rounds_to_nearest_even() {

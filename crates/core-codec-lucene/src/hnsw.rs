@@ -103,6 +103,22 @@ pub struct HnswFieldEntry {
 /// graph (a field with graph levels is refused: reading graphs is not
 /// ported); the .vex is checked for its header and footer.
 pub fn read_graphless_hnsw(vem: &[u8], vex: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &str) -> Result<HashMap<i32, HnswFieldEntry>> {
+    let (entries, graph) = read_hnsw_entries(vem, vex, seg_id, suffix)?;
+    if let Some(number) = graph {
+        return Err(CorruptIndex::msg(0, format!("field {number}: reading HNSW graphs is not supported yet")));
+    }
+    Ok(entries)
+}
+
+/// Lucene99HnswVectorsReader.readFields up to the first field that has a
+/// graph, whose levels are not read here: the entries of the fields before
+/// it, and that field's number (None when no field has a graph).
+pub fn read_hnsw_entries(
+    vem: &[u8],
+    vex: &[u8],
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+) -> Result<(HashMap<i32, HnswFieldEntry>, Option<i32>)> {
     codec_util::check_footer(vem)?;
     codec_util::check_footer(vex)?;
     let mut idx = ByteSliceInput::new(vex);
@@ -124,11 +140,11 @@ pub fn read_graphless_hnsw(vem: &[u8], vex: &[u8], seg_id: &[u8; ID_LENGTH], suf
         let m = input.read_vint()? as i32;
         let num_levels = input.read_vint()? as u32;
         if num_levels != 0 {
-            return Err(CorruptIndex::msg(0, format!("field {number}: reading HNSW graphs is not supported yet")));
+            return Ok((out, Some(number)));
         }
         out.insert(number, HnswFieldEntry { encoding, similarity, dims, count, m, num_levels });
     }
-    Ok(out)
+    Ok((out, None))
 }
 
 #[cfg(test)]

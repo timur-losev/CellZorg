@@ -1239,7 +1239,7 @@ fn action_long_value(v: &JNode) -> Result<i64, EsException> {
 /// XContentParser.intValue (coercing): a string through
 /// AbstractXContentParser.parseInt (Double.parseDouble, range-checked,
 /// truncated), a number through Jackson's getIntValue.
-fn int_value(v: &JNode) -> Result<i32, EsException> {
+pub(crate) fn int_value(v: &JNode) -> Result<i32, EsException> {
     match &v.val {
         JVal::Str(s) => {
             let d = java_parse_double(s)?;

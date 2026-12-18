@@ -18,6 +18,9 @@
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
+//   action/search/DfsQueryPhase.java (mergeKnnResults)
+//   action/search/SearchDfsQueryThenFetchAsyncAction.java (rewriteShardSearchRequest)
+//   search/builder/SearchSourceBuilder.java (query(): the sub-searches)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -31,23 +34,30 @@
 // reader (the last refresh); read-only indices from each shard's latest
 // commit. Response bytes follow ES key order and float formatting; took
 // naturally differs. Shards run one after another on this node; ES runs
-// them concurrently, which changes no response byte.
+// them concurrently, which changes no response byte. A request with a knn
+// section runs its knn searches on every shard first (knn.rs), keeps the
+// best k of each across the shards, and searches each shard with the
+// request's query and the kept knn hits as `should` clauses.
 //
 // Not served, each an explicit error: the can_match pre-filter (more than
 // 128 shards, or a write-blocked index, under a query that can rewrite to
-// match_none), and a search whose query translates for some indices and
-// not others (Elasticsearch answers partial results with shard failures).
+// match_none), a search whose query translates for some indices and
+// not others (Elasticsearch answers partial results with shard failures),
+// and a knn section beside a query scored with term statistics over more
+// than one shard (the DFS phase's global statistics are not computed).
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
+use core_codec_lucene::knn::merge_top_docs;
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{count, matching_docs, search_with, Hit, Query, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
+use es_data::json::{JVal, Node as JNode};
 use serde_json::Value;
 
 use crate::action::{dsl_exception, Node, Resolved};
@@ -56,6 +66,7 @@ use crate::dsl::{self, DslError};
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{java_float, string};
+use crate::knn::{KnnPlan, KnnRequest, KnnSearch, LeafHit};
 use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
 use crate::rest::RestRequest;
 use crate::source_filter::{detected_as_json, not_x_content, undetected_source, FetchSourceContext, SourceFilter};
@@ -74,7 +85,7 @@ const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 +
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
 const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
-const SEARCH_BODY_KEYS: &[&str] = &["query", "size", "from", "aggs", "aggregations", "_source"];
+const SEARCH_BODY_KEYS: &[&str] = &["query", "size", "from", "aggs", "aggregations", "_source", "knn"];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
 fn internal(e: impl std::fmt::Display) -> EsException {
@@ -155,6 +166,23 @@ impl Target<'_> {
         }
     }
 
+    /// The mapping of a managed index (a read-only index has none).
+    fn mapping(&self) -> Option<std::sync::Arc<es_data::mapping::Mapping>> {
+        match &self.source {
+            Resolved::Managed(svc) => Some(svc.mapping()),
+            Resolved::Static(_) => None,
+        }
+    }
+
+    /// The index's UUID (`_na_` for a read-only index served from a
+    /// directory).
+    fn uuid(&self) -> String {
+        match &self.source {
+            Resolved::Managed(svc) => svc.uuid().to_string(),
+            Resolved::Static(_) => "_na_".to_string(),
+        }
+    }
+
     /// The field types the queries and aggregations over this index see.
     /// The source loader of the index for this fetch (FetchPhase:
     /// maybeExcludeVectorFields, then newSourceLoader). A read-only index
@@ -182,13 +210,64 @@ impl Target<'_> {
     }
 }
 
-/// What one index runs: its query, the field types it was built against,
-/// and the window (the same for every index).
+/// What one index runs: its query, the filter of the aliases it was
+/// reached through, its knn searches, the field types it was built
+/// against, and the window (the same for every index).
 struct Translated {
-    query: Query,
+    main: MainPlan,
+    alias_filter: Option<Query>,
+    /// each knn section entry: its plan, k and boost
+    knn: Vec<(KnnPlan, i32, f32)>,
     kinds: Kinds,
     size: usize,
     from: usize,
+}
+
+/// The request's query as an index runs it.
+enum MainPlan {
+    /// no query given
+    None,
+    Query(Query),
+    /// a knn query as the whole query, with its boost
+    Knn(KnnPlan, f32),
+}
+
+impl Translated {
+    /// SearchSourceBuilder.query() after rewriteShardSearchRequest, then
+    /// DefaultSearchContext.buildFilteredQuery: the request's query and
+    /// each knn entry's hits on this shard as `should` clauses (one alone
+    /// as itself, none: match_all), filtered by the aliases.
+    fn shard_query(&self, reader: &mut IndexReader, knn_hits: &[Vec<Vec<LeafHit>>], shard: usize) -> Result<Query, EsException> {
+        let top_level = self.alias_filter.is_none() && self.knn.is_empty();
+        let mut clauses: Vec<Query> = Vec::with_capacity(1 + self.knn.len());
+        match &self.main {
+            MainPlan::None => {}
+            MainPlan::Query(q) => clauses.push(q.clone()),
+            MainPlan::Knn(plan, boost) => clauses.push(crate::knn::shard_query(plan, reader, *boost, top_level)?),
+        }
+        for (i, (_, _, boost)) in self.knn.iter().enumerate() {
+            clauses.push(crate::knn::doc_scores(reader, &knn_hits[i][shard], *boost));
+        }
+        let combined = match clauses.len() {
+            0 => Query::MatchAll,
+            1 => clauses.pop().expect("one"),
+            _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new() },
+        };
+        Ok(with_alias_filter(combined, self.alias_filter.clone()))
+    }
+
+    /// The request's query scores with term statistics, which a DFS phase
+    /// would gather across the shards.
+    fn uses_term_statistics(&self) -> bool {
+        fn scored(q: &Query) -> bool {
+            match q {
+                Query::Term { .. } | Query::Phrase { .. } => true,
+                Query::Bool { must, should, .. } => must.iter().chain(should).any(scored),
+                _ => false,
+            }
+        }
+        matches!(&self.main, MainPlan::Query(q) if scored(q))
+    }
 }
 
 /// The request as each shard runs it.
@@ -210,23 +289,41 @@ impl ShardRequest {
     }
 
     /// The query, size and from as the body and URL give them, the query
-    /// built against `types`.
-    fn parse(&self, types: &dsl::FieldTypes) -> Result<(Query, usize, usize), EsException> {
+    /// built against `types`, and the knn section.
+    fn parse(&self, types: &dsl::FieldTypes) -> Result<Parsed, EsException> {
         let (size, from) = if self.is_search { (self.size, self.from) } else { (None, None) };
-        parse_request(self.q.clone(), size, from, &self.body, types, self.body_keys()).map_err(dsl_exception)
+        parse_request(self.q.clone(), size, from, &self.body, types, self.body_keys())
     }
 
-    /// The query one index runs: built against its mapping, with the
-    /// filters of the aliases it was reached through.
+    /// What one index runs: the query and the knn searches built against
+    /// its mapping, with the filter of the aliases it was reached through
+    /// (also a filter of every knn search).
     fn translate(&self, project: Option<&Project>, target: &Target) -> Result<Translated, EsException> {
         let kinds = target.kinds()?;
         let types = dsl::FieldTypes::Mapping(&kinds);
-        let (query, size, from) = self.parse(&types)?;
+        let parsed = self.parse(&types)?;
         let alias_filter = match (project, &target.filtering) {
             (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
             _ => None,
         };
-        Ok(Translated { query: with_alias_filter(query, alias_filter), kinds, size, from })
+        let (mapping, uuid) = (target.mapping(), target.uuid());
+        let plan = |request: &KnnRequest, k: i32, num_candidates: i32| {
+            let filter = alias_filter.as_ref();
+            crate::knn::translate(request, k, num_candidates, mapping.as_deref(), &types, filter, &target.name, &uuid)
+        };
+        let main = match &parsed.main {
+            MainQuery::Dsl(q) if parsed.has_query => MainPlan::Query(q.clone()),
+            MainQuery::Dsl(_) => MainPlan::None,
+            MainQuery::Knn(request) => {
+                let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
+                MainPlan::Knn(plan(request, k, num_candidates)?, request.boost)
+            }
+        };
+        let mut knn = Vec::with_capacity(parsed.knn.len());
+        for search in &parsed.knn {
+            knn.push((plan(&search.request, search.k, search.num_candidates)?, search.k, search.request.boost));
+        }
+        Ok(Translated { main, alias_filter, knn, kinds, size: parsed.size, from: parsed.from })
     }
 
     /// SearchService.canRewriteToMatchNone for the aggregations served
@@ -262,6 +359,12 @@ impl Node {
         let index = req.param("index");
         let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
         req.finish_prepare()?;
+        // RestSearchAction.checkSearchType
+        if is_search && params.not_yet.contains(&"search_type") && body_has_knn(&params.body) {
+            return Err(EsException::illegal_argument(
+                "cannot set [search_type] when using [knn] search, since the search type is determined automatically",
+            ));
+        }
         params.check_supported(if is_search { "_search" } else { "_count" })?;
         let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, body, fetch_source, .. } = params;
         let request = ShardRequest { q, size, from, body, is_search };
@@ -309,8 +412,8 @@ impl Node {
             }
             // with no shard to run the query, only its parse can fail
             None => {
-                let (_, size, from) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
-                (size, from)
+                let parsed = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
+                (parsed.size, parsed.from)
             }
         };
 
@@ -327,11 +430,44 @@ impl Node {
         let aggs_requested = agg_request.is_some();
         let specs: Vec<AggSpec> = agg_request.unwrap_or_default();
 
+        // each shard's searcher: the DFS and query phases read the same
+        // point in time
+        let tr = |t: usize| translated[t].as_ref().expect("translated").as_ref().expect("no failure");
+        let mut readers: Vec<IndexReader> = Vec::with_capacity(shards.len());
+        for &(shard, t) in &shards {
+            readers.push(targets[t].open_reader(shard)?);
+        }
+
+        // the DFS phase of the knn searches: each shard's best k, the best
+        // k of them all (mergeKnnResults), kept per shard
+        let knn_count = shards.first().map_or(0, |&(_, t)| tr(t).knn.len());
+        let mut knn_hits: Vec<Vec<Vec<LeafHit>>> = vec![vec![Vec::new(); shards.len()]; knn_count];
+        if knn_count > 0 && shards.len() > 1 && shards.iter().any(|&(_, t)| tr(t).uses_term_statistics()) {
+            return Err(EsException::not_supported(
+                "a knn search beside a query scored with term statistics over more than one shard (dfs_query_then_fetch) is not supported yet",
+            ));
+        }
+        for (i, hits) in knn_hits.iter_mut().enumerate() {
+            let mut per_shard: Vec<Vec<(i32, f32)>> = Vec::with_capacity(shards.len());
+            for (s, &(_, t)) in shards.iter().enumerate() {
+                let (plan, k, _) = &tr(t).knn[i];
+                let top = crate::knn::dfs_top_k(plan, &mut readers[s], *k as usize)?;
+                per_shard.push(top.iter().map(|&(li, doc, score)| (readers[s].leaves[li].doc_base + doc, score)).collect());
+            }
+            let k = tr(shards[0].1).knn[i].1;
+            for (s, global, score) in merge_top_docs(&per_shard, k as usize) {
+                let leaves = &readers[s].leaves;
+                let li = leaves.partition_point(|l| l.doc_base <= global) - 1;
+                hits[s].push((li, global - leaves[li].doc_base, score));
+            }
+        }
+
         // the query phase, shard by shard
         let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
-        for &(shard, t) in &shards {
-            let Translated { query, kinds, .. } = translated[t].as_ref().expect("translated").as_ref().expect("no failure");
-            let mut reader = targets[t].open_reader(shard)?;
+        for (s, (&(_, t), mut reader)) in shards.iter().zip(readers).enumerate() {
+            let translated = tr(t);
+            let kinds = &translated.kinds;
+            let query = &translated.shard_query(&mut reader, &knn_hits, s)?;
             let total = count(&mut reader, query).map_err(internal)?;
             let aggs = if specs.is_empty() {
                 None
@@ -407,12 +543,16 @@ impl Node {
         };
         let total_json = total_hits.render(total);
         // SearchPhaseController.newSearchPhaseResults: a request that only
-        // wants an accurate count (size 0, no aggregations; suggest, rank,
-        // knn and profile are not served here) is reduced by
+        // wants an accurate count (size 0, no aggregations, no knn section;
+        // suggest, rank and profile are not served here) is reduced by
         // CountOnlyQueryPhaseResultConsumer, whose terminatedEarly is always
         // set; a search of no shard has no consumer
-        let terminated_early =
-            if !shards.is_empty() && size == 0 && !aggs_requested && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE {
+        let terminated_early = if !shards.is_empty()
+            && size == 0
+            && !aggs_requested
+            && knn_count == 0
+            && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE
+        {
                 r#""terminated_early":false,"#
             } else {
                 ""
@@ -664,9 +804,32 @@ impl TotalHitsOptions {
     }
 }
 
-/// Parse the body (allowed keys only), then apply the URL parameters on
-/// top of it as parseSearchSource does: `q` replaces the body's query,
-/// `size` / `from` (already validated non-negative) replace the body's.
+/// The request's query as parsed.
+enum MainQuery {
+    /// the body's or the URL's query (match_all when neither gives one)
+    Dsl(Query),
+    /// a knn query as the whole of the body's query
+    Knn(KnnRequest),
+}
+
+/// The request as parsed against one index's field types.
+struct Parsed {
+    main: MainQuery,
+    /// a query was given (SearchSourceBuilder's sub-searches)
+    has_query: bool,
+    size: usize,
+    from: usize,
+    /// the size the knn query's k defaults to (the URL's, else the
+    /// body's; None when neither sets one)
+    request_size: Option<i32>,
+    knn: Vec<KnnSearch>,
+}
+
+/// Parse the body (allowed keys only, in their order), then apply the URL
+/// parameters on top of it as parseSearchSource does: `q` replaces the
+/// body's query, `size` / `from` (already validated non-negative) replace
+/// the body's. The knn section takes its default k from the body's size
+/// (KnnSearchBuilder.Builder.build runs inside the body's parse).
 fn parse_request(
     q: Option<String>,
     size_param: Option<i32>,
@@ -674,29 +837,34 @@ fn parse_request(
     body: &[u8],
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
-) -> Result<(Query, usize, usize), DslError> {
-    let mut size = size_param.map_or(10, |n| n as usize);
-    let mut from = from_param.map_or(0, |n| n as usize);
-    let mut query: Option<Query> = None;
+) -> Result<Parsed, EsException> {
+    let mut body_size: Option<i32> = None;
+    let mut body_from: Option<i32> = None;
+    let mut main: Option<MainQuery> = None;
+    let mut knn_section: Vec<KnnRequest> = Vec::new();
     if !body.is_empty() {
-        let body = body_value(body)?;
-        let obj = body.as_object().ok_or_else(|| DslError {
-            kind: "parsing_exception",
-            reason: "request body must be an object".into(),
-        })?;
-        for (k, v) in obj {
+        let root = body_node(body).map_err(dsl_exception)?;
+        let JVal::Obj(fields) = &root.val else {
+            return Err(dsl_exception(DslError { kind: "parsing_exception", reason: "request body must be an object".into() }));
+        };
+        for (k, node) in fields {
             if !allowed_body.contains(&k.as_str()) {
-                return Err(DslError {
+                return Err(dsl_exception(DslError {
                     kind: "unsupported_query_exception",
                     reason: format!("request body key [{k}] is not supported yet"),
-                });
+                }));
             }
             match k.as_str() {
-                "query" => query = Some(dsl::parse_query(v, types)?),
+                "query" => {
+                    main = Some(match knn_query(node) {
+                        Some(inner) => MainQuery::Knn(crate::knn::parse_query(inner)?),
+                        None => MainQuery::Dsl(dsl::parse_query(&crate::admin::to_value(node), types).map_err(dsl_exception)?),
+                    })
+                }
                 "size" | "from" => {
-                    let n = crate::aggs::coerce_int(v).ok_or_else(|| DslError {
-                        kind: "x_content_parse_exception",
-                        reason: format!("[{k}] failed to parse: {v}"),
+                    let v = crate::admin::to_value(node);
+                    let n = crate::aggs::coerce_int(&v).ok_or_else(|| {
+                        dsl_exception(DslError { kind: "x_content_parse_exception", reason: format!("[{k}] failed to parse: {v}") })
                     })?;
                     if n < 0 {
                         // SearchSourceBuilder.from / size word this differently
@@ -705,23 +873,55 @@ fn parse_request(
                         } else {
                             format!("[size] parameter cannot be negative, found [{n}]")
                         };
-                        return Err(DslError { kind: "illegal_argument_exception", reason });
+                        return Err(dsl_exception(DslError { kind: "illegal_argument_exception", reason }));
                     }
-                    // URL parameters take precedence over the body
-                    if k == "size" && size_param.is_none() {
-                        size = n as usize
-                    } else if k == "from" && from_param.is_none() {
-                        from = n as usize
+                    if k == "size" {
+                        body_size = Some(n);
+                    } else {
+                        body_from = Some(n);
                     }
                 }
-                _ => {} // aggs parsed separately by body_aggs
+                "knn" => knn_section = crate::knn::parse_section(node)?,
+                _ => {} // aggs parsed separately by body_aggs, _source by search_params
             }
         }
     }
+    let knn = crate::knn::build_section(knn_section, body_size.unwrap_or(-1))?;
+    let mut has_query = main.is_some();
     if let Some(v) = q {
-        query = Some(dsl::parse_uri_query(&v, types)?);
+        main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?));
+        has_query = true;
     }
-    Ok((query.unwrap_or(Query::MatchAll), size, from))
+    // URL parameters take precedence over the body
+    let request_size = size_param.or(body_size);
+    Ok(Parsed {
+        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll)),
+        has_query,
+        size: request_size.map_or(10, |n| n as usize),
+        from: from_param.or(body_from).map_or(0, |n| n as usize),
+        request_size,
+        knn,
+    })
+}
+
+/// A query object whose one key is `knn` with an object value: that
+/// object (other query shapes go to the query DSL, which reports them).
+fn knn_query(node: &JNode) -> Option<&JNode> {
+    match &node.val {
+        JVal::Obj(fields) if fields.len() == 1 && fields[0].0 == "knn" && matches!(fields[0].1.val, JVal::Obj(_)) => Some(&fields[0].1),
+        _ => None,
+    }
+}
+
+/// The body has a knn section.
+fn body_has_knn(body: &[u8]) -> bool {
+    matches!(body_node(body), Ok(JNode { val: JVal::Obj(fields), .. }) if fields.iter().any(|(k, _)| k == "knn"))
+}
+
+/// The body parsed the way ES reads it (comments allowed; syntax errors
+/// were reported by search_params' read of the same body).
+fn body_node(body: &[u8]) -> Result<JNode, DslError> {
+    es_data::json::parse(body).map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message })
 }
 
 /// The body read as JSON the way ES reads it (comments allowed; syntax

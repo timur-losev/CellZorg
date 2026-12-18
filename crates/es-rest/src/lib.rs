@@ -24,6 +24,7 @@ pub mod index_block;
 pub mod index_versions;
 pub mod indices_options;
 pub mod json;
+pub mod knn;
 pub mod legacy_templates;
 pub mod media_type;
 pub mod multi_get;
