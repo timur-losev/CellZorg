@@ -37,6 +37,7 @@ use core_codec_lucene::search::Query;
 use es_codec::index_metadata::{AliasMetadata, IndexMetadata};
 use es_data::json::{parse as parse_json, JVal, Node as JNode};
 use es_index::aliases::{aliases_not_found, AliasAction};
+use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use serde_json::Value;
 
@@ -958,6 +959,17 @@ struct ActionResult {
 /// MetadataIndexAliasesService, then the response.
 fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>) -> Result<Response, EsException> {
     let project = Project::from_node(node)?;
+    // TransportIndicesAliasesAction.checkBlock: the actions' index
+    // expressions as given (a wildcard names no blocked index)
+    let mut named: Vec<String> = Vec::new();
+    for action in &actions {
+        for index in action.indices.iter().flatten() {
+            if !named.contains(index) {
+                named.push(index.clone());
+            }
+        }
+    }
+    project.check_blocks(BlockLevel::MetadataWrite, &named)?;
     let mut final_actions: Vec<AliasAction> = Vec::new();
     let mut results: Vec<ActionResult> = Vec::new();
     let mut aliases = JavaHashSet::new();
@@ -1216,6 +1228,8 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
         )));
     }
     let concrete = concrete_index_names(&project, options, true, &indices)?;
+    // TransportGetAliasesAction.checkBlock
+    project.check_blocks(BlockLevel::MetadataRead, &concrete)?;
     // findAliases, then postProcess's HashMap: indices with aliases first,
     // then the empty ones when no alias was named
     let mut found: Vec<(&str, Vec<(&String, &AliasMetadata)>)> = Vec::new();

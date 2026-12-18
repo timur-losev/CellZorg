@@ -9,6 +9,7 @@
 // scheduling), the node's index registry and the exceptions they raise.
 
 pub mod aliases;
+pub mod blocks;
 pub mod engine;
 pub mod errors;
 pub mod gateway;

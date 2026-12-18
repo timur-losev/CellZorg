@@ -23,6 +23,7 @@
 // (default true) and this node serves no cluster settings API, so closing
 // is always enabled.
 
+use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::settings::parse_active_shard_count;
 
@@ -110,6 +111,8 @@ pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     fail_destructive(node.settings.destructive_requires_name, &expressions)?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, false, &expressions)?;
+    // TransportCloseIndexAction.checkBlock
+    project.check_blocks(BlockLevel::MetadataWrite, &names)?;
     if names.is_empty() {
         return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":false,"indices":{}}"#.into()));
     }
@@ -148,6 +151,8 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
     fail_destructive(node.settings.destructive_requires_name, &expressions)?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
+    // TransportOpenIndexAction.checkBlock
+    project.check_blocks(BlockLevel::MetadataWrite, &names)?;
     if names.is_empty() {
         return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":true}"#.into()));
     }

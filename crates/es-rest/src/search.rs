@@ -5,7 +5,8 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   rest/action/search/{RestSearchAction,RestCountAction}.java
 //   action/search/TransportSearchAction.java (executeSearch, buildIndexAliasFilter,
-//     shouldPreFilterSearchShards)
+//     shouldPreFilterSearchShards, buildPerIndexOriginalIndices: READ blocks)
+//   action/ResolvedIndices.java (the HashMap<Index> of concrete local indices)
 //   action/search/AbstractSearchAsyncAction.java (shard order, empty response)
 //   action/search/SearchShardIterator.java, index/shard/ShardId.java (compareTo)
 //   cluster/routing/OperationRouting.java (searchShards, computeTargetedShards)
@@ -40,9 +41,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
+use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{count, matching_docs, search_with, Hit, Query, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
+use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
 use serde_json::Value;
@@ -119,12 +122,10 @@ impl Target<'_> {
         }
     }
 
-    /// The index carries a write block (hasReadOnlyIndices).
+    /// The index carries a write block (hasReadOnlyIndices:
+    /// ClusterBlocks.indexBlockedException(WRITE)).
     fn write_blocked(&self) -> bool {
-        match &self.source {
-            Resolved::Managed(_) => false,
-            Resolved::Static(e) => e.write_blocked,
-        }
+        self.source.blocks().iter().any(|b| b.contains(BlockLevel::Write))
     }
 
     /// A searcher over one shard: the last refresh of a managed shard, the
@@ -247,6 +248,13 @@ impl Node {
         let SearchParams { q, size, from, track_total_hits_up_to, total_hits_as_int, routing, body, fetch_source, .. } = params;
         let request = ShardRequest { q, size, from, body, is_search };
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
+        // buildPerIndexOriginalIndices: each concrete index, in the order of
+        // the HashMap<Index> holding them, raises its READ block (the body
+        // was parsed before, in the REST layer)
+        if let Some(blocked) = read_blocked(&targets) {
+            request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
+            return Err(blocked);
+        }
 
         // the shards, in ShardId order: shard number, then index name
         let mut shards: Vec<(u32, usize)> = Vec::new();
@@ -446,6 +454,19 @@ impl Node {
         }
         Ok((Some(project), targets))
     }
+}
+
+/// The first target (in HashMap<Index> order: Index.hashCode is
+/// 31 * name.hashCode() + uuid.hashCode()) with a READ block, as
+/// ClusterBlocks.indexBlockedRaiseException reports it.
+fn read_blocked(targets: &[Target]) -> Option<EsException> {
+    let hashes: Vec<i32> = targets
+        .iter()
+        .map(|t| string_hash_code(&t.name).wrapping_mul(31).wrapping_add(string_hash_code(&t.source.uuid())))
+        .collect();
+    hash_code_order(&hashes)
+        .into_iter()
+        .find_map(|i| index_blocked_exception(BlockLevel::Read, &targets[i].name, &targets[i].source.blocks()))
 }
 
 /// A segment's stored documents and _ignored values (ordinals per doc

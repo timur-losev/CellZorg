@@ -30,6 +30,7 @@
 // their defaults, which includes plugin settings: feature_not_supported.
 
 use core_codec_lucene::java_hash::JavaHashSet;
+use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use serde_json::Value;
 
@@ -141,6 +142,8 @@ pub fn get_index(node: &Node, req: &RestRequest) -> Result<Response, EsException
 
     let project = Project::from_node(node)?;
     let mut names = concrete_index_names(&project, options, true, &expressions)?;
+    // TransportGetIndexAction.checkBlock
+    project.check_blocks(BlockLevel::MetadataRead, &names)?;
     utf16_sort(&mut names);
     let (aliases, mappings, settings) =
         (features.contains(&Feature::Aliases), features.contains(&Feature::Mappings), features.contains(&Feature::Settings));
@@ -206,6 +209,8 @@ pub fn get_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
 
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
+    // TransportGetMappingsAction.checkBlock
+    project.check_blocks(BlockLevel::MetadataRead, &names)?;
     let out: Vec<String> = names
         .iter()
         .map(|name| format!(r#"{}:{{"mappings":{}}}"#, string(name), mapping_as_map(&project.indices[name])))
@@ -243,6 +248,8 @@ pub fn get_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
 
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
+    // TransportGetSettingsAction.checkBlock
+    project.check_blocks(BlockLevel::MetadataRead, &names)?;
     // Maps.newHashMapWithExpectedSize(concreteIndices.length)
     let expected = names.len();
     let capacity = if expected < 2 { expected + 1 } else { (expected as f64 / 0.75 + 1.0) as usize };

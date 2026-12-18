@@ -13,6 +13,7 @@
 // concrete index the expressions name (IndicesService::update_settings).
 
 use es_data::json::{parse_prefix, JVal};
+use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::indices::SettingsUpdate;
 use es_index::settings::flatten_settings;
@@ -81,6 +82,16 @@ pub fn put_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let indices = node.indices_service()?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
+    // checkBlock: the request's own keys (flattened, not normalized) decide
+    // whether METADATA_WRITE blocks apply: never to the metadata block
+    // alone, nor to any request naming read_only or read_only_allow_delete
+    // (so blocked indices can be unblocked; sic, the operator precedence)
+    let exempt = (settings.len() == 1 && settings.contains_key("index.blocks.metadata"))
+        || settings.contains_key("index.blocks.read_only")
+        || settings.contains_key("index.blocks.read_only_allow_delete");
+    if !exempt {
+        project.check_blocks(BlockLevel::MetadataWrite, &names)?;
+    }
     for name in &names {
         if !matches!(node.resolve(name), Some(Resolved::Managed(_))) {
             return Err(EsException::not_supported(format!("updating the settings of index [{name}] is not supported yet")));

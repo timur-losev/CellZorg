@@ -37,6 +37,7 @@ use core_codec_lucene::java_hash::hash_map_order;
 use es_codec::translog_ops::UNASSIGNED_SEQ_NO;
 use es_data::json::{parse, parse_prefix, JVal, Node as JNode};
 use es_index::engine::EngineError;
+use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::index_templates::{index_not_found_named, patterns_string, ComposableIndexTemplate};
 use es_index::indices::{CreateIndexRequest, IndexService};
@@ -343,14 +344,10 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait_for: 
     // resolveRequest sets the routing on the request (which the Location
     // header reads back)
     r.routing = routing;
-    // ClusterBlocks.indexBlockedException(WRITE): a closed index carries
-    // MetadataIndexStateService.INDEX_CLOSED_BLOCK
-    if svc.is_closed() {
-        return Err(EsException::new(
-            "cluster_block_exception",
-            format!("index [{}] blocked by: [FORBIDDEN/4/index closed];", svc.name()),
-            403,
-        ));
+    // ClusterBlocks.indexBlockedException(WRITE): the index's write
+    // blocks (a closed index carries INDEX_CLOSED_BLOCK)
+    if let Some(e) = index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
+        return Err(e);
     }
     let mut retry_count = 0;
     loop {

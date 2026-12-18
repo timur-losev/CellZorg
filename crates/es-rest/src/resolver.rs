@@ -18,6 +18,8 @@
 //     hasAlias, resolveWriteIndexRouting, resolveIndexRouting, resolveRouting,
 //     rejectSingleIndexOperation)
 //   cluster/metadata/IndexAbstraction.java (isDataStreamRelated, Alias)
+//   cluster/block/ClusterBlocks.java (indicesBlockedException and
+//     indicesAllowReleaseResources over index names)
 //
 // Index expressions to concrete index names, against the project view this
 // node holds: the indices it serves (writable and read-only) and the data
@@ -33,6 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use es_codec::index_metadata::{AliasMetadata, IndexState, SettingValue};
+use es_index::blocks::{indices_allow_release_resources, indices_blocked_exception, BlockLevel, ClusterBlock};
 use es_index::errors::EsException;
 use es_index::gateway::DataStreamInfo;
 use serde_json::Value;
@@ -90,7 +93,37 @@ fn setting_is_true(settings: &Settings, key: &str) -> bool {
     matches!(settings.get(key), Some(SettingValue::Str(v)) if v == "true")
 }
 
+impl IndexMeta {
+    /// The index's cluster blocks (from its state and index.blocks.*
+    /// settings).
+    pub fn blocks(&self) -> Vec<&'static ClusterBlock> {
+        es_index::blocks::index_blocks(!self.open, |k| match self.settings.get(k) {
+            Some(SettingValue::Str(v)) => Some(v.as_str()),
+            _ => None,
+        })
+    }
+}
+
 impl Project {
+    fn blocks_of(&self, names: &[String]) -> Vec<(String, Vec<&'static ClusterBlock>)> {
+        names.iter().map(|n| (n.clone(), self.indices.get(n).map(IndexMeta::blocks).unwrap_or_default())).collect()
+    }
+
+    /// ClusterBlocks.indicesBlockedException over index names (a name that
+    /// is no index has no block).
+    pub fn check_blocks(&self, level: BlockLevel, names: &[String]) -> Result<(), EsException> {
+        let blocks = self.blocks_of(names);
+        let refs: Vec<(&str, &[&'static ClusterBlock])> = blocks.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        indices_blocked_exception(level, &refs).map_or(Ok(()), Err)
+    }
+
+    /// ClusterBlocks.indicesAllowReleaseResources over index names.
+    pub fn check_release_resources(&self, names: &[String]) -> Result<(), EsException> {
+        let blocks = self.blocks_of(names);
+        let refs: Vec<(&str, &[&'static ClusterBlock])> = blocks.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        indices_allow_release_resources(&refs).map_or(Ok(()), Err)
+    }
+
     /// The project of a node started on a data path.
     pub fn from_node(node: &Node) -> Result<Project, EsException> {
         let indices = node

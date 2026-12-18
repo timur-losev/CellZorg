@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use es_index::blocks::ClusterBlock;
 use es_index::errors::EsException;
 use es_index::indices::{IndexService, IndicesService};
 use es_index::routing::IndexRouting;
@@ -43,9 +44,10 @@ pub struct IndexEntry {
     /// how its documents are spread over its shards (search routing);
     /// the reason when that routing is not supported
     pub routing: Result<IndexRouting, String>,
-    /// a write block (index.blocks.write, read_only or
-    /// read_only_allow_delete), which makes searches pre-filter shards
-    pub write_blocked: bool,
+    /// the index UUID ("_na_" when served from a bare directory)
+    pub uuid: String,
+    /// its cluster blocks (from its state and index.blocks.* settings)
+    pub blocks: Vec<&'static ClusterBlock>,
 }
 
 pub struct Node {
@@ -112,6 +114,23 @@ pub enum Resolved<'a> {
     Static(&'a IndexEntry),
 }
 
+impl Resolved<'_> {
+    /// The index's cluster blocks.
+    pub fn blocks(&self) -> Vec<&'static ClusterBlock> {
+        match self {
+            Resolved::Managed(svc) => svc.blocks(),
+            Resolved::Static(e) => e.blocks.clone(),
+        }
+    }
+
+    pub fn uuid(&self) -> String {
+        match self {
+            Resolved::Managed(svc) => svc.uuid().to_string(),
+            Resolved::Static(e) => e.uuid.clone(),
+        }
+    }
+}
+
 impl Node {
     /// Open a node data path: the indices of its persisted cluster state
     /// are writable when this node can serve them, the others are served
@@ -126,7 +145,7 @@ impl Node {
         for (name, f) in indices.foreign() {
             let setting = |k: &str| f.metadata.pointer(&format!("/settings/{k}")).and_then(Value::as_str).map(str::to_string);
             let kinds = f.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
-            let blocked = |k: &str| setting(k).as_deref() == Some("true");
+            let closed = f.metadata.get("state").and_then(Value::as_str) == Some("close");
             statics.insert(
                 name.clone(),
                 IndexEntry {
@@ -136,9 +155,10 @@ impl Node {
                     replicas: setting("index.number_of_replicas").and_then(|s| s.parse().ok()).unwrap_or(1),
                     hidden: setting("index.hidden").as_deref() == Some("true"),
                     routing: f.routing.clone(),
-                    write_blocked: blocked("index.blocks.write")
-                        || blocked("index.blocks.read_only")
-                        || blocked("index.blocks.read_only_allow_delete"),
+                    uuid: f.uuid.clone(),
+                    blocks: es_index::blocks::index_blocks(closed, |k| {
+                        f.metadata.get("settings").and_then(|s| s.get(k)).and_then(Value::as_str)
+                    }),
                 },
             );
         }

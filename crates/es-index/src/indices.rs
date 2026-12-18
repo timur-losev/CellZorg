@@ -65,6 +65,7 @@ use es_data::mapping_merge::MergeError;
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
 
+use crate::blocks::ClusterBlock;
 use crate::aliases::{
     apply_alias_actions, check_new_index_aliases, check_not_system_name, validate_alias, validate_project, AliasAction,
     AliasHolder, AliasProject,
@@ -78,8 +79,8 @@ use crate::index_templates::{
 };
 use crate::routing::{calculate_num_routing_shards, IndexRouting};
 use crate::settings::{
-    parse_int_setting, parse_time_value, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS,
-    INDEX_NUMBER_OF_SHARDS, INDEX_REFRESH_INTERVAL,
+    parse_bool_setting, parse_int_setting, parse_time_value, validate_create_settings, SettingRaw, BLOCK_SETTINGS,
+    INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS, INDEX_REFRESH_INTERVAL,
 };
 
 mod update_settings;
@@ -466,6 +467,13 @@ impl IndexService {
 
     pub fn metadata(&self) -> IndexMetadata {
         self.metadata.lock().unwrap().clone()
+    }
+
+    /// The index's cluster blocks (ClusterBlocks.Builder.addBlocks over its
+    /// state and index.blocks.* settings).
+    pub fn blocks(&self) -> Vec<&'static ClusterBlock> {
+        let meta = self.metadata.lock().unwrap();
+        crate::blocks::index_blocks(self.is_closed(), |k| meta.setting(k))
     }
 
     pub fn number_of_shards(&self) -> u32 {
@@ -1178,6 +1186,9 @@ impl IndicesService {
         put("index.provided_name", req.provided_name.clone().unwrap_or_else(|| req.name.clone()));
         if let Some(r) = &settings.refresh_interval {
             put(INDEX_REFRESH_INTERVAL, r.clone());
+        }
+        for (k, v) in &settings.blocks {
+            put(k, v.clone());
         }
         // MetadataCreateIndexService.buildIndexMetadata
         if mapping.can_retain_unmapped_fields() {

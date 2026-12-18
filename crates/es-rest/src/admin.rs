@@ -249,6 +249,8 @@ pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     // masterOperation: concreteIndices against the cluster state
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, false, &expressions)?;
+    // TransportDeleteIndexAction.checkBlock: indicesAllowReleaseResources
+    project.check_release_resources(&names)?;
     if !names.is_empty() {
         node.indices_service()?.delete_indices(&names)?;
     }

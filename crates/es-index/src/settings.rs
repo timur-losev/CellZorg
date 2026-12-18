@@ -242,16 +242,47 @@ pub struct CreateIndexSettings {
     /// an explicit index.number_of_routing_shards (not kept in the index
     /// settings: it becomes the metadata's routing_num_shards)
     pub routing_shards: Option<u32>,
+    /// the index.blocks.* settings given, with their (validated) text
+    pub blocks: Vec<(String, String)>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
 pub const INDEX_NUMBER_OF_REPLICAS: &str = "index.number_of_replicas";
 pub const INDEX_REFRESH_INTERVAL: &str = "index.refresh_interval";
 pub const INDEX_NUMBER_OF_ROUTING_SHARDS: &str = "index.number_of_routing_shards";
+/// IndexMetadata.APIBlock settings (boolSetting, dynamic)
+pub const BLOCK_SETTINGS: [&str; 5] = [
+    "index.blocks.read_only",
+    "index.blocks.read",
+    "index.blocks.write",
+    "index.blocks.metadata",
+    "index.blocks.read_only_allow_delete",
+];
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 4] =
-    [INDEX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_REPLICAS, INDEX_REFRESH_INTERVAL, INDEX_NUMBER_OF_ROUTING_SHARDS];
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 9] = [
+    INDEX_NUMBER_OF_SHARDS,
+    INDEX_NUMBER_OF_REPLICAS,
+    INDEX_REFRESH_INTERVAL,
+    INDEX_NUMBER_OF_ROUTING_SHARDS,
+    BLOCK_SETTINGS[0],
+    BLOCK_SETTINGS[1],
+    BLOCK_SETTINGS[2],
+    BLOCK_SETTINGS[3],
+    BLOCK_SETTINGS[4],
+];
+
+/// Setting.boolSetting's parser (Booleans.parseBoolean): only `true` and
+/// `false`.
+pub fn parse_bool_setting(value: &str) -> Result<bool, EsException> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(EsException::illegal_argument(format!(
+            "Failed to parse value [{value}] as only [true] or [false] are allowed."
+        ))),
+    }
+}
 /// IndexSettings.DEFAULT_REFRESH_INTERVAL
 pub const DEFAULT_REFRESH_INTERVAL_MS: u64 = 1000;
 
@@ -270,14 +301,20 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         replicas: 1,
         refresh_interval_ms: Some(DEFAULT_REFRESH_INTERVAL_MS),
         routing_shards: None,
+        blocks: Vec::new(),
     };
     for (key, raw) in settings {
+        let block = BLOCK_SETTINGS.contains(&key.as_str());
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
                 return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
             }
+            _ if block && *raw == SettingRaw::Null => {
+                return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
+            }
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL => {}
+            _ if block => {}
             other => return Err(EsException::not_supported(format!("index setting [{other}] is not supported yet"))),
         }
     }
@@ -332,6 +369,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     if *raw != SettingRaw::Null {
                         out.routing_shards = Some(routing as u32);
                     }
+                }
+                k if BLOCK_SETTINGS.contains(&k) => {
+                    let text = raw.as_text().expect("not null");
+                    parse_bool_setting(&text)?;
+                    out.blocks.push((key.clone(), text));
                 }
                 _ => unreachable!("checked above"),
             }

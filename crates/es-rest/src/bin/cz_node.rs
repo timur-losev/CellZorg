@@ -66,7 +66,8 @@ fn main() {
                     hidden: false,
                     // one shard: every routing value picks it
                     routing: Ok(es_index::routing::IndexRouting::for_new_index(1)),
-                    write_blocked: false,
+                    uuid: "_na_".to_string(),
+                    blocks: Vec::new(),
                 },
             );
         }

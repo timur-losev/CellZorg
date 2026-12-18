@@ -17,6 +17,7 @@
 
 use es_data::json::parse as parse_json;
 use es_data::mapping::Mapping;
+use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::indices::mapping_exception;
 
@@ -85,8 +86,11 @@ pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     req.finish_prepare()?;
     // validate(): requiredContent leaves no empty source
     let indices = node.indices_service()?;
-    // masterOperation: resolveIndices
     let project = Project::from_node(node)?;
+    // checkBlock: the concrete indices of the expressions, whatever
+    // write_index_only
+    project.check_blocks(BlockLevel::MetadataWrite, &concrete_index_names(&project, options, true, &expressions)?)?;
+    // masterOperation: resolveIndices
     let names: Vec<String> = if write_index_only {
         let mut out: Vec<String> = Vec::new();
         for e in &expressions {

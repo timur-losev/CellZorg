@@ -26,7 +26,7 @@ use es_index::errors::EsException;
 use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{Cursor, Kind};
-use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, resolve_get_target, shard_get, VersionType};
+use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, read_block, resolve_get_index, shard_get, VersionType};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
 use crate::json::string;
@@ -423,7 +423,7 @@ fn get_item(
     realtime: bool,
     refresh: bool,
 ) -> Result<(String, Option<GetResult>, Option<Vec<u8>>), (String, EsException)> {
-    let (svc, routing) = resolve_get_target(node, index, item.routing.clone()).map_err(|e| (index.to_string(), e))?;
+    let (svc, routing) = resolve_get_index(node, index, item.routing.clone()).map_err(|e| (index.to_string(), e))?;
     // SliceIndexing.validateSliceRoutingRequirement: no index of this node
     // has [index.slice.enabled]
     if item.routing_from_slice {
@@ -433,6 +433,8 @@ fn get_item(
         return Err((index.to_string(), e));
     }
     let concrete = svc.name().to_string();
+    // the shard request: TransportShardMultiGetAction.checkRequestBlock
+    read_block(&svc).map_err(|e| (concrete.clone(), e))?;
     let shard = || {
         let found = shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type)?;
         let source = match &found {

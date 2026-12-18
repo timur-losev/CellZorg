@@ -22,7 +22,8 @@
 // The update index settings task over concrete indices. The registry here
 // knows the settings this node honours (number_of_replicas,
 // refresh_interval), the ones it stores and protects (number_of_shards,
-// the private ones) and the index blocks; any other key is
+// the private ones) and the index blocks (which the index's cluster blocks
+// follow, as maybeUpdateClusterBlock keeps them in step); any other key is
 // feature_not_supported (DIVERGENCES D-0004), as at index creation.
 
 use super::*;
@@ -41,14 +42,6 @@ pub struct SettingsUpdate {
 
 const TIER_PREFERENCE: &str = "index.routing.allocation.include._tier_preference";
 const NUMBER_OF_ROUTING_SHARDS: &str = "index.number_of_routing_shards";
-/// IndexMetadata.APIBlock settings
-const BLOCK_SETTINGS: [&str; 5] = [
-    "index.blocks.read_only",
-    "index.blocks.read",
-    "index.blocks.write",
-    "index.blocks.metadata",
-    "index.blocks.read_only_allow_delete",
-];
 
 /// A registered index setting's properties (Setting.Property).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,17 +106,6 @@ fn is_valid_delete(key: &str, only_dynamic: bool) -> bool {
 /// Regex.simpleMatch for one pattern
 fn simple_match(pattern: &str, key: &str) -> bool {
     crate::glob::glob_match(pattern, key)
-}
-
-/// Booleans.parseBoolean, as a boolSetting reads its value
-fn parse_bool_setting(value: &str) -> Result<bool, EsException> {
-    match value {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(EsException::illegal_argument(format!(
-            "Failed to parse value [{value}] as only [true] or [false] are allowed."
-        ))),
-    }
 }
 
 /// Setting.validateWithoutDependencies for a value this registry checks.
@@ -253,9 +235,6 @@ impl IndicesService {
             let text = raw.as_text();
             if key == TIER_PREFERENCE && text.is_some() {
                 return Err(EsException::not_supported(format!("updating setting [{TIER_PREFERENCE}] is not supported yet")));
-            }
-            if BLOCK_SETTINGS.contains(&key.as_str()) && text.as_deref() == Some("true") {
-                return Err(EsException::not_supported(format!("index blocks ([{key}]) are not supported yet")));
             }
         }
 

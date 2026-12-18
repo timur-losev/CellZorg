@@ -28,6 +28,10 @@
 //   server/src/main/java/org/elasticsearch/action/DocWriteRequest.java (validateSeqNoBasedCASParams, id length)
 //   server/src/main/java/org/elasticsearch/action/DocWriteResponse.java (innerToXContent, getLocation)
 //   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
+//   server/src/main/java/org/elasticsearch/action/support/replication/TransportReplicationAction.java,
+//     TransportWriteAction.java (ReroutePhase: WRITE blocks fail a shard request)
+//   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java
+//     (checkRequestBlock: READ)
 //   server/src/main/java/org/elasticsearch/action/support/WriteRequest.java (RefreshPolicy.parse)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java (fromString, validateVersionForWrites,
 //     validateVersionForReads, isVersionConflictForReads, explainConflictForReads)
@@ -60,6 +64,7 @@ use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::string_long_value;
 use es_data::json::{parse_prefix, JVal, Node as JNode};
 use es_index::engine::{DeleteOp, DocResult, EngineError, IndexOp, OpType, WriteOp, WriteResult};
+use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::index_templates::{index_not_found_named, patterns_string, ComposableIndexTemplate};
 use es_index::indices::{CreateIndexRequest, IndexService};
@@ -641,6 +646,11 @@ pub fn execute_writes(
                 continue;
             }
         };
+        // BulkOperation.addFailureIfIndexIsClosed
+        if svc.is_closed() {
+            outcomes.push(Some(fail(&item, EsException::index_closed(svc.name(), svc.uuid()))));
+            continue;
+        }
         // BulkOperation routing: IndexRequest.preRoutingProcess ->
         // IndexRouting.preProcess (an ingest pipeline, refused below, runs
         // before it and may set the id)
@@ -678,6 +688,22 @@ pub fn execute_writes(
     // Elasticsearch runs the shard requests concurrently; here they run
     // one after the other, in the order their first item came
     for (svc, shard, list) in groups {
+        // TransportReplicationAction.ReroutePhase (TransportWriteAction
+        // checks WRITE blocks): a blocked index fails the whole shard request
+        if let Some(e) = index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
+            for (pos, item, _) in list {
+                outcomes[pos] = Some(ItemOutcome {
+                    op: item.op_name(),
+                    index: item.index,
+                    id: item.id,
+                    routing: item.routing,
+                    result: Err(e.clone()),
+                    forced_refresh: false,
+                    get: None,
+                });
+            }
+            continue;
+        }
         let total = 1 + svc.number_of_replicas();
         let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
         // TransportShardBulkAction: the items in order, an update item
@@ -1006,9 +1032,26 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
 }
 
 /// TransportSingleShardAction's concreteSingleIndex (GetRequest's indices
-/// options), then TransportGetAction.resolveRequest's resolveIndexRouting:
-/// the index service a get by id reads and the routing it reads with.
+/// options), then TransportGetAction.resolveRequest's resolveIndexRouting
+/// and checkRequestBlock (READ): the index service a get by id reads and
+/// the routing it reads with. A closed index fails later, as the resolver
+/// would have failed it, never on its closed block.
 pub(crate) fn resolve_get_target(node: &Node, index: &str, routing: Option<String>) -> Result<(Arc<IndexService>, Option<String>), EsException> {
+    let (svc, routing) = resolve_get_index(node, index, routing)?;
+    read_block(&svc)?;
+    Ok((svc, routing))
+}
+
+/// TransportSingleShardAction.checkRequestBlock: the READ blocks of an
+/// open index (a closed one is refused by its resolution or its shard).
+pub(crate) fn read_block(svc: &IndexService) -> Result<(), EsException> {
+    match svc.is_closed() {
+        true => Ok(()),
+        false => index_blocked_exception(BlockLevel::Read, svc.name(), &svc.blocks()).map_or(Ok(()), Err),
+    }
+}
+
+pub(crate) fn resolve_get_index(node: &Node, index: &str, routing: Option<String>) -> Result<(Arc<IndexService>, Option<String>), EsException> {
     let read_only = |name: &str| {
         EsException::not_supported(format!("get by id on index [{name}], which this node serves read-only, is not supported yet"))
     };
