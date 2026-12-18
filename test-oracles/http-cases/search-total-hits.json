@@ -258,6 +258,224 @@
   "body": null
  },
  {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": true,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": false,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": "true",
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": "false",
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": 3,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": "3",
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": -1,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": -2,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": 2.7,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": "abc",
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": "TRUE",
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": null,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": {},
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": [
+    1
+   ],
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?track_total_hits=true",
+  "body": {
+   "track_total_hits": 2,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?rest_total_hits_as_int=true",
+  "body": {
+   "track_total_hits": 2,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?rest_total_hits_as_int=true",
+  "body": {
+   "track_total_hits": false,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search?track_total_hits=2&rest_total_hits_as_int=true",
+  "body": {
+   "track_total_hits": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "track_total_hits": 1,
+   "size": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": "abc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": {}
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "from": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": 1.9
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": "1"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "from": "-1"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": "1e0"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/st-th/_search",
+  "body": {
+   "size": "3000000000"
+  }
+ },
+ {
   "method": "DELETE",
   "path": "/st-th",
   "body": null,

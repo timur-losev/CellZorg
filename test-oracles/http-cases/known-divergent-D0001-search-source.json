@@ -79,6 +79,34 @@
   }
  },
  {
+  "method": "POST",
+  "path": "/zz-ss-a/_search",
+  "body": {
+   "from": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ss-a/_search",
+  "body": {
+   "size": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ss-a/_search",
+  "body": {
+   "track_total_hits": 99999999999
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ss-a/_search",
+  "body": {
+   "size": 3000000000
+  }
+ },
+ {
   "method": "DELETE",
   "path": "/zz-ss-a",
   "compare": false

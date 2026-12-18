@@ -1,0 +1,10 @@
+[
+{"method": "DELETE", "path": "/zz-qrw", "compare": false},
+{"method": "PUT", "path": "/zz-qrw", "compare": false, "body": {"settings": {"number_of_shards": 1, "number_of_replicas": 0}, "mappings": {"properties": {"dt": {"type": "date"}, "k": {"type": "keyword"}}}}},
+{"method": "POST", "path": "/zz-qrw/_search", "body": {"query": {"range": {"dt": {"gte": "x"}}}}},
+{"method": "POST", "path": "/zz-qrw/_search", "body": {"query": {"range": {"dt": {"gte": 1, "lte": "x"}}}}},
+{"method": "POST", "path": "/zz-qrw/_search", "body": {"query": {"bool": {"filter": [{"range": {"dt": {"gte": "x"}}}]}}}},
+{"method": "PUT", "path": "/zz-qrw/_doc/1?refresh=true", "body": {"k": "a"}, "compare": false},
+{"method": "POST", "path": "/zz-qrw/_search", "body": {"query": {"range": {"dt": {"gte": "x"}}}}},
+{"method": "DELETE", "path": "/zz-qrw", "compare": false}
+]

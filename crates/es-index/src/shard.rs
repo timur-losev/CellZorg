@@ -277,6 +277,19 @@ impl IndexShard {
         self.engine.refresh(Scope::External)
     }
 
+    /// IndexShard.hasRefreshPending: a scheduled refresh was skipped while
+    /// search idle and no search has made its writes searchable since.
+    pub fn has_refresh_pending(&self) -> bool {
+        self.refresh_pending.is_some()
+    }
+
+    /// IndexShard.markSearcherAccessed, as acquiring a searcher does (the
+    /// can_match phase): the shard leaves search idle, without the refresh
+    /// ensureShardSearchActive would wait for.
+    pub fn mark_searcher_accessed(&mut self) {
+        self.last_searcher_access = Instant::now();
+    }
+
     /// IndexShard.ensureShardSearchActive followed by acquiring the
     /// searcher: leaves search idle and, when a skipped scheduled refresh
     /// left writes that no refresh has made searchable since, refreshes

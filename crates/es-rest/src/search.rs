@@ -45,14 +45,15 @@
 // request (sort.rs) collects each shard's hits in sort order with their
 // sort values and merges them by those values.
 //
-// Not served, each an explicit error: the can_match pre-filter (more than
-// 128 shards, or a write-blocked index, under a query that can rewrite to
-// match_none), a search whose query translates for some indices and
-// not others (Elasticsearch answers partial results with shard failures),
-// and a knn section beside a query scored with term statistics over more
-// than one shard (the DFS phase's global statistics are not computed). A
-// field as the primary sort makes the pre-filter run for any search of more
-// than one shard; it can skip shards, and so is refused, only under a query.
+// Before the query phase, the can_match pre-filter (can_match.rs) leaves
+// out the shards whose rewritten query cannot match; the remaining shards
+// take shard indices in their natural order.
+//
+// Not served, each an explicit error: a search whose query translates for
+// some indices and not others (Elasticsearch answers partial results with
+// shard failures), a knn section beside a query scored with term
+// statistics over more than one shard (the DFS phase's global statistics
+// are not computed), and the pre-filter over indices served read-only.
 
 use std::collections::{hash_map::Entry, BTreeSet, HashMap};
 use std::time::Instant;
@@ -70,6 +71,7 @@ use serde_json::Value;
 
 use crate::action::{dsl_exception, Node, Resolved};
 use crate::aggs::{AggSpec, ShardAgg};
+use crate::can_match::{self, Context, IndexContext, SourceQuery};
 use crate::dsl::{self, DslError};
 use crate::fetch_fields::{FieldAndFormat, FieldFetcher, HitData};
 use crate::http::Response;
@@ -96,8 +98,20 @@ const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 +
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
 const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
-const SEARCH_BODY_KEYS: &[&str] =
-    &["query", "size", "from", "aggs", "aggregations", "_source", "knn", "fields", "sort", "track_scores", "search_after"];
+const SEARCH_BODY_KEYS: &[&str] = &[
+    "query",
+    "size",
+    "from",
+    "aggs",
+    "aggregations",
+    "_source",
+    "knn",
+    "fields",
+    "sort",
+    "track_scores",
+    "search_after",
+    "track_total_hits",
+];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
 fn internal(e: impl std::fmt::Display) -> EsException {
@@ -250,6 +264,46 @@ impl Target<'_> {
     }
 }
 
+impl Target<'_> {
+    /// SearchService.canMatch for one shard of this index: the rewrite
+    /// against the mapping, which can rule the shard out untouched; then
+    /// against a searcher of it (acquiring one marks the shard accessed),
+    /// unless a refresh is pending. A failure along the way answers that
+    /// the shard can match.
+    fn can_match(&self, shard: u32, project: Option<&Project>, query: &SourceQuery) -> Result<bool, EsException> {
+        let Resolved::Managed(svc) = &self.source else {
+            return Err(EsException::not_supported(format!(
+                "pre-filtering the shards of read-only index [{}] (can_match) is not supported yet",
+                self.name
+            )));
+        };
+        let alias_filters = match (project, &self.filtering) {
+            (Some(project), Some(aliases)) => crate::aliases::alias_filter_sources(project, &self.name, aliases)?,
+            _ => None,
+        };
+        let kinds = self.kinds()?;
+        let types = dsl::FieldTypes::Mapping(&kinds);
+        let mapping = svc.mapping();
+        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: svc.mapping_source().is_some() };
+        match can_match::query_still_matches(query, alias_filters.as_deref(), &Context::IndexMetadata(&index)) {
+            Ok(false) => return Ok(false),
+            Ok(true) => {}
+            Err(_) => return Ok(true),
+        }
+        let Ok(mut guard) = svc.shard(shard) else {
+            return Ok(true);
+        };
+        let refresh_pending = guard.has_refresh_pending();
+        guard.mark_searcher_accessed();
+        let Ok(reader) = guard.engine.open_reader(es_index::engine::Scope::External) else {
+            return Ok(true);
+        };
+        drop(guard);
+        let matches = can_match::query_still_matches(query, alias_filters.as_deref(), &Context::Search(&index, &reader));
+        Ok(matches.unwrap_or(true) || refresh_pending)
+    }
+}
+
 /// What one index runs: its query, the filter of the aliases it was
 /// reached through, its knn searches, the field types it was built
 /// against, and the window (the same for every index).
@@ -266,8 +320,6 @@ struct Translated {
     /// the search_after values in the sort's types
     search_after: Option<Vec<SortValue>>,
     track_scores: bool,
-    /// the first sort entry is a field sort (FieldSortBuilder.hasPrimaryFieldSort)
-    primary_field_sort: bool,
 }
 
 /// The request's query as an index runs it.
@@ -432,25 +484,53 @@ impl ShardRequest {
             sort,
             search_after,
             track_scores: parsed.track_scores,
-            primary_field_sort: matches!(parsed.sort.first(), Some(SortSpec::Field(_))),
         })
     }
 
-    /// SearchService.canRewriteToMatchNone for the aggregations served
-    /// here (none of them must visit all docs): a query is given and it is
-    /// not match_all.
-    fn can_rewrite_to_match_none(&self) -> bool {
+    /// The body as a JSON value (None: no body, or one whose parse fails
+    /// and reports itself).
+    fn body_json(&self) -> Option<Value> {
+        if self.body.is_empty() {
+            return None;
+        }
+        body_value(&self.body).ok()
+    }
+
+    /// The request's query for the can_match rewrites: `q` replaces the
+    /// body's query.
+    fn source_query<'b>(&self, body: Option<&'b Value>) -> SourceQuery<'b> {
         if self.q.is_some() {
-            return true;
+            return SourceQuery::QueryString;
         }
-        let Ok(Value::Object(body)) = body_value(&self.body) else {
+        match body.and_then(|b| b.get("query")) {
+            Some(q) => SourceQuery::Dsl(q),
+            None => SourceQuery::None,
+        }
+    }
+
+    /// TransportSearchAction.hasPrimaryFieldSort: the first sort entry (the
+    /// body's, then the URL's) sorts on a field, `_doc` included. A sort
+    /// that does not parse fails the request later.
+    fn primary_field_sort(&self) -> bool {
+        if !self.is_search {
             return false;
-        };
-        match body.get("query") {
-            Some(Value::Object(q)) => !(q.len() == 1 && q.contains_key("match_all")),
-            Some(_) => true,
-            None => false,
         }
+        let mut first = None;
+        if !self.body.is_empty() {
+            let Ok(JNode { val: JVal::Obj(fields), .. }) = body_node(&self.body) else {
+                return false;
+            };
+            if let Some((_, node)) = fields.iter().find(|(k, _)| k == "sort") {
+                let Ok(specs) = sort::parse_body(node) else {
+                    return false;
+                };
+                first = specs.into_iter().next();
+            }
+        }
+        if first.is_none() {
+            first = self.url_sort.as_deref().and_then(|s| sort::parse_url(s).into_iter().next());
+        }
+        matches!(first, Some(SortSpec::Field(_)))
     }
 }
 
@@ -526,6 +606,44 @@ impl Node {
         }
         shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
 
+        // shouldPreFilterSearchShards (a knn section makes the search
+        // DFS_QUERY_THEN_FETCH, which never pre-filters), then the
+        // can_match phase: the shards that cannot match are left out
+        let total_shards = shards.len();
+        let body_json = request.body_json();
+        let source_query = request.source_query(body_json.as_ref());
+        let primary_field_sort = request.primary_field_sort();
+        let pre_filter_size = if targets.iter().any(Target::write_blocked) || primary_field_sort {
+            1
+        } else {
+            DEFAULT_PRE_FILTER_SHARD_SIZE
+        };
+        let pre_filter = !body_has_knn(&request.body)
+            && pre_filter_size < total_shards
+            && (can_match::can_rewrite_to_match_none(&source_query) || primary_field_sort);
+        let mut skipped = 0;
+        if pre_filter {
+            // the coordinator parsed the request before asking any shard
+            if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new())) {
+                if e.error_type != "query_shard_exception" {
+                    return Err(e);
+                }
+            }
+            let mut keep = Vec::with_capacity(total_shards);
+            for &(shard, t) in &shards {
+                keep.push(targets[t].can_match(shard, project.as_ref(), &source_query)?);
+            }
+            // CanMatchPreFilterSearchPhase.getResult: aggregations need a
+            // shard to answer even when none can match
+            let has_aggs = body_json.as_ref().is_some_and(|b| b.get("aggs").or_else(|| b.get("aggregations")).is_some());
+            if has_aggs && !keep.contains(&true) {
+                keep[0] = true;
+            }
+            skipped = keep.iter().filter(|k| !**k).count();
+            let mut keep = keep.into_iter();
+            shards.retain(|_| keep.next().expect("one per shard"));
+        }
+
         // each targeted index builds the query against its own mapping
         let mut translated: Vec<Option<Result<Translated, EsException>>> = (0..targets.len()).map(|_| None).collect();
         for &(_, t) in &shards {
@@ -536,41 +654,32 @@ impl Node {
         let failures: Vec<&EsException> =
             shards.iter().filter_map(|&(_, t)| translated[t].as_ref().and_then(|r| r.as_ref().err())).collect();
         if let Some(first) = failures.first() {
-            if failures.len() == shards.len() {
+            // a skipped shard counts as successful: some shard failing is
+            // then partial results
+            if failures.len() == shards.len() && skipped == 0 {
                 // every shard failed: the innermost cause (DIVERGENCES D-0001)
                 return Err((*first).clone());
             }
             return Err(EsException::not_supported(format!(
                 "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
                 failures.len(),
-                shards.len(),
+                total_shards,
                 first.reason
             )));
         }
-        let (size, from, primary_field_sort) = match shards.first() {
+        let (size, from) = match shards.first() {
             Some(&(_, t)) => {
                 let first = translated[t].as_ref().expect("translated").as_ref().expect("no failure");
-                (first.size, first.from, first.primary_field_sort)
+                (first.size, first.from)
             }
-            // with no shard to run the query, only its parse can fail
-            None => {
-                let parsed = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
-                (parsed.size, parsed.from, false)
-            }
+            // with no shard to run the query, only its parse can fail; a
+            // shard-level failure of a query that no shard runs is none
+            None => match request.parse(&dsl::FieldTypes::Mapping(&Kinds::new())) {
+                Ok(parsed) => (parsed.size, parsed.from),
+                Err(_) if skipped > 0 => (0, 0),
+                Err(e) => return Err(e),
+            },
         };
-
-        // shouldPreFilterSearchShards: a can_match round would skip shards
-        let pre_filter_size = if targets.iter().any(Target::write_blocked) || primary_field_sort {
-            1
-        } else {
-            DEFAULT_PRE_FILTER_SHARD_SIZE
-        };
-        if pre_filter_size < shards.len() && request.can_rewrite_to_match_none() {
-            return Err(EsException::not_supported(format!(
-                "a search of {} shards that pre-filters them (can_match) is not supported yet",
-                shards.len()
-            )));
-        }
 
         let agg_request = if is_search { body_aggs(&request.body).map_err(dsl_exception)? } else { None };
         let aggs_requested = agg_request.is_some();
@@ -638,9 +747,12 @@ impl Node {
             results.push(ShardResult { total, hits, sorted, max_score, aggs, reader });
         }
 
+        // skipped shards count as successful; RestCountAction reports none
+        // skipped
         let shards_json = format!(
-            r#""_shards":{{"total":{n},"successful":{n},"skipped":0,"failed":0}}"#,
-            n = shards.len()
+            r#""_shards":{{"total":{n},"successful":{n},"skipped":{s},"failed":0}}"#,
+            n = total_shards,
+            s = if is_search { skipped } else { 0 }
         );
         // TopDocsStats: the shard counts add up
         let total: usize = results.iter().map(|r| r.total).sum();
@@ -734,7 +846,14 @@ impl Node {
             up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
             as_int: total_hits_as_int,
         };
-        let total_json = total_hits.render(total);
+        // SearchPhaseController.merge: when every shard was skipped, the
+        // reduced query phase is empty and the hits are
+        // SearchHits.EMPTY_WITH_TOTAL_HITS, whatever the tracking
+        let total_json = if shards.is_empty() && skipped > 0 {
+            TotalHitsOptions { up_to: TRACK_TOTAL_HITS_ACCURATE, ..total_hits }.render(0)
+        } else {
+            total_hits.render(total)
+        };
         // SearchPhaseController.newSearchPhaseResults: a request that only
         // wants an accurate count (size 0, no aggregations, no knn section;
         // suggest, rank and profile are not served here) is reduced by
@@ -1134,10 +1253,13 @@ fn parse_request(
                     })
                 }
                 "size" | "from" => {
-                    let v = crate::admin::to_value(node);
-                    let n = crate::aggs::coerce_int(&v).ok_or_else(|| {
-                        dsl_exception(DslError { kind: "x_content_parse_exception", reason: format!("[{k}] failed to parse: {v}") })
-                    })?;
+                    // XContentParser.intValue of a value token; any other
+                    // token is a key the builder does not know for it
+                    if matches!(node.val, JVal::Null | JVal::Obj(_) | JVal::Arr(_)) {
+                        let reason = format!("Unknown key for a {} in [{k}].", node.val.token_name());
+                        return Err(EsException::parsing(node.line, node.column, reason));
+                    }
+                    let n = crate::documents::int_value(node)?;
                     if n < 0 {
                         // SearchSourceBuilder.from / size word this differently
                         let reason = if k == "from" {
@@ -1157,7 +1279,9 @@ fn parse_request(
                 "sort" => sort_specs = sort::parse_body(node)?,
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
                 "search_after" => search_after = Some(sort::parse_search_after(node)?),
-                _ => {} // aggs parsed separately by body_aggs, _source by search_params
+                // aggs parsed separately by body_aggs; _source, fields and
+                // track_total_hits by search_params
+                _ => {}
             }
         }
     }
@@ -1276,10 +1400,19 @@ mod tests {
             url_sort: None,
             url_track_scores: None,
         };
-        assert!(!r(None, "").can_rewrite_to_match_none());
-        assert!(!r(None, r#"{"size":3}"#).can_rewrite_to_match_none());
-        assert!(!r(None, r#"{"query":{"match_all":{"boost":2}}}"#).can_rewrite_to_match_none());
-        assert!(r(None, r#"{"query":{"term":{"f":"x"}}}"#).can_rewrite_to_match_none());
-        assert!(r(Some("f:x"), "").can_rewrite_to_match_none());
+        let can_rewrite = |req: ShardRequest| {
+            let body = req.body_json();
+            can_match::can_rewrite_to_match_none(&req.source_query(body.as_ref()))
+        };
+        assert!(!can_rewrite(r(None, "")));
+        assert!(!can_rewrite(r(None, r#"{"size":3}"#)));
+        assert!(!can_rewrite(r(None, r#"{"query":{"match_all":{"boost":2}}}"#)));
+        assert!(!can_rewrite(r(None, r#"{"query":{"bool":{}}}"#)));
+        assert!(can_rewrite(r(None, r#"{"query":{"term":{"f":"x"}}}"#)));
+        assert!(can_rewrite(r(Some("f:x"), "")));
+        assert!(r(None, r#"{"sort":["_doc"]}"#).primary_field_sort());
+        assert!(!r(None, r#"{"sort":["_score","k"]}"#).primary_field_sort());
+        assert!(r(None, r#"{"sort":[]}"#).primary_field_sort() == false);
+        assert!(ShardRequest { url_sort: Some("k:desc".into()), ..r(None, "") }.primary_field_sort());
     }
 }

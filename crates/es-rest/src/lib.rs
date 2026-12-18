@@ -13,6 +13,7 @@ pub mod admin;
 pub mod aggs;
 pub mod aliases;
 pub mod auto_create;
+pub mod can_match;
 pub mod close_open;
 pub mod documents;
 pub mod dsl;

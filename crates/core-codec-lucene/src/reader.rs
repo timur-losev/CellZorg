@@ -6,6 +6,7 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerFieldPostingsFormat.java (FieldsReader)
 //   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else vectors, else doc values)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary)
+//   lucene/core/src/java/org/apache/lucene/index/PointValues.java (getMin/MaxPackedValue of a reader)
 //   (composition over the ported format readers in this crate)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -487,6 +488,26 @@ impl SegmentHandle {
         Ok(None)
     }
 
+    /// PointValues.getMinPackedValue / getMaxPackedValue of this segment's
+    /// points of a field (the BKD tree's metadata, deleted documents
+    /// included); None if the segment has no points for it.
+    pub fn point_bounds(&self, name: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.point_data_dims == 0 {
+            return Ok(None);
+        }
+        let kdm = self.load(".kdm")?;
+        let kdi = self.load(".kdi")?;
+        for meta in points::read_meta(&kdm, &kdi, &self.seg_id, "")? {
+            if meta.field_number == info.number {
+                return Ok(Some((meta.min_packed, meta.max_packed)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Load the doc-values entry of a field (generation-aware). Returns the
     /// entry and the .dvd bytes it points into; None if the field has no dv.
     fn dv_entry(&self, name: &str) -> Result<Option<(doc_values::DvEntry, Vec<u8>)>, BoxErr> {
@@ -773,6 +794,35 @@ impl IndexReader {
         for leaf in &mut self.leaves {
             leaf.seg.set_knn_resolver(resolver);
         }
+    }
+
+    /// PointValues.getMinPackedValue and getMaxPackedValue(IndexReader,
+    /// field): each index dimension's lowest and highest value (unsigned
+    /// byte order) over the leaves that have points for the field; None if
+    /// none has.
+    pub fn point_bounds(&self, name: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>, BoxErr> {
+        let mut out: Option<(Vec<u8>, Vec<u8>)> = None;
+        for leaf in &self.leaves {
+            let Some((min, max)) = leaf.seg.point_bounds(name)? else {
+                continue;
+            };
+            let Some((lo, hi)) = out.as_mut() else {
+                out = Some((min, max));
+                continue;
+            };
+            let info = leaf.seg.field(name).expect("a field with points");
+            let bytes = info.point_num_bytes as usize;
+            for dim in 0..info.point_index_dims as usize {
+                let r = dim * bytes..(dim + 1) * bytes;
+                if min[r.clone()] < lo[r.clone()] {
+                    lo[r.clone()].copy_from_slice(&min[r.clone()]);
+                }
+                if max[r.clone()] > hi[r.clone()] {
+                    hi[r.clone()].copy_from_slice(&max[r]);
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn num_docs(&self) -> usize {

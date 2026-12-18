@@ -8,6 +8,7 @@
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,ExistsQueryBuilder}.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (rangeQuery, isFieldWithinQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames)
 //   server/src/main/java/org/elasticsearch/index/mapper/{SourceFieldMapper,FieldNamesFieldMapper,IndexFieldMapper,
 //   RoutingFieldMapper,SeqNoFieldMapper,VersionFieldMapper,IgnoredFieldMapper}.java
@@ -202,7 +203,7 @@ impl FieldTypes<'_> {
     /// pattern has no wildcard, else every field the simple-match pattern
     /// matches. Metadata fields are field types too; a pattern reaching one
     /// is refused (their exists queries differ; see `metadata_exists`).
-    fn matching_field_names(&self, pattern: &str) -> Result<Vec<String>, DslError> {
+    pub(crate) fn matching_field_names(&self, pattern: &str) -> Result<Vec<String>, DslError> {
         let FieldTypes::Mapping(m) = self;
         if !crate::glob::is_simple_match_pattern(pattern) {
             let known = METADATA_FIELDS.contains(&pattern) || m.contains_key(pattern);
@@ -678,27 +679,30 @@ fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Res
                 FieldKind::Unmapped => return Ok(Query::MatchNone),
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             };
+            let bounds = range_bounds(o);
             let mut lo = min;
             let mut hi = max;
-            if let Some(v) = o.get("gte") {
-                lo = value_to_i64(v)?;
-            }
-            if let Some(v) = o.get("gt") {
+            if let Some((v, inclusive)) = bounds.from {
                 let g = value_to_i64(v)?;
-                if g == max {
-                    return Ok(Query::MatchNone);
+                if inclusive {
+                    lo = g;
+                } else {
+                    if g == max {
+                        return Ok(Query::MatchNone);
+                    }
+                    lo = g + 1;
                 }
-                lo = g + 1;
             }
-            if let Some(v) = o.get("lte") {
-                hi = value_to_i64(v)?;
-            }
-            if let Some(v) = o.get("lt") {
+            if let Some((v, inclusive)) = bounds.to {
                 let l = value_to_i64(v)?;
-                if l == min {
-                    return Ok(Query::MatchNone);
+                if inclusive {
+                    hi = l;
+                } else {
+                    if l == min {
+                        return Ok(Query::MatchNone);
+                    }
+                    hi = l - 1;
                 }
-                hi = l - 1;
             }
             if lo > hi {
                 return Ok(Query::MatchNone);
@@ -809,10 +813,10 @@ fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, D
         }),
         k @ (FieldKind::Long | FieldKind::Int) => exact_numeric(field, k, value_to_i64(value)?),
         FieldKind::Date => {
-            // termQuery -> rangeQuery(v, v, true, true): [parse(v), parse_up(v)]
-            let text = value_to_string(value)?;
-            let lo = parse_date(&text, false)?;
-            let hi = parse_date(&text, true)?;
+            // termQuery -> rangeQuery(v, v, true, true): [parse(v), parse_up(v)],
+            // a number through the epoch_millis parser
+            let lo = date_bound(value, false, value.is_number())?;
+            let hi = date_bound(value, true, value.is_number())?;
             Ok(Query::LongRange { field: field.into(), lo, hi })
         }
         FieldKind::Boolean => {
@@ -849,32 +853,138 @@ pub fn parse_uri_query(q: &str, types: &FieldTypes) -> Result<Query, DslError> {
     }
 }
 
-fn parse_date(text: &str, round_up: bool) -> Result<i64, DslError> {
-    es_data::date::parse_to_millis(text, round_up).map_err(|e| err("parse_exception", e.0))
+/// A range query's bounds as RangeQueryBuilder.fromXContent keeps them:
+/// `gt` and `gte` set the lower bound, `lt` and `lte` the upper one, the
+/// last of each pair in the body winning; a null bound is unbounded.
+struct RangeBounds<'v> {
+    /// the value and whether it is inclusive
+    from: Option<(&'v Value, bool)>,
+    to: Option<(&'v Value, bool)>,
+}
+
+fn range_bounds(o: &serde_json::Map<String, Value>) -> RangeBounds<'_> {
+    let mut bounds = RangeBounds { from: None, to: None };
+    for (key, v) in o {
+        let bound = (!v.is_null()).then_some((v, key == "gte" || key == "lte"));
+        match key.as_str() {
+            "gt" | "gte" => bounds.from = bound,
+            "lt" | "lte" => bounds.to = bound,
+            _ => {}
+        }
+    }
+    bounds
+}
+
+impl RangeBounds<'_> {
+    /// DateFieldType.resolveDateMathParser: a bound given as a JSON number
+    /// makes both bounds parse as epoch_millis.
+    fn epoch_millis(&self) -> bool {
+        [self.from, self.to].iter().flatten().any(|(v, _)| v.is_number())
+    }
+}
+
+/// DateFieldType.parseToLong of a bound: its text (BytesRefs.toString, a
+/// number in Java's notation) through the date math parser.
+fn date_bound(v: &Value, round_up: bool, epoch_millis: bool) -> Result<i64, DslError> {
+    let text = match v {
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => i.to_string(),
+            (None, Some(u)) => u.to_string(),
+            _ => es_data::java_fmt::java_double(n.as_f64().unwrap_or(0.0)),
+        },
+        other => value_to_string(other)?,
+    };
+    parse_date(&text, round_up, epoch_millis)
+}
+
+/// The date math parser of a range bound. JavaDateMathParser.parseDateTime
+/// wraps the formatter's failure in a parse_exception repeating its message.
+fn parse_date(text: &str, round_up: bool, epoch_millis: bool) -> Result<i64, DslError> {
+    let parsed = if epoch_millis {
+        es_data::date::parse_epoch_millis_to_millis(text)
+    } else {
+        es_data::date::parse_to_millis(text, round_up)
+    };
+    parsed.map_err(|e| {
+        if e.0.ends_with("is not supported yet") {
+            unsupported(e.0)
+        } else if e.0.starts_with("failed to parse date field") {
+            err("parse_exception", format!("{0}: [{0}]", e.0))
+        } else {
+            err("parse_exception", e.0)
+        }
+    })
 }
 
 /// DateFieldType.dateRangeQuery: lower bound parsed with roundUp =
 /// !includeLower (then +1 if exclusive), upper with roundUp = includeUpper
-/// (then -1 if exclusive).
+/// (then -1 if exclusive), in Java's wrapping long arithmetic.
 fn date_range(field: &str, o: &serde_json::Map<String, Value>) -> Result<Query, DslError> {
+    let bounds = range_bounds(o);
+    let epoch_millis = bounds.epoch_millis();
     let mut lo = i64::MIN;
     let mut hi = i64::MAX;
-    if let Some(v) = o.get("gte") {
-        lo = parse_date(&value_to_string(v)?, false)?;
+    if let Some((v, inclusive)) = bounds.from {
+        lo = date_bound(v, !inclusive, epoch_millis)?;
+        if !inclusive {
+            lo = lo.wrapping_add(1);
+        }
     }
-    if let Some(v) = o.get("gt") {
-        lo = parse_date(&value_to_string(v)?, true)?.saturating_add(1);
-    }
-    if let Some(v) = o.get("lte") {
-        hi = parse_date(&value_to_string(v)?, true)?;
-    }
-    if let Some(v) = o.get("lt") {
-        hi = parse_date(&value_to_string(v)?, false)?.saturating_sub(1);
+    if let Some((v, inclusive)) = bounds.to {
+        hi = date_bound(v, inclusive, epoch_millis)?;
+        if !inclusive {
+            hi = hi.wrapping_sub(1);
+        }
     }
     if lo > hi {
         return Ok(Query::MatchNone);
     }
     Ok(Query::LongRange { field: field.into(), lo, hi })
+}
+
+/// MappedFieldType.Relation: how a shard's values of a field relate to a
+/// range query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+    Within,
+    Intersects,
+    Disjoint,
+}
+
+/// DateFieldType.isFieldWithinQuery over a shard whose values of the field
+/// lie in [min, max]: the range spec's bounds parsed as the range query
+/// parses them, then compared.
+pub(crate) fn date_range_relation(spec: &Value, min: i64, max: i64) -> Result<Relation, DslError> {
+    let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
+    let bounds = range_bounds(o);
+    let epoch_millis = bounds.epoch_millis();
+    let mut from = i64::MIN;
+    if let Some((v, inclusive)) = bounds.from {
+        from = date_bound(v, !inclusive, epoch_millis)?;
+        if !inclusive {
+            if from == i64::MAX {
+                return Ok(Relation::Disjoint);
+            }
+            from += 1;
+        }
+    }
+    let mut to = i64::MAX;
+    if let Some((v, inclusive)) = bounds.to {
+        to = date_bound(v, inclusive, epoch_millis)?;
+        if !inclusive {
+            if to == i64::MIN {
+                return Ok(Relation::Disjoint);
+            }
+            to -= 1;
+        }
+    }
+    Ok(if min >= from && max <= to {
+        Relation::Within
+    } else if max < from || min > to {
+        Relation::Disjoint
+    } else {
+        Relation::Intersects
+    })
 }
 
 #[cfg(test)]

@@ -181,7 +181,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     if (req.has_content() || req.has_param("source")) && body_is_blank(&p.body)? {
         return Err(EsException::parsing(1, 0, "Expected [START_OBJECT] but found [null]"));
     }
-    (p.fetch_source, p.fetch_fields) = body_source_and_fields(&p.body)?;
+    // the body's track_total_hits, which the URL parameter replaces
+    (p.fetch_source, p.fetch_fields, p.track_total_hits_up_to) = body_source_and_fields(&p.body)?;
     let nv = &mut p.not_yet;
     req.param("index");
     mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
@@ -351,19 +352,20 @@ fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
     Ok(Some(root))
 }
 
-/// The fetch keys of the body.
-type FetchKeys = (Option<FetchSourceContext>, Option<Vec<FieldAndFormat>>);
+/// The fetch keys of the body, and its track_total_hits.
+type FetchKeys = (Option<FetchSourceContext>, Option<Vec<FieldAndFormat>>, Option<i32>);
 
-/// SearchSourceBuilder.parseXContent's `_source` and `fields` keys, in the
-/// body's order (the other keys are parsed by the query translator,
-/// search.rs). For `_source` a null is no value, the builder's unknown
-/// key; anything else is FetchSourceContext.fromXContent. `fields` must be
-/// an array (fetch_fields.rs).
+/// SearchSourceBuilder.parseXContent's `_source`, `fields` and
+/// `track_total_hits` keys, in the body's order (the other keys are parsed
+/// by the query translator, search.rs). For `_source` a null is no value,
+/// the builder's unknown key; anything else is
+/// FetchSourceContext.fromXContent. `fields` must be an array
+/// (fetch_fields.rs).
 fn body_source_and_fields(body: &[u8]) -> Result<FetchKeys, EsException> {
     let Some(JVal::Obj(entries)) = body_root(body)?.map(|n| n.val) else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
-    let (mut source, mut fields) = (None, None);
+    let (mut source, mut fields, mut track_total_hits) = (None, None, None);
     for (k, v) in &entries {
         match k.as_str() {
             "_source" if v.val == JVal::Null => {
@@ -371,10 +373,36 @@ fn body_source_and_fields(body: &[u8]) -> Result<FetchKeys, EsException> {
             }
             "_source" => source = Some(FetchSourceContext::from_xcontent(v)?),
             "fields" => fields = Some(parse_fields(v)?),
+            "track_total_hits" => track_total_hits = Some(body_track_total_hits(v)?),
             _ => {}
         }
     }
-    Ok((source, fields))
+    Ok((source, fields, track_total_hits))
+}
+
+/// The body's `track_total_hits`: a boolean (or the string "true" /
+/// "false") tracks accurately or not at all, any other value is
+/// XContentParser.intValue through trackTotalHitsUpTo. A null, object or
+/// array is a key the builder does not know for that token.
+fn body_track_total_hits(v: &Node) -> Result<i32, EsException> {
+    let tracked = match &v.val {
+        JVal::Bool(b) => *b,
+        JVal::Str(s) if s == "true" || s == "false" => s == "true",
+        JVal::Num { .. } | JVal::Str(_) => {
+            let n = crate::documents::int_value(v)?;
+            if n < TRACK_TOTAL_HITS_DISABLED {
+                return Err(EsException::illegal_argument(format!(
+                    "[track_total_hits] parameter must be positive or equals to -1, got {n}"
+                )));
+            }
+            return Ok(n);
+        }
+        other => {
+            let reason = format!("Unknown key for a {} in [track_total_hits].", other.token_name());
+            return Err(EsException::parsing(v.line, v.column, reason));
+        }
+    };
+    Ok(if tracked { TRACK_TOTAL_HITS_ACCURATE } else { TRACK_TOTAL_HITS_DISABLED })
 }
 
 /// RestCountAction.prepareRequest up to the unconsumed-parameter check.
@@ -476,6 +504,25 @@ mod tests {
     #[test]
     fn total_hits_tracking_follows_elasticsearch() {
         let track = |uri: &str| read_search_params(&req("GET", uri, b"")).map(|p| (p.track_total_hits_up_to, p.total_hits_as_int));
+        let body_track = |uri: &str, body: &str| {
+            read_search_params(&req("POST", uri, body.as_bytes())).map(|p| p.track_total_hits_up_to).map_err(|e| (e.error_type, e.reason))
+        };
+        assert_eq!(body_track("/i/_search", r#"{"track_total_hits":"false"}"#), Ok(Some(TRACK_TOTAL_HITS_DISABLED)));
+        assert_eq!(body_track("/i/_search", r#"{"track_total_hits":2.7}"#), Ok(Some(2)));
+        assert_eq!(body_track("/i/_search", r#"{"track_total_hits":"3"}"#), Ok(Some(3)));
+        assert_eq!(body_track("/i/_search?track_total_hits=true", r#"{"track_total_hits":2}"#), Ok(Some(TRACK_TOTAL_HITS_ACCURATE)));
+        assert_eq!(
+            body_track("/i/_search", r#"{"track_total_hits":"TRUE"}"#),
+            Err(("number_format_exception".into(), r#"For input string: "TRUE""#.into()))
+        );
+        assert_eq!(
+            body_track("/i/_search", r#"{"track_total_hits":null}"#),
+            Err(("parsing_exception".into(), "Unknown key for a VALUE_NULL in [track_total_hits].".into()))
+        );
+        assert_eq!(
+            body_track("/i/_search?rest_total_hits_as_int=true", r#"{"track_total_hits":2}"#).unwrap_err().1,
+            "[rest_total_hits_as_int] cannot be used if the tracking of total hits is not accurate, got 2"
+        );
         assert_eq!(track("/i/_search").unwrap(), (None, false));
         assert_eq!(track("/i/_search?track_total_hits=true").unwrap(), (Some(TRACK_TOTAL_HITS_ACCURATE), false));
         assert_eq!(track("/i/_search?track_total_hits=false").unwrap(), (Some(TRACK_TOTAL_HITS_DISABLED), false));

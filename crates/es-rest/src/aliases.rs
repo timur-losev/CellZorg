@@ -437,6 +437,25 @@ pub fn alias_filter(project: &Project, index: &str, aliases: &[String], types: &
     })
 }
 
+/// The filters of the aliases an index was reached through, as stored
+/// (ShardSearchRequest.parseAliasFilter's inputs, for the can_match
+/// rewrites); None when one of them has no filter (the index is searched
+/// unfiltered).
+pub fn alias_filter_sources(project: &Project, index: &str, aliases: &[String]) -> Result<Option<Vec<Value>>, EsException> {
+    let meta = &project.indices[index];
+    let mut filters = Vec::new();
+    for alias in aliases {
+        let am = meta.aliases.get(alias).ok_or_else(|| {
+            es_index::aliases::invalid_alias_name(alias, "Unknown alias name was passed to alias Filter")
+        })?;
+        let Some(filter) = &am.filter else {
+            return Ok(None);
+        };
+        filters.push(serde_json::from_slice(filter).map_err(|e| EsException::internal(e.to_string()))?);
+    }
+    Ok((!filters.is_empty()).then_some(filters))
+}
+
 /// AliasMetadata.Builder.toXContent (not binary): the stored filter is
 /// copied as written.
 pub fn alias_xcontent(name: &str, am: &AliasMetadata) -> String {

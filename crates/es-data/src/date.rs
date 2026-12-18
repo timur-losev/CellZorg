@@ -406,9 +406,31 @@ pub fn parse_to_millis(text: &str, round_up: bool) -> Result<i64, DateError> {
     })
 }
 
+/// DateFieldType.parseToLong with DateFieldMapper's EPOCH_MILLIS_PARSER,
+/// which a range query uses when one of its bounds is a JSON number
+/// (resolveDateMathParser); millisecond resolution, so rounding up changes
+/// nothing.
+pub fn parse_epoch_millis_to_millis(text: &str) -> Result<i64, DateError> {
+    if text.starts_with("now") || text.contains("||") {
+        return Err(DateError(format!("date math [{text}] is not supported yet")));
+    }
+    parse_epoch_millis(text)
+        .ok_or_else(|| DateError(format!("failed to parse date field [{text}] with format [epoch_millis]")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epoch_millis_parser() {
+        assert_eq!(parse_epoch_millis_to_millis("2020").unwrap(), 2020);
+        assert_eq!(parse_epoch_millis_to_millis("-5").unwrap(), -5);
+        assert_eq!(
+            parse_epoch_millis_to_millis("2021-01-01").unwrap_err().0,
+            "failed to parse date field [2021-01-01] with format [epoch_millis]"
+        );
+    }
 
     #[test]
     fn round_up_semantics() {

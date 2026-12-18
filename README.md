@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-18, with search sort. The YAML count is from run 27, at commit 47aebe2.*
+*Last updated 2026-12-18, with the can_match pre-filter. The YAML count is from run 27, at commit 47aebe2.*
 
 | Measure | Value |
 |---|---|
 | Elasticsearch YAML REST tests passed | **647 of 2,595 (24.9%)**, run on 47aebe2 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 74,000 lines of Rust |
+| Code | 7 crates, about 77,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -70,7 +70,7 @@ A single node with one copy of each shard (primaries only).
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, `_source` filtering, routing, optimistic concurrency |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
-| Search | Partial | queries: match_all, match_none, term, terms, range, exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`). Missing: other full-text queries, highlighting, suggesters, scroll, point in time, and sorted searches with a query over several shards (the can_match pre-filter) |
+| Search | Partial | queries: match_all, match_none, term, terms, range, exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms, min, max, sum, avg, value_count, stats |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers |
 | Cluster APIs | Partial | `GET /`, cluster health. No transport, no second node (M2) |
@@ -82,13 +82,11 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The can_match pre-filter (shard-level query rewrites), so sorted
-   searches with a query over several shards are served.
-2. The `format` parameter of date fields and range queries on float
+1. The `format` parameter of date fields and range queries on float
    fields, which block many of the YAML tests that use sort.
-3. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
+2. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
    (logsdb).
-4. Nested fields, then more aggregations.
+3. Nested fields, then more aggregations.
 
 ## Repository layout
 

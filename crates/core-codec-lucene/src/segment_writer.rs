@@ -6,7 +6,7 @@
 //   LZ4WithPresetDictCompressionMode; DocumentsWriterPerThread
 //   .sealFlushedSegment, IndexWriter.createCompoundFile, SegmentInfo files,
 //   FreqProxTermsWriter.flush, Lucene103BlockTreeTermsWriter.TermsWriter.finish;
-//   NumericUtils' sortable float and double encodings)
+//   NumericUtils' sortable encodings)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -781,6 +781,13 @@ pub fn long_to_sortable_bytes(v: i64) -> Vec<u8> {
     ((v ^ i64::MIN) as u64).to_be_bytes().to_vec()
 }
 
+/// NumericUtils.sortableBytesToLong (LongPoint.decodeDimension): the
+/// inverse of long_to_sortable_bytes over the first 8 bytes.
+pub fn sortable_bytes_to_long(b: &[u8]) -> i64 {
+    let bytes: [u8; 8] = b[..8].try_into().expect("8 bytes");
+    i64::from_be_bytes(bytes) ^ i64::MIN
+}
+
 /// NumericUtils.intToSortableBytes: flip the sign bit, big-endian.
 pub fn int_to_sortable_bytes(v: i32) -> Vec<u8> {
     ((v ^ i32::MIN) as u32).to_be_bytes().to_vec()
@@ -1290,6 +1297,9 @@ mod tests {
 
     #[test]
     fn sortable_encodings_round_trip() {
+        for v in [i64::MIN, -1, 0, 1, 1_600_000_000_000, i64::MAX] {
+            assert_eq!(sortable_bytes_to_long(&long_to_sortable_bytes(v)), v);
+        }
         for f in [0.0f32, -0.0, 1.1, -2.5, f32::MAX, f32::MIN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(sortable_int_to_float(float_to_sortable_int(f)).to_bits(), f.to_bits());
         }
