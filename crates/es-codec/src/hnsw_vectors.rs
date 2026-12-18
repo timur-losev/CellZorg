@@ -49,7 +49,7 @@ pub fn build_hnsw_format_files(
     m: i32,
     max_doc: i32,
 ) -> Vec<(&'static str, Vec<u8>)> {
-    let mut files = build_flat_format_files(seg_id, suffix, field, raw_format, on_disk_merge, max_doc);
+    let mut files = build_flat_format_files(seg_id, suffix, field, raw_format, false, on_disk_merge, max_doc);
     let entry = GraphlessField {
         number: field.number,
         encoding: field.encoding,

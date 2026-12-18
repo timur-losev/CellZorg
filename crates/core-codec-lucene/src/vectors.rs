@@ -89,7 +89,7 @@ pub struct FlatVectorField<'a> {
 
 /// IndexOutput.alignFilePointer: pads with zeros to the next multiple of
 /// `alignment` (a power of two) from the start of the file.
-fn align(out: &mut Output, alignment: u64) -> u64 {
+pub(crate) fn align(out: &mut Output, alignment: u64) -> u64 {
     let offset = out.len();
     let aligned = (offset + alignment - 1) & !(alignment - 1);
     for _ in offset..aligned {
@@ -136,7 +136,7 @@ pub fn build_flat_vectors(
 }
 
 /// OrdToDocDISIReaderConfiguration.writeStoredMeta.
-fn write_stored_meta(meta: &mut Output, data: &mut Output, docs: Vec<i32>, max_doc: i32) {
+pub(crate) fn write_stored_meta(meta: &mut Output, data: &mut Output, docs: Vec<i32>, max_doc: i32) {
     let count = docs.len();
     if count == 0 || count == max_doc as usize {
         meta.write_le_i64(if count == 0 { -2 } else { -1 }); // docsWithFieldOffset

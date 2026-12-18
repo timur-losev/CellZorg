@@ -36,6 +36,7 @@ use core_codec_lucene::segment_writer::{
 use crate::bloom_filter;
 use crate::flat_vectors;
 use crate::hnsw_vectors;
+use crate::quantized_vectors;
 
 /// Lucene field that holds the document id (bloom-filtered postings).
 pub const ID_FIELD: &str = "_id";
@@ -226,11 +227,24 @@ pub fn write_es96_segment(
         let on_disk_merge = option("on_disk_merge") == Some("true");
         let format_files = match schema.format.as_str() {
             flat_vectors::FLAT_FORMAT_NAME => {
-                flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, on_disk_merge, max_doc)
+                flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, false, on_disk_merge, max_doc)
             }
             hnsw_vectors::HNSW_FORMAT_NAME => {
                 let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
                 hnsw_vectors::build_hnsw_format_files(seg_id, &suffix, &field, raw, on_disk_merge, m, max_doc)
+            }
+            quantized_vectors::SQ_FORMAT_NAME | quantized_vectors::HNSW_SQ_FORMAT_NAME => {
+                let bits = option("bits").and_then(|v| v.parse().ok()).expect("a quantized field carries its bit count");
+                let direct_io = option("direct_io") == Some("true");
+                let built = if schema.format == quantized_vectors::SQ_FORMAT_NAME {
+                    quantized_vectors::build_sq_format_files(seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, max_doc)
+                } else {
+                    let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
+                    quantized_vectors::build_hnsw_sq_format_files(seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, m, max_doc)
+                };
+                // the mapping admits only float vectors under the dot
+                // product, euclidean and inner product functions here
+                built.unwrap_or_else(|e| panic!("quantized vectors of field {}: {e}", f.name))
             }
             other => panic!("vector format {other} is not written by this codec"),
         };

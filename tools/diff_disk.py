@@ -348,6 +348,68 @@ MAPPINGS["hnsw"] = {"properties": {
 }}
 
 
+
+def _quantized_bulk(start, n, every):
+    """Float vectors for the scalar-quantized types: dimension counts on
+    both sides of the 16 below which Lucene's dot product is a scalar loop
+    (3, 4, 6) and through each part of its 8-lane body (24: tail only; 40:
+    one unrolled step and a tail; 100: three steps and a scalar tail), and
+    a field whose vectors are all equal (a zero deviation: the quantizer
+    keeps its first interval)."""
+    seed = 991 + start
+    lines = []
+
+    def rnd():
+        nonlocal seed
+        seed = (seed * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (seed >> 11) / float(1 << 53)
+
+    def vec(dims, scale):
+        return [round(rnd() * 2 * scale - scale, 4) for _ in range(dims)]
+
+    for i in range(start, start + n):
+        doc = {"n": i}
+        for name, dims, scale in (("q8", 3, 10), ("q8l", 24, 50), ("q8m", 40, 1), ("q4", 100, 3), ("q4f", 6, 200), ("d", 4, 5)):
+            if i % every[name] == 0:
+                doc[name] = vec(dims, scale)
+        if i % every["c"] == 0:
+            doc["c"] = [0.1, 0.2, 0.3]
+        if i % every["w"] == 0:
+            doc["o"] = {"w": vec(2, 1)}
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps(doc))
+    return "\n".join(lines) + "\n"
+
+
+# the int8 and int4 index types (ES94ScalarQuantizedVectorsFormat for the
+# flat ones, ES94HnswScalarQuantizedVectorsFormat over it for the HNSW
+# ones) and the default type of a float field (int8_hnsw): the generic
+# flat files, then Lucene's .vemq/.veq (each vector quantized against the
+# segment's centroid, whose dot product with itself the metadata keeps),
+# then for the HNSW types a .vem/.vex without graph levels
+SCENARIOS["quantized"] = [
+    ("index 0..39", "POST", "/_bulk", None,
+     _quantized_bulk(0, 40, {"q8": 1, "q8l": 2, "q8m": 3, "q4": 1, "q4f": 5, "d": 1, "c": 1, "w": 4})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 40..1039", "POST", "/_bulk", None,
+     _quantized_bulk(40, 1000, {"q8": 1, "q8l": 1, "q8m": 7, "q4": 1, "q4f": 1, "d": 3, "c": 2, "w": 1})),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["quantized"] = {"properties": {
+    "n": {"type": "long"},
+    "q8": {"type": "dense_vector", "dims": 3, "similarity": "cosine", "index_options": {"type": "int8_hnsw"}},
+    "q8l": {"type": "dense_vector", "dims": 24, "similarity": "l2_norm",
+            "index_options": {"type": "int8_hnsw", "m": 12, "on_disk_rescore": True}},
+    "q8m": {"type": "dense_vector", "dims": 40, "similarity": "max_inner_product",
+            "index_options": {"type": "int8_flat", "on_disk_merge": True}},
+    "q4": {"type": "dense_vector", "dims": 100, "similarity": "cosine", "index_options": {"type": "int4_hnsw"}},
+    "q4f": {"type": "dense_vector", "dims": 6, "similarity": "l2_norm", "index_options": {"type": "int4_flat"}},
+    "d": {"type": "dense_vector", "dims": 4, "similarity": "l2_norm"},
+    "c": {"type": "dense_vector", "dims": 3, "similarity": "l2_norm", "index_options": {"type": "int8_flat"}},
+    "o": {"properties": {"w": {"type": "dense_vector", "dims": 2, "similarity": "max_inner_product",
+                               "index_options": {"type": "int4_hnsw", "flat_index_threshold": 2000}}}},
+}}
+
 # closing and reopening: the close verification force-flushes, the closed
 # copy (NoOpEngine) opens its translog once (a new generation), reopening
 # recovers and trims it; the primary term and the shard and index state
@@ -391,7 +453,7 @@ def listing(index_dir):
         seg = "_" + f.split(".")[0].split("_")[1]
         # stored fields and the vector files of a field its indexing met
         # (the format's writer opens them when it adds the field)
-        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm", ".vec", ".vemf", ".vfi", ".vem", ".vex"))
+        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm", ".vec", ".vemf", ".vfi", ".vemq", ".veq", ".vem", ".vex"))
 
     return sorted(f for f in names if not buffered(f))
 

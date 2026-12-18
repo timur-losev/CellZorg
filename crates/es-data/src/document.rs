@@ -807,18 +807,27 @@ fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &
 /// formats are written so far.
 fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32, doc: &str, node: &Node) -> Result<(), DocError> {
     use es_codec::hnsw_vectors::{resolve_threshold, HNSW_FORMAT_NAME, HNSW_GRAPH_THRESHOLD};
+    use es_codec::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
     let element = dv.element_type;
     let io = dv.index_options.as_ref();
-    // (format, maxConn, graph threshold)
-    let (format, hnsw) = match io.map(|io| io.ty) {
-        Some(IndexType::Flat) => (es_codec::flat_vectors::FLAT_FORMAT_NAME, None),
-        Some(IndexType::Hnsw) => {
-            let io = io.expect("matched");
-            (HNSW_FORMAT_NAME, Some((io.m, resolve_threshold(io.flat_index_threshold, HNSW_GRAPH_THRESHOLD))))
-        }
+    let threshold = |io: &crate::mapping::dense_vector::IndexOptions| Some((io.m, resolve_threshold(io.flat_index_threshold, HNSW_GRAPH_THRESHOLD)));
+    // (format, (maxConn, graph threshold), (bits, direct I/O reads)): the
+    // quantized types take float vectors only (bfloat16 raw vectors are
+    // stored in another format)
+    let float = element == ElementType::Float;
+    let (format, hnsw, quantized) = match io.map(|io| (io.ty, io)) {
+        Some((IndexType::Flat, _)) => (es_codec::flat_vectors::FLAT_FORMAT_NAME, None, None),
+        Some((IndexType::Hnsw, io)) => (HNSW_FORMAT_NAME, threshold(io), None),
+        // useDirectIO is on_disk_rescore for the HNSW variants, off for
+        // the flat ones
+        Some((IndexType::Int8Hnsw, io)) if float => (HNSW_SQ_FORMAT_NAME, threshold(io), Some((7, io.on_disk_rescore))),
+        Some((IndexType::Int4Hnsw, io)) if float => (HNSW_SQ_FORMAT_NAME, threshold(io), Some((4, io.on_disk_rescore))),
+        Some((IndexType::Int8Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((7, false))),
+        Some((IndexType::Int4Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((4, false))),
         // DEFAULT_MAX_CONN, the default threshold
-        None if matches!(element, ElementType::Byte | ElementType::Bit) => (HNSW_FORMAT_NAME, Some((16, HNSW_GRAPH_THRESHOLD))),
+        None if matches!(element, ElementType::Byte | ElementType::Bit) => (HNSW_FORMAT_NAME, Some((16, HNSW_GRAPH_THRESHOLD)), None),
         ty => {
+            let ty = ty.map(|(t, _)| t);
             let what = match ty {
                 Some(t) => format!("the [{}] index type", t.name()),
                 None => "the default vectors format".to_string(),
@@ -849,6 +858,12 @@ fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32
     if let Some((m, threshold)) = hnsw {
         format_options.push(("m".to_string(), m.to_string()));
         format_options.push(("graph_threshold".to_string(), threshold.to_string()));
+    }
+    if let Some((bits, direct_io)) = quantized {
+        format_options.push(("bits".to_string(), bits.to_string()));
+        if direct_io {
+            format_options.push(("direct_io".to_string(), "true".to_string()));
+        }
     }
     let mut field = DocField::new(&f.full_path);
     field.vector = Some(KnnVector {

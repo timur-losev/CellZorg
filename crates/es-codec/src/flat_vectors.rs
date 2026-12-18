@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93FlatVectorFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsWriter.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsReader.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/DirectIOCapableLucene99FlatVectorsFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93HnswVectorsFormat.java (fieldsReader)
-// Origin license: AGPL-3.0-only (elected from triple license)
-// Method: direct-port
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94ScalarQuantizedVectorsFormat.java (fieldsReader)
 //
 // The `flat` index type of a dense_vector field: ES93FlatVectorFormat over
 // ES93GenericFlatVectorsFormat, which records per field the raw format it
@@ -46,6 +48,7 @@ pub fn build_flat_format_files(
     suffix: &str,
     field: &FlatVectorField,
     raw_format: &str,
+    use_direct_io: bool,
     on_disk_merge: bool,
     max_doc: i32,
 ) -> Vec<(&'static str, Vec<u8>)> {
@@ -55,7 +58,7 @@ pub fn build_flat_format_files(
     // writeMeta at flush, for each field added
     vfi.write_le_i32(field.number);
     vfi.write_string(raw_format);
-    vfi.write_u8(0); // useDirectIOReads: the flat type has no on_disk_rescore
+    vfi.write_u8(use_direct_io as u8); // useDirectIOReads: the field's on_disk_rescore
     vfi.write_u8(on_disk_merge as u8);
     // finish: no more fields
     vfi.write_le_i32(-1);
@@ -101,14 +104,16 @@ pub fn read_flat_format(
 }
 
 /// The search reader's vectors resolver: the raw vectors of a field the
-/// flat format wrote, or the HNSW format (whose reader reads its vectors
-/// through the same flat format, under the same suffix); None for a field
-/// of another format.
+/// flat format wrote, or the HNSW or scalar-quantized formats (whose
+/// readers read raw vectors through the same generic flat format, under
+/// the same suffix); None for a field of another format.
 pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<FlatVectors>, BoxErr> {
     let Some((format, suffix)) = knn_field_format(info) else {
         return Ok(None);
     };
-    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME {
+    if ![FLAT_FORMAT_NAME, crate::hnsw_vectors::HNSW_FORMAT_NAME, crate::quantized_vectors::SQ_FORMAT_NAME, crate::quantized_vectors::HNSW_SQ_FORMAT_NAME]
+        .contains(&format)
+    {
         return Ok(None);
     }
     let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
@@ -126,7 +131,7 @@ mod tests {
         let id = [3u8; ID_LENGTH];
         let vectors = vec![(1, [0.5f32, 0.25].iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>())];
         let field = FlatVectorField { number: 9, encoding: ENCODING_FLOAT32, similarity: 1, dims: 2, vectors: &vectors };
-        let files = build_flat_format_files(&id, "ES93FlatVectorFormat_0", &field, RAW_FLOAT_BYTE_FORMAT, false, 2);
+        let files = build_flat_format_files(&id, "ES93FlatVectorFormat_0", &field, RAW_FLOAT_BYTE_FORMAT, false, false, 2);
         let names: Vec<&str> = files.iter().map(|(e, _)| *e).collect();
         assert_eq!(names, ["vemf", "vec", "vfi"]);
         let by_ext: HashMap<&str, Vec<u8>> = files.into_iter().collect();
