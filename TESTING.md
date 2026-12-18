@@ -155,6 +155,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-17 | simulate index template APIs, mget and get_source (10400ed) | 400 (15.4%): no regressions; 21 new passes (`get_source` 10/15/40/80, `mget` 10/12/13/14/15/17 and the true/false cases of 70_source_filtering, `indices.simulate_index_template` and `indices.simulate_template` 10_basic and 25_registry_installed) |
 | 2026-12-18 | `_source` filtering, document field-name checks, JSON comments (b94f26d) | 418 (16.1%): no regressions; 18 new passes (11 of `search/10_source_filtering`, the 6 include/exclude cases of `mget/70_source_filtering`, `get_source/70_source_filtering`) |
 | 2026-12-18 | update API, bulk update items (ed41777) | 433 (16.7%): no regressions; 15 new passes (14 of `update/*`, `bulk/40_source`) |
+| 2026-12-18 | update index settings, index blocks (43f8254) | 446 (17.2%): no regressions; 13 new passes (9 of `indices.put_settings/*`, `indices.exists/20_read_only_index`, 3 of the simulate template APIs) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
