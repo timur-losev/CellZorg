@@ -69,9 +69,10 @@ pub(crate) struct KnnValue {
     pub magnitude: Option<f32>,
 }
 
-/// Element.isUnitVector
-fn is_unit_vector(squared_magnitude: f32) -> bool {
-    (squared_magnitude - 1.0).abs() < 1e-3
+/// Element.isUnitVector; BFloat16Element is more lenient
+fn is_unit_vector(element: ElementType, squared_magnitude: f32) -> bool {
+    let tolerance = if element == ElementType::Bfloat16 { 0.02 } else { 1e-3 };
+    (squared_magnitude - 1.0).abs() < tolerance
 }
 
 /// VectorSimilarity.vectorSimilarityFunction for an index created on this
@@ -248,7 +249,7 @@ fn parse_float_array(
     }
     f.matches(items.len(), end)?;
     check_vector_bounds(element, &vector).map_err(|m| iae_at(end, m))?;
-    check_float_magnitude(&vector, squared_magnitude, similarity).map_err(|m| iae_at(end, m))?;
+    check_float_magnitude(element, &vector, squared_magnitude, similarity).map_err(|m| iae_at(end, m))?;
     Ok((vector, squared_magnitude))
 }
 
@@ -268,7 +269,7 @@ fn parse_float_string(
     let at = node.location();
     let squared = squared_magnitude(&vector);
     check_vector_bounds(element, &vector).map_err(|m| iae_at(&at, m))?;
-    check_float_magnitude(&vector, squared, similarity).map_err(|m| iae_at(&at, m))?;
+    check_float_magnitude(element, &vector, squared, similarity).map_err(|m| iae_at(&at, m))?;
     Ok((vector, squared))
 }
 
@@ -340,10 +341,15 @@ fn check_vector_bounds(element: ElementType, vector: &[f32]) -> Result<(), Strin
 
 /// FloatElement.checkVectorMagnitude for an unindexed field (no
 /// similarity): a NaN or infinite squared magnitude.
-fn check_float_magnitude(vector: &[f32], squared_magnitude: f32, similarity: Option<VectorSimilarity>) -> Result<(), String> {
+fn check_float_magnitude(
+    element: ElementType,
+    vector: &[f32],
+    squared_magnitude: f32,
+    similarity: Option<VectorSimilarity>,
+) -> Result<(), String> {
     let mut msg = if !squared_magnitude.is_finite() {
         "NaN or Infinite magnitude detected, this usually means the vector values are too extreme to fit within a float.".to_string()
-    } else if similarity == Some(VectorSimilarity::DotProduct) && !is_unit_vector(squared_magnitude) {
+    } else if similarity == Some(VectorSimilarity::DotProduct) && !is_unit_vector(element, squared_magnitude) {
         "The [dot_product] similarity can only be used with unit-length vectors.".to_string()
     } else if similarity == Some(VectorSimilarity::Cosine) && (squared_magnitude as f64).sqrt() as f32 == 0.0 {
         "The [cosine] similarity does not support vectors with zero magnitude.".to_string()
@@ -379,14 +385,16 @@ pub(crate) fn knn_vector(path: &str, dv: &DenseVector, dims: i32, doc: &str, nod
     let element = dv.element_type;
     let similarity = dv.similarity;
     match (&node.val, element) {
-        (JVal::Arr(_) | JVal::Str(_), ElementType::Float) => {
+        (JVal::Arr(_) | JVal::Str(_), ElementType::Float | ElementType::Bfloat16) => {
+            // a bfloat16 field indexes the float vector: its raw format
+            // rounds it when written
             let (mut vector, squared) = match &node.val {
                 JVal::Arr(items) => parse_float_array(&f, element, similarity, items, &node.end_location())?,
                 JVal::Str(s) => parse_float_string(&f, element, similarity, s, node)?,
                 _ => unreachable!("matched above"),
             };
             let mut magnitude = None;
-            if is_normalized(similarity) && !is_unit_vector(squared) {
+            if is_normalized(similarity) && !is_unit_vector(element, squared) {
                 let length = (squared as f64).sqrt() as f32;
                 for v in vector.iter_mut() {
                     *v /= length;
@@ -421,10 +429,6 @@ pub(crate) fn knn_vector(path: &str, dv: &DenseVector, dims: i32, doc: &str, nod
             }
             Ok(KnnValue { data: bytes, magnitude: None })
         }
-        (JVal::Arr(_) | JVal::Str(_), ElementType::Bfloat16) => Err(DocError::new(
-            "feature_not_supported",
-            format!("indexing a vector into the indexed (index: true) bfloat16 dense_vector field [{path}] is not supported yet"),
-        )),
         _ => Err(unsupported(node)),
     }
 }
@@ -649,18 +653,14 @@ pub fn bfloat16_to_float(bf: u16) -> f32 {
     f32::from_bits((bf as u32) << 16)
 }
 
-/// The values of a vector stored in a binary doc value as the synthetic
-/// vectors loader reads them (Element.readValue: Float for float and
-/// bfloat16 elements, Byte for byte and bit ones), written as a JSON array
-/// the way XContentBuilder writes those numbers. None when the bytes do
-/// not hold a vector of the field's dimension count.
 /// IndexedSyntheticFieldLoader.copyVectorAsList: an indexed field's vector
 /// as the source shows it, in the layout doc_value_json reads: each float
-/// element multiplied by the document's magnitude doc value (a float's raw
-/// bits) when it has one; byte and bit elements as they are.
+/// element (bfloat16 ones read back from the vector index as floats)
+/// multiplied by the document's magnitude doc value (a float's raw bits)
+/// when it has one; byte and bit elements as they are.
 pub fn indexed_value(dv: &DenseVector, raw: &[u8], magnitude: Option<i64>) -> Vec<u8> {
     match (dv.element_type, magnitude) {
-        (ElementType::Float, Some(bits)) => {
+        (ElementType::Float | ElementType::Bfloat16, Some(bits)) => {
             let magnitude = f32::from_bits(bits as i32 as u32);
             raw.chunks_exact(4)
                 .flat_map(|p| (f32::from_le_bytes([p[0], p[1], p[2], p[3]]) * magnitude).to_le_bytes())
@@ -706,8 +706,9 @@ pub fn vectors_by_doc(seg: &SegmentHandle, name: &str, dv: &DenseVector) -> Resu
     };
     let mut by_doc = field.by_doc(seg.max_doc);
     // shouldNormalize (an index created on or after NORMALIZE_COSINE under
-    // the cosine similarity); only float vectors check for a magnitude
-    if dv.element_type == ElementType::Float && dv.similarity == Some(VectorSimilarity::Cosine) {
+    // the cosine similarity); only float and bfloat16 vectors check for a
+    // magnitude
+    if matches!(dv.element_type, ElementType::Float | ElementType::Bfloat16) && dv.similarity == Some(VectorSimilarity::Cosine) {
         let magnitudes = seg
             .numeric_dv_by_doc(&format!("{name}{COSINE_MAGNITUDE_FIELD_SUFFIX}"))
             .map_err(|e| VectorsError::Read(e.to_string()))?;
@@ -720,16 +721,24 @@ pub fn vectors_by_doc(seg: &SegmentHandle, name: &str, dv: &DenseVector) -> Resu
     Ok(Some(by_doc))
 }
 
+/// A vector as vectors_by_doc gives it, written as a JSON array the way
+/// XContentBuilder writes those numbers: from the vector index of an
+/// indexed field (FloatVectorValues: floats, bfloat16 ones widened), from
+/// the binary doc value of an unindexed one (Element.readValue: floats,
+/// bfloat16 values, bytes). Only an indexed field has a similarity (the
+/// mapping refuses one with index: false), which tells the two apart. None
+/// when the bytes do not hold a vector of the field's dimension count.
 pub fn doc_value_json(dv: &DenseVector, bytes: &[u8]) -> Option<String> {
     let dims = dv.dims? as usize;
     let length = vector_length(dv.element_type, dims);
+    let indexed = dv.similarity.is_some();
     let parts: Vec<String> = match dv.element_type {
-        ElementType::Float => bytes
+        ElementType::Float | ElementType::Bfloat16 if dv.element_type == ElementType::Float || indexed => bytes
             .get(..length * 4)?
             .chunks_exact(4)
             .map(|p| java_float(f32::from_le_bytes([p[0], p[1], p[2], p[3]])))
             .collect(),
-        ElementType::Bfloat16 => bytes
+        ElementType::Float | ElementType::Bfloat16 => bytes
             .get(..length * 2)?
             .chunks_exact(2)
             .map(|p| java_float(bfloat16_to_float(u16::from_le_bytes([p[0], p[1]]))))
@@ -812,17 +821,19 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
     };
     let similarity = dv.similarity;
     match dv.element_type {
-        ElementType::Float => {
+        // a bfloat16 field's query stays a float vector (BFloat16Element
+        // is a FloatElement)
+        element @ (ElementType::Float | ElementType::Bfloat16) => {
             let mut v = match data {
                 Data::Floats(f) => f,
                 Data::Bytes(b) => b.iter().map(|&x| x as i8 as f32).collect(),
             };
-            check_query_dimensions(ElementType::Float, dims, v.len())?;
-            check_vector_bounds(ElementType::Float, &v)?;
+            check_query_dimensions(element, dims, v.len())?;
+            check_vector_bounds(element, &v)?;
             if matches!(similarity, Some(VectorSimilarity::DotProduct | VectorSimilarity::Cosine)) {
                 let squared = squared_magnitude(&v);
-                check_float_magnitude(&v, squared, similarity)?;
-                if is_normalized(similarity) && !is_unit_vector(squared) {
+                check_float_magnitude(element, &v, squared, similarity)?;
+                if is_normalized(similarity) && !is_unit_vector(element, squared) {
                     let length = (squared as f64).sqrt() as f32;
                     for x in &mut v {
                         *x /= length;
@@ -844,7 +855,6 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
             }
             Ok(ResolvedQueryVector::Bytes(b))
         }
-        ElementType::Bfloat16 => Err("a knn query on a bfloat16 dense_vector field is not supported yet".to_string()),
     }
 }
 
@@ -918,6 +928,10 @@ mod tests {
         let halves = encode(ElementType::Bfloat16, &Values::Floats(vec![0.1, 1.5, 3.3333]));
         assert_eq!(halves.len(), 10);
         assert_eq!(doc_value_json(&dv(ElementType::Bfloat16), &halves).unwrap(), "[0.100097656,1.5,3.328125]");
+        // an indexed bfloat16 field reads its vectors back as floats
+        let indexed = DenseVector { similarity: Some(VectorSimilarity::L2Norm), ..dv(ElementType::Bfloat16) };
+        let widened: Vec<u8> = [0.100097656f32, 1.5, 3.328125].iter().flat_map(|f| f.to_le_bytes()).collect();
+        assert_eq!(doc_value_json(&indexed, &widened).unwrap(), "[0.100097656,1.5,3.328125]");
         let bytes = encode(ElementType::Byte, &Values::Bytes(vec![1, 0xfe, 127]));
         assert_eq!(&bytes[3..], &((1f64 + 4.0 + 16129.0).sqrt() as f32).to_be_bytes());
         assert_eq!(doc_value_json(&dv(ElementType::Byte), &bytes).unwrap(), "[1,-2,127]");

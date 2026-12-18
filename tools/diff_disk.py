@@ -444,6 +444,70 @@ MAPPINGS["merge_quantized"] = MAPPINGS["quantized"]
 SCENARIOS["merge_quantized_clean"] = SCENARIOS["merge_quantized"][:7]
 MAPPINGS["merge_quantized_clean"] = MAPPINGS["quantized"]
 
+# bfloat16 dense_vector fields under every index type cz writes: the
+# raw vectors in ES93BFloat16FlatVectorsFormat (16-bit values rounded to
+# nearest even, aligned within a page), quantized from the full floats at
+# flush and from the widened 16-bit values when merged; a field without
+# index_options takes the default ones (int8_hnsw below 384 dimensions)
+def _bfloat16_mapping():
+    props = {}
+    for name, field in MAPPINGS["quantized"]["properties"].items():
+        if field.get("type") == "dense_vector":
+            field = dict(field, element_type="bfloat16")
+        elif "properties" in field:
+            field = {"properties": {k: dict(v, element_type="bfloat16") for k, v in field["properties"].items()}}
+        props[name] = field
+    props["h"] = {"type": "dense_vector", "dims": 5, "similarity": "dot_product", "element_type": "bfloat16",
+                  "index_options": {"type": "hnsw", "m": 6}}
+    props["f"] = {"type": "dense_vector", "dims": 7, "similarity": "l2_norm", "element_type": "bfloat16",
+                  "index_options": {"type": "flat"}}
+    return {"properties": props}
+
+
+def _bfloat16_bulk(start, n, every):
+    """_quantized_bulk's documents, plus a dot_product field whose vectors
+    are unit length within bfloat16's tolerance (0.02, not float's 1e-3)
+    and a flat field."""
+    lines = _quantized_bulk(start, n, every).splitlines()
+    out = []
+    for line in lines:
+        doc = json.loads(line)
+        if "n" in doc:
+            i = doc["n"]
+            v = [((i * 7 + k * 3) % 11) - 5.0 for k in range(5)]
+            norm = sum(x * x for x in v) ** 0.5 or 1.0
+            stretch = 1.0 + (i % 5) * 0.002  # squared magnitude up to ~1.016
+            if i % 3 == 0:
+                doc["h"] = [round(x / norm * stretch, 6) for x in v]
+            if i % 2 == 0:
+                doc["f"] = [round(((i * 13 + k * 5) % 17) * 0.37 - 3.1, 4) for k in range(7)]
+        out.append(json.dumps(doc))
+    return "\n".join(out) + "\n"
+
+
+SCENARIOS["bfloat16"] = [
+    (label, method, path, body, _bfloat16_bulk(*raw) if isinstance(raw, tuple) else raw)
+    for label, method, path, body, raw in [
+        ("index 0..39", "POST", "/_bulk", None,
+         (0, 40, {"q8": 1, "q8l": 2, "q8m": 3, "q4": 1, "q4f": 5, "d": 1, "c": 1, "w": 4})),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("index 40..69", "POST", "/_bulk", None,
+         (40, 30, {"q8": 1, "q8l": 3, "q8m": 1, "q4": 2, "q4f": 1, "d": 1, "c": 1, "w": 1})),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("index 70..89", "POST", "/_bulk", None,
+         (70, 20, {"q8": 2, "q8l": 1, "q8m": 1, "q4": 1, "q4f": 3, "d": 1, "c": 4, "w": 2})),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+        ("index 90..109", "POST", "/_bulk", None,
+         (90, 20, {"q8": 1, "q8l": 1, "q8m": 2, "q4": 1, "q4f": 1, "d": 2, "c": 1, "w": 3})),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("delete 96", "DELETE", "/_doc/96", None, None),
+        ("refresh", "POST", "/_refresh", None, None),
+        ("flush", "POST", "/_flush", None, None),
+    ]
+]
+MAPPINGS["bfloat16"] = _bfloat16_mapping()
+
 # force merges: flush first (buffered documents become a segment), the
 # merge policy's picks (TieredMergePolicy as Elasticsearch configures it),
 # ShuffleForcedMergePolicy's order of the inputs (by name, oldest and newest

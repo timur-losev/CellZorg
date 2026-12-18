@@ -89,7 +89,7 @@ pub struct FlatVectorField<'a> {
 
 /// IndexOutput.alignFilePointer: pads with zeros to the next multiple of
 /// `alignment` (a power of two) from the start of the file.
-pub(crate) fn align(out: &mut Output, alignment: u64) -> u64 {
+pub fn align(out: &mut Output, alignment: u64) -> u64 {
     let offset = out.len();
     let aligned = (offset + alignment - 1) & !(alignment - 1);
     for _ in offset..aligned {
@@ -136,7 +136,7 @@ pub fn build_flat_vectors(
 }
 
 /// OrdToDocDISIReaderConfiguration.writeStoredMeta.
-pub(crate) fn write_stored_meta(meta: &mut Output, data: &mut Output, docs: Vec<i32>, max_doc: i32) {
+pub fn write_stored_meta(meta: &mut Output, data: &mut Output, docs: Vec<i32>, max_doc: i32) {
     let count = docs.len();
     if count == 0 || count == max_doc as usize {
         meta.write_le_i64(if count == 0 { -2 } else { -1 }); // docsWithFieldOffset
@@ -201,7 +201,7 @@ impl FlatVectors {
 /// OrdToDocDISIReaderConfiguration.fromStoredMeta: the documents of the
 /// `size` vectors of a field, in ordinal order (the IndexedDISI and the
 /// ordinal-to-doc table live in `data`).
-pub(crate) fn read_stored_meta(meta: &mut ByteSliceInput, data: &[u8], size: u64) -> Result<Vec<i32>> {
+pub fn read_stored_meta(meta: &mut ByteSliceInput, data: &[u8], size: u64) -> Result<Vec<i32>> {
     let docs_offset = meta.read_le_i64()?;
     let docs_length = meta.read_le_i64()?;
     let _jump_table_entry_count = meta.read_le_i16()?;

@@ -463,12 +463,8 @@ pub(crate) fn translate(
     let Some(dims) = dv.dims else {
         return Ok(KnnPlan::NoDocs);
     };
+    // a bfloat16 field scores the float query against its widened raw vectors
     let element = dv.element_type;
-    if element == ElementType::Bfloat16 {
-        return Err(EsException::not_supported(format!(
-            "a knn search on dense_vector field [{field}] of element type [bfloat16] is not supported yet"
-        )));
-    }
     let vector = request.vector.as_ref().expect("checked by the parser");
     let resolved = resolve_query_vector(dv, dims, vector).map_err(|e| shard_failure(EsException::illegal_argument(e)))?;
     let query = match resolved {
@@ -481,7 +477,7 @@ pub(crate) fn translate(
         Some(IndexType::Hnsw) => (true, false),
         Some(IndexType::Int8Flat | IndexType::Int4Flat) => (false, true),
         Some(IndexType::Int8Hnsw | IndexType::Int4Hnsw) => (true, true),
-        None if matches!(element, ElementType::Byte | ElementType::Bit) => (true, false),
+        None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => (true, false),
         other => {
             let what = other.map_or("the default vectors format".to_string(), |t| format!("the [{}] index type", t.name()));
             return Err(EsException::not_supported(format!(

@@ -832,9 +832,9 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
     let io = dv.index_options.as_ref();
     let threshold = |io: &crate::mapping::dense_vector::IndexOptions| Some((io.m, resolve_threshold(io.flat_index_threshold, HNSW_GRAPH_THRESHOLD)));
     // (format, (maxConn, graph threshold), (bits, direct I/O reads)): the
-    // quantized types take float vectors only (bfloat16 raw vectors are
-    // stored in another format)
-    let float = element == ElementType::Float;
+    // quantized types take float and bfloat16 vectors (the element type
+    // only picks the raw format under them)
+    let float = matches!(element, ElementType::Float | ElementType::Bfloat16);
     let (format, hnsw, quantized) = match io.map(|io| (io.ty, io)) {
         Some((IndexType::Flat, _)) => (es_codec::flat_vectors::FLAT_FORMAT_NAME, None, None),
         Some((IndexType::Hnsw, io)) => (HNSW_FORMAT_NAME, threshold(io), None),
@@ -845,7 +845,9 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
         Some((IndexType::Int8Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((7, false))),
         Some((IndexType::Int4Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((4, false))),
         // DEFAULT_MAX_CONN, the default threshold
-        None if matches!(element, ElementType::Byte | ElementType::Bit) => (HNSW_FORMAT_NAME, Some((16, HNSW_GRAPH_THRESHOLD)), None),
+        None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => {
+            (HNSW_FORMAT_NAME, Some((16, HNSW_GRAPH_THRESHOLD)), None)
+        }
         ty => {
             let ty = ty.map(|(t, _)| t);
             let what = match ty {
@@ -859,10 +861,13 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
         }
     };
     let similarity = dv.similarity.expect("an indexed dense_vector field has a similarity");
-    let mut format_options = vec![(
-        "raw_format".to_string(),
-        if element == ElementType::Bit { "ES93BitFlatVectorsFormat" } else { "Lucene99FlatVectorsFormat" }.to_string(),
-    )];
+    // ES93GenericFlatVectorsFormat's writeFormat for the element type
+    let raw_format = match element {
+        ElementType::Bit => es_codec::flat_vectors::RAW_BIT_FORMAT,
+        ElementType::Bfloat16 => es_codec::bfloat16_vectors::RAW_BFLOAT16_FORMAT,
+        ElementType::Float | ElementType::Byte => es_codec::flat_vectors::RAW_FLOAT_BYTE_FORMAT,
+    };
+    let mut format_options = vec![("raw_format".to_string(), raw_format.to_string())];
     if dv.index_options.as_ref().is_some_and(|io| io.on_disk_merge) {
         format_options.push(("on_disk_merge".to_string(), "true".to_string()));
     }
@@ -878,7 +883,8 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
     }
     Ok(VectorSchema {
         dims: vector_value::vector_length(element, dims as usize) as u32,
-        encoding: if element == ElementType::Float { 1 } else { 0 },
+        // FLOAT32 for float and bfloat16 elements (VectorEncoding of the knn field)
+        encoding: if matches!(element, ElementType::Float | ElementType::Bfloat16) { 1 } else { 0 },
         similarity: vector_value::similarity_function(similarity, element),
         format: format.to_string(),
         format_options,

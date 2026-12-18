@@ -33,6 +33,7 @@ use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 use core_codec_lucene::vectors::{build_flat_vectors, knn_field_format, read_flat_vectors, FlatVectorField, FlatVectors};
 use core_codec_lucene::scalar_quantized::{self, read_scalar_quantized, QuantizedVectors, ScalarEncoding};
 
+use crate::bfloat16_vectors::{build_bfloat16_vectors, read_bfloat16_vectors, RAW_BFLOAT16_FORMAT};
 use crate::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
 
 /// ES93FlatVectorFormat.NAME: the PerFieldKnnVectorsFormat name.
@@ -50,8 +51,9 @@ pub const RAW_BIT_FORMAT: &str = "ES93BitFlatVectorsFormat";
 
 /// One field's files as ES93FlatVectorFormat writes them for a flushed
 /// segment under `suffix` (`ES93FlatVectorFormat_<n>`): (extension, bytes)
-/// in the order they are created: the raw writer's .vemf and .vec, then
-/// the .vfi of the generic format.
+/// in the order they are created: the raw writer's .vemf and .vec (Lucene's
+/// flat writer, or the bfloat16 one for that raw format), then the .vfi of
+/// the generic format.
 pub fn build_flat_format_files(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
@@ -61,7 +63,13 @@ pub fn build_flat_format_files(
     on_disk_merge: bool,
     max_doc: i32,
 ) -> Vec<(&'static str, Vec<u8>)> {
-    let (vemf, vec) = build_flat_vectors(seg_id, suffix, std::slice::from_ref(field), max_doc);
+    let (vemf, vec) = if raw_format == RAW_BFLOAT16_FORMAT {
+        // the mapping gives bfloat16 fields float vectors only
+        build_bfloat16_vectors(seg_id, suffix, std::slice::from_ref(field), max_doc)
+            .unwrap_or_else(|e| panic!("bfloat16 vectors of field number {}: {e}", field.number))
+    } else {
+        build_flat_vectors(seg_id, suffix, std::slice::from_ref(field), max_doc)
+    };
     let mut vfi = Output::new();
     vfi.write_index_header(META_CODEC_NAME, VERSION_CURRENT, seg_id, suffix);
     // writeMeta at flush, for each field added
@@ -97,8 +105,9 @@ pub fn read_vector_format_info(vfi: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &st
 }
 
 /// The raw vectors of an ES93FlatVectorFormat field group: the .vfi names
-/// each field's raw format; float, byte and bit vectors are all stored in
-/// Lucene's flat files.
+/// each field's raw format; float, byte and bit vectors are stored in
+/// Lucene's flat files, bfloat16 ones in the bfloat16 format's (read back
+/// as floats). One format instance writes one raw format.
 pub fn read_flat_format(
     files: &dyn Fn(&str) -> Option<Vec<u8>>,
     seg_id: &[u8; ID_LENGTH],
@@ -106,8 +115,14 @@ pub fn read_flat_format(
 ) -> Result<HashMap<i32, FlatVectors>, String> {
     let get = |ext: &str| files(ext).ok_or_else(|| format!("missing .{ext} of vector format {suffix}"));
     let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, seg_id, suffix)?;
-    if let Some((_, f)) = raw.iter().find(|(_, f)| f.as_str() != RAW_FLOAT_BYTE_FORMAT && f.as_str() != RAW_BIT_FORMAT) {
+    if let Some((_, f)) = raw
+        .iter()
+        .find(|(_, f)| f.as_str() != RAW_FLOAT_BYTE_FORMAT && f.as_str() != RAW_BIT_FORMAT && f.as_str() != RAW_BFLOAT16_FORMAT)
+    {
         return Err(format!("reading vectors of the raw format [{f}] is not supported yet"));
+    }
+    if raw.values().any(|f| f == RAW_BFLOAT16_FORMAT) {
+        return read_bfloat16_vectors(&get("vemf")?, &get("vec")?, seg_id, suffix).map_err(|e| e.to_string());
     }
     read_flat_vectors(&get("vemf")?, &get("vec")?, seg_id, suffix).map_err(|e| e.to_string())
 }
@@ -177,10 +192,16 @@ pub fn search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVec
     }
     let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, &seg.seg_id, &suffix)?;
     let raw_format = raw.get(&info.number).cloned().ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
-    if raw_format != RAW_FLOAT_BYTE_FORMAT && raw_format != RAW_BIT_FORMAT {
+    if raw_format != RAW_FLOAT_BYTE_FORMAT && raw_format != RAW_BIT_FORMAT && raw_format != RAW_BFLOAT16_FORMAT {
         return Ok(SearchVectors::NotSupported(format!("vectors of the raw format [{raw_format}]")));
     }
-    let mut fields = read_flat_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?;
+    // bfloat16 vectors score as the floats they widen to exactly
+    // (BFloat16VectorScorer computes Float32VectorScorer's similarities)
+    let mut fields = if raw_format == RAW_BFLOAT16_FORMAT {
+        read_bfloat16_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?
+    } else {
+        read_flat_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?
+    };
     let vectors = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
     Ok(SearchVectors::Raw { raw_format, vectors })
 }

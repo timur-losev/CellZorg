@@ -7,6 +7,7 @@
 // ES87BloomFilter postings wrapper, Uid encoding, and Elasticsearch96
 // segment assembly (service fields, commit user data).
 
+pub mod bfloat16_vectors;
 pub mod bloom_filter;
 pub mod cluster_state;
 pub mod es_segment;
