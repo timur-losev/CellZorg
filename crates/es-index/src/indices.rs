@@ -83,7 +83,9 @@ use crate::settings::{
     INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS, INDEX_REFRESH_INTERVAL,
 };
 
+mod index_blocks;
 mod update_settings;
+pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
 pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::uuids::random_base64_uuid;
@@ -1831,6 +1833,19 @@ fn publish_failed(e: BoxErr) -> EsException {
     EsException::internal(format!("failed to publish the cluster state: {e}"))
 }
 
+impl IndicesService {
+    /// The data node applying the published metadata of one of `services`:
+    /// recorded with the index (its state file), then applied to it.
+    fn record_and_apply(&self, services: &[Arc<IndexService>], meta: IndexMetadata) -> Result<(), EsException> {
+        let svc = services.iter().find(|s| s.name() == meta.name).expect("an index of the request");
+        let applied = (|| -> Result<(), BoxErr> {
+            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
+            svc.apply_settings(meta)
+        })();
+        applied.map_err(|e| EsException::internal(format!("failed to apply the settings update of [{}]: {e}", svc.name())))
+    }
+}
+
 /// Whether the index records if its mapping can keep unmapped fields
 /// (IndexSettings.retainsUnmappedFields): created on or after
 /// TRACKS_UNMAPPED_FIELD_RETENTION.
@@ -2358,6 +2373,101 @@ mod tests {
         drop(o);
         svc.delete_index("c2").unwrap();
         assert!(!path.exists());
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn index_blocks_added_and_removed() {
+        use crate::blocks::{INDEX_READ_BLOCK, INDEX_WRITE_BLOCK};
+        let data = std::env::temp_dir().join(format!("cz-blocks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "b1".into(),
+            settings: BTreeMap::from([
+                ("number_of_shards".into(), SettingRaw::Str("1".into())),
+                ("number_of_replicas".into(), SettingRaw::Str("0".into())),
+            ]),
+            ..Default::default()
+        };
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
+        let op = WriteOp::Index(IndexOp {
+            id: "1",
+            source: br#"{"n":1}"#,
+            routing: None,
+            op_type: OpType::Create,
+            if_seq_no: None,
+            auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+        });
+        svc.write(&idx, 0, &[op]).unwrap();
+        let commit = data.join("indices").join(idx.uuid()).join("0").join("index");
+        let state = |svc: &IndicesService| {
+            let m = svc.get("b1").unwrap().metadata();
+            (m.version, m.settings_version, m.setting(VERIFIED_READ_ONLY).map(str::to_string))
+        };
+        let published = || persisted(&data).0.last_accepted_version;
+        assert_eq!(state(&svc), (5, 1, None));
+        let names = ["b1".to_string()];
+
+        // the block (setting + 1), then the verification's flush and the
+        // verified mark (+ 1): two cluster states
+        let before = published();
+        let added = svc.add_index_block(&names, &INDEX_WRITE_BLOCK, "index.blocks.write", true).unwrap();
+        assert_eq!(added.len(), 1);
+        assert!(added[0].failed_shards.is_empty());
+        assert_eq!(published() - before, 2);
+        assert_eq!(state(&svc), (7, 3, Some("true".into())));
+        assert!(svc.get("b1").unwrap().blocks().contains(&&INDEX_WRITE_BLOCK));
+        assert!(commit.join("segments_3").exists());
+        // verified already: nothing to do, nothing published
+        let before = published();
+        assert!(svc.add_index_block(&names, &INDEX_WRITE_BLOCK, "index.blocks.write", true).unwrap().is_empty());
+        assert_eq!(published(), before);
+        // a read block is applied again each time, without a flush
+        svc.add_index_block(&names, &INDEX_READ_BLOCK, "index.blocks.read", true).unwrap();
+        let before = published();
+        assert_eq!(svc.add_index_block(&names, &INDEX_READ_BLOCK, "index.blocks.read", true).unwrap().len(), 1);
+        assert_eq!(published() - before, 2);
+        assert_eq!(state(&svc), (8, 4, Some("true".into())));
+        assert!(!commit.join("segments_4").exists());
+
+        // removing: one cluster state each time, changed or not
+        let removed = svc.remove_index_block(&names, &INDEX_READ_BLOCK, "index.blocks.read").unwrap();
+        assert!(matches!(removed.as_slice(), [(n, None)] if n == "b1"));
+        let before = published();
+        svc.remove_index_block(&names, &INDEX_READ_BLOCK, "index.blocks.read").unwrap();
+        assert_eq!(published() - before, 1);
+        assert_eq!(state(&svc), (9, 5, Some("true".into())));
+        // the last write-level block takes the verified mark with it
+        svc.remove_index_block(&names, &INDEX_WRITE_BLOCK, "index.blocks.write").unwrap();
+        assert_eq!(state(&svc), (10, 6, None));
+        assert!(svc.get("b1").unwrap().blocks().is_empty());
+
+        // update settings keeps the verified mark with the blocks
+        // (maybeUpdateClusterBlock): dropped with the last write-level block,
+        // one more metadata put without a settings version
+        let set = |key: &str, value: &str| {
+            let settings = BTreeMap::from([(key.to_string(), SettingRaw::Str(value.into()))]);
+            svc.update_settings(&names, &SettingsUpdate { settings, ..Default::default() }).unwrap();
+        };
+        set("index.blocks.write", "true");
+        assert_eq!(state(&svc), (12, 7, None));
+        svc.add_index_block(&names, &crate::blocks::INDEX_READ_ONLY_BLOCK, "index.blocks.read_only", true).unwrap();
+        assert_eq!(state(&svc), (14, 9, Some("true".into())));
+        set("index.blocks.read_only", "false");
+        assert_eq!(state(&svc), (16, 10, Some("true".into())));
+        set("index.blocks.write", "false");
+        assert_eq!(state(&svc), (19, 11, None));
+
+        // a closed index takes a block, but does not give one up
+        drop(idx);
+        svc.close_indices(&names).unwrap();
+        let added = svc.add_index_block(&names, &INDEX_WRITE_BLOCK, "index.blocks.write", true).unwrap();
+        assert!(added[0].failed_shards.is_empty());
+        assert_eq!(svc.get("b1").unwrap().metadata().setting(VERIFIED_READ_ONLY), Some("true"));
+        let removed = svc.remove_index_block(&names, &INDEX_WRITE_BLOCK, "index.blocks.write").unwrap();
+        assert_eq!(removed[0].1.as_ref().unwrap().error_type, "index_closed_exception");
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

@@ -4,7 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataUpdateSettingsService.java
-//     (UpdateSettingsTask.execute, updateIndexSettings, the batch executor's reroute)
+//     (UpdateSettingsTask.execute, updateIndexSettings, maybeUpdateClusterBlock, the batch executor's reroute)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
 //     (validate, updateSettings, isValidDelete, applyDeletes)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (Builder.normalizePrefix)
@@ -26,7 +26,9 @@
 // follow, as maybeUpdateClusterBlock keeps them in step); any other key is
 // feature_not_supported (DIVERGENCES D-0004), as at index creation.
 
+use super::index_blocks::VERIFIED_READ_ONLY;
 use super::*;
+use crate::blocks::{BlockLevel, API_BLOCKS};
 
 /// UpdateSettingsRequest after RestUpdateSettingsAction: the settings as
 /// Settings.Builder.loadFromMap flattened them (keys as given), and the
@@ -63,7 +65,9 @@ fn kind(key: &str) -> Option<Kind> {
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
         NUMBER_OF_ROUTING_SHARDS => Some(Kind::Static),
-        "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE => Some(Kind::Private { is_final: false }),
+        "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE | VERIFIED_READ_ONLY => {
+            Some(Kind::Private { is_final: false })
+        }
         RETAINS_UNMAPPED_FIELDS => Some(Kind::Private { is_final: true }),
         _ => None,
     }
@@ -195,10 +199,6 @@ fn index_hash(m: &IndexMetadata) -> i32 {
 fn index_set_order(metas: &[IndexMetadata], positions: &[usize]) -> Vec<usize> {
     let hashes: Vec<i32> = positions.iter().map(|&p| index_hash(&metas[p])).collect();
     hash_code_order(&hashes).into_iter().map(|i| positions[i]).collect()
-}
-
-fn publish_failed(e: BoxErr) -> EsException {
-    EsException::internal(format!("failed to publish the cluster state: {e}"))
 }
 
 /// AbstractCollection.toString over strings
@@ -367,30 +367,73 @@ impl IndicesService {
         }
 
         // the settings versions of the indices whose settings changed
-        let mut changed = false;
-        for (m, o) in metas.iter_mut().zip(&original) {
+        let mut changed = vec![false; metas.len()];
+        for (i, (m, o)) in metas.iter_mut().zip(&original).enumerate() {
             if m.settings != o.settings {
-                changed = true;
+                changed[i] = true;
                 m.settings_version += 1;
                 m.version += 1;
             }
         }
-        if !changed {
+        // the cluster blocks follow the settings; a block changes only with
+        // its setting, so with the settings of its index
+        for (p, meta) in metas.iter_mut().enumerate() {
+            maybe_update_cluster_blocks(&open_settings, &original[p], meta, services[p].is_closed());
+        }
+        if !changed.contains(&true) {
             return Ok(());
         }
         let changed_metas: Vec<IndexMetadata> =
-            metas.iter().zip(&original).filter(|(m, o)| m.settings != o.settings).map(|(m, _)| m.clone()).collect();
+            metas.iter().zip(&changed).filter(|(_, &c)| c).map(|(m, _)| m.clone()).collect();
         gateway.publish(&self.owned_with(&changed_metas), &[]).map_err(publish_failed)?;
         // the data nodes apply the new metadata (and record it with the index)
         for meta in changed_metas {
-            let svc = services.iter().find(|s| s.name() == meta.name).expect("an index of the request");
-            let applied = (|| -> Result<(), BoxErr> {
-                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
-                svc.apply_settings(meta)
-            })();
-            applied.map_err(|e| EsException::internal(format!("failed to apply the settings update of [{}]: {e}", svc.name())))?;
+            self.record_and_apply(&services, meta)?;
         }
         Ok(())
+    }
+}
+
+/// maybeUpdateClusterBlock for each APIBlock whose setting the request
+/// names (a wildcard reset names none, and leaves the blocks as they were):
+/// adding a write-level block puts index.verified_read_only again on an
+/// index verified before the request; removing one when no write-level
+/// block is left (a closed index keeps its closed block, which is one)
+/// removes it. Each is a metadata put (version + 1), made after the
+/// settings versions were counted.
+fn maybe_update_cluster_blocks(
+    open_settings: &BTreeMap<String, SettingRaw>,
+    before: &IndexMetadata,
+    meta: &mut IndexMetadata,
+    closed: bool,
+) {
+    let verified_before = before.setting(VERIFIED_READ_ONLY) == Some("true");
+    let mut present: Vec<bool> = API_BLOCKS.iter().map(|(_, key, _)| before.setting(key) == Some("true")).collect();
+    for (i, (_, key, block)) in API_BLOCKS.iter().enumerate() {
+        let Some(raw) = open_settings.get(*key) else {
+            continue;
+        };
+        let update = raw.as_text().as_deref() == Some("true");
+        if update == present[i] {
+            continue;
+        }
+        present[i] = update;
+        if !block.contains(BlockLevel::Write) {
+            continue;
+        }
+        if update {
+            if verified_before {
+                meta.settings.insert(VERIFIED_READ_ONLY.to_string(), SettingValue::Str("true".into()));
+                meta.version += 1;
+            }
+        } else {
+            let write_left =
+                closed || API_BLOCKS.iter().zip(&present).any(|((_, _, b), &on)| on && b.contains(BlockLevel::Write));
+            if !write_left {
+                meta.settings.remove(VERIFIED_READ_ONLY);
+                meta.version += 1;
+            }
+        }
     }
 }
 

@@ -1,0 +1,778 @@
+[
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-c/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-c",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-cl",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_doc/1?refresh=true",
+  "body": {
+   "a": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_doc/1?refresh=true",
+  "body": {
+   "a": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_doc/1?refresh=true",
+  "body": {
+   "a": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-c",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-c/_doc/1",
+  "body": {
+   "a": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-c/_doc/2",
+  "body": {
+   "a": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.blocks.write": true,
+    "index.blocks.read": "false"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ab-cl/_close",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/foo"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/WRITE"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/read_only_allow_delete"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/read_only_allow_delete"
+ },
+ {
+  "method": "PUT",
+  "path": "/,/_block/read_only_allow_delete"
+ },
+ {
+  "method": "DELETE",
+  "path": "/,/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/foo?timeout=abc"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write?timeout=abc"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write?master_timeout=abc&timeout=abc"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/foo?timeout=abc"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/foo?master_timeout=abc"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/foo"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write?foo=bar"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/write?foo=bar"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write?expand_wildcards=foo"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a*/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a*/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-missing/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-missing/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-missing/_block/write?ignore_unavailable=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-missing/_block/write?ignore_unavailable=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-missing/_block/write?ignore_unavailable=true&allow_no_indices=false"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-missing,zz-ab-a/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write?timeout=10s&master_timeout=10s"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_doc/2",
+  "body": {
+   "a": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_search"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/read_only"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/read_only"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/read_only"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_block/read_only"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a/_block/read_only"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-a/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_doc/2?refresh=true",
+  "body": {
+   "a": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-b/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-b/_search"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_doc/2",
+  "body": {
+   "a": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/metadata"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/metadata"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-b/_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/read_only"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/read_only"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/metadata"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/metadata"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_settings",
+  "body": {
+   "index.blocks.read": false
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-b/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-b/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b/_block/read"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-b/_count"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-cl/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_block/read"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-cl/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-cl,zz-ab-a/_block/read"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a,zz-ab-b,zz-ab-cl/_block/metadata"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_settings",
+  "body": {
+   "index.blocks.write": null,
+   "index.blocks.read": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-cl/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-c*/_block/write?expand_wildcards=closed"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a,zz-ab-c/_block/write",
+  "unordered_elements": "indices"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-c/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a,zz-ab-c,zz-ab-b/_block/write",
+  "unordered_elements": "indices"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a,zz-ab-c/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-c,zz-ab-a,zz-ab-b/_block/write"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-c,zz-ab-a,zz-ab-b/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a,zz-ab-a/_block/read"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a,zz-ab-a/_block/read"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-s/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_settings",
+  "body": {
+   "index.blocks.write": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-s/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-s/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s/_block/read"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-s/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_settings",
+  "body": {
+   "index.verified_read_only": false
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s/_block/write"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ab-s/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_doc/1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_block/read?timeout=0s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s/_block/read?timeout=0s"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_block/read?timeout=-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s/_block/read?timeout=-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s/_block/read?timeout=0ms"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_alias/zz-ab-al",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-al/_block/read"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-al/_block/read"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s/_alias/zz-ab-al",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-a/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-a",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-b/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-b",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-c/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-c",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-cl/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-cl",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ab-s/_settings",
+  "body": {
+   "index.blocks.read_only": null,
+   "index.blocks.read": null,
+   "index.blocks.write": null,
+   "index.blocks.metadata": null,
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ab-s",
+  "compare": false
+ }
+]

@@ -157,6 +157,29 @@ def sort_member(body, name):
     return "{" + ",".join(json.dumps(k) + ":" + (sort_top_level(v) if k == name else v) for k, v in members) + "}"
 
 
+def sort_elements(body, name):
+    """The body with the elements of its top-level `name` array sorted, each
+    element kept as the exact text the server wrote."""
+    members = top_members(body)
+    if members is None:
+        return body
+    decoder = json.JSONDecoder()
+
+    def sorted_array(text):
+        elements, pos = [], 1
+        while True:
+            pos = re.compile(r"[\s,]*").match(text, pos).end()
+            if text[pos] == "]":
+                break
+            _, end = decoder.raw_decode(text, pos)
+            elements.append(text[pos:end])
+            pos = end
+        return "[" + ",".join(sorted(elements)) + "]"
+
+    return "{" + ",".join(json.dumps(k) + ":" + (sorted_array(v) if k == name and v.startswith("[") else v)
+                          for k, v in members) + "}"
+
+
 def error_multiset(body):
     """An error body as the sorted list of its exceptions: the top-level
     error without its suppressed list, then each suppressed exception, each
@@ -213,6 +236,8 @@ def run(path):
             es_body, cz_body = sort_member(es_body, c["unordered_member"]), sort_member(cz_body, c["unordered_member"])
         if c.get("unordered_suppressed"):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
+        if c.get("unordered_elements"):
+            es_body, cz_body = sort_elements(es_body, c["unordered_elements"]), sort_elements(cz_body, c["unordered_elements"])
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
                 and es_body == cz_body and es[3] == cz[3] and es[4] == cz[4])
         if same:

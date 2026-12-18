@@ -215,7 +215,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
-    "indices.put_settings",
+    "indices.put_settings", "indices.add_block", "indices.remove_block",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -457,6 +457,15 @@ impl Node {
             ("POST", [index, "_open"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.open", Box::new(|r| crate::close_open::open_index(self, r)))
+            }
+            // RestAddIndexBlockAction, RestRemoveIndexBlockAction
+            ("PUT", [index, "_block", block]) => {
+                bind(r, &[("index", index), ("block", block)]);
+                ("indices.add_block", Box::new(|r| crate::index_block::add_index_block(self, r)))
+            }
+            ("DELETE", [index, "_block", block]) => {
+                bind(r, &[("index", index), ("block", block)]);
+                ("indices.remove_block", Box::new(|r| crate::index_block::remove_index_block(self, r)))
             }
             ("DELETE", []) => ("indices.delete", Box::new(|r| crate::admin::delete_index(self, r))),
             ("DELETE", [index]) => {
