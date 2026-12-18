@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-18, at commit 34c2f22 (YAML run 28), with the can_match pre-filter.*
+*Last updated 2026-12-18, at commit 92ab132 (YAML run 29), with numeric term, terms and range queries.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **651 of 2,595 (25.1%)**, run on 34c2f22 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **667 of 2,595 (25.7%)**, run on 92ab132 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 77,000 lines of Rust |
+| Code | 7 crates, about 78,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -44,6 +44,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-18 | force merge and natural merges | 565 (21.8%) |
 | 2026-12-18 | quantized-vector merges, bfloat16 vectors | 647 (24.9%) |
 | 2026-12-18 | search sort, the can_match pre-filter | 651 (25.1%) |
+| 2026-12-18 | numeric term, terms and range queries | 667 (25.7%) |
 
 ## Milestones
 
