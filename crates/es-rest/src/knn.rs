@@ -448,6 +448,13 @@ pub(crate) fn translate(
     let LeafKind::DenseVector(dv) = &mapped.kind else {
         return Err(shard_failure(EsException::illegal_argument("[knn] queries are only supported on [dense_vector] fields")));
     };
+    // DenseVectorFieldType.createKnnQuery joins the vectors of nested
+    // documents to their parents (DiversifyingChildren queries)
+    if let Some(parent) = mapping.nested_parent(&field) {
+        return Err(EsException::not_supported(format!(
+            "a knn search on dense_vector field [{field}] inside the nested object [{parent}] is not supported yet"
+        )));
+    }
     let mut filters = Vec::with_capacity(request.filters.len() + 1);
     for f in &request.filters {
         filters.push(dsl::parse_query(f, types).map_err(crate::action::dsl_exception)?);

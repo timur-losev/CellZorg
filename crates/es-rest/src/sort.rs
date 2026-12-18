@@ -870,6 +870,17 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             other => return Err(EsException::not_supported(format!("sorting on the metadata field [{other}] is not supported yet"))),
         }
     } else {
+        // FieldSortBuilder.nested: validateMissingNestedPath for a mapped
+        // field (no sort here takes a nested context)
+        if let Some(parent) = mapping.lookup(&f.field).and(mapping.nested_parent(&f.field)) {
+            let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
+            if !in_root {
+                return Err(shard_exception(format!(
+                    "it is mandatory to set the [nested] context on the nested sort field: [{}].",
+                    f.field
+                )));
+            }
+        }
         match mapping.lookup(&f.field) {
             Some(fm) => Resolved {
                 name: fm.full_path.clone(),

@@ -22,6 +22,11 @@
 //   Lucene resolves the previous copy by term at apply time; callers here
 //   pass its address (they track the one live document per id), which marks
 //   the same document Lucene's term lookup over live docs would;
+// * addDocuments / softUpdateDocuments: a block of documents kept
+//   contiguous, its last document the parent; the previous copy of a block
+//   is passed as the address of its last document and the number of
+//   documents before it (every document of a block carries the term, and a
+//   block is only ever deleted whole, so merges keep it contiguous);
 // * getReader (refresh): flush and publish the buffer (dropping a segment
 //   that is born fully deleted unless retained), apply buffered updates,
 //   write every pending doc-values update generation (dv_updates.rs), drop
@@ -716,6 +721,35 @@ impl IndexWriter {
         Ok(DocAddress { segment: ord, doc: docid })
     }
 
+    /// addDocuments: the block's documents get consecutive docIDs; the
+    /// address returned is the last one's. A document the indexing chain
+    /// refuses leaves the documents of the block added before it deleted
+    /// (DocumentsWriterPerThread.deleteLastDocs; marked through the soft
+    /// deletes here, a failure only a schema conflict the caller's mapping
+    /// prevents can cause).
+    pub fn add_documents(&mut self, docs: &[Vec<DocField>], norm: NormFn) -> Result<DocAddress, String> {
+        let block: Vec<&[DocField]> = docs.iter().map(Vec::as_slice).collect();
+        self.add_block(&block, norm)
+    }
+
+    fn add_block(&mut self, docs: &[&[DocField]], norm: NormFn) -> Result<DocAddress, String> {
+        let mut last = None;
+        for (i, doc) in docs.iter().enumerate() {
+            match self.add_document(doc, norm) {
+                Ok(addr) => last = Some(addr),
+                Err(e) => {
+                    if let (Some(at), Some(soft)) = (last, self.config.soft_deletes_field.clone()) {
+                        self.buffer.field_numbers_mut().verify_or_create_dv_only_field(&soft);
+                        self.pending_packet = true;
+                        self.soft_delete_block(at, i as u32 - 1);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        last.ok_or_else(|| "a block holds at least one document".to_string())
+    }
+
     /// softUpdateDocument(term, doc, softDeletes) where the term matches the
     /// live document at `prior` (None: no live document carries the term).
     pub fn soft_update_document(
@@ -724,30 +758,58 @@ impl IndexWriter {
         doc: &[DocField],
         norm: NormFn,
     ) -> Result<DocAddress, String> {
-        // buildDocValuesUpdate registers the field before the document
+        self.soft_update_block(prior.map(|p| (p, 0)), &[doc], norm)
+    }
+
+    /// softUpdateDocuments(term, docs, softDeletes) where the term matches
+    /// the live block whose last document is at `prior.0`, with `prior.1`
+    /// documents before it.
+    pub fn soft_update_documents(
+        &mut self,
+        prior: Option<(DocAddress, u32)>,
+        docs: &[Vec<DocField>],
+        norm: NormFn,
+    ) -> Result<DocAddress, String> {
+        let block: Vec<&[DocField]> = docs.iter().map(Vec::as_slice).collect();
+        self.soft_update_block(prior, &block, norm)
+    }
+
+    fn soft_update_block(
+        &mut self,
+        prior: Option<(DocAddress, u32)>,
+        docs: &[&[DocField]],
+        norm: NormFn,
+    ) -> Result<DocAddress, String> {
+        // buildDocValuesUpdate registers the field before the documents
         let soft = self
             .config
             .soft_deletes_field
             .clone()
             .ok_or("softUpdateDocument can only be used with soft deletes enabled")?;
         self.buffer.field_numbers_mut().verify_or_create_dv_only_field(&soft);
-        let addr = self.add_document(doc, norm)?;
-        // the buffered update reaches the term's live documents before `addr`
+        let addr = self.add_block(docs, norm)?;
+        // the buffered update reaches the term's live documents before the block
         self.pending_packet = true;
-        if let Some(p) = prior {
-            self.soft_delete(p);
+        if let Some((p, before)) = prior {
+            self.soft_delete_block(p, before);
         }
         Ok(addr)
     }
 
-    fn soft_delete(&mut self, at: DocAddress) {
-        if Some(at.segment) == self.buffer_ord {
-            if !self.buffer_soft_deletes.contains(&at.doc) {
-                self.buffer_soft_deletes.push(at.doc);
+    /// The soft deletes of the documents `last.doc - before ..= last.doc`.
+    fn soft_delete_block(&mut self, last: DocAddress, before: u32) {
+        let first = last.doc - before as i32;
+        if Some(last.segment) == self.buffer_ord {
+            for doc in first..=last.doc {
+                if !self.buffer_soft_deletes.contains(&doc) {
+                    self.buffer_soft_deletes.push(doc);
+                }
             }
-        } else if let Some(seg) = self.segments.iter_mut().find(|s| s.ord == at.segment) {
-            if seg.is_live(at.doc) {
-                seg.pending.push(at.doc);
+        } else if let Some(seg) = self.segments.iter_mut().find(|s| s.ord == last.segment) {
+            for doc in first..=last.doc {
+                if seg.is_live(doc) {
+                    seg.pending.push(doc);
+                }
             }
         }
     }

@@ -1920,10 +1920,20 @@ fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
 /// A mapping whose synthetic _source this node cannot write or rebuild yet
 /// is refused.
 fn check_synthetic_mapping(mapping: &Mapping) -> Result<(), EsException> {
-    match es_data::synthetic::unsupported_reason(mapping) {
-        Some(reason) => Err(EsException::not_supported(reason)),
-        None => Ok(()),
+    if let Some(reason) = es_data::synthetic::unsupported_reason(mapping) {
+        return Err(EsException::not_supported(reason));
     }
+    // a vector is left out of the stored _source and put back from its
+    // document's doc values (SourceLoader.SyntheticVectorsLoader), which
+    // for a nested object's vectors are the nested documents'
+    for field in mapping.synthetic_vector_field_list() {
+        if let Some(parent) = mapping.nested_parent(&field) {
+            return Err(EsException::not_supported(format!(
+                "the dense_vector field [{field}] inside the nested object [{parent}] is not supported yet"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The mapping an index was created with (empty when it has none).

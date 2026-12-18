@@ -268,8 +268,18 @@ impl Target<'_> {
             Resolved::Managed(svc) => Ok(svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default()),
             Resolved::Static(e) => match &e.kinds {
                 Some(k) => Ok(k.clone()),
-                // an index given as name=dir: the field infos of its shard
-                None => Ok(dsl::infer_kinds(&self.open_reader(0)?)),
+                // an index given as name=dir: the field infos of its shard,
+                // which do not say where nested documents sit
+                None => {
+                    let reader = self.open_reader(0)?;
+                    if reader.leaves.iter().any(|l| l.seg.fields.iter().any(|f| f.name == "_nested_path")) {
+                        return Err(EsException::not_supported(format!(
+                            "searching index [{}], served from a directory without a mapping, which holds nested documents is not supported yet",
+                            self.name
+                        )));
+                    }
+                    Ok(dsl::infer_kinds(&reader))
+                }
             },
         }
     }
@@ -350,7 +360,10 @@ impl Translated {
     /// each knn entry's hits on this shard as `should` clauses (one alone
     /// as itself, none: match_all), filtered by the aliases.
     fn shard_query(&self, reader: &mut IndexReader, knn_hits: &[Vec<Vec<LeafHit>>], shard: usize) -> Result<Query, EsException> {
-        let top_level = self.alias_filter.is_none() && self.knn.is_empty();
+        // the whole of what the shard runs: no alias filter and, on an index
+        // with nested objects, no non-nested filter (a knn query might
+        // match nested documents) wraps it
+        let top_level = self.alias_filter.is_none() && self.knn.is_empty() && self.kinds.nested.is_empty();
         let mut clauses: Vec<Query> = Vec::with_capacity(1 + self.knn.len());
         match &self.main {
             MainPlan::None => {}
@@ -365,7 +378,8 @@ impl Translated {
             1 => clauses.pop().expect("one"),
             _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new() },
         };
-        Ok(with_alias_filter(combined, self.alias_filter.clone()))
+        let types = dsl::FieldTypes::Mapping(&self.kinds);
+        Ok(crate::nested_helper::build_filtered_query(combined, self.alias_filter.clone(), &types))
     }
 
     /// The request's query scores with term statistics, which a DFS phase
@@ -446,7 +460,14 @@ impl ShardRequest {
     fn translate(&self, project: Option<&Project>, target: &Target) -> Result<Translated, EsException> {
         let kinds = target.kinds()?;
         let types = dsl::FieldTypes::Mapping(&kinds);
-        let parsed = self.parse(&types)?;
+        // a QueryShardException names the index it was built against
+        let parsed = self.parse(&types).map_err(|e| {
+            if e.error_type == "query_shard_exception" && !e.metadata.iter().any(|(k, _)| k == "index") {
+                e.with_index(&target.name, &target.uuid())
+            } else {
+                e
+            }
+        })?;
         let alias_filter = match (project, &target.filtering) {
             (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
             _ => None,
@@ -1169,15 +1190,6 @@ fn fetch_hit(
     }
     one.push('}');
     Ok(one)
-}
-
-/// DefaultSearchContext.buildFilteredQuery: the alias filter as a FILTER
-/// clause beside the query as MUST.
-fn with_alias_filter(query: Query, alias_filter: Option<Query>) -> Query {
-    match alias_filter {
-        Some(f) => Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: vec![f] },
-        None => query,
-    }
 }
 
 /// How hits.total is counted and rendered.

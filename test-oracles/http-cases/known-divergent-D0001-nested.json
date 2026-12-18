@@ -1,0 +1,101 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-nst",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nst",
+  "body": {
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "v": {
+        "type": "long"
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nst/_doc/1?refresh=true",
+  "body": {
+   "k": "a",
+   "n": [
+    {
+     "v": 1
+    }
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nst/_search",
+  "body": {
+   "query": {
+    "nested": {
+     "path": "nope",
+     "query": {
+      "match_all": {}
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nst/_search",
+  "body": {
+   "query": {
+    "nested": {
+     "path": "k",
+     "query": {
+      "match_all": {}
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nst/_search",
+  "body": {
+   "query": {
+    "nested": {
+     "path": "n",
+     "query": {
+      "match_all": {}
+     },
+     "foo": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nst/_search",
+  "body": {
+   "sort": [
+    {
+     "n.v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-nst",
+  "compare": false
+ }
+]

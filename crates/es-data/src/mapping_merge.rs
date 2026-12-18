@@ -12,6 +12,8 @@
 //     mergeFromBuilder, Parameter.mergeValue, Conflicts, MultiFields.Builder.mergeFrom,
 //     DocValuesParameter, normsParam, the parameter factories' merge rules and conflict serializers)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperErrors.java
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (Builder.merge)
+//   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (checkNestedFieldCount)
 //   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java (Throwing)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java, TextFieldMapper.java,
 //     TextParams.java, NumberFieldMapper.java, DateFieldMapper.java, BooleanFieldMapper.java,
@@ -40,7 +42,9 @@ use core_codec_lucene::java_hash::hash_map_order;
 
 use crate::document::TOTAL_FIELDS_LIMIT;
 use crate::mapping::dense_vector::{self, Invalid};
-use crate::mapping::{FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping};
+use crate::mapping::{
+    FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping, NESTED_FIELDS_LIMIT,
+};
 
 /// A mapping update Elasticsearch refuses.
 #[derive(Clone, Debug)]
@@ -218,12 +222,28 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     }
 }
 
-/// NewFieldsBudget.Throwing: what the merge may still add.
+/// NewFieldsBudget.Throwing: what the merge may still add; and
+/// ParseFieldLimits.forMerge's count of the nested objects.
 struct Budget {
     remaining: i64,
+    nested: u32,
 }
 
 impl Budget {
+    fn new(remaining: i64) -> Budget {
+        Budget { remaining, nested: 0 }
+    }
+
+    /// ParseFieldLimits.checkNestedFieldCount for a nested object the merge
+    /// adds
+    fn add_nested(&mut self) -> Result<(), MergeError> {
+        self.nested += 1;
+        if self.nested > NESTED_FIELDS_LIMIT {
+            return Err(MergeError::MapperParsing(format!("Limit of nested fields [{NESTED_FIELDS_LIMIT}] has been exceeded")));
+        }
+        Ok(())
+    }
+
     fn decrement(&mut self, fields: usize) -> Result<(), MergeError> {
         let fields = fields as i64;
         if self.remaining >= fields {
@@ -259,6 +279,11 @@ fn object_conflict(path: &str) -> MergeError {
     MergeError::IllegalArgument(format!("can't merge a non object mapping [{path}] with an object mapping"))
 }
 
+/// MapperErrors.throwNestedMappingConflictError
+fn nested_conflict(path: &str) -> MergeError {
+    MergeError::IllegalArgument(format!("can't merge a non-nested mapping [{path}] with a nested mapping"))
+}
+
 /// FieldMapper.Builder.mergeWith then mergeFromBuilder: the parameters in
 /// order (conflicts collected), the multi-fields (each merge throwing at
 /// once), validate(), then the collected conflicts.
@@ -267,7 +292,7 @@ fn object_conflict(path: &str) -> MergeError {
 /// merged as Builder.mergeWith merges them. The update brings no new
 /// multi-fields, so the fields budget is not touched.
 pub(crate) fn merge_dynamic_field(existing: &FieldMapping, incoming: &FieldMapping) -> Result<FieldMapping, MergeError> {
-    merge_field(existing, incoming, &mut Budget { remaining: i64::MAX })
+    merge_field(existing, incoming, &mut Budget::new(i64::MAX))
 }
 
 fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Budget) -> Result<FieldMapping, MergeError> {
@@ -329,6 +354,23 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
 /// then the children (mergeChildMappers): a new one is added within the
 /// budget, an existing one merges, an omitted one stays.
 fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &str, budget: &mut Budget) -> Result<(), MergeError> {
+    // ObjectMapper.Builder.mergeWith and NestedObjectMapper.Builder.merge:
+    // nested meets nested only, and its includes may not change (the
+    // incoming builder's values, before Builder.build adjusts them)
+    match (&existing.nested, &incoming.nested) {
+        (None, None) => {}
+        (Some(mine), Some(theirs)) => {
+            if mine.include_in_parent != theirs.include_in_parent {
+                return Err(MergeError::Mapper(
+                    "the [include_in_parent] parameter can't be updated on a nested object mapping".into(),
+                ));
+            }
+            if mine.include_in_root != theirs.include_in_root {
+                return Err(MergeError::Mapper("the [include_in_root] parameter can't be updated on a nested object mapping".into()));
+            }
+        }
+        _ => return Err(nested_conflict(path)),
+    }
     if incoming.explicit_enabled && existing.enabled != incoming.enabled {
         return Err(MergeError::Mapper(format!("the [enabled] parameter can't be updated for the object mapping [{path}]")));
     }
@@ -360,6 +402,9 @@ fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &s
     for (name, child) in children {
         match (existing.properties.get_mut(name), child) {
             (None, m) => {
+                if matches!(m, Mapper::Object(o) if o.is_nested()) {
+                    budget.add_nested()?;
+                }
                 budget.decrement(total_fields(m))?;
                 existing.properties.insert(name.to_string(), m.clone());
             }
@@ -381,7 +426,8 @@ impl Mapping {
     /// merge's own failures are thrown as they are, not wrapped.
     pub fn merge_update(&self, incoming: &Mapping) -> Result<Mapping, MergeError> {
         let mut merged = self.clone();
-        let mut budget = Budget { remaining: TOTAL_FIELDS_LIMIT - self.total_fields_count() as i64 };
+        let mut budget = Budget::new(TOTAL_FIELDS_LIMIT - self.total_fields_count() as i64);
+        budget.nested = self.nested_paths().len() as u32;
         // MappingBuilder.mergeWith: the root object (its fullPath is the
         // type), then the root parameters given (RootObjectMapper), then
         // _meta, which an update replaces as a whole
@@ -395,6 +441,7 @@ impl Mapping {
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
         }
+        merged.build();
         Ok(merged)
     }
 
@@ -407,7 +454,9 @@ impl Mapping {
                 "Failed to parse mapping: Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded"
             ))));
         }
-        Ok(incoming.clone())
+        let mut built = incoming.clone();
+        built.build();
+        Ok(built)
     }
 }
 

@@ -54,11 +54,14 @@ fn run(mapping_path: &str, bulk_path: &str, out_dir: &str, seg_id: Option<&str>,
         let parsed = parse_document(&mapping, id, pair[1], &seq)
             .map_err(|e| format!("doc [{id}]: {}: {} {:?}", e.error_type, e.reason, e.caused_by))?;
         // the segment is built against a fixed mapping
-        if let Some(update) = parsed.dynamic_update {
+        if let Some(update) = &parsed.dynamic_update {
             let paths: Vec<&str> = update.mappers.iter().map(|(p, _)| p.as_str()).collect();
             return Err(format!("doc [{id}]: unmapped fields {paths:?}; map them in the mapping file"));
         }
-        chain.add_document(&parsed.fields, &es_norm).map_err(|e| format!("doc [{id}]: {e}"))?;
+        // the nested documents first, then the root (a block)
+        for doc in parsed.into_block() {
+            chain.add_document(&doc, &es_norm).map_err(|e| format!("doc [{id}]: {e}"))?;
+        }
     }
     let segment = chain.finish();
     let seg_id = match seg_id {

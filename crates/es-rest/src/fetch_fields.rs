@@ -28,8 +28,8 @@
 // rendered with the hit's metadata), date formats that need what
 // es-data's java.time lacks (named time zones, locales other than ROOT and
 // ENGLISH), and the fields of read-only indices served from a directory
-// (they have no mapping). The mapping
-// model has no nested, alias, copy_to or runtime fields.
+// (they have no mapping), and the fields of nested objects. The mapping
+// model has no alias, copy_to or runtime fields.
 //
 // JVM artifacts not carried over: the per-segment setNextReader plumbing
 // and StoredFieldsSpec; the hit's doc values are read with its segment.
@@ -279,6 +279,20 @@ impl FieldFetcher {
             } else if let Some(&(fm, source_path)) = mapped.iter().find(|(fm, _)| fm.full_path == pattern) {
                 resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
             }
+        }
+        // FieldFetcher.buildFieldContexts groups the fields of a nested
+        // object into one NestedValueFetcher per nested path
+        for (field, _, _, source) in &resolved {
+            if let (Resolved::Mapped(..), Some(parent)) = (source, mapping.nested_parent(field)) {
+                return Err(EsException::not_supported(format!(
+                    "the [fields] option on field [{field}] inside the nested object [{parent}] is not supported yet"
+                )));
+            }
+        }
+        if !unmapped_patterns.is_empty() && mapping.has_nested() {
+            return Err(EsException::not_supported(
+                "the [fields] option with [include_unmapped] on an index with nested objects is not supported yet",
+            ));
         }
         // a stable sort: names resolved twice keep the request's order
         resolved.sort_by(|a, b| a.0.cmp(&b.0));

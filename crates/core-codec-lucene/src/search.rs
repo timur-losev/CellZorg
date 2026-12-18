@@ -5,6 +5,7 @@
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
 //   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
 //   FieldExistsQuery,ConstantScoreQuery,PointInSetQuery}.java
+//   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -18,6 +19,8 @@
 // - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
 //   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
 //   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
+// - ToParentBlockJoinQuery: each child match joins the next parent of its
+//   block, the parent scoring its children per the ScoreMode.
 // Top-k by (score desc, global docID asc). Scores are bit-equal to Lucene.
 
 use std::collections::{BTreeMap, HashMap};
@@ -138,6 +141,55 @@ pub enum Query {
     /// (Query.rewrite(IndexSearcher)), by its position in the caller's
     /// list; a search that meets one fails
     Rewrite(usize),
+    /// ToParentBlockJoinQuery: the documents of the `parents` filter (its
+    /// bit set: deleted documents included) that follow a match of `child`
+    /// in their block, scored from those matches by `score_mode`
+    ToParentBlockJoin { child: Box<Query>, parents: Box<Query>, score_mode: ScoreMode },
+}
+
+/// org.apache.lucene.search.join.ScoreMode: how a parent scores its
+/// matching children.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreMode {
+    None,
+    Avg,
+    Max,
+    Total,
+    Min,
+}
+
+/// ToParentBlockJoinQuery.Score: the first child's score (an f64), then
+/// each further child's added, or kept as the minimum or maximum; Avg
+/// divides the sum by the number of children; the result is cast to f32.
+struct ParentScore {
+    mode: ScoreMode,
+    score: f64,
+    freq: u32,
+}
+
+impl ParentScore {
+    fn reset(mode: ScoreMode, child: f32) -> Self {
+        ParentScore { mode, score: if mode == ScoreMode::None { 0.0 } else { child as f64 }, freq: 1 }
+    }
+
+    fn add(&mut self, child: f32) {
+        let child = if self.mode == ScoreMode::None { 0.0 } else { child };
+        self.freq += 1;
+        match self.mode {
+            ScoreMode::Total | ScoreMode::Avg => self.score += child as f64,
+            ScoreMode::Min => self.score = self.score.min(child as f64),
+            ScoreMode::Max => self.score = self.score.max(child as f64),
+            ScoreMode::None => {}
+        }
+    }
+
+    fn score(&self) -> f32 {
+        let mut score = self.score;
+        if self.mode == ScoreMode::Avg {
+            score /= self.freq as f64;
+        }
+        score as f32
+    }
 }
 
 pub struct Hit {
@@ -238,6 +290,10 @@ fn build_scorers(
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
                 build_scorers(reader, sub, sim, out)?;
             }
+        }
+        Query::ToParentBlockJoin { child, parents, .. } => {
+            build_scorers(reader, child, sim, out)?;
+            build_scorers(reader, parents, sim, out)?;
         }
     }
     Ok(())
@@ -368,6 +424,40 @@ fn eval_leaf(
             Ok(by_segment.get(&seg.seg_name).map(|docs| docs.iter().copied().collect()).unwrap_or_default())
         }
         Query::Rewrite(i) => Err(format!("query {i} was not rewritten before the search").into()),
+        Query::ToParentBlockJoin { child, parents, score_mode } => {
+            // BlockJoinScorer / BlockJoinBulkScorer: the children in docID
+            // order, each joining parents.nextSetBit(child); children after
+            // the last parent join none
+            let parents: Vec<i32> = eval_leaf(seg, parents, scorers)?.into_keys().collect();
+            let mut out = Matches::new();
+            if parents.is_empty() {
+                return Ok(out);
+            }
+            let mut current: Option<(i32, ParentScore)> = None;
+            for (doc, score) in eval_leaf(seg, child, scorers)? {
+                let next = parents.partition_point(|&p| p < doc);
+                let Some(&parent) = parents.get(next) else { break };
+                if parent == doc {
+                    return Err(format!(
+                        "Child query must not match same docs with parent filter. Combine them as must clauses (+) to find a problem doc. docId={doc}"
+                    )
+                    .into());
+                }
+                match &mut current {
+                    Some((p, acc)) if *p == parent => acc.add(score),
+                    _ => {
+                        if let Some((p, acc)) = current.take() {
+                            out.insert(p, acc.score());
+                        }
+                        current = Some((parent, ParentScore::reset(*score_mode, score)));
+                    }
+                }
+            }
+            if let Some((p, acc)) = current {
+                out.insert(p, acc.score());
+            }
+            Ok(out)
+        }
         Query::TermSet { field, terms } => {
             let mut out = Matches::new();
             let states: Vec<_> = match seg.field_data(field)? {

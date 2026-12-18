@@ -32,9 +32,15 @@
 // any of their operations. Opening a shard replays the translog above the
 // commit's local checkpoint, deletes and no-ops included.
 //
+// A document with nested objects is one block of Lucene documents (the
+// nested ones, then the root) added and soft-updated whole, as
+// InternalEngine's addDocs/updateDocs do with docs.size() > 1. ES deletes
+// the old block by its _id term, which every document of the block
+// carries; here the version map remembers how many nested documents
+// precede the root, and the old block is soft-deleted by address.
+//
 // Explicit limits (feature_not_supported, never silent): external
-// versioning; nested documents (one Lucene document per _id is assumed);
-// merges are not run.
+// versioning; merges are not run.
 //
 // The version map's safe-access modes are kept because they decide when
 // internal refreshes write segments: appends with fresh auto-generated ids
@@ -255,6 +261,9 @@ struct VersionValue {
     seq_no: i64,
     term: i64,
     loc: Option<DocAddress>,
+    /// the nested documents of the block whose last document is at `loc`
+    /// (they come right before it)
+    nested: u32,
     time: i64,
     /// the operation's translog location, recorded once realtime gets
     /// track locations (IndexVersionValue.getOperationLocation)
@@ -308,6 +317,12 @@ impl SafeAccess {
 }
 
 impl VersionValue {
+    /// The live block the version map points at: its last document and
+    /// the number of documents before it.
+    fn prior(self) -> Option<(DocAddress, u32)> {
+        self.loc.map(|loc| (loc, self.nested))
+    }
+
     fn is_delete(&self) -> bool {
         self.loc.is_none()
     }
@@ -406,12 +421,25 @@ struct SegmentDocs {
     version: Vec<i64>,
     seq_no: Vec<i64>,
     term: Vec<i64>,
+    /// docs with a _primary_term: root documents and tombstones, the
+    /// parents of the nested documents before them
+    /// (Queries.newNonNestedFilter)
+    parent: Vec<bool>,
     /// the vectors of the mapping's dense_vector fields the segment holds,
     /// by doc (Err: in a format this node cannot read yet)
     vectors: Vec<(String, Result<Vec<Option<Vec<u8>>>, String>)>,
 }
 
 impl SegmentDocs {
+    /// The nested documents of the block whose parent is `doc`.
+    fn nested_before(&self, doc: i32) -> u32 {
+        let mut first = doc;
+        while first > 0 && !self.parent[first as usize - 1] {
+            first -= 1;
+        }
+        (doc - first) as u32
+    }
+
     fn vectors_of(&self, doc: usize) -> Vec<(String, Result<Vec<u8>, String>)> {
         self.vectors
             .iter()
@@ -681,6 +709,7 @@ impl Engine {
                                 seq_no: docs.seq_no[d],
                                 term: docs.term[d],
                                 loc: Some(DocAddress { segment: ord, doc }),
+                                nested: docs.nested_before(doc),
                                 time: 0,
                                 tlog: None,
                             },
@@ -711,23 +740,27 @@ impl Engine {
                     if parsed.dynamic_update.is_some() {
                         return Err(format!("translog replay of [{id}]: the operation needs a mapping update").into());
                     }
-                    let fields = parsed.fields;
+                    let block = parsed.into_block();
+                    let nested = block.len() as u32 - 1;
                     // planIndexingAsNonPrimary: the replayed operations are at or
                     // below maxSeqNoOfUpdatesOrDeletes (the translog's max), so
                     // each one is compared against the document in safe access
                     self.vm.enforce();
-                    if self.check_vector_graphs(&fields).is_err() {
+                    if self.check_vector_graphs(&block).is_err() {
                         // the operations were accepted in smaller segments:
                         // a segment is written before the vector that would
                         // need a graph (Elasticsearch builds the graph)
                         self.refresh(Scope::Internal)?;
-                        self.check_vector_graphs(&fields).map_err(|e| format!("translog replay of [{id}]: {}", e.reason))?;
+                        self.check_vector_graphs(&block).map_err(|e| format!("translog replay of [{id}]: {}", e.reason))?;
                     }
                     let addr = match self.versions.get(&id).copied() {
-                        Some(v) => self.writer.soft_update_document(v.loc, &fields, &es_norm)?,
-                        None => self.writer.add_document(&fields, &es_norm)?,
+                        Some(v) => self.writer.soft_update_documents(v.prior(), &block, &es_norm)?,
+                        None => self.writer.add_documents(&block, &es_norm)?,
                     };
-                    self.put_index(id, VersionValue { version, seq_no, term: primary_term, loc: Some(addr), time: 0, tlog: None });
+                    self.put_index(
+                        id,
+                        VersionValue { version, seq_no, term: primary_term, loc: Some(addr), nested, time: 0, tlog: None },
+                    );
                     if auto_generated_id_timestamp != UNSET_AUTO_GENERATED_TIMESTAMP {
                         self.max_unsafe_auto_id_timestamp = self.max_unsafe_auto_id_timestamp.max(auto_generated_id_timestamp);
                     }
@@ -738,7 +771,7 @@ impl Engine {
                     fields.push(soft_deletes_field());
                     self.vm.enforce();
                     match self.versions.get(&id).copied() {
-                        Some(v) => self.writer.soft_update_document(v.loc, &fields, &es_norm)?,
+                        Some(v) => self.writer.soft_update_documents(v.prior(), &[fields], &es_norm)?,
                         None => self.writer.add_document(&fields, &es_norm)?,
                     };
                     self.put_delete(id, version, seq_no, primary_term);
@@ -894,14 +927,15 @@ impl Engine {
         // IndexShard.prepareIndex: parse before any sequence number is used;
         // the metadata values are filled in once assigned (updateSeqID)
         let placeholder = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: self.primary_term };
-        let parsed = parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder)
+        let mut parsed = parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder)
             .map_err(EngineError::Document)?;
         // IndexShard.applyIndexOperation returns before the engine sees an
         // operation whose parse produced a dynamic mappings update
-        if let Some(update) = parsed.dynamic_update {
+        if let Some(update) = parsed.dynamic_update.take() {
             return Err(EngineError::MappingUpdateRequired(update));
         }
-        let mut fields = parsed.fields;
+        let mut block = parsed.into_block();
+        let nested = block.len() as u32 - 1;
 
         // planIndexingAsPrimary: an append with a fresh auto-generated id
         // skips the version lookup (optimizedAppendOnly)
@@ -928,14 +962,18 @@ impl Engine {
         // canOptimizeAddDocument ? 1 : VersionType.INTERNAL.updateVersion
         let version = if auto_id || current_version == NOT_FOUND { 1 } else { current_version + 1 };
 
-        self.check_vector_graphs(&fields).map_err(EngineError::Document)?;
+        self.check_vector_graphs(&block).map_err(EngineError::Document)?;
         let seq_no = self.max_seq_no + 1;
-        set_seq_id(&mut fields, version, seq_no, self.primary_term);
+        // ParsedDocument.updateSeqID and version.setLongValue: the nested
+        // documents share the root's fields
+        for doc in &mut block {
+            set_seq_id(doc, version, seq_no, self.primary_term);
+        }
         // useLuceneUpdateDocument = !currentNotFoundOrDeleted
         let added = if not_found_or_deleted {
-            self.writer.add_document(&fields, &es_norm)
+            self.writer.add_documents(&block, &es_norm)
         } else {
-            self.writer.soft_update_document(current.and_then(|v| v.loc), &fields, &es_norm)
+            self.writer.soft_update_documents(current.and_then(VersionValue::prior), &block, &es_norm)
         };
         let addr = match added {
             Ok(a) => a,
@@ -976,7 +1014,7 @@ impl Engine {
         let tlog = self.track_translog_location.then_some(location);
         self.put_index(
             op.id.to_string(),
-            VersionValue { version, seq_no, term: self.primary_term, loc: Some(addr), time: 0, tlog },
+            VersionValue { version, seq_no, term: self.primary_term, loc: Some(addr), nested, time: 0, tlog },
         );
         self.advance(seq_no);
         Ok(IndexResult { version, seq_no, primary_term: self.primary_term, created: not_found_or_deleted })
@@ -999,7 +1037,7 @@ impl Engine {
         let added = if currently_deleted {
             self.writer.add_document(&fields, &es_norm)
         } else {
-            self.writer.soft_update_document(current.and_then(|v| v.loc), &fields, &es_norm)
+            self.writer.soft_update_documents(current.and_then(VersionValue::prior), &[fields], &es_norm)
         };
         added.map_err(|e| {
             EngineError::Internal(format!(
@@ -1024,7 +1062,7 @@ impl Engine {
     fn put_delete(&mut self, id: String, version: i64, seq_no: i64, term: i64) {
         let time = self.now_ms();
         self.vm.current_ids.remove(&id);
-        self.versions.insert(id, VersionValue { version, seq_no, term, loc: None, time, tlog: None });
+        self.versions.insert(id, VersionValue { version, seq_no, term, loc: None, nested: 0, time, tlog: None });
         self.min_unrefreshed_delete_time = self.min_unrefreshed_delete_time.min(time);
     }
 
@@ -1370,6 +1408,13 @@ impl Engine {
         docs.version = col("_version")?;
         docs.seq_no = col("_seq_no")?;
         docs.term = col("_primary_term")?;
+        docs.parent = match handle
+            .numeric_dv_by_doc("_primary_term")
+            .map_err(|e| format!("doc values [_primary_term] of segment [{}]: {e}", r.name))?
+        {
+            Some(by_doc) => by_doc.iter().map(|v| !v.is_empty()).collect(),
+            None => vec![false; max_doc],
+        };
         // the mapping only grows, so it names every vector field the
         // segment can hold
         for name in self.mapping.synthetic_vector_field_list() {
@@ -1497,14 +1542,17 @@ impl Engine {
     /// graph to pay off (the format's graph threshold). Graphs are not
     /// built here: the document whose vector would start one is refused
     /// before it takes a sequence number.
-    fn check_vector_graphs(&self, fields: &[DocField]) -> Result<(), DocError> {
-        for f in fields {
+    fn check_vector_graphs(&self, block: &[Vec<DocField>]) -> Result<(), DocError> {
+        let mut added: HashMap<&str, usize> = HashMap::new();
+        for f in block.iter().flatten() {
             let Some(knn) = &f.vector else { continue };
             let Some(threshold) = knn.schema.format_options.iter().find(|(k, _)| k == "graph_threshold") else {
                 continue;
             };
             let threshold: i32 = threshold.1.parse().expect("a numeric graph threshold");
-            let count = self.writer.pending_vectors(&f.name) + 1;
+            let before = added.entry(f.name.as_str()).or_insert(0);
+            *before += 1;
+            let count = self.writer.pending_vectors(&f.name) + *before;
             if core_codec_lucene::hnsw::should_create_graph(threshold, count as i32) {
                 return Err(DocError {
                     error_type: "feature_not_supported".into(),
@@ -1837,6 +1885,72 @@ mod tests {
         drop(reader);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("3").unwrap().unwrap().source, br#"{"n":3}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn nested_blocks_are_updated_and_deleted_whole() {
+        use core_codec_lucene::search::{self, Query, ScoreMode};
+        let shard = temp_shard("nested");
+        let m = serde_json::json!({"properties": {"t": {"type": "keyword"}, "n": {"type": "nested", "properties": {"k": {"type": "keyword"}}}}});
+        let mapping = Arc::new(Mapping::parse(&m).unwrap());
+        let live_docs = |e: &mut Engine| -> usize {
+            e.refresh(Scope::External).unwrap();
+            let r = e.open_reader(Scope::External).unwrap();
+            r.leaves.iter().map(|l| (0..l.seg.max_doc).filter(|d| l.live.as_ref().is_none_or(|b| b[*d as usize])).count()).sum()
+        };
+        let joined = |e: &mut Engine, k: &str| -> Vec<String> {
+            e.refresh(Scope::External).unwrap();
+            let mut r = e.open_reader(Scope::External).unwrap();
+            let q = Query::ToParentBlockJoin {
+                child: Box::new(Query::Term { field: "n.k".into(), term: k.as_bytes().to_vec() }),
+                parents: Box::new(Query::FieldExists { field: "_primary_term".into() }),
+                score_mode: ScoreMode::Avg,
+            };
+            let mut ids: Vec<String> = search::matching_docs(&mut r, &q)
+                .unwrap()
+                .iter()
+                .enumerate()
+                .flat_map(|(leaf, docs)| docs.iter().map(move |d| (leaf, *d)))
+                .map(|(leaf, d)| {
+                    let stored = r.leaves[leaf].seg.stored_documents().unwrap();
+                    let id = stored[d as usize].iter().find_map(|f| match &f.value {
+                        StoredValue::Binary(b) if r.leaves[leaf].seg.fields[f.field_number as usize].name == "_id" => {
+                            Some(es_codec::uid::decode_id(b))
+                        }
+                        _ => None,
+                    });
+                    id.expect("a root document")
+                })
+                .collect();
+            ids.sort();
+            ids
+        };
+        let mut e = Engine::create(&shard, 1, mapping.clone(), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"t": "a", "n": [{"k": "x"}, {"k": "y"}]}"#)).unwrap();
+        e.index(&op("2", br#"{"t": "b", "n": {"k": "x"}}"#)).unwrap();
+        assert_eq!(live_docs(&mut e), 5);
+        assert_eq!(joined(&mut e, "x"), ["1", "2"]);
+        // the buffered block of "1" is soft-deleted whole
+        e.index(&op("1", br#"{"t": "a", "n": [{"k": "z"}]}"#)).unwrap();
+        assert_eq!(live_docs(&mut e), 4);
+        assert_eq!(joined(&mut e, "x"), ["2"]);
+        assert_eq!(joined(&mut e, "z"), ["1"]);
+        e.flush(false).unwrap();
+        drop(e);
+        // reopened: the version map learns the blocks from _primary_term
+        let mut e = Engine::open(&shard, 1, mapping.clone(), EngineSettings::default()).unwrap();
+        e.delete(&del("2")).unwrap();
+        assert_eq!(live_docs(&mut e), 2);
+        e.index(&op("1", br#"{"t": "a", "n": [{"k": "x"}, {"k": "x"}, {"k": "w"}]}"#)).unwrap();
+        assert_eq!(live_docs(&mut e), 4);
+        assert_eq!(joined(&mut e, "x"), ["1"]);
+        // a merge keeps the blocks together
+        e.force_merge(true, 1, false, "u").unwrap();
+        e.index(&op("1", br#"{"t": "a"}"#)).unwrap();
+        assert_eq!(live_docs(&mut e), 1);
+        assert!(joined(&mut e, "x").is_empty());
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

@@ -27,6 +27,9 @@
 //   server/src/main/java/org/elasticsearch/index/similarity/SimilarityService.java (built-in similarities)
 //   server/src/main/java/org/elasticsearch/common/Numbers.java (exact int conversions)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (syntheticVectorFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (TypeParser, Builder.build)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
+//   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (nested fields limit)
 //
 // Failures surface in Elasticsearch's order: parameters in the order the
 // (HashMap-ordered) mapping holds them, each failing as it is parsed, then
@@ -276,7 +279,27 @@ pub struct ObjectMapping {
     pub source_keep: Option<SourceKeepMode>,
     /// see FieldMapping::seq
     pub seq: u32,
+    /// a nested object's own parameters (None: a plain object)
+    pub nested: Option<Nested>,
 }
+
+/// NestedObjectMapper's include_in_parent and include_in_root, each with
+/// whether it was given (Explicit<Boolean>).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Nested {
+    pub include_in_parent: bool,
+    pub explicit_include_in_parent: bool,
+    pub include_in_root: bool,
+    pub explicit_include_in_root: bool,
+}
+
+/// MapperService.INDEX_MAPPING_NESTED_FIELDS_LIMIT_SETTING default (indices
+/// created on or after NESTED_PATH_LIMIT)
+pub const NESTED_FIELDS_LIMIT: u32 = 100;
+/// MapperService.INDEX_MAPPING_NESTED_PARENTS_LIMIT_SETTING default
+pub const NESTED_PARENTS_LIMIT: usize = 50;
+/// MapperService.INDEX_MAPPING_NESTED_DOCS_LIMIT_SETTING default
+pub const NESTED_OBJECTS_LIMIT: u64 = 10_000;
 
 impl ObjectMapping {
     /// An object mapper with the defaults and no properties.
@@ -289,7 +312,13 @@ impl ObjectMapping {
             properties: BTreeMap::new(),
             source_keep: None,
             seq: 0,
+            nested: None,
         }
+    }
+
+    /// NestedObjectMapper.isNested
+    pub fn is_nested(&self) -> bool {
+        self.nested.is_some()
     }
 }
 
@@ -425,6 +454,8 @@ struct Pending {
     unsupported: Option<MappingError>,
     /// the next mapper's FieldMapping::seq
     seq: u32,
+    /// ParseFieldLimits.nestedFieldsCount
+    nested_fields: u32,
 }
 
 impl Pending {
@@ -584,7 +615,81 @@ impl Mapping {
                 obj = inner;
             }
         }
-        Self::parse_root(obj)
+        let mut m = Self::parse_root(obj)?;
+        m.build();
+        Ok(m)
+    }
+
+    /// The build steps a parsed or merged mapping goes through
+    /// (RootObjectMapper.Builder.build): the nested objects' includes.
+    pub fn build(&mut self) {
+        resolve_nested_includes(&mut self.root, None);
+    }
+
+    /// NestedLookup: whether any object of the mapping is nested.
+    pub fn has_nested(&self) -> bool {
+        fn any(o: &ObjectMapping) -> bool {
+            o.properties.values().any(|m| matches!(m, Mapper::Object(c) if c.is_nested() || any(c)))
+        }
+        any(&self.root)
+    }
+
+    /// The object mapper at a dotted full path ("" is the root). Property
+    /// names never hold a dot: subobjects are always on here.
+    pub fn object(&self, path: &str) -> Option<&ObjectMapping> {
+        let mut o = &self.root;
+        if path.is_empty() {
+            return Some(o);
+        }
+        for part in path.split('.') {
+            match o.properties.get(part) {
+                Some(Mapper::Object(child)) => o = child,
+                _ => return None,
+            }
+        }
+        Some(o)
+    }
+
+    /// The nested object mapper at `path`, if any.
+    pub fn nested_object(&self, path: &str) -> Option<&ObjectMapping> {
+        self.object(path).filter(|o| o.is_nested())
+    }
+
+    /// NestedLookup.getNestedParent: the innermost nested object strictly
+    /// above the field or object at `full_path`, if any.
+    pub fn nested_parent(&self, full_path: &str) -> Option<&str> {
+        let mut o = &self.root;
+        let mut found = None;
+        let parts: Vec<&str> = full_path.split('.').collect();
+        for part in &parts[..parts.len() - 1] {
+            match o.properties.get(*part) {
+                Some(Mapper::Object(child)) => {
+                    if child.is_nested() {
+                        found = Some(child.full_path.as_str());
+                    }
+                    o = child;
+                }
+                _ => break,
+            }
+        }
+        found
+    }
+
+    /// Every nested object's full path, parents before their children.
+    pub fn nested_paths(&self) -> Vec<String> {
+        fn walk(o: &ObjectMapping, out: &mut Vec<String>) {
+            for m in o.properties.values() {
+                if let Mapper::Object(c) = m {
+                    if c.is_nested() {
+                        out.push(c.full_path.clone());
+                    }
+                    walk(c, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
     }
 
     /// Parse a put-mapping body as MapperService.merge reads it:
@@ -1037,7 +1142,15 @@ fn parse_mapper(
     pending: &mut Pending,
 ) -> Result<Option<Mapper>, MappingError> {
     if ty == "object" {
-        return parse_object(full, key, obj, pending).map(|o| Some(Mapper::Object(o)));
+        return parse_object(full, name, key, obj, false, pending).map(|o| Some(Mapper::Object(o)));
+    }
+    if ty == "nested" {
+        // NestedObjectMapper.TypeParser: the nested fields limit first
+        pending.nested_fields += 1;
+        if pending.nested_fields > NESTED_FIELDS_LIMIT {
+            return Err(mpe(format!("Limit of nested fields [{NESTED_FIELDS_LIMIT}] has been exceeded")));
+        }
+        return parse_object(full, name, key, obj, true, pending).map(|o| Some(Mapper::Object(o)));
     }
     if ty == "dense_vector" {
         return dense_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
@@ -1051,11 +1164,14 @@ fn parse_mapper(
 
 /// ObjectMapper.TypeParser.parse (parseSubobjects, then
 /// parseObjectOrDocumentTypeProperties), then checkNoRemainingFields with
-/// the key as written.
+/// the key as written; for a nested object (NestedObjectMapper.TypeParser)
+/// parseNested comes between the two.
 fn parse_object(
     full: &str,
+    name: &str,
     key: &str,
     obj: &serde_json::Map<String, Value>,
+    nested: bool,
     pending: &mut Pending,
 ) -> Result<ObjectMapping, MappingError> {
     let mut o = ObjectMapping { seq: pending.next_seq(), ..ObjectMapping::new(full) };
@@ -1064,10 +1180,23 @@ fn parse_object(
         parse_subobjects(sub)?;
         pending.unsupported(unsupported("subobjects"));
     }
+    if nested {
+        let mut n = Nested::default();
+        if let Some(v) = obj.get("include_in_parent").filter(|v| !v.is_null()) {
+            n.include_in_parent = node_bool(v, &format!("{name}.include_in_parent"))?;
+            n.explicit_include_in_parent = true;
+        }
+        if let Some(v) = obj.get("include_in_root").filter(|v| !v.is_null()) {
+            n.include_in_root = node_bool(v, &format!("{name}.include_in_root"))?;
+            n.explicit_include_in_root = true;
+        }
+        o.nested = Some(n);
+    }
     let mut remaining: Vec<(&String, &Value)> = Vec::new();
     for (k, v) in obj {
         match k.as_str() {
             "type" | "subobjects" => {}
+            "include_in_parent" | "include_in_root" if nested && !v.is_null() => {}
             "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
             "enabled" => {
                 o.enabled = node_bool(v, "enabled.enabled")?;
@@ -1082,7 +1211,48 @@ fn parse_object(
     if !remaining.is_empty() {
         return Err(mpe(format!("Mapping definition for [{key}] has unsupported parameters: {}", remaining_fields(&remaining))));
     }
+    // NestedObjectMapper.Builder.build
+    if nested && o.source_keep == Some(SourceKeepMode::Arrays) {
+        pending.build(failed(
+            "mapper_exception",
+            format!("parameter [ synthetic_source_keep ] can't be set to [arrays] for nested object [{full}]"),
+        ));
+    }
     Ok(o)
+}
+
+/// NestedObjectMapper.Builder.build's adjustment of include_in_root, done
+/// whenever a mapping is built (not on a put-mapping body, which is merged
+/// as a builder): a top-level nested object included in its parent is not
+/// also included in the root, nor is a nested object included in a parent
+/// that is included in the root (as the parent's include_in_root read
+/// before its own adjustment).
+fn resolve_nested_includes(o: &mut ObjectMapping, parent_included_in_root: Option<bool>) {
+    for m in o.properties.values_mut() {
+        let Mapper::Object(child) = m else { continue };
+        let included = match &mut child.nested {
+            None => {
+                resolve_nested_includes(child, parent_included_in_root);
+                continue;
+            }
+            Some(n) => {
+                let mut included = n.include_in_root;
+                let adjust = match parent_included_in_root {
+                    Some(parent) => parent && n.include_in_parent,
+                    None => {
+                        included |= n.include_in_parent;
+                        n.include_in_parent
+                    }
+                };
+                if adjust {
+                    n.include_in_root = false;
+                    n.explicit_include_in_root = false;
+                }
+                included
+            }
+        };
+        resolve_nested_includes(child, Some(included));
+    }
 }
 
 /// The parameters each field type registers, in getParameters() order
@@ -2086,4 +2256,55 @@ mod tests {
             crate::mapping_merge::MergeError::IllegalArgument(m) if m.contains("Cannot update parameter [dims] from [3] to [4]")
         ));
     }
+
+    #[test]
+    fn nested_objects_parse_build_and_merge_like_es() {
+        use crate::mapping_merge::MergeError;
+        use crate::mapping_source::mapping_source_bytes;
+        let src = |m: &Mapping| String::from_utf8(mapping_source_bytes(m)).unwrap();
+        // Builder.build: a top-level nested object included in its parent is
+        // not also included in the root, nor one included in a parent that
+        // is included in the root
+        let m = Mapping::parse(&json!({"properties": {"n": {"type": "nested", "include_in_parent": true, "include_in_root": true,
+            "properties": {"m": {"type": "nested", "include_in_parent": true, "include_in_root": true}}}}}))
+        .unwrap();
+        assert_eq!(
+            src(&m),
+            r#"{"_doc":{"properties":{"n":{"type":"nested","include_in_parent":true,"properties":{"m":{"type":"nested","include_in_parent":true}}}}}}"#
+        );
+        assert!(m.has_nested());
+        assert_eq!(m.nested_paths(), ["n", "n.m"]);
+        assert_eq!(m.nested_parent("n.m.x"), Some("n.m"));
+        assert_eq!(m.nested_parent("n.m"), Some("n"));
+        assert_eq!(m.nested_parent("n"), None);
+        // the put body is merged as given: its include_in_root differs
+        let update = |v| Mapping::parse_put(&v).unwrap();
+        let e = m.merge_update(&update(json!({"properties": {"n": {"type": "nested", "include_in_parent": true, "include_in_root": true}}})));
+        assert!(matches!(e, Err(MergeError::Mapper(r)) if r == "the [include_in_root] parameter can't be updated on a nested object mapping"));
+        let e = m.merge_update(&update(json!({"properties": {"n": {"type": "nested"}}})));
+        assert!(matches!(e, Err(MergeError::Mapper(r)) if r == "the [include_in_parent] parameter can't be updated on a nested object mapping"));
+        let e = m.merge_update(&update(json!({"properties": {"n": {"properties": {"z": {"type": "keyword"}}}}})));
+        assert!(matches!(e, Err(MergeError::IllegalArgument(r)) if r == "can't merge a non-nested mapping [n] with a nested mapping"));
+        let merged = m
+            .merge_update(&update(json!({"properties": {"p": {"type": "nested", "include_in_root": true,
+                "properties": {"q": {"type": "nested", "include_in_parent": true}}}}})))
+            .unwrap();
+        assert_eq!(
+            src(&merged),
+            r#"{"_doc":{"properties":{"n":{"type":"nested","include_in_parent":true,"properties":{"m":{"type":"nested","include_in_parent":true}}},"p":{"type":"nested","include_in_root":true,"properties":{"q":{"type":"nested","include_in_parent":true}}}}}}"#
+        );
+        // the parameters' own failures
+        let e = Mapping::parse(&json!({"properties": {"n": {"type": "nested", "synthetic_source_keep": "arrays"}}})).unwrap_err();
+        assert_eq!(
+            (e.cause_type, e.reason.as_str()),
+            ("mapper_exception", "Failed to parse mapping: parameter [ synthetic_source_keep ] can't be set to [arrays] for nested object [n]")
+        );
+        let e = Mapping::parse(&json!({"properties": {"n": {"type": "nested", "include_in_parent": "x"}}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Could not convert [n.include_in_parent] to boolean");
+        let props: serde_json::Map<String, Value> =
+            (0..=NESTED_FIELDS_LIMIT).map(|i| (format!("n{i}"), json!({"type": "nested"}))).collect();
+        let e = Mapping::parse(&json!({"properties": props})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Limit of nested fields [100] has been exceeded");
+    }
+
 }

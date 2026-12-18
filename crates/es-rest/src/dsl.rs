@@ -6,7 +6,9 @@
 //   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
-//   IdsQueryBuilder,ExistsQueryBuilder}.java
+//   IdsQueryBuilder,ExistsQueryBuilder,NestedQueryBuilder}.java
+//   server/src/main/java/org/elasticsearch/index/query/support/NestedScope.java (nearestAncestorOf)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (rangeQuery, isFieldWithinQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames)
@@ -175,8 +177,40 @@ impl MappedField {
     }
 }
 
-/// Full field path -> mapped field.
-pub type FieldMap = std::collections::BTreeMap<String, MappedField>;
+/// A nested object's includes, as its mapping source shows them (the
+/// values NestedObjectMapper.Builder.build settled on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NestedInfo {
+    pub include_in_parent: bool,
+    pub include_in_root: bool,
+}
+
+/// Full field path -> mapped field (a map of them), and the nested objects
+/// by path (NestedLookup).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FieldMap {
+    fields: std::collections::BTreeMap<String, MappedField>,
+    pub nested: std::collections::BTreeMap<String, NestedInfo>,
+}
+
+impl FieldMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for FieldMap {
+    type Target = std::collections::BTreeMap<String, MappedField>;
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
+impl std::ops::DerefMut for FieldMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.fields
+    }
+}
 
 /// Where field types come from.
 pub enum FieldTypes<'a> {
@@ -200,6 +234,34 @@ impl FieldTypes<'_> {
     fn mapped(&self, field: &str) -> Option<&MappedField> {
         let FieldTypes::Mapping(m) = self;
         m.get(field)
+    }
+
+    /// SearchExecutionContext.isFieldMapped
+    pub fn is_field_mapped(&self, field: &str) -> bool {
+        self.mapped(field).is_some()
+    }
+
+    /// NestedLookup != NestedLookup.EMPTY
+    pub fn has_nested(&self) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        !m.nested.is_empty()
+    }
+
+    /// The nested object at `path` (NestedLookup.getNestedMappers().get)
+    pub fn nested(&self, path: &str) -> Option<&NestedInfo> {
+        let FieldTypes::Mapping(m) = self;
+        m.nested.get(path)
+    }
+
+    /// NestedLookup.getNestedParent: the longest nested path the field
+    /// sits under.
+    pub fn nested_parent(&self, field: &str) -> Option<&str> {
+        let FieldTypes::Mapping(m) = self;
+        m.nested
+            .keys()
+            .filter(|p| field.len() > p.len() && field.starts_with(p.as_str()) && field.as_bytes()[p.len()] == b'.')
+            .max_by_key(|p| p.len())
+            .map(String::as_str)
     }
 
     /// FieldTypeLookup.getMatchingFieldNames: the field itself when the
@@ -425,7 +487,14 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, out: &mut
     for (name, def) in props {
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
         match def.get("type").and_then(Value::as_str) {
-            Some(ty) if ty != "object" && ty != "nested" => {
+            Some("nested") => {
+                let flag = |k: &str| def.get(k).and_then(Value::as_bool).unwrap_or(false);
+                out.nested.insert(
+                    path.clone(),
+                    NestedInfo { include_in_parent: flag("include_in_parent"), include_in_root: flag("include_in_root") },
+                );
+            }
+            Some(ty) if ty != "object" => {
                 out.insert(path.clone(), field(ty, def));
             }
             _ => {}
@@ -539,7 +608,15 @@ fn check_keys(name: &str, obj: &serde_json::Map<String, Value>, allowed: &[&str]
 }
 
 pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut None)
+    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new() })
+}
+
+/// What translating a query carries from one clause to the next: the knn
+/// queries met so far (None: refused here), and the paths of the nested
+/// queries the clause sits in, innermost last (NestedScope).
+struct Cx {
+    knn: Option<usize>,
+    nested_scope: Vec<String>,
 }
 
 /// A search's query, whose knn queries the caller builds against each
@@ -548,12 +625,12 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
 /// query and their number. Elsewhere (alias filters, a knn query's own
 /// filters) a knn query is refused.
 pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<(Query, usize), DslError> {
-    let mut knn = Some(0);
-    let q = parse_query_in(v, types, &mut knn)?;
-    Ok((q, knn.expect("counting")))
+    let mut cx = Cx { knn: Some(0), nested_scope: Vec::new() };
+    let q = parse_query_in(v, types, &mut cx)?;
+    Ok((q, cx.knn.expect("counting")))
 }
 
-fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Result<Query, DslError> {
+fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     let obj = v
         .as_object()
         .ok_or_else(|| err("parsing_exception", "query malformed, must start with start_object"))?;
@@ -714,8 +791,8 @@ fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Res
             let mut clauses = |key: &str| -> Result<Vec<Query>, DslError> {
                 match o.get(key) {
                     None => Ok(vec![]),
-                    Some(Value::Array(a)) => a.iter().map(|q| parse_query_in(q, types, knn)).collect(),
-                    Some(q @ Value::Object(_)) => Ok(vec![parse_query_in(q, types, knn)?]),
+                    Some(Value::Array(a)) => a.iter().map(|q| parse_query_in(q, types, cx)).collect(),
+                    Some(q @ Value::Object(_)) => Ok(vec![parse_query_in(q, types, cx)?]),
                     Some(_) => Err(err("parsing_exception", format!("[bool] malformed {key}"))),
                 }
             };
@@ -736,7 +813,8 @@ fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Res
             }
             Ok(Query::Bool { must, should, must_not, filter })
         }
-        "knn" => match knn {
+        "nested" => parse_nested(body, types, cx),
+        "knn" => match &mut cx.knn {
             // AbstractQueryBuilder.parseInnerQueryBuilder
             Some(_) if !body.is_object() => {
                 Err(err("parsing_exception", "[knn] query malformed, no start_object after query name"))
@@ -753,6 +831,96 @@ fn parse_query_in(v: &Value, types: &FieldTypes, knn: &mut Option<usize>) -> Res
             format!("unknown query [{other}]"),
         )),
     }
+}
+
+/// NestedQueryBuilder.fromXContent, then toQuery: the inner query (built
+/// with the path as the current nested level) joined to the parents of
+/// the path's documents: the nearest enclosing nested query's path that
+/// is an ancestor of it, else the root documents. A query that might
+/// match other documents than the path's is filtered by the path first.
+fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    use core_codec_lucene::search::ScoreMode;
+    let obj = body
+        .as_object()
+        .ok_or_else(|| err("parsing_exception", "[nested] query malformed, no start_object after query name"))?;
+    let mut path: Option<String> = None;
+    let mut query: Option<&Value> = None;
+    let mut score_mode = ScoreMode::Avg;
+    let mut ignore_unmapped = false;
+    for (key, v) in obj {
+        match v {
+            Value::Object(_) => match key.as_str() {
+                "query" => query = Some(v),
+                "inner_hits" => return Err(unsupported("[nested] option [inner_hits] is not supported yet")),
+                other => return Err(err("parsing_exception", format!("[nested] query does not support [{other}]"))),
+            },
+            Value::Array(_) => {
+                return Err(unsupported(format!("[nested] an array for [{key}] is not supported yet")));
+            }
+            _ => match key.as_str() {
+                "path" => path = Some(value_to_string(v)?),
+                "score_mode" => {
+                    score_mode = match value_to_string(v)?.as_str() {
+                        "none" => ScoreMode::None,
+                        "min" => ScoreMode::Min,
+                        "max" => ScoreMode::Max,
+                        "avg" => ScoreMode::Avg,
+                        "sum" => ScoreMode::Total,
+                        other => {
+                            return Err(err(
+                                "illegal_argument_exception",
+                                format!("No score mode for child query [{other}] found"),
+                            ))
+                        }
+                    }
+                }
+                "ignore_unmapped" => {
+                    ignore_unmapped = match v {
+                        Value::Bool(b) => *b,
+                        Value::String(s) if s == "true" || s == "false" => s == "true",
+                        other => return Err(unsupported(format!("[nested] an [ignore_unmapped] of [{other}] is not supported yet"))),
+                    }
+                }
+                "boost" => {
+                    if v.as_f64() != Some(1.0) {
+                        return Err(unsupported("[nested] option [boost] is not supported yet"));
+                    }
+                }
+                "_name" => return Err(unsupported("[nested] option [_name] is not supported yet")),
+                other => return Err(err("parsing_exception", format!("[nested] query does not support [{other}]"))),
+            },
+        }
+    }
+    let Some(path) = path else {
+        return Err(err("illegal_argument_exception", "[nested] requires 'path' field"));
+    };
+    let Some(query) = query else {
+        return Err(err("illegal_argument_exception", "[nested] requires 'query' field"));
+    };
+    // NestedScope.nearestAncestorOf, taken before the path becomes the level
+    let ancestor = cx.nested_scope.iter().rev().find(|level| path.starts_with(&format!("{level}."))).cloned();
+    cx.nested_scope.push(path.clone());
+    let inner = parse_query_in(query, types, cx);
+    cx.nested_scope.pop();
+    let inner = inner?;
+    if types.nested(&path).is_none() {
+        if ignore_unmapped {
+            return Ok(Query::MatchNone);
+        }
+        return Err(err("query_shard_exception", format!("[nested] failed to find nested object under path [{path}]")));
+    }
+    let parents = match &ancestor {
+        None => crate::nested_helper::non_nested_filter(),
+        Some(level) => crate::nested_helper::nested_type_filter(level),
+    };
+    // ToParentBlockJoinQuery requires that the inner query only matches
+    // documents in its child space
+    let child = if crate::nested_helper::might_match_non_nested_docs(&inner, &path, types) {
+        crate::nested_helper::filtered(inner, crate::nested_helper::nested_type_filter(&path))
+    } else {
+        inner
+    };
+    Ok(Query::ToParentBlockJoin { child: Box::new(child), parents: Box::new(parents), score_mode })
 }
 
 /// AbstractIdFieldType.termsQuery: a TermInSetQuery over the encoded ids.
@@ -998,13 +1166,10 @@ pub(crate) fn date_range_relation(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     fn parse(q: Value) -> Result<Query, DslError> {
-        let m = BTreeMap::from([(
-            "k".to_string(),
-            MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists),
-        )]);
+        let mut m = FieldMap::new();
+        m.insert("k".to_string(), MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists));
         parse_query(&q, &FieldTypes::Mapping(&m))
     }
 
@@ -1077,7 +1242,8 @@ mod tests {
         // a field that is merely unmapped still matches nothing
         assert!(matches_none(json!({"term": {"_other": "v"}})));
         let e = failure(json!({"nested": {"path": "p", "query": {"match_all": {}}}}));
-        assert_eq!((e.kind, e.reason.as_str()), ("unsupported_query_exception", "the [nested] query is not supported yet"));
+        assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", "[nested] failed to find nested object under path [p]"));
+        assert!(matches_none(json!({"nested": {"path": "p", "query": {"match_all": {}}, "ignore_unmapped": true}})));
         let e = failure(json!({"bogus": {}}));
         assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "unknown query [bogus]"));
     }

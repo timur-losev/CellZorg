@@ -5,6 +5,7 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (toXContent, serializeMappers)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java
 //     (doXContentBody, Parameter.toXContent / isConfigured, MultiFields, doc_values)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (getParameters order)
@@ -68,9 +69,19 @@ fn dynamic_name(d: Dynamic) -> &'static str {
 }
 
 /// ObjectMapper.toXContent up to (excluding) the properties. The root
-/// passes a custom serializer, so it never writes `"type": "object"`.
+/// passes a custom serializer, so it never writes `"type": "object"`. A
+/// nested object (NestedObjectMapper.toXContent) always writes its type,
+/// then include_in_parent when given as true and include_in_root when true.
 fn object_header(o: &ObjectMapping, out: &mut Map<String, Value>, is_root: bool) {
-    if o.properties.is_empty() && !is_root {
+    if let Some(n) = &o.nested {
+        out.insert("type".into(), "nested".into());
+        if n.explicit_include_in_parent && n.include_in_parent {
+            out.insert("include_in_parent".into(), true.into());
+        }
+        if n.include_in_root {
+            out.insert("include_in_root".into(), true.into());
+        }
+    } else if o.properties.is_empty() && !is_root {
         out.insert("type".into(), "object".into());
     }
     if let Some(d) = o.dynamic {

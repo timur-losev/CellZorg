@@ -614,6 +614,11 @@ fn object_loader(o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, Strin
 /// feature_not_supported reason).
 pub fn unsupported_reason(mapping: &Mapping) -> Option<String> {
     fn walk(o: &ObjectMapping, keep_default: SourceKeepMode) -> Option<String> {
+        // the nested documents' values are read by a loader of their own
+        // (SourceLoader.SyntheticFieldLoader of NestedObjectMapper)
+        if o.is_nested() {
+            return Some(format!("synthetic _source with the nested object [{}] is not supported yet", o.full_path));
+        }
         if o.source_keep.unwrap_or(keep_default) == SourceKeepMode::Arrays && !o.full_path.is_empty() {
             return Some(format!("[synthetic_source_keep: arrays] on object [{}] is not supported yet", o.full_path));
         }

@@ -6,7 +6,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java
 //   server/src/main/java/org/elasticsearch/index/mapper/DotExpandingXContentParser.java (expandDots, doExpandDots)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (ignored fields, _field_names,
-//   dynamic mappers: addDynamicMapper, getDynamicMapper)
+//   dynamic mappers: addDynamicMapper, getDynamicMapper; createNestedContext, addDoc's nested docs limit)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (field)
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
 //   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
@@ -89,11 +90,13 @@ use crate::json::{self, JVal, Node};
 use crate::mapping::dense_vector::{DenseVector, ElementType, IndexType};
 use crate::mapping::{
     Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
-    ObjectMapping, SourceKeepMode, SourceMode, MAX_TERM_LENGTH,
+    ObjectMapping, SourceKeepMode, SourceMode, MAX_TERM_LENGTH, NESTED_OBJECTS_LIMIT,
 };
 use crate::{vector_value, xcontent_data};
 
 /// Lucene Analyzer.getOffsetGap default
+/// NestedPathFieldMapper.NAME (indices created on or after 8.0)
+pub const NESTED_PATH: &str = "_nested_path";
 const OFFSET_GAP: u32 = 1;
 /// AbstractXContentParser.MAX_NUMERIC_STRING_LENGTH
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
@@ -157,8 +160,32 @@ pub fn es_norm(_field: &str, index_options: IndexOptions, state: &InvertState) -
 /// into the mapping and the document is parsed again.
 #[derive(Debug)]
 pub struct ParsedDocument {
+    /// the root document's fields
     pub fields: Vec<DocField>,
+    /// the Lucene documents of its nested objects in shard index order
+    /// (DocumentParser.shardIndexOrder: each before its parent); the block
+    /// is these, then the root document
+    pub nested: Vec<Vec<DocField>>,
     pub dynamic_update: Option<DynamicUpdate>,
+}
+
+impl ParsedDocument {
+    /// The block of Lucene documents IndexWriter.addDocuments takes: the
+    /// nested documents, then the root.
+    pub fn into_block(self) -> Vec<Vec<DocField>> {
+        let mut docs = self.nested;
+        docs.push(self.fields);
+        docs
+    }
+}
+
+/// The per-Lucene-document state of a document whose parsing a nested
+/// object interrupted (DocumentParserContext.switchDoc keeps the parent
+/// as LuceneDocument.getParent).
+struct DocFrame {
+    fields: Vec<DocField>,
+    binary_dv: Vec<(usize, Vec<Vec<u8>>)>,
+    vectors: HashSet<String>,
 }
 
 struct Ctx<'a> {
@@ -187,6 +214,13 @@ struct Ctx<'a> {
     /// the first value this node cannot index yet where Elasticsearch
     /// would (reported once the document parsed without other failures)
     unsupported: Option<String>,
+    /// the documents a nested object being parsed sits in, root first
+    parents: Vec<DocFrame>,
+    /// the finished nested documents, in the order they were completed
+    /// (which is shard index order)
+    nested_docs: Vec<Vec<DocField>>,
+    /// InternalDocumentParserContext.numNestedDocs
+    nested_count: u64,
 }
 
 /// The mappers dynamic mapping creates while parsing one document
@@ -427,6 +461,9 @@ pub fn parse_routed_document(
         in_multi_field: false,
         ignored_source: Vec::new(),
         unsupported: None,
+        parents: Vec::new(),
+        nested_docs: Vec::new(),
+        nested_count: 0,
     };
 
     // preParse, metadata mappers sorted by name
@@ -472,9 +509,7 @@ pub fn parse_routed_document(
     }
 
     // CustomBinaryDocValuesField.binaryValue, when the document is indexed
-    for (slot, values) in std::mem::take(&mut ctx.binary_dv) {
-        ctx.fields[slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(values)));
-    }
+    finish_binary_doc_values(&mut ctx.fields, std::mem::take(&mut ctx.binary_dv));
 
     // postParse
     for name in std::mem::take(&mut ctx.ignored) {
@@ -501,13 +536,90 @@ pub fn parse_routed_document(
     let mut primary_term = DocField::new("_primary_term");
     primary_term.doc_value = Some(DocValue::Numeric(seq.primary_term));
     ctx.fields.push(primary_term);
+    // SeqNoFieldMapper.postParse then VersionFieldMapper.postParse: every
+    // nested document shares the root's _seq_no and _version fields
+    let mut nested = std::mem::take(&mut ctx.nested_docs);
+    for doc in &mut nested {
+        let mut seq_no = DocField::new("_seq_no");
+        seq_no.point = Some(long_to_sortable_bytes(seq.seq_no));
+        seq_no.doc_value = Some(DocValue::Numeric(seq.seq_no));
+        doc.push(seq_no);
+        let mut version = DocField::new("_version");
+        version.doc_value = Some(DocValue::Numeric(seq.version));
+        doc.push(version);
+    }
     let dynamic_update = (!ctx.dynamic.created.is_empty()).then(|| DynamicUpdate {
         mappers: std::mem::take(&mut ctx.dynamic.created)
             .into_iter()
             .map(|(path, m)| (path, Rc::try_unwrap(m).unwrap_or_else(|shared| (*shared).clone())))
             .collect(),
     });
-    Ok(ParsedDocument { fields: ctx.fields, dynamic_update })
+    Ok(ParsedDocument { fields: ctx.fields, nested, dynamic_update })
+}
+
+/// CustomBinaryDocValuesField.binaryValue for the binary doc values one
+/// Lucene document gathered.
+fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<(usize, Vec<Vec<u8>>)>) {
+    for (slot, values) in binary_dv {
+        fields[slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(values)));
+    }
+}
+
+/// One instance of a nested object, parsed by `parse` into a Lucene
+/// document of its own (DocumentParserContext.createNestedContext): the
+/// parent's _id as an unstored StringField, then _nested_path, then the
+/// object's fields; once parsed, its fields are copied to the parent and
+/// the root documents as include_in_parent and include_in_root ask
+/// (DocumentParser.copyNestedFields). `location` is the token the parser
+/// stands on when the document is added.
+fn in_nested_doc(
+    ctx: &mut Ctx,
+    nested: &ObjectMapping,
+    location: &str,
+    parse: impl FnOnce(&mut Ctx) -> Result<(), DocError>,
+) -> Result<(), DocError> {
+    let includes = nested.nested.expect("a nested object");
+    ctx.nested_count += 1;
+    if ctx.nested_count > NESTED_OBJECTS_LIMIT {
+        return Err(DocError::parsing(
+            location,
+            format!(
+                "The number of nested documents has exceeded the allowed limit of [{NESTED_OBJECTS_LIMIT}]. This limit can be set by changing the [index.mapping.nested_objects.limit] index level setting."
+            ),
+        ));
+    }
+    let mut id = DocField::new("_id");
+    id.invert = Some((IndexOptions::Docs, true, InvertValue::Term(es_codec::uid::encode_id(ctx.id))));
+    let mut path = DocField::new(NESTED_PATH);
+    path.invert = Some((IndexOptions::Docs, true, InvertValue::Term(nested.full_path.as_bytes().to_vec())));
+    let parent = DocFrame {
+        fields: std::mem::replace(&mut ctx.fields, vec![id, path]),
+        binary_dv: std::mem::take(&mut ctx.binary_dv),
+        vectors: std::mem::take(&mut ctx.vectors),
+    };
+    ctx.parents.push(parent);
+    let result = parse(ctx);
+    let parent = ctx.parents.pop().expect("the parent document");
+    let mut doc = std::mem::replace(&mut ctx.fields, parent.fields);
+    let binary_dv = std::mem::replace(&mut ctx.binary_dv, parent.binary_dv);
+    ctx.vectors = parent.vectors;
+    result?;
+    finish_binary_doc_values(&mut doc, binary_dv);
+    let copies = || doc.iter().filter(|f| f.name != NESTED_PATH && f.name != "_id").cloned();
+    if includes.include_in_parent {
+        ctx.fields.extend(copies());
+    }
+    // the parent is the root when no document is left above it; a field
+    // included in a root parent is not added twice
+    if includes.include_in_root {
+        match ctx.parents.first_mut() {
+            Some(root) => root.fields.extend(copies()),
+            None if !includes.include_in_parent => ctx.fields.extend(copies()),
+            None => {}
+        }
+    }
+    ctx.nested_docs.push(doc);
+    Ok(())
 }
 
 /// SequenceIDFields.tombstone(POINTS_AND_DOC_VALUES).addFields after
@@ -718,12 +830,20 @@ fn parse_mapped(
         }
         Mapper::Object(child) if !rest.is_empty() => {
             let d = child.dynamic.unwrap_or(dynamic);
-            if keep_mode(child.source_keep, ctx) == SourceKeepMode::All {
-                return precaptured(ctx, &child.full_path, offset_of(&child.full_path), &collapsed(node, rest), |ctx| {
+            // the made-up object of a dotted key is a nested document of
+            // its own, its start token located at the key
+            let parse = |ctx: &mut Ctx| {
+                if child.is_nested() {
+                    let (line, column) = node.key.unwrap_or((node.line, node.column));
+                    in_nested_doc(ctx, child, &format!("{line}:{column}"), |ctx| parse_path(ctx, child, rest, node, d))
+                } else {
                     parse_path(ctx, child, rest, node, d)
-                });
+                }
+            };
+            if keep_mode(child.source_keep, ctx) == SourceKeepMode::All {
+                return precaptured(ctx, &child.full_path, offset_of(&child.full_path), &collapsed(node, rest), parse);
             }
-            parse_path(ctx, child, rest, node, d)
+            parse(ctx)
         }
         // a dotted key below a leaf: ES hands the leaf an object
         Mapper::Leaf(f) if !rest.is_empty() => parse_leaf(ctx, f, &expanded(node, rest), &collapsed(node, rest)),
@@ -768,6 +888,9 @@ fn parse_object_contents(
 ) -> Result<(), DocError> {
     match &node.val {
         JVal::Null => Ok(()),
+        JVal::Obj(entries) if child.is_nested() => in_nested_doc(ctx, child, &node.location(), |ctx| {
+            parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic))
+        }),
         JVal::Obj(entries) => parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic)),
         JVal::Arr(items) => {
             for item in items {
@@ -2249,6 +2372,76 @@ mod tests {
 
     fn names(fields: &[DocField]) -> Vec<String> {
         fields.iter().map(|f| f.name.clone()).collect()
+    }
+
+    #[test]
+    fn nested_objects_are_documents_of_their_own() {
+        let m = mapping(json!({"properties": {
+            "k": {"type": "keyword"},
+            "n": {"type": "nested", "properties": {
+                "k": {"type": "keyword"},
+                "m": {"type": "nested", "include_in_parent": true, "properties": {"v": {"type": "long"}}}
+            }},
+            "p": {"type": "nested", "include_in_root": true, "properties": {"k": {"type": "keyword"}}}
+        }}));
+        let src = br#"{"k": "a", "n": [{"k": "x", "m": [{"v": 1}, {"v": 2}]}, {"k": "y"}], "p": {"k": "z"}, "n.k": "w"}"#;
+        let parsed = parse_document(&m, "1", src, &SEQ).unwrap();
+        assert!(parsed.dynamic_update.is_none());
+        let terms = |doc: &[DocField], name: &str| -> Vec<String> {
+            doc.iter()
+                .filter(|f| f.name == name)
+                .filter_map(|f| match &f.invert {
+                    Some((_, _, InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // shard index order: each nested document before its parent, the
+        // root last; the dotted key is a nested document of its own
+        let paths: Vec<Vec<String>> = parsed.nested.iter().map(|d| terms(d, NESTED_PATH)).collect();
+        assert_eq!(paths, [vec!["n.m"], vec!["n.m"], vec!["n"], vec!["n"], vec!["p"], vec!["n"]]);
+        let first = &parsed.nested[0];
+        assert_eq!(names(first), ["_id", NESTED_PATH, "n.m.v", "_seq_no", "_version"]);
+        // the parent's _id, indexed but not stored
+        assert!(first[0].stored.is_none());
+        assert_eq!(terms(first, "_id"), terms(&parsed.fields, "_id"));
+        // include_in_parent: the n.m values are copied into their n document
+        let n0 = &parsed.nested[2];
+        assert_eq!(names(n0), ["_id", NESTED_PATH, "n.k", "n.m.v", "n.m.v", "_seq_no", "_version"]);
+        assert_eq!(terms(n0, "n.k"), ["x"]);
+        // include_in_root: p's values are copied into the root, which has
+        // no _nested_path
+        assert_eq!(terms(&parsed.fields, "p.k"), ["z"]);
+        assert_eq!(terms(&parsed.fields, "n.k"), Vec::<String>::new());
+        assert_eq!(terms(&parsed.fields, NESTED_PATH), Vec::<String>::new());
+        assert_eq!(
+            names(&parsed.fields),
+            ["_id", "_source", "_version", "k", "p.k", "_seq_no", "_primary_term"]
+        );
+        // the block: nested documents, then the root
+        let block = parsed.into_block();
+        assert_eq!(block.len(), 7);
+        assert_eq!(block[6][0].name, "_id");
+        assert!(block[6][0].stored.is_some());
+    }
+
+    #[test]
+    fn nested_documents_have_a_limit() {
+        let m = mapping(json!({"properties": {"n": {"type": "nested"}}}));
+        let mut src = String::from(r#"{"n": ["#);
+        for i in 0..=NESTED_OBJECTS_LIMIT {
+            if i > 0 {
+                src.push(',');
+            }
+            src.push_str("{}");
+        }
+        src.push_str("]}");
+        let e = parse_document(&m, "1", src.as_bytes(), &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "document_parsing_exception");
+        assert_eq!(
+            e.reason,
+            format!("[1:{}] The number of nested documents has exceeded the allowed limit of [10000]. This limit can be set by changing the [index.mapping.nested_objects.limit] index level setting.", 8 + 3 * NESTED_OBJECTS_LIMIT)
+        );
     }
 
     #[test]
