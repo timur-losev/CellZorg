@@ -18,6 +18,7 @@ pub mod for_util;
 pub mod geo_encoding;
 pub mod half_float;
 pub mod impacts;
+pub mod index_sort;
 pub mod index_writer;
 pub mod indexing_chain;
 pub mod input;

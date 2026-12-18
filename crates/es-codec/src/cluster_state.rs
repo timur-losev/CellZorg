@@ -453,7 +453,7 @@ impl StateWriter {
     /// createWriter: an IndexWriter in OpenMode.CREATE on `<data>/_state`
     /// (the existing commit stays until the first write commits).
     pub fn open(state_dir: &Path) -> Result<StateWriter, BoxErr> {
-        let config = WriterConfig { soft_deletes_field: None, retention_field: None };
+        let config = WriterConfig { soft_deletes_field: None, retention_field: None, index_sort: Vec::new(), parent_field: None };
         let writer = IndexWriter::create(state_dir, Box::new(Lucene104Codec { compound: true }), config)?;
         Ok(StateWriter { writer, page_size: DOCUMENT_PAGE_SIZE })
     }

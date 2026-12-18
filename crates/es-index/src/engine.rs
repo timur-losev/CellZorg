@@ -39,8 +39,12 @@
 // carries; here the version map remembers how many nested documents
 // precede the root, and the old block is soft-deleted by address.
 //
+// A sorted index (index.sort.*) hands its sort and the parent field
+// __root_doc_for_nested to the writer, as InternalEngine does; the version
+// map follows the documents each sorted flush moves.
+//
 // Explicit limits (feature_not_supported, never silent): external
-// versioning; merges are not run.
+// versioning.
 //
 // The version map's safe-access modes are kept because they decide when
 // internal refreshes write segments: appends with fresh auto-generated ids
@@ -356,6 +360,10 @@ pub struct EngineSettings {
     pub generation_threshold_size: i64,
     /// index.gc_deletes
     pub gc_deletes_ms: i64,
+    /// the index sort (IndexSortConfig.buildIndexSort; empty: none)
+    pub index_sort: Vec<core_codec_lucene::index_sort::SortField>,
+    /// the writer's parent field (InternalEngine: a sorted index's)
+    pub parent_field: Option<String>,
 }
 
 impl Default for EngineSettings {
@@ -366,6 +374,8 @@ impl Default for EngineSettings {
             flush_threshold_age_ms: 60_000,
             generation_threshold_size: 64 * 1024 * 1024,
             gc_deletes_ms: 60_000,
+            index_sort: Vec::new(),
+            parent_field: None,
         }
     }
 }
@@ -630,6 +640,8 @@ impl Engine {
         let config = WriterConfig {
             soft_deletes_field: Some(SOFT_DELETES_FIELD.to_string()),
             retention_field: Some("_seq_no".to_string()),
+            index_sort: settings.index_sort.clone(),
+            parent_field: settings.parent_field.clone(),
         };
         let codec = Box::new(Es96Codec { compound: settings.compound });
         let (mut writer, commit) = IndexWriter::open(&index_dir, codec, config)?;
@@ -1119,7 +1131,10 @@ impl Engine {
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
         let floor = &mut self.min_retained_seq_no;
         let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
-        if let Some(view) = self.writer.get_reader(&self.internal_view, &mut min_retained)? {
+        let opened = self.writer.get_reader(&self.internal_view, &mut min_retained);
+        // a sorted flush renumbered the buffered documents
+        self.apply_merge_remaps(&[]);
+        if let Some(view) = opened? {
             self.internal_view = view;
             changed = true;
         }
@@ -1261,7 +1276,9 @@ impl Engine {
         data.push((ES_VERSION_KEY, ES_VERSION.to_string()));
         let user_data = hash_map_ordered(data);
         // the commit's own retention checks see the value just recorded
-        self.writer.commit(user_data, &mut || min_retained)?;
+        let committed = self.writer.commit(user_data, &mut || min_retained);
+        self.apply_merge_remaps(&[]);
+        committed?;
         self.committed_local_checkpoint = local_checkpoint;
         self.refresh(Scope::Internal)?; // "version_table_flush"
         // with no replicas the new commit is the safe commit at once
@@ -1328,30 +1345,21 @@ impl Engine {
     /// Documents the merges moved: the version map follows them to the
     /// merged segments (Lucene resolves ids by term, so its map holds no
     /// addresses).
+    /// Move the version map's document addresses as the writer's sorted
+    /// flushes (still unclaimed) and then these merges moved the documents,
+    /// one after the other: a merged segment can be merged again, and a
+    /// sorted flush renumbers a segment in place.
     fn apply_merge_remaps(&mut self, remaps: &[MergeRemap]) {
-        if remaps.is_empty() {
-            return;
-        }
-        let mut moved: HashMap<u64, (Option<u64>, &Vec<i32>)> = HashMap::new();
-        for r in remaps {
-            for (ord, map) in r.merged.iter().zip(&r.doc_maps) {
-                moved.insert(*ord, (r.new_ord, map));
-            }
-        }
-        // a merged segment can be merged again: follow the chain
-        let resolve = |mut at: DocAddress| -> Option<DocAddress> {
-            while let Some((new_ord, map)) = moved.get(&at.segment) {
-                let doc = *map.get(at.doc as usize)?;
-                if doc < 0 {
-                    return None;
-                }
-                at = DocAddress { segment: (*new_ord)?, doc };
-            }
-            Some(at)
-        };
-        for v in self.versions.values_mut() {
-            if let Some(loc) = v.loc {
-                v.loc = resolve(loc);
+        let flushed = self.writer.take_flush_remaps();
+        for r in flushed.iter().chain(remaps) {
+            let moved: HashMap<u64, &Vec<i32>> = r.merged.iter().copied().zip(&r.doc_maps).collect();
+            for v in self.versions.values_mut() {
+                let Some(at) = v.loc else { continue };
+                let Some(map) = moved.get(&at.segment) else { continue };
+                v.loc = match map.get(at.doc as usize) {
+                    Some(&doc) if doc >= 0 => r.new_ord.map(|segment| DocAddress { segment, doc }),
+                    _ => None,
+                };
             }
         }
     }
@@ -1961,6 +1969,87 @@ mod tests {
         assert!(joined(&mut e, "x").is_empty());
         assert_eq!(has_blocks(&mut e).last(), Some(&false));
         drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn sorted_flushes_move_the_version_map() {
+        use core_codec_lucene::index_sort::{NumericMissing, NumericSelector, NumericType, SortField};
+        let shard = temp_shard("sorted");
+        let m = serde_json::json!({"properties": {"rank": {"type": "long"}, "n": {"type": "nested"}}});
+        let mapping = Arc::new(Mapping::parse(&m).unwrap());
+        let settings = EngineSettings {
+            index_sort: vec![SortField::SortedNumeric {
+                field: "rank".into(),
+                numeric_type: NumericType::Long,
+                reverse: false,
+                selector: NumericSelector::Min,
+                missing: Some(NumericMissing::Long(i64::MAX)),
+            }],
+            parent_field: Some(crate::index_sort::ROOT_DOC_FIELD_NAME.into()),
+            ..EngineSettings::default()
+        };
+        // the live root documents' ids and sources, in index order
+        let live = |e: &mut Engine| -> Vec<(String, String)> {
+            e.refresh(Scope::External).unwrap();
+            let r = e.open_reader(Scope::External).unwrap();
+            let mut out = Vec::new();
+            for l in &r.leaves {
+                let stored = l.seg.stored_documents().unwrap();
+                for (d, doc) in stored.iter().enumerate() {
+                    if !l.live.as_ref().is_none_or(|b| b[d]) {
+                        continue;
+                    }
+                    let field = |name: &str| {
+                        doc.iter().find_map(|f| match &f.value {
+                            StoredValue::Binary(b) if l.seg.fields[f.field_number as usize].name == name => Some(b.clone()),
+                            _ => None,
+                        })
+                    };
+                    if let (Some(id), Some(src)) = (field("_id"), field("_source")) {
+                        out.push((es_codec::uid::decode_id(&id), String::from_utf8(src).unwrap()));
+                    }
+                }
+            }
+            out
+        };
+        let mut e = Engine::create(&shard, 1, mapping.clone(), settings.clone()).unwrap();
+        e.index(&op("1", br#"{"rank": 3}"#)).unwrap();
+        e.index(&op("2", br#"{"rank": 1}"#)).unwrap();
+        // a soft delete inside the buffer follows its document through the sort
+        e.index(&op("1", br#"{"rank": 5}"#)).unwrap();
+        e.index(&op("3", br#"{"rank": 2, "n": [{}, {}]}"#)).unwrap();
+        let ids = |v: Vec<(String, String)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(live(&mut e)), ["2", "3", "1"]);
+        // the version map points at the sorted documents: these updates
+        // soft-delete "1" (last) and the block of "3" (in the middle)
+        e.index(&op("1", br#"{"rank": 0}"#)).unwrap();
+        e.delete(&del("3")).unwrap();
+        e.index(&op("4", br#"{}"#)).unwrap();
+        let docs = live(&mut e);
+        assert_eq!(docs, [("2".into(), r#"{"rank": 1}"#.into()), ("1".into(), r#"{"rank": 0}"#.into()), ("4".into(), "{}".into())]);
+        // a merge interleaves the sorted segments
+        e.force_merge(true, 1, false, "u").unwrap();
+        assert_eq!(ids(live(&mut e)), ["1", "2", "4"]);
+        let sorts = |e: &mut Engine| -> Vec<usize> {
+            e.refresh(Scope::External).unwrap();
+            e.open_reader(Scope::External).unwrap().leaves.iter().map(|l| l.seg.index_sort.len()).collect()
+        };
+        assert_eq!(sorts(&mut e), [1]);
+        e.flush(false).unwrap();
+        drop(e);
+        // reopened with the same sort, and refused with another
+        let mut e = Engine::open(&shard, 1, mapping.clone(), settings.clone()).unwrap();
+        e.index(&op("2", br#"{"rank": 9}"#)).unwrap();
+        assert_eq!(ids(live(&mut e)), ["1", "4", "2"]);
+        e.flush(false).unwrap();
+        drop(e);
+        let mut other = settings.clone();
+        if let SortField::SortedNumeric { reverse, .. } = &mut other.index_sort[0] {
+            *reverse = true;
+        }
+        let err = Engine::open(&shard, 1, mapping.clone(), other).err().expect("a changed sort").to_string();
+        assert!(err.starts_with("cannot change previous indexSort=<sortednumeric: \"rank\">"), "{err}");
         std::fs::remove_dir_all(&shard).unwrap();
     }
 

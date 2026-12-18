@@ -74,6 +74,9 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             si.min_version.map(|v| v.to_string()).unwrap_or_else(|| "-".into()));
         println!("compound    : {}  hasBlocks: {}  sortFields: {}",
             si.is_compound_file, si.has_blocks, si.num_sort_fields);
+        if !si.index_sort.is_empty() {
+            println!("  indexSort   : {}", core_codec_lucene::index_sort::sort_to_string(&si.index_sort));
+        }
         if !si.attributes.is_empty() {
             println!("attributes  : {:?}", si.attributes);
         }

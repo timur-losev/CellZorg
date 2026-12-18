@@ -1,0 +1,3088 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "short"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "byte"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "date"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "ip"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "float"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "double"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "fielddata": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "half_float"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "geo_point"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "geo_point",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "keyword",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "long",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "ip",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "binary"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "f.raw"
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_id"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_routing"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_source"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_index"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_field_names"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_doc_count"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_nested_path"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_foo"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "_tsid"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "o"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "o.x"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "n"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "n.k"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "n.m"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "n.m.z"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "zz"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "zz",
+     "n.k"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "zz"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.order": "foo"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.mode": "avg"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.mode": "sum"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.mode": "foo"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.missing": "x"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.missing": "_LAST"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.order": "asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.mode": "max"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.missing": "_last",
+    "index.sort.order": "asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.order": "asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.order": []
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.order": [
+     "asc"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l",
+     "m",
+     "n"
+    ],
+    "index.sort.order": [
+     "asc",
+     "desc",
+     "asc"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k,l,m",
+    "index.sort.order": "asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.order": [
+     "asc",
+     "desc",
+     "asc"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.order": "asc",
+    "index.sort.mode": [
+     "max",
+     "min"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.order": [
+     "asc",
+     "desc"
+    ],
+    "index.sort.mode": [
+     "max"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [
+     "k",
+     "l"
+    ],
+    "index.sort.missing": [
+     "_first"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k,l",
+    "index.sort.order": [
+     "asc",
+     "desc"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k , l,",
+    "index.sort.order": "desc,asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.order": "DESC"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.mode": "MAX"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.order": "asc",
+    "index.sort.missing": "_first",
+    "index.sort.mode": "max"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k",
+    "index.sort.order": "foo",
+    "index.sort.mode": "bar"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": [],
+    "index.sort.order": "asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "",
+    "index.sort.order": "asc"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": []
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index": {
+     "sort": {
+      "field": "l",
+      "order": "desc"
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "sort.field": "l"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": -1,
+    "index.sort.field": "rank"
+   },
+   "mappings": {
+    "properties": {
+     "rank": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_bulk?refresh=true",
+  "raw": "{\"index\":{\"_id\":\"1\"}}\n{\"rank\":4}\n{\"index\":{\"_id\":\"2\"}}\n{\"rank\":1}\n{\"index\":{\"_id\":\"3\"}}\n{\"rank\":3}\n{\"index\":{\"_id\":\"4\"}}\n{\"rank\":2}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_bulk",
+  "raw": "{\"index\":{\"_id\":\"5\"}}\n{\"rank\":8}\n{\"index\":{\"_id\":\"6\"}}\n{\"rank\":6}\n{\"index\":{\"_id\":\"7\"}}\n{\"rank\":5}\n{\"index\":{\"_id\":\"8\"}}\n{\"rank\":7}\n{\"index\":{\"_id\":\"8\"}}\n{\"rank\":7}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_refresh"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search?rest_total_hits_as_int=true",
+  "body": {
+   "sort": [
+    "rank"
+   ],
+   "size": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search?rest_total_hits_as_int=true",
+  "body": {
+   "sort": [
+    "rank"
+   ],
+   "query": {
+    "range": {
+     "rank": {
+      "gte": 0
+     }
+    }
+   },
+   "track_total_hits": false,
+   "size": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search?rest_total_hits_as_int=true",
+  "body": {
+   "sort": "_doc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_forcemerge?max_num_segments=1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_refresh"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search?rest_total_hits_as_int=true",
+  "body": {
+   "sort": "_doc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search?rest_total_hits_as_int=true",
+  "body": {
+   "sort": [
+    "rank"
+   ],
+   "query": {
+    "range": {
+     "rank": {
+      "gte": 0
+     }
+    }
+   },
+   "track_total_hits": false,
+   "size": 3
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_doc/8"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-isort/_settings"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "name"
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "nested_field": {
+      "type": "nested"
+     },
+     "nested_array": {
+      "type": "nested"
+     },
+     "other": {
+      "type": "object"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_bulk?refresh=true",
+  "raw": "{\"index\":{\"_id\":\"1\"}}\n{\"name\":\"b\",\"nested_field\":{\"foo\":\"bar\"},\"nested_array\":[{\"foo\":\"bar1\"},{\"foo\":\"bar2\"}]}\n{\"index\":{\"_id\":\"2\"}}\n{\"name\":\"a\",\"nested_field\":{\"foo\":\"bar3\"}}\n{\"index\":{\"_id\":\"3\"}}\n{\"name\":\"c\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search",
+  "body": {
+   "sort": "_doc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search",
+  "body": {
+   "query": {
+    "nested": {
+     "path": "nested_array",
+     "query": {
+      "match": {
+       "nested_array.foo": "bar2"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort/_doc/2?refresh=true",
+  "body": {
+   "name": "d",
+   "nested_field": [
+    {
+     "foo": "x"
+    },
+    {
+     "foo": "y"
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort/_doc/1?refresh=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_forcemerge?max_num_segments=1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_refresh"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search",
+  "body": {
+   "sort": "_doc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-isort/_search",
+  "body": {
+   "query": {
+    "nested": {
+     "path": "nested_field",
+     "query": {
+      "match": {
+       "nested_field.foo": "y"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "nested_field.foo",
+    "index.sort.mode": "min"
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "nested_field": {
+      "type": "nested",
+      "properties": {
+       "foo": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort",
+  "body": {
+   "settings": {
+    "index.sort.field": "k"
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "properties": {
+       "x": {
+        "type": "long"
+       }
+      }
+     },
+     "n": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword"
+       },
+       "m": {
+        "type": "nested"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "l": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort/_settings",
+  "body": {
+   "index.sort.field": "l"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-isort/_settings",
+  "body": {
+   "index.sort.order": "desc"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-isort",
+  "compare": false
+ }
+]

@@ -118,6 +118,18 @@ impl DvColumn {
     fn is_single_valued(&self) -> bool {
         self.values.len() == self.docs.len()
     }
+
+    /// The column with each doc renumbered by `old_to_new` (the
+    /// Sorting*DocValues views a sorted flush or merge writes from).
+    pub fn remapped(&self, old_to_new: &[i32]) -> DvColumn {
+        let mut docs: Vec<(i32, &[i64])> = self.iter().map(|(d, vs)| (old_to_new[d as usize], vs)).collect();
+        docs.sort_by_key(|(d, _)| *d);
+        let mut out = DvColumn::new();
+        for (d, vs) in docs {
+            out.push(d, vs);
+        }
+        out
+    }
 }
 
 /// MathUtil.gcd (binary GCD; Long.MIN_VALUE is treated as 2^64).

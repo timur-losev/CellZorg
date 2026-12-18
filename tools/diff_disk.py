@@ -656,6 +656,82 @@ SCENARIOS["nested"] = [
     ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# index sorting: each flush sorts its segment (IndexingChain.maybeSortSegment,
+# written in the sorted creation order of the codec's files) and a merge of
+# sorted segments interleaves them (MultiSorter) or, when they do not
+# overlap, appends them; the sort is recorded in each SegmentInfo
+SETTINGS = {}
+MAPPINGS["sort"] = {"properties": {
+    "rank": {"type": "integer"}, "t": {"type": "keyword"}, "s": {"type": "text"},
+    "d": {"type": "date"}, "f": {"type": "float"}, "b": {"type": "boolean"},
+}}
+SETTINGS["sort"] = {"index.sort.field": ["rank", "t"], "index.sort.order": ["asc", "desc"]}
+SCENARIOS["sort"] = [
+    ("index 1..4 (ranks 4 1 3 2)", "POST", "/_bulk", None,
+     '{"index":{"_id":"1"}}\n{"rank":4,"t":"d","s":"four","f":4.5}\n'
+     '{"index":{"_id":"2"}}\n{"rank":1,"t":["b","a"],"s":"one","d":"2020-01-01"}\n'
+     '{"index":{"_id":"3"}}\n{"rank":3,"t":"c","b":true}\n'
+     '{"index":{"_id":"4"}}\n{"rank":2,"t":"x","s":"two words"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 5..8 (ranks 0 6 - [7,2])", "POST", "/_bulk", None,
+     '{"index":{"_id":"5"}}\n{"rank":0,"t":"e"}\n'
+     '{"index":{"_id":"6"}}\n{"rank":6,"s":"six"}\n'
+     '{"index":{"_id":"7"}}\n{"t":"m","f":-1}\n'
+     '{"index":{"_id":"8"}}\n{"rank":[7,2],"t":"z"}\n'),
+    ("overwrite 8 (rank 3)", "PUT", "/_doc/8", {"rank": 3, "t": "c"}, None),
+    ("delete 3", "DELETE", "/_doc/3", None, None),
+    ("index 9 (rank 2, tie)", "PUT", "/_doc/9", {"rank": 2, "t": "y"}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["sort_append"] = MAPPINGS["sort"]
+SETTINGS["sort_append"] = {"index.sort.field": "rank"}
+SCENARIOS["sort_append"] = [
+    ("index 1..3 (ranks 3 1 2)", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n{"rank":%d}\n' % (i, r) for i, r in ((1, 3), (2, 1), (3, 2)))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 4..6 (ranks 6 4 5)", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n{"rank":%d,"t":"v"}\n' % (i, r) for i, r in ((4, 6), (5, 4), (6, 5)))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["sort_kw"] = MAPPINGS["sort"]
+SETTINGS["sort_kw"] = {"index.sort.field": ["t", "f", "d"], "index.sort.order": ["desc", "asc", "desc"],
+                       "index.sort.missing": ["_first", "_last", "_first"], "index.sort.mode": ["max", "min", "max"]}
+SCENARIOS["sort_kw"] = [
+    ("index 1..5", "POST", "/_bulk", None,
+     '{"index":{"_id":"1"}}\n{"t":["a","q"],"f":2}\n'
+     '{"index":{"_id":"2"}}\n{"f":1.5,"d":"2021-05-05"}\n'
+     '{"index":{"_id":"3"}}\n{"t":"q","f":[3,-2]}\n'
+     '{"index":{"_id":"4"}}\n{"t":"b","d":["2020-01-01","2022-01-01"]}\n'
+     '{"index":{"_id":"5"}}\n{"t":"q"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 6,7", "POST", "/_bulk", None,
+     '{"index":{"_id":"6"}}\n{"t":"r","f":0}\n{"index":{"_id":"7"}}\n{"d":"2019-01-01"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["sort_nested"] = MAPPINGS["nested"]
+SETTINGS["sort_nested"] = {"index.sort.field": "n", "index.sort.order": "desc"}
+SCENARIOS["sort_nested"] = [
+    ("index 1 (2 nested), 2 (none), 3 (1 nested)", "POST", "/_bulk", None,
+     '{"index":{"_id":"1"}}\n{"n":1,"p":[{"k":"a","v":1},{"k":"b","v":2}]}\n'
+     '{"index":{"_id":"2"}}\n{"n":5,"t":"x"}\n'
+     '{"index":{"_id":"3"}}\n{"n":3,"p":{"k":"c"}}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 4 (no n, 1 nested)", "PUT", "/_doc/4", {"t": "y", "p": [{"v": 9}]}, None),
+    ("overwrite 1 (3 nested)", "PUT", "/_doc/1", {"n": 4, "p": [{"k": "c"}, {"k": "d"}, {"v": 5}]}, None),
+    ("index 5 (n 2)", "PUT", "/_doc/5", {"n": 2}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("delete 3", "DELETE", "/_doc/3", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 SCENARIOS["close"] = CLOSE_STEPS
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
@@ -851,6 +927,7 @@ def main():
         call(base, "DELETE", "/" + a.index)
         before = set(os.listdir(data))
         settings = {"number_of_replicas": 0, "refresh_interval": "-1", "number_of_shards": shards}
+        settings.update(SETTINGS.get(a.scenario, {}))
         st, body = call(base, "PUT", "/" + a.index, {"settings": settings, "mappings": MAPPINGS.get(a.scenario, MAPPING)})
         new = set(os.listdir(data)) - before
         if st != 200 or len(new) != 1:

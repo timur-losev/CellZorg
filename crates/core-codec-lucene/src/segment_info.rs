@@ -28,6 +28,8 @@ pub struct SegmentInfo {
     pub files: Vec<String>,
     pub attributes: BTreeMap<String, String>,
     pub num_sort_fields: i32,
+    /// the segment's index sort (empty: none)
+    pub index_sort: Vec<crate::index_sort::SortField>,
 }
 
 /// Lucene99SegmentInfoFormat.read over a fully loaded .si file.
@@ -70,9 +72,9 @@ pub fn read(file: &[u8], segment_id: &[u8; ID_LENGTH]) -> Result<SegmentInfo> {
     if num_sort_fields < 0 {
         return Err(CorruptIndex::msg(input.position(), "invalid index sort field count"));
     }
-    if num_sort_fields > 0 {
-        // Spike limitation: SortFieldProvider SPI not ported yet. Honest error
-        // only if a caller needs the sort; metadata read still succeeds.
+    let mut index_sort = Vec::with_capacity(num_sort_fields as usize);
+    for _ in 0..num_sort_fields {
+        index_sort.push(crate::index_sort::SortField::read(&mut input)?);
     }
 
     Ok(SegmentInfo {
@@ -85,5 +87,6 @@ pub fn read(file: &[u8], segment_id: &[u8; ID_LENGTH]) -> Result<SegmentInfo> {
         files,
         attributes,
         num_sort_fields,
+        index_sort,
     })
 }

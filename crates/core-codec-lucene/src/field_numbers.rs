@@ -24,6 +24,8 @@ pub struct FieldNumbers {
     number_to_name: HashMap<i32, String>,
     lowest_unassigned: i32,
     soft_deletes_field: Option<String>,
+    /// IndexWriterConfig.getParentField
+    parent_field: Option<String>,
 }
 
 impl FieldNumbers {
@@ -33,7 +35,14 @@ impl FieldNumbers {
             number_to_name: HashMap::new(),
             lowest_unassigned: -1,
             soft_deletes_field: soft_deletes_field.map(str::to_string),
+            parent_field: None,
         }
+    }
+
+    /// FieldNumbers with IndexWriterConfig.getParentField.
+    pub fn with_parent_field(mut self, parent_field: Option<&str>) -> Self {
+        self.parent_field = parent_field.map(str::to_string);
+        self
     }
 
     /// addOrGet: the field's global number, assigning one on first sight
@@ -75,6 +84,14 @@ impl FieldNumbers {
 
     pub fn soft_deletes_field(&self) -> Option<&str> {
         self.soft_deletes_field.as_deref()
+    }
+
+    pub fn is_parent_field(&self, name: &str) -> bool {
+        self.parent_field.as_deref() == Some(name)
+    }
+
+    pub fn parent_field(&self) -> Option<&str> {
+        self.parent_field.as_deref()
     }
 }
 

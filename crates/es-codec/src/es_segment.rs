@@ -315,6 +315,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
         files: all_files,
         compound: false,
         has_blocks: false,
+        index_sort: &[],
         attributes: vec![
             ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
             ("es.stored_fields.mode".into(), "LUCENE".into()),

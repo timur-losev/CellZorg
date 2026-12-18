@@ -74,6 +74,8 @@ pub struct SegmentHandle {
     pub is_compound: bool,
     /// SegmentInfo.hasBlocks
     pub has_blocks: bool,
+    /// SegmentInfo.getIndexSort (empty: none)
+    pub index_sort: Vec<crate::index_sort::SortField>,
     pub del_gen: i64,
     pub fields: Vec<FieldInfo>,
     field_cache: BTreeMap<String, Option<FieldSearchData>>,
@@ -126,6 +128,7 @@ impl SegmentHandle {
             max_doc: si.max_doc,
             is_compound: si.is_compound_file,
             has_blocks: si.has_blocks,
+            index_sort: si.index_sort,
             del_gen,
             fields,
             field_cache: BTreeMap::new(),

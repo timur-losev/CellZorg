@@ -379,7 +379,8 @@ fn write_segment(
     if merge.is_some() {
         files.sort_by_key(|(name, _)| merge_creation_rank(&name[seg.len()..], &vector_files));
     } else {
-        files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..], &vector_files));
+        let sorted = !seg_data.index_sort.is_empty();
+        files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..], &vector_files, sorted));
     }
     // SegmentCommitInfo.sizeInBytes() of the segment's files so far
     let compound = compound(files.iter().map(|(_, b)| b.len() as i64).sum());
@@ -390,6 +391,7 @@ fn write_segment(
         files,
         compound,
         seg_data.has_blocks,
+        &seg_data.index_sort,
         vec![
             ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
             ("es.stored_fields.mode".into(), "LUCENE".into()),
@@ -465,7 +467,52 @@ fn merge_diagnostics(details: &[(String, String)]) -> Vec<(String, String)> {
 /// then .bfm on close. The vector formats' files are created while the
 /// documents are indexed, as each vector field is first met: after the
 /// stored fields' .fdm/.fdt (`vector_files`, in that order).
-fn flush_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
+fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool) -> usize {
+    // SortingStoredFieldsConsumer (an index sort): the documents' stored
+    // fields go to temporary files while they are buffered, and the
+    // segment's .fdm/.fdt/.fdx are created when the flush copies them in
+    // their new order, after the vectors and before the postings. The
+    // temporary files never outlive the flush; the segment's file set (a
+    // HashSet) depends on their number only through its capacity, which
+    // the postings files that follow always decide.
+    if sorted {
+        if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
+            return i;
+        }
+        const SORTED_ORDER: [&str; 26] = [
+            ".nvd",
+            ".nvm",
+            "_Lucene90_0.dvd",
+            "_Lucene90_0.dvm",
+            "_Lucene90_0.dvs",
+            ".kdd",
+            ".kdm",
+            ".kdi",
+            ".fdm",
+            ".fdt",
+            ".fdx",
+            "_Lucene104_0.psm",
+            "_Lucene104_0.doc",
+            "_Lucene104_0.pos",
+            "_Lucene104_0.tim",
+            "_Lucene104_0.tip",
+            "_Lucene104_0.tmd",
+            "_ES87BloomFilter_0.bfi",
+            "_0.psm",
+            "_0.doc",
+            "_0.pos",
+            "_0.tim",
+            "_0.tip",
+            "_0.tmd",
+            "_ES87BloomFilter_0.bfm",
+            ".fnm",
+        ];
+        return vector_files.len()
+            + SORTED_ORDER
+                .iter()
+                .position(|s| *s == file_suffix)
+                .unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"));
+    }
     if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
         return 2 + i;
     }

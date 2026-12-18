@@ -14,6 +14,7 @@ pub mod engine;
 pub mod errors;
 pub mod gateway;
 pub mod glob;
+pub mod index_sort;
 pub mod index_templates;
 pub mod indices;
 pub mod legacy_templates;

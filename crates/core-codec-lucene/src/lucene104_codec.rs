@@ -194,7 +194,8 @@ pub fn write_segment(
     files.push((format!("{seg}.fnm"), build_fnm(&specs, seg_id)));
 
     // ---- seal: creation order, compound file, .si
-    files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..]));
+    let sorted = !seg_data.index_sort.is_empty();
+    files.sort_by_key(|(name, _)| flush_creation_rank(&name[seg.len()..], sorted));
     seal_flushed_segment(
         seg,
         seg_id,
@@ -202,6 +203,7 @@ pub fn write_segment(
         files,
         compound,
         seg_data.has_blocks,
+        &seg_data.index_sort,
         vec![("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into())],
         flush_diagnostics(),
     )
@@ -211,7 +213,33 @@ pub fn write_segment(
 /// insertion order behind SegmentInfo.files()): stored-fields .fdm/.fdt with
 /// the first document; then IndexingChain.flush writes norms, doc values,
 /// points, finishes stored fields (.fdx), postings, field infos.
-fn flush_creation_rank(file_suffix: &str) -> usize {
+fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
+    // SortingStoredFieldsConsumer (an index sort): the documents' stored
+    // fields go to temporary files while they are buffered, and the
+    // segment's .fdm/.fdt/.fdx are created when the flush copies them in
+    // their new order, after the vectors and before the postings. The
+    // temporary files never outlive the flush; the segment's file set (a
+    // HashSet) depends on their number only through its capacity, which
+    // the postings files that follow always decide.
+    const SORTED_ORDER: [&str; 17] = [
+        ".nvd",
+        ".nvm",
+        "_Lucene90_0.dvd",
+        "_Lucene90_0.dvm",
+        "_Lucene90_0.dvs",
+        ".kdd",
+        ".kdm",
+        ".kdi",
+        ".fdm",
+        ".fdt",
+        ".fdx",
+        "_Lucene104_0.psm",
+        "_Lucene104_0.doc",
+        "_Lucene104_0.pos",
+        "_Lucene104_0.tim",
+        "_Lucene104_0.tip",
+        "_Lucene104_0.tmd",
+    ];
     const ORDER: [&str; 17] = [
         ".fdm",
         ".fdt",
@@ -231,10 +259,11 @@ fn flush_creation_rank(file_suffix: &str) -> usize {
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
     ];
+    let order: &[&str] = if sorted { &SORTED_ORDER } else { &ORDER };
     if file_suffix == ".fnm" {
-        return ORDER.len();
+        return order.len();
     }
-    ORDER.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"))
+    order.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"))
 }
 
 /// IndexWriter.setDiagnostics for a flush. The java.* keys describe the JVM

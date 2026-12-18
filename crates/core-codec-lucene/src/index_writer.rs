@@ -9,7 +9,9 @@
 // Also: IndexFileNames.java (parseGeneration), SoftDeletesRetentionMergePolicy
 // .java (keepFullyDeletedSegment, numDeletesToMerge, applyRetentionQuery),
 // StandardDirectoryReader.java (nrtIsCurrent), SegmentInfos.java
-// (applyMergeChanges).
+// (applyMergeChanges), IndexWriter.validateIndexSort, IndexingChain
+// .maybeSortSegment, DocumentsWriterPerThread.updateDocuments (the parent
+// field a sorted block needs).
 //
 // The part of IndexWriter a single-threaded soft-deletes engine needs:
 //
@@ -27,6 +29,11 @@
 //   is passed as the address of its last document and the number of
 //   documents before it (every document of a block carries the term, and a
 //   block is only ever deleted whole, so merges keep it contiguous);
+// * an index sort (IndexWriterConfig.setIndexSort, with its parent field):
+//   a flush sorts the buffer's documents (index_sort.rs) before writing
+//   them, so the addresses handed out for it move; each sorted flush is
+//   reported as a MergeRemap of the segment onto itself, ahead of any merge
+//   of the same call (take_flush_remaps and the merge calls' `remaps`);
 // * getReader (refresh): flush and publish the buffer (dropping a segment
 //   that is born fully deleted unless retained), apply buffered updates,
 //   write every pending doc-values update generation (dv_updates.rs), drop
@@ -198,6 +205,17 @@ pub struct WriterConfig {
     /// NUMERIC doc-values field reaches the minimum is kept (None: no
     /// retention policy, fully deleted segments are always dropped)
     pub retention_field: Option<String>,
+    /// IndexWriterConfig.setIndexSort (empty: no index sort)
+    pub index_sort: Vec<crate::index_sort::SortField>,
+    /// IndexWriterConfig.setParentField
+    pub parent_field: Option<String>,
+}
+
+impl WriterConfig {
+    /// A fresh global field-number map of this configuration.
+    fn field_numbers(&self) -> FieldNumbers {
+        FieldNumbers::new(self.soft_deletes_field.as_deref()).with_parent_field(self.parent_field.as_deref())
+    }
 }
 
 /// SegmentCommitInfo plus the soft-deletes state of its ReadersAndUpdates.
@@ -328,6 +346,9 @@ pub struct IndexWriter {
     /// segments of natural merges this writer refused to write
     /// (NotSupported); triggered merges leave them out of the policy's view
     refused: HashSet<String>,
+    /// how sorted flushes renumbered their documents, not yet handed to
+    /// the caller (MergeRemap with the flushed segment as its own target)
+    flush_remaps: Vec<MergeRemap>,
     counter: u64,
     version: i64,
     generation: u64,
@@ -493,7 +514,7 @@ impl IndexWriter {
                 Self::init(dir, codec, config, &names, &segments_file, generation, &commit, true)?
             }
             None => {
-                let numbers = FieldNumbers::new(config.soft_deletes_field.as_deref());
+                let numbers = config.field_numbers();
                 // IndexFileDeleter.inflateGens over leftovers of a crashed writer
                 let (max_segment_gen, max_segment_name, _) = inflate_gens(&names);
                 let mut w = IndexWriter {
@@ -507,6 +528,7 @@ impl IndexWriter {
                     pending_packet: false,
                     merge_pending: false,
                     refused: HashSet::new(),
+                    flush_remaps: Vec::new(),
                     counter: (max_segment_name + 1) as u64,
                     version: 0,
                     generation: 0,
@@ -543,7 +565,7 @@ impl IndexWriter {
         let max_segment_gen = max_segment_gen.max(generation);
         let counter = (commit.counter as u64).max((max_segment_name + 1) as u64);
 
-        let mut numbers = FieldNumbers::new(config.soft_deletes_field.as_deref());
+        let mut numbers = config.field_numbers();
         let mut segments = Vec::new();
         for sci in &commit.segments {
             let handle = SegmentHandle::open(dir, &sci.name, &sci.id, sci.del_gen, sci.field_infos_gen)?;
@@ -552,6 +574,23 @@ impl IndexWriter {
                 numbers.add_or_get(&f.name, f.number);
             }
             let si = crate::segment_info::read(&std::fs::read(dir.join(format!("{}.si", sci.name)))?, &sci.id)?;
+            // IndexWriter.validateIndexSort
+            if !create
+                && !config.index_sort.is_empty()
+                && !crate::index_sort::is_congruent_sort(&config.index_sort, &si.index_sort)
+            {
+                let previous = if si.index_sort.is_empty() {
+                    "null".to_string()
+                } else {
+                    crate::index_sort::sort_to_string(&si.index_sort)
+                };
+                return Err(format!(
+                    "cannot change previous indexSort={previous} (from segment={}) to new indexSort={}",
+                    sci.name,
+                    crate::index_sort::sort_to_string(&config.index_sort)
+                )
+                .into());
+            }
             let max_doc = handle.max_doc;
             let mut soft_values = vec![false; max_doc as usize];
             if let Some(soft) = &config.soft_deletes_field {
@@ -595,7 +634,7 @@ impl IndexWriter {
         let committed: HashSet<String> = segments.iter().flat_map(|s| s.files()).collect();
         let (segments, numbers) = if create {
             // a fresh SegmentInfos: no segments, a fresh field number map
-            (Vec::new(), FieldNumbers::new(config.soft_deletes_field.as_deref()))
+            (Vec::new(), config.field_numbers())
         } else {
             (segments, numbers)
         };
@@ -610,6 +649,7 @@ impl IndexWriter {
             pending_packet: false,
             merge_pending: false,
             refused: HashSet::new(),
+            flush_remaps: Vec::new(),
             counter,
             version: commit.version,
             generation,
@@ -631,7 +671,7 @@ impl IndexWriter {
     /// numbering starts over; the files of the last commit stay until the
     /// next commit.
     pub fn delete_all(&mut self) {
-        self.buffer = IndexingChain::with_field_numbers(FieldNumbers::new(self.config.soft_deletes_field.as_deref()));
+        self.buffer = IndexingChain::with_field_numbers(self.config.field_numbers());
         self.buffer_ord = None;
         self.buffer_soft_deletes.clear();
         self.pending_packet = false;
@@ -704,6 +744,12 @@ impl IndexWriter {
     /// addDocument. The buffer takes its segment name with its first
     /// document; a failed document consumes no docID.
     pub fn add_document(&mut self, doc: &[DocField], norm: NormFn) -> Result<DocAddress, String> {
+        self.add_document_in_block(doc, norm, true)
+    }
+
+    /// One document of a block (`last`: the block's last document, which
+    /// gets the parent field).
+    fn add_document_in_block(&mut self, doc: &[DocField], norm: NormFn, last: bool) -> Result<DocAddress, String> {
         let ord = match self.buffer_ord {
             Some(o) => o,
             None => {
@@ -716,8 +762,14 @@ impl IndexWriter {
                 o
             }
         };
+        // a sorted flush of vectors (writeSortingField) is not ported
+        if !self.config.index_sort.is_empty() {
+            if let Some(f) = doc.iter().find(|f| f.vector.is_some()) {
+                return Err(format!("indexing the vectors of field [{}] into a sorted index is not supported yet", f.name));
+            }
+        }
         let docid = self.buffer.max_doc();
-        self.buffer.add_document(doc, norm)?;
+        self.buffer.add_document_in_block(doc, norm, last)?;
         Ok(DocAddress { segment: ord, doc: docid })
     }
 
@@ -733,9 +785,15 @@ impl IndexWriter {
     }
 
     fn add_block(&mut self, docs: &[&[DocField]], norm: NormFn) -> Result<DocAddress, String> {
+        // DocumentsWriterPerThread.updateDocuments
+        if self.config.parent_field.is_none() && !self.config.index_sort.is_empty() && docs.len() > 1 {
+            return Err("a parent field must be set in order to use document blocks with index sorting; \
+                        see IndexWriterConfig#setParentField"
+                .to_string());
+        }
         let mut last = None;
         for (i, doc) in docs.iter().enumerate() {
-            match self.add_document(doc, norm) {
+            match self.add_document_in_block(doc, norm, i + 1 == docs.len()) {
                 Ok(addr) => last = Some(addr),
                 Err(e) => {
                     if let (Some(at), Some(soft)) = (last, self.config.soft_deletes_field.clone()) {
@@ -843,8 +901,33 @@ impl IndexWriter {
         }
         let numbers = self.buffer.field_numbers().clone();
         let chain = std::mem::replace(&mut self.buffer, IndexingChain::with_field_numbers(numbers));
-        let (inverted, numbers) = chain.into_parts();
+        let (mut inverted, numbers) = chain.into_parts();
         *self.buffer.field_numbers_mut() = numbers;
+        let mut private_updates = private_updates;
+        if !self.config.index_sort.is_empty() {
+            // IndexingChain.maybeSortSegment
+            let parents = if inverted.has_blocks { inverted.parent_docs() } else { None };
+            if inverted.has_blocks && parents.is_none() {
+                return Err("parent field is not set but the index has blocks and uses index sorting. \
+                            indexCreatedVersionMajor: 10"
+                    .into());
+            }
+            let mut keys = Vec::with_capacity(self.config.index_sort.len());
+            for f in &self.config.index_sort {
+                keys.push((inverted.sort_keys(f)?, f.reverse()));
+            }
+            if let Some(old_to_new) =
+                crate::index_sort::sort_doc_map(&keys, inverted.max_doc as usize, parents.as_deref())
+            {
+                inverted.sort_docs(&old_to_new);
+                // the segment-private deletes follow their documents
+                for d in &mut private_updates {
+                    *d = old_to_new[*d as usize];
+                }
+                self.flush_remaps.push(MergeRemap { merged: vec![ord], doc_maps: vec![old_to_new], new_ord: Some(ord) });
+            }
+            inverted.index_sort = self.config.index_sort.clone();
+        }
 
         let name = format!("_{}", to_base36(ord));
         let id = new_segment_id(0x21);
@@ -1095,7 +1178,9 @@ impl IndexWriter {
             return Err(format!("maxNumSegments must be >= 1; got {max_num_segments}").into());
         }
         // flush(true, true): merges the flush calls for run first
-        if self.flush_for_merge(min_retained)? {
+        let flushed = self.flush_for_merge(min_retained);
+        remaps.append(&mut self.flush_remaps);
+        if flushed? {
             self.run_natural_merges(policy, vector_schema, min_retained, remaps, true)?;
         }
         let mut segments_to_merge: HashMap<String, bool> =
@@ -1125,7 +1210,9 @@ impl IndexWriter {
         min_retained: &mut MinRetained,
         remaps: &mut Vec<MergeRemap>,
     ) -> Result<(), BoxErr> {
-        if self.flush_for_merge(min_retained)? {
+        let flushed = self.flush_for_merge(min_retained);
+        remaps.append(&mut self.flush_remaps);
+        if flushed? {
             self.run_natural_merges(policy, vector_schema, min_retained, remaps, true)?;
         }
         let stats = self.segment_stats(min_retained)?;
@@ -1153,7 +1240,15 @@ impl IndexWriter {
         remaps: &mut Vec<MergeRemap>,
         explicit: bool,
     ) -> Result<(), BoxErr> {
+        remaps.append(&mut self.flush_remaps);
         self.run_natural_merges(policy, vector_schema, min_retained, remaps, explicit)
+    }
+
+    /// How the sorted flushes since the last call renumbered their
+    /// segments' documents (each a MergeRemap of the segment onto itself),
+    /// in flush order; the merge calls hand them out first in `remaps`.
+    pub fn take_flush_remaps(&mut self) -> Vec<MergeRemap> {
+        std::mem::take(&mut self.flush_remaps)
     }
 
     /// Whether a reader open or a commit asked for merges since the last
@@ -1381,7 +1476,7 @@ impl IndexWriter {
             .zip(dv_filters)
             .map(|(((seg, live), postings_filter), numeric_dv_filter)| MergeInput { seg, live, postings_filter, numeric_dv_filter })
             .collect();
-        let merged = crate::merge::merge(&mut inputs, vector_schema)?;
+        let merged = crate::merge::merge(&mut inputs, vector_schema, &self.config.index_sort)?;
         drop(inputs);
         drop(handles);
         self.codec.check_merged(&merged)?;

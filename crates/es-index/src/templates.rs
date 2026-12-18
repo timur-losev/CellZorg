@@ -368,12 +368,14 @@ pub fn validate_template(settings: Option<&TemplateSettings>, mappings: Option<&
     }
     dummy.insert(INDEX_NUMBER_OF_SHARDS.into(), SettingRaw::Str(shards.to_string()));
     dummy.insert(INDEX_NUMBER_OF_REPLICAS.into(), SettingRaw::Str(replicas.to_string()));
-    validate_create_settings(&dummy)?;
+    let dummy_settings = validate_create_settings(&dummy)?;
     if let Some(m) = mappings {
         // MapperService.merge(_doc, mappings, INDEX_TEMPLATE) into an empty
         // index: the source read in its own order
         let v: Value = serde_json::from_slice(m).map_err(|e| EsException::internal(format!("stored mapping is not JSON: {e}")))?;
-        Mapping::parse(&v).map_err(mapping_exception)?;
+        let mapping = Mapping::parse(&v).map_err(mapping_exception)?;
+        // DocumentMapper.validate
+        crate::index_sort::validate_sort_mapping(&dummy_settings.index_sort, &mapping)?;
     }
     Ok(())
 }

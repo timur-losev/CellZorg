@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java
+//   server/src/main/java/org/elasticsearch/index/fielddata/IndexNumericFieldData.java (indexSort)
+//   server/src/main/java/org/elasticsearch/index/fielddata/IndexFieldData.java (missingObject)
+//   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedSetOrdinalsIndexFieldData.java
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: nested)
+//   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java (setParentField)
+//   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getAsList)
+//   server/src/main/java/org/elasticsearch/search/MultiValueMode.java, search/sort/SortOrder.java
+//
+// The index.sort.* settings and the Lucene index sort they build from an
+// index's mapping. The per-field failures of fields this node does not map
+// (alias, runtime, scaled_float, ...) never arise: such mappings are
+// refused before the sort is built.
+
+use core_codec_lucene::index_sort::{NumericMissing, NumericSelector, NumericType, SetSelector, SortField, StringMissing};
+use es_data::mapping::{FloatType, LeafKind, Mapping, NumberType};
+
+use crate::errors::EsException;
+
+pub const INDEX_SORT_FIELD: &str = "index.sort.field";
+pub const INDEX_SORT_ORDER: &str = "index.sort.order";
+pub const INDEX_SORT_MODE: &str = "index.sort.mode";
+pub const INDEX_SORT_MISSING: &str = "index.sort.missing";
+/// The index sort settings (final: fixed at index creation).
+pub const SORT_SETTINGS: [&str; 4] = [INDEX_SORT_FIELD, INDEX_SORT_ORDER, INDEX_SORT_MODE, INDEX_SORT_MISSING];
+
+/// Engine.ROOT_DOC_FIELD_NAME: the parent field of a sorted index's
+/// writer, set for indices created on or after INDEX_SORTING_ON_NESTED.
+pub const ROOT_DOC_FIELD_NAME: &str = "__root_doc_for_nested";
+
+/// A setting's value as the settings hold it.
+#[derive(Clone, Copy, Debug)]
+pub enum RawSetting<'a> {
+    Str(&'a str),
+    List(&'a [String]),
+}
+
+/// One sort of the index, as IndexSortConfig.FieldSortSpec holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortSpec {
+    pub field: String,
+    /// order desc
+    pub reverse: bool,
+    /// mode max (else min)
+    pub max: bool,
+    /// missing _first (else _last)
+    pub missing_first: bool,
+}
+
+/// String.split(","): trailing empty strings are dropped.
+fn java_split_comma(s: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = s.split(',').collect();
+    while parts.last() == Some(&"") {
+        parts.pop();
+    }
+    parts
+}
+
+/// Settings.getAsList(key, null): a list as given, a string split at its
+/// commas and trimmed; None when absent, or a string with no part.
+fn get_as_list(v: Option<RawSetting>) -> Option<Vec<String>> {
+    match v? {
+        RawSetting::List(l) => Some(l.to_vec()),
+        RawSetting::Str(s) => {
+            // Strings.splitStringByCommaToArray: an empty string has none
+            let parts: Vec<String> =
+                if s.is_empty() { Vec::new() } else { java_split_comma(s).iter().map(|p| p.trim().to_string()).collect() };
+            (!parts.is_empty()).then_some(parts)
+        }
+    }
+}
+
+/// IndexSortConfig.parseOrderMode (SortOrder.fromString): true = desc.
+fn parse_order(value: &str) -> Result<bool, EsException> {
+    match value.to_uppercase().as_str() {
+        "ASC" => Ok(false),
+        "DESC" => Ok(true),
+        _ => Err(EsException::illegal_argument(format!("Illegal sort order:{value}"))),
+    }
+}
+
+/// IndexSortConfig.parseMultiValueMode: true = MAX.
+fn parse_mode(value: &str) -> Result<bool, EsException> {
+    // MultiValueMode.fromString
+    let mode = value.to_uppercase();
+    match mode.as_str() {
+        "MAX" => Ok(true),
+        "MIN" => Ok(false),
+        "SUM" | "AVG" | "MEDIAN" => {
+            Err(EsException::illegal_argument(format!("Illegal index sort mode:[{mode}], must be one of [MAX, MIN]")))
+        }
+        _ => Err(EsException::illegal_argument(format!("Illegal sort mode: {value}"))),
+    }
+}
+
+/// IndexSortConfig.validateMissingValue: true = _first.
+fn parse_missing(value: &str) -> Result<bool, EsException> {
+    match value {
+        "_last" => Ok(false),
+        "_first" => Ok(true),
+        _ => Err(EsException::illegal_argument(format!("Illegal missing value:[{value}], must be one of [_last, _first]"))),
+    }
+}
+
+/// The index sort setting `key` read with its parser, as
+/// IndexScopedSettings.validate reads each setting given.
+pub fn validate_sort_setting(key: &str, raw: RawSetting) -> Result<(), EsException> {
+    let values = get_as_list(Some(raw)).unwrap_or_default();
+    for v in &values {
+        match key {
+            INDEX_SORT_ORDER => {
+                parse_order(v)?;
+            }
+            INDEX_SORT_MODE => {
+                parse_mode(v)?;
+            }
+            INDEX_SORT_MISSING => {
+                parse_missing(v)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Java's List.toString.
+fn list_text<T: AsRef<str>>(items: &[T]) -> String {
+    format!("[{}]", items.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", "))
+}
+
+/// The index's sort (IndexSettings reading index.mode, whose validator
+/// reads the sort defaults, then the IndexSortConfig constructor) from
+/// settings whose sort settings each parsed. Empty: no index sort.
+pub fn sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Vec<SortSpec>, EsException> {
+    let field_given = get(INDEX_SORT_FIELD).is_some();
+    let fields = get_as_list(get(INDEX_SORT_FIELD)).unwrap_or_default();
+    let orders_given = get_as_list(get(INDEX_SORT_ORDER));
+    // getDefaultSortMode walks the fields against the orders given
+    // (IndexOutOfBounds when fewer), under the index.mode validator
+    if get(INDEX_SORT_MODE).is_none() && field_given {
+        if let Some(orders) = &orders_given {
+            if orders.len() < fields.len() {
+                // the first index past the orders, failing as the list
+                // holding them fails: a list given is immutable
+                // (ImmutableCollections.List12 for one or two elements,
+                // ListN otherwise), a string's parts an ArrayList
+                let n = orders.len();
+                let (error_type, reason) = match get(INDEX_SORT_ORDER) {
+                    Some(RawSetting::List(_)) if (1..=2).contains(&n) => {
+                        ("index_out_of_bounds_exception", format!("Index: {n} Size: {n}"))
+                    }
+                    Some(RawSetting::List(_)) => ("array_index_out_of_bounds_exception", format!("Index {n} out of bounds for length {n}")),
+                    _ => ("index_out_of_bounds_exception", format!("Index {n} out of bounds for length {n}")),
+                };
+                return Err(EsException::illegal_argument("Failed to parse value [standard] for setting [index.mode]")
+                    .with_cause(EsException::java(error_type, reason)));
+            }
+        }
+    }
+    // validateSortSettings
+    if !field_given {
+        for key in [INDEX_SORT_ORDER, INDEX_SORT_MODE, INDEX_SORT_MISSING] {
+            if get(key).is_some() {
+                return Err(EsException::illegal_argument(format!(
+                    "setting [{key}] requires [{INDEX_SORT_FIELD}] to be configured"
+                )));
+            }
+        }
+    }
+    let orders: Vec<bool> = match &orders_given {
+        Some(o) => o.iter().map(|v| parse_order(v)).collect::<Result<_, _>>()?,
+        None => vec![false; fields.len()],
+    };
+    let mismatch = |key: &str, text: String| {
+        EsException::illegal_argument(format!("{INDEX_SORT_FIELD}:{} {key}:{text}, size mismatch", list_text(&fields)))
+    };
+    if orders.len() != fields.len() {
+        let names: Vec<&str> = orders.iter().map(|d| if *d { "desc" } else { "asc" }).collect();
+        return Err(mismatch(INDEX_SORT_ORDER, list_text(&names)));
+    }
+    let modes: Vec<bool> = match get_as_list(get(INDEX_SORT_MODE)) {
+        Some(m) => m.iter().map(|v| parse_mode(v)).collect::<Result<_, _>>()?,
+        // getDefaultSortMode: max where the order given reads exactly "desc"
+        None => (0..fields.len()).map(|i| orders_given.as_ref().is_some_and(|o| o[i] == "desc")).collect(),
+    };
+    if modes.len() != fields.len() {
+        let names: Vec<&str> = modes.iter().map(|m| if *m { "MAX" } else { "MIN" }).collect();
+        return Err(mismatch(INDEX_SORT_MODE, list_text(&names)));
+    }
+    let missing_text = get_as_list(get(INDEX_SORT_MISSING)).unwrap_or_else(|| vec!["_last".to_string(); fields.len()]);
+    if missing_text.len() != fields.len() {
+        return Err(mismatch(INDEX_SORT_MISSING, list_text(&missing_text)));
+    }
+    let missing: Vec<bool> = missing_text.iter().map(|v| parse_missing(v)).collect::<Result<_, _>>()?;
+    Ok(fields
+        .into_iter()
+        .enumerate()
+        .map(|(i, field)| SortSpec { field, reverse: orders[i], max: modes[i], missing_first: missing[i] })
+        .collect())
+}
+
+/// DocumentMapper.validate for a sorted index: no sort field may be (or
+/// sit under) a nested object.
+pub fn validate_sort_mapping(specs: &[SortSpec], mapping: &Mapping) -> Result<(), EsException> {
+    if specs.is_empty() || mapping.nested_paths().is_empty() {
+        return Ok(());
+    }
+    for s in specs {
+        let parent = match mapping.nested_object(&s.field) {
+            Some(n) => Some(n.full_path.as_str()),
+            None => mapping.nested_parent(&s.field),
+        };
+        if let Some(parent) = parent {
+            return Err(EsException::illegal_argument(format!(
+                "cannot apply index sort to field [{}] under nested object [{parent}]",
+                s.field
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn docvalues_not_found(field: &str, cause: String) -> EsException {
+    EsException::illegal_argument(format!("docvalues not found for index sort field:[{field}]"))
+        .with_cause(EsException::illegal_argument(cause))
+}
+
+fn invalid_sort_field(field: &str) -> EsException {
+    EsException::illegal_argument(format!("invalid index sort field:[{field}]"))
+}
+
+/// IndexSortConfig.buildIndexSort for the index `index` with this mapping.
+pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> Result<Vec<SortField>, EsException> {
+    let mut sort = Vec::with_capacity(specs.len());
+    for s in specs {
+        let field = s.field.as_str();
+        let Some(ft) = mapping.lookup(field) else {
+            return Err(metadata_field_failure(field));
+        };
+        // MappedFieldType.failIfNoDocValues, under fielddataBuilder
+        let no_doc_values = || {
+            docvalues_not_found(
+                field,
+                format!(
+                    "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+                    ft.kind.type_name()
+                ),
+            )
+        };
+        let numeric = |numeric_type: NumericType| {
+            // XFieldComparatorSource.missingObject
+            let min = s.missing_first ^ s.reverse;
+            let missing = match numeric_type {
+                NumericType::Int => NumericMissing::Int(if min { i32::MIN } else { i32::MAX }),
+                NumericType::Long => NumericMissing::Long(if min { i64::MIN } else { i64::MAX }),
+                NumericType::Float => NumericMissing::Float(if min { f32::NEG_INFINITY } else { f32::INFINITY }),
+                NumericType::Double => NumericMissing::Double(if min { f64::NEG_INFINITY } else { f64::INFINITY }),
+            };
+            SortField::SortedNumeric {
+                field: field.to_string(),
+                numeric_type,
+                reverse: s.reverse,
+                selector: if s.max { NumericSelector::Max } else { NumericSelector::Min },
+                missing: Some(missing),
+            }
+        };
+        let sort_field = match &ft.kind {
+            LeafKind::Text { .. } if ft.echo.fielddata => return Err(invalid_sort_field(field)),
+            LeafKind::Text { .. } => {
+                return Err(docvalues_not_found(
+                    field,
+                    format!(
+                        "Fielddata is disabled on [{field}] in [{index}]. Text fields are not optimised for operations that \
+                         require per-document field data like aggregations and sorting, so these operations are disabled by \
+                         default. Please use a keyword field instead. Alternatively, set fielddata=true on [{field}] in order \
+                         to load field data by uninverting the inverted index. Note that this can use significant memory."
+                    ),
+                ))
+            }
+            _ if !ft.doc_values && !matches!(ft.kind, LeafKind::DenseVector(_)) => return Err(no_doc_values()),
+            LeafKind::Keyword { .. } | LeafKind::Ip { .. } => SortField::SortedSet {
+                field: field.to_string(),
+                reverse: s.reverse,
+                selector: if s.max { SetSelector::Max } else { SetSelector::Min },
+                // SortedSetOrdinalsIndexFieldData.sortField
+                missing: Some(if !s.missing_first ^ s.reverse { StringMissing::Last } else { StringMissing::First }),
+            },
+            // integer sorts are INT for indices created on or after
+            // INDEX_INT_SORT_INT_TYPE
+            LeafKind::Number { ty: NumberType::Long, .. } => numeric(NumericType::Long),
+            LeafKind::Number { .. } => numeric(NumericType::Int),
+            LeafKind::Date { .. } | LeafKind::Boolean { .. } => numeric(NumericType::Long),
+            LeafKind::FloatingPoint { ty: FloatType::Float, .. } => numeric(NumericType::Float),
+            LeafKind::FloatingPoint { ty: FloatType::Double, .. } => numeric(NumericType::Double),
+            // a custom comparator source: Lucene has no IndexSorter for it
+            LeafKind::FloatingPoint { ty: FloatType::HalfFloat, .. } => return Err(invalid_sort_field(field)),
+            LeafKind::GeoPoint { .. } => {
+                return Err(EsException::illegal_argument(
+                    "can't sort on geo_point or point field without using specific sorting feature, like geo_distance",
+                ))
+            }
+            LeafKind::DenseVector(_) => {
+                return Err(EsException::illegal_argument(format!(
+                    "Field [{field}] of type [dense_vector] doesn't support sort"
+                )))
+            }
+            LeafKind::Binary => {
+                return Err(EsException::not_supported(format!(
+                    "an index sort on the binary field [{field}] is not supported yet"
+                )))
+            }
+        };
+        sort.push(sort_field);
+    }
+    Ok(sort)
+}
+
+/// buildIndexSort for a name the mapping has no field for: the metadata
+/// fields MapperService resolves fail on their field data (or sort through
+/// a custom comparator); anything else is unknown.
+fn metadata_field_failure(field: &str) -> EsException {
+    match field {
+        "_id" => docvalues_not_found(
+            field,
+            "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster \
+             setting: indices.id_field_data.enabled"
+                .to_string(),
+        ),
+        "_routing" | "_doc_count" | "_source" | "_field_names" | "_nested_path" | "_tier" | "_data_stream_timestamp"
+        | "_ignored_source" => docvalues_not_found(field, format!("Fielddata is not supported on field [{field}] of type [{field}]")),
+        "_index" => invalid_sort_field(field),
+        "_seq_no" | "_version" | "_ignored" | "_index_mode" => {
+            EsException::not_supported(format!("an index sort on the metadata field [{field}] is not supported yet"))
+        }
+        _ => EsException::illegal_argument(format!("unknown index sort field:[{field}]")),
+    }
+}
+
+/// The dense_vector fields a sorted index cannot write here (a sorted
+/// flush of vectors is not ported).
+pub fn validate_sorted_vectors(mapping: &Mapping) -> Result<(), EsException> {
+    match mapping.synthetic_vector_field_list().first() {
+        Some(f) => Err(EsException::not_supported(format!(
+            "the dense_vector field [{f}] in an index with an index sort is not supported yet"
+        ))),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn specs(pairs: &[(&str, &str)]) -> Result<Vec<SortSpec>, EsException> {
+        let lists: BTreeMap<String, Vec<String>> = pairs
+            .iter()
+            .filter(|(_, v)| v.starts_with('['))
+            .map(|(k, v)| (k.to_string(), v[1..v.len() - 1].split('|').map(str::to_string).collect()))
+            .collect();
+        let get = |k: &str| -> Option<RawSetting<'_>> {
+            if let Some(l) = lists.get(k) {
+                return Some(RawSetting::List(l));
+            }
+            pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| RawSetting::Str(v))
+        };
+        sort_specs(&get)
+    }
+
+    #[test]
+    fn sort_settings_default_and_fail_as_elasticsearch_does() {
+        let s = specs(&[(INDEX_SORT_FIELD, "a, b"), (INDEX_SORT_ORDER, "[desc|DESC]")]).unwrap();
+        assert_eq!(s.len(), 2);
+        // the default mode follows the exact text "desc" only
+        assert!(s[0].reverse && s[0].max && !s[0].missing_first);
+        assert!(s[1].reverse && !s[1].max);
+        let e = specs(&[(INDEX_SORT_ORDER, "asc")]).unwrap_err();
+        assert_eq!(e.reason, "setting [index.sort.order] requires [index.sort.field] to be configured");
+        let e = specs(&[(INDEX_SORT_FIELD, "[k|l]"), (INDEX_SORT_ORDER, "asc")]).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [standard] for setting [index.mode]");
+        assert_eq!(e.caused_by.unwrap().reason, "Index 1 out of bounds for length 1");
+        let e = specs(&[(INDEX_SORT_FIELD, "[k|l]"), (INDEX_SORT_ORDER, "[asc]")]).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "Index: 1 Size: 1");
+        let e = specs(&[(INDEX_SORT_FIELD, "[k|l]"), (INDEX_SORT_ORDER, "[asc|desc]"), (INDEX_SORT_MODE, "max")])
+            .unwrap_err();
+        assert_eq!(e.reason, "index.sort.field:[k, l] index.sort.mode:[MAX], size mismatch");
+        let e = specs(&[(INDEX_SORT_FIELD, ""), (INDEX_SORT_ORDER, "asc")]).unwrap_err();
+        assert_eq!(e.reason, "index.sort.field:[] index.sort.order:[asc], size mismatch");
+        assert_eq!(validate_sort_setting(INDEX_SORT_MODE, RawSetting::Str("avg")).unwrap_err().reason,
+            "Illegal index sort mode:[AVG], must be one of [MAX, MIN]");
+        assert_eq!(validate_sort_setting(INDEX_SORT_MODE, RawSetting::Str("foo")).unwrap_err().reason, "Illegal sort mode: foo");
+        assert_eq!(validate_sort_setting(INDEX_SORT_ORDER, RawSetting::Str("foo")).unwrap_err().reason, "Illegal sort order:foo");
+        assert!(specs(&[]).unwrap().is_empty());
+    }
+}

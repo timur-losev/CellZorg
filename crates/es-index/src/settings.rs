@@ -17,6 +17,7 @@
 //     index.mapping.source.mode, index.recovery.use_synthetic_source)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
+//   (the index.sort.* settings: index_sort.rs)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -252,6 +253,10 @@ pub struct CreateIndexSettings {
     pub source_settings: Vec<(String, String)>,
     /// how documents keep their source, those settings resolved
     pub source: SourceConfig,
+    /// the index.sort.* settings given, as given
+    pub sort_settings: Vec<(String, SettingRaw)>,
+    /// the index sort those settings make (empty: none)
+    pub index_sort: Vec<crate::index_sort::SortSpec>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -278,7 +283,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 12] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 16] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -291,7 +296,20 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 12] = [
     SOURCE_SETTINGS[0],
     SOURCE_SETTINGS[1],
     SOURCE_SETTINGS[2],
+    crate::index_sort::SORT_SETTINGS[0],
+    crate::index_sort::SORT_SETTINGS[1],
+    crate::index_sort::SORT_SETTINGS[2],
+    crate::index_sort::SORT_SETTINGS[3],
 ];
+
+/// A settings value as index_sort reads it.
+pub fn raw_setting(raw: &SettingRaw) -> Option<crate::index_sort::RawSetting<'_>> {
+    match raw {
+        SettingRaw::Str(s) => Some(crate::index_sort::RawSetting::Str(s)),
+        SettingRaw::List(l) => Some(crate::index_sort::RawSetting::List(l)),
+        SettingRaw::Null => None,
+    }
+}
 
 /// Setting.enumSetting's parser: Enum.valueOf of the upper-cased text,
 /// "No enum constant" and the class's canonical name when nothing matches.
@@ -401,19 +419,22 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         blocks: Vec::new(),
         source_settings: Vec::new(),
         source: SourceConfig::default(),
+        sort_settings: Vec::new(),
+        index_sort: Vec::new(),
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
+        let sort = crate::index_sort::SORT_SETTINGS.contains(&key.as_str());
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
                 return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
             }
-            _ if (block || SOURCE_SETTINGS.contains(&key.as_str())) && *raw == SettingRaw::Null => {
+            _ if (block || sort || SOURCE_SETTINGS.contains(&key.as_str())) && *raw == SettingRaw::Null => {
                 return Err(EsException::not_supported(format!("a null value for setting [{key}] is not supported yet")))
             }
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL => {}
-            _ if block || SOURCE_SETTINGS.contains(&key.as_str()) => {}
+            _ if block || sort || SOURCE_SETTINGS.contains(&key.as_str()) => {}
             other => return Err(EsException::not_supported(format!("index setting [{other}] is not supported yet"))),
         }
     }
@@ -501,6 +522,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     }
                     out.source_settings.push((key.clone(), text));
                 }
+                k if crate::index_sort::SORT_SETTINGS.contains(&k) => {
+                    crate::index_sort::validate_sort_setting(k, raw_setting(raw).expect("not null"))?;
+                    out.sort_settings.push((key.clone(), raw.clone()));
+                }
                 _ => unreachable!("checked above"),
             }
             Ok(())
@@ -512,6 +537,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     if let Some(e) = EsException::first_suppressing_others(failures) {
         return Err(e);
     }
+    // the IndexSettings the index service is made with
+    out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
     out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
     if let Some(reason) = unsupported_source_config(&out.source) {
         return Err(EsException::not_supported(reason));

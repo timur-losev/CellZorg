@@ -14,6 +14,19 @@
 //   lucene/core/src/java/org/apache/lucene/index/VectorValuesConsumer.java (addField)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99FlatVectorsWriter.java
 //     (FieldWriter.addValue)
+//   lucene/core/src/java/org/apache/lucene/index/FreqProxTermsWriter.java (flush: SortingTerms),
+//     NormValuesWriter.java, NumericDocValuesWriter.java, PointValuesWriter.java
+//     (MutableSortingPointValues), SortingStoredFieldsConsumer.java (flush with a sort map)
+//
+// With a parent field (IndexWriterConfig.setParentField), the field is
+// added to the field hash when the buffer is created, takes its number when
+// the first document ending a block arrives (before that document's own
+// fields), and every such document gets the value -1 in it.
+//
+// A sorted flush (IndexingChain.flush with a sort map) renumbers every
+// document: postings, norms and doc values are written in the new order,
+// points keep their buffer order with new doc ids (the BKD writers order
+// them themselves), stored documents are copied in the new order.
 //
 // The in-memory indexing chain of one segment: documents arrive as lists of
 // fields (Lucene IndexableFields: an inverted part, a doc value, a point and
@@ -76,6 +89,18 @@ pub enum DocValuesKind {
 }
 
 impl DocValuesKind {
+    /// DocValuesType.name()
+    pub fn name(self) -> &'static str {
+        match self {
+            DocValuesKind::None => "NONE",
+            DocValuesKind::Numeric => "NUMERIC",
+            DocValuesKind::Binary => "BINARY",
+            DocValuesKind::Sorted => "SORTED",
+            DocValuesKind::SortedSet => "SORTED_SET",
+            DocValuesKind::SortedNumeric => "SORTED_NUMERIC",
+        }
+    }
+
     /// Lucene94FieldInfosFormat byte
     pub fn to_byte(self) -> u8 {
         match self {
@@ -215,6 +240,8 @@ pub struct FieldData {
     pub omit_norms: bool,
     /// the writer's soft-deletes field (FieldInfo.isSoftDeletesField)
     pub soft_deletes: bool,
+    /// the writer's parent field (FieldInfo.isParentField)
+    pub parent_field: bool,
     pub dv_kind: DocValuesKind,
     /// bytes per dimension of the points (0 = no points)
     pub point_bytes: usize,
@@ -248,6 +275,7 @@ impl FieldData {
             index_options: IndexOptions::None,
             omit_norms: false,
             soft_deletes: false,
+            parent_field: false,
             dv_kind: DocValuesKind::None,
             point_bytes: 0,
             point_dims: 0,
@@ -268,7 +296,8 @@ impl FieldData {
     }
 
     /// Lucene94FieldInfosFormat field bits (OMIT_NORMS = 0x2 for indexed
-    /// fields without norms, SOFT_DELETES_FIELD = 0x8).
+    /// fields without norms, SOFT_DELETES_FIELD = 0x8, PARENT_FIELD_FIELD =
+    /// 0x10).
     pub fn bits(&self) -> u8 {
         let mut bits = 0;
         if self.index_options != IndexOptions::None && self.omit_norms {
@@ -276,6 +305,9 @@ impl FieldData {
         }
         if self.soft_deletes {
             bits |= 0x08;
+        }
+        if self.parent_field {
+            bits |= 0x10;
         }
         bits
     }
@@ -329,6 +361,94 @@ pub struct InvertedSegment {
     /// (DocumentsWriterPerThread.updateDocuments), or, at a merge, a merged
     /// segment had blocks (IndexWriter._mergeInit)
     pub has_blocks: bool,
+    /// SegmentInfo.getIndexSort: the writer's index sort (empty: none),
+    /// the documents already in its order
+    pub index_sort: Vec<crate::index_sort::SortField>,
+}
+
+impl InvertedSegment {
+    /// IndexingChain.flush with a sort map: every document renumbered by
+    /// `old_to_new`.
+    pub fn sort_docs(&mut self, old_to_new: &[i32]) {
+        let map = |d: i32| old_to_new[d as usize];
+        for f in &mut self.fields {
+            for plist in f.postings.values_mut() {
+                for p in plist.iter_mut() {
+                    p.doc = map(p.doc);
+                }
+                plist.sort_by_key(|p| p.doc);
+            }
+            for n in &mut f.norms {
+                n.0 = map(n.0);
+            }
+            f.norms.sort_by_key(|n| n.0);
+            f.dv_numbers = f.dv_numbers.remapped(old_to_new);
+            for t in &mut f.dv_terms {
+                t.0 = map(t.0);
+            }
+            f.dv_terms.sort_by_key(|t| t.0);
+            for b in &mut f.dv_binary {
+                b.0 = map(b.0);
+            }
+            f.dv_binary.sort_by_key(|b| b.0);
+            // MutableSortingPointValues: the buffer order, new doc ids
+            for p in &mut f.points {
+                p.1 = map(p.1);
+            }
+            for v in &mut f.vectors {
+                v.0 = map(v.0);
+            }
+            f.vectors.sort_by_key(|v| v.0);
+        }
+        let mut stored: Vec<Option<(Vec<u8>, u32)>> = vec![None; self.stored.len()];
+        for (old, doc) in std::mem::take(&mut self.stored).into_iter().enumerate() {
+            stored[old_to_new[old] as usize] = Some(doc);
+        }
+        self.stored = stored.into_iter().map(|d| d.expect("a doc map is a permutation")).collect();
+    }
+
+    /// The keys an index sort field gives the documents of this buffer
+    /// (IndexSorter.getDocComparator over the buffer's doc values).
+    pub fn sort_keys(&self, field: &crate::index_sort::SortField) -> Result<Vec<i64>, String> {
+        use crate::index_sort::SortField;
+        let max_doc = self.max_doc as usize;
+        let Some(fd) = self.fields.iter().find(|f| f.name == field.field()) else {
+            // DocValues.emptySortedNumeric / emptySortedSet
+            return Ok(field.keys(max_doc, std::iter::empty(), false));
+        };
+        match (field, fd.dv_kind) {
+            (_, DocValuesKind::None) => Ok(field.keys(max_doc, std::iter::empty(), false)),
+            (SortField::SortedNumeric { .. }, DocValuesKind::Numeric | DocValuesKind::SortedNumeric) => {
+                Ok(field.keys(max_doc, fd.dv_numbers.iter(), false))
+            }
+            (SortField::SortedSet { .. }, DocValuesKind::Sorted | DocValuesKind::SortedSet) => {
+                let (ords, _) = fd.ordinals();
+                Ok(field.keys(max_doc, ords.iter(), false))
+            }
+            // DocValues.checkField
+            (SortField::SortedNumeric { .. }, kind) => Err(format!(
+                "unexpected docvalues type {} for field '{}' (expected one of [SORTED_NUMERIC, NUMERIC])",
+                kind.name(),
+                fd.name
+            )),
+            (SortField::SortedSet { .. }, kind) => Err(format!(
+                "unexpected docvalues type {} for field '{}' (expected one of [SORTED, SORTED_SET])",
+                kind.name(),
+                fd.name
+            )),
+        }
+    }
+
+    /// The documents ending a block: those with a value of the parent
+    /// field.
+    pub fn parent_docs(&self) -> Option<Vec<bool>> {
+        let fd = self.fields.iter().find(|f| f.parent_field)?;
+        let mut parents = vec![false; self.max_doc as usize];
+        for (d, _) in fd.dv_numbers.iter() {
+            parents[d as usize] = true;
+        }
+        Some(parents)
+    }
 }
 
 pub struct IndexingChain {
@@ -342,6 +462,8 @@ pub struct IndexingChain {
     stored: Vec<(Vec<u8>, u32)>,
     vector_order: Vec<i32>,
     has_blocks: bool,
+    /// the parent field's entry in `fields` (IndexWriterConfig.getParentField)
+    parent: Option<usize>,
 }
 
 impl Default for IndexingChain {
@@ -382,9 +504,11 @@ impl IndexingChain {
         Self::with_field_numbers(FieldNumbers::new(None))
     }
 
-    /// A buffer of an IndexWriter whose global field numbers are `numbers`.
+    /// A buffer of an IndexWriter whose global field numbers are `numbers`
+    /// (and whose parent field is theirs).
     pub fn with_field_numbers(numbers: FieldNumbers) -> Self {
-        IndexingChain {
+        let parent_field = numbers.parent_field().map(str::to_string);
+        let mut chain = IndexingChain {
             numbers,
             fields: Vec::new(),
             by_name: HashMap::new(),
@@ -393,7 +517,13 @@ impl IndexingChain {
             stored: Vec::new(),
             vector_order: Vec::new(),
             has_blocks: false,
+            parent: None,
+        };
+        if let Some(name) = parent_field {
+            // the constructor's getOrAddPerField: in the hash, no number yet
+            chain.parent = Some(chain.add_per_field(&name, -1));
         }
+        chain
     }
 
     /// SegmentInfo.setHasBlocks, once a block of more than one document is
@@ -421,14 +551,25 @@ impl IndexingChain {
     }
 
     fn field_index(&mut self, name: &str) -> usize {
-        if let Some(i) = self.by_name.get(name) {
-            return *i;
+        if let Some(&i) = self.by_name.get(name) {
+            if self.fields[i].number < 0 {
+                // the parent field's first document: initializeFieldInfo
+                self.fields[i].number = self.numbers.add_or_get(name, -1);
+            }
+            return i;
         }
-        let i = self.fields.len();
         // FieldInfos.Builder.add: the global number (consumed even when the
         // document fails later, as Lucene's initializeFieldInfo does)
-        let mut fd = FieldData::new(name, self.numbers.add_or_get(name, -1));
+        let number = self.numbers.add_or_get(name, -1);
+        self.add_per_field(name, number)
+    }
+
+    /// getOrAddPerField for a field not in the hash yet.
+    fn add_per_field(&mut self, name: &str, number: i32) -> usize {
+        let i = self.fields.len();
+        let mut fd = FieldData::new(name, number);
         fd.soft_deletes = self.numbers.is_soft_deletes_field(name);
+        fd.parent_field = self.numbers.is_parent_field(name);
         self.fields.push(fd);
         self.by_name.insert(name.to_string(), i);
         // getOrAddPerField: head insertion, rehash at 50% load
@@ -453,14 +594,38 @@ impl IndexingChain {
         self.field_hash = table;
     }
 
-    /// processDocument. `norm` computes a field's norm from its invert state
-    /// (the similarity's computeNorm). On error nothing of the document is
-    /// kept and no docID is consumed.
+    /// processDocument of a document on its own (the last of its block).
     pub fn add_document(
         &mut self,
         doc: &[DocField],
         norm: &dyn Fn(&str, IndexOptions, &InvertState) -> i64,
     ) -> Result<(), String> {
+        self.add_document_in_block(doc, norm, true)
+    }
+
+    /// processDocument. `norm` computes a field's norm from its invert state
+    /// (the similarity's computeNorm); `last_in_block`: the document ends
+    /// its block (it gets the parent field's value). On error nothing of
+    /// the document is kept and no docID is consumed.
+    pub fn add_document_in_block(
+        &mut self,
+        doc: &[DocField],
+        norm: &dyn Fn(&str, IndexOptions, &InvertState) -> i64,
+        last_in_block: bool,
+    ) -> Result<(), String> {
+        if let Some(p) = self.parent {
+            let name = &self.fields[p].name;
+            if let Some(f) = doc.iter().find(|f| &f.name == name) {
+                return Err(format!("\"{}\" is a reserved field and should not be added to any document", f.name));
+            }
+        }
+        // the parent field first, before the document's own fields
+        let parent_value: Option<DocField> = match (self.parent, last_in_block) {
+            (Some(p), true) => {
+                Some(DocField { doc_value: Some(DocValue::Numeric(-1)), ..DocField::new(self.fields[p].name.clone()) })
+            }
+            _ => None,
+        };
         let doc_id = self.max_doc;
         let fields_before = self.fields.len();
         // schema checks and per-doc accumulation (nothing is committed yet)
@@ -472,7 +637,7 @@ impl IndexingChain {
         let mut stored: Vec<(i32, StoredW)> = Vec::new();
 
         let result = (|| -> Result<(), String> {
-            for f in doc {
+            for f in parent_value.iter().chain(doc.iter()) {
                 let fi = self.field_index(&f.name);
                 let fd = &self.fields[fi];
                 let sch = schema
@@ -680,9 +845,17 @@ impl IndexingChain {
 
     /// The flushed segment (fields in field-number order, as FieldInfos
     /// iterates them) and the global field numbers for the next buffer.
+    /// A field in the hash without a number (the parent field of a buffer
+    /// without a block end) has no FieldInfo and is left out.
     pub fn into_parts(self) -> (InvertedSegment, FieldNumbers) {
-        let flush_order = self.field_hash.iter().flatten().map(|&fi| self.fields[fi].number).collect();
-        let mut fields = self.fields;
+        let flush_order = self
+            .field_hash
+            .iter()
+            .flatten()
+            .map(|&fi| self.fields[fi].number)
+            .filter(|n| *n >= 0)
+            .collect();
+        let mut fields: Vec<FieldData> = self.fields.into_iter().filter(|f| f.number >= 0).collect();
         fields.sort_by_key(|f| f.number);
         (
             InvertedSegment {
@@ -692,6 +865,7 @@ impl IndexingChain {
                 stored: self.stored,
                 vector_order: self.vector_order,
                 has_blocks: self.has_blocks,
+                index_sort: Vec::new(),
             },
             self.numbers,
         )

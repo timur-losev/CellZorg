@@ -1220,6 +1220,14 @@ impl IndicesService {
         let mut mapping = mapping;
         mapping.source = settings.source;
         check_synthetic_mapping(&mapping)?;
+        // updateIndexMappingsAndBuildSortOrder: the merge validates the
+        // mapping (DocumentMapper.validate), then the sort is built
+        crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
+        let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name)?;
+        if !index_sort.is_empty() {
+            crate::index_sort::validate_sorted_vectors(&mapping)?;
+        }
+        let engine_settings = sorted_engine_settings(index_sort);
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -1244,6 +1252,13 @@ impl IndicesService {
         put("index.routing.allocation.include._tier_preference", "data_content".into());
         put("index.uuid", uuid.clone());
         put("index.version.created", INDEX_VERSION_CURRENT.to_string());
+        for (k, raw) in &settings.sort_settings {
+            let value = match raw {
+                SettingRaw::List(l) => SettingValue::List(l.clone()),
+                other => SettingValue::Str(other.as_text().expect("not null")),
+            };
+            index_settings.insert(k.clone(), value);
+        }
         // the version the data node first sees: created (1), put into the
         // project (2), primaries assigned with term 1 (3)
         let mut meta = IndexMetadata {
@@ -1328,7 +1343,7 @@ impl IndicesService {
                     &self.env.node_id,
                     &allocation_id,
                     mapping.clone(),
-                    EngineSettings::default(),
+                    engine_settings.clone(),
                     // PostRecoveryMerger: an index created now is on Lucene 10
                     true,
                 )?);
@@ -1560,6 +1575,7 @@ impl IndicesService {
         }
         let merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
         check_synthetic_mapping(&merged)?;
+        check_sort_mapping(&svc.metadata(), &merged)?;
         let source = mapping_source_bytes(&merged);
         let meta = svc.metadata();
         if meta.mapping.as_deref() == Some(source.as_slice()) {
@@ -1596,6 +1612,7 @@ impl IndicesService {
             .map_err(merge_exception)?;
             merged.source = svc.mapping().source;
             check_synthetic_mapping(&merged)?;
+            check_sort_mapping(&meta, &merged)?;
             let source = mapping_source_bytes(&merged);
             if meta.mapping.as_deref() == Some(source.as_slice()) {
                 continue;
@@ -1870,6 +1887,7 @@ fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<M
         return IndexService::new_closed(meta, path, mapping, copies);
     }
     let merge_after_recovery = merges_after_recovery(&meta);
+    let engine_settings = index_engine_settings(&meta, &mapping).map_err(|e| format!("index [{}]: {}", meta.name, e.reason))?;
     let mut shards = Vec::with_capacity(allocation_ids.len());
     for (shard, allocation_id) in allocation_ids.iter().enumerate() {
         shards.push(IndexShard::open(
@@ -1879,7 +1897,7 @@ fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<M
             allocation_id,
             meta.primary_terms[shard],
             mapping.clone(),
-            EngineSettings::default(),
+            engine_settings.clone(),
             merge_after_recovery,
         )?);
     }
@@ -1932,6 +1950,43 @@ fn check_synthetic_mapping(mapping: &Mapping) -> Result<(), EsException> {
                 "the dense_vector field [{field}] inside the nested object [{parent}] is not supported yet"
             )));
         }
+    }
+    Ok(())
+}
+
+/// The index sort an index's settings give (they validated when it was
+/// created).
+fn index_sort_specs(meta: &IndexMetadata) -> Result<Vec<crate::index_sort::SortSpec>, EsException> {
+    use crate::index_sort::RawSetting;
+    crate::index_sort::sort_specs(&|k| {
+        meta.settings.get(k).map(|v| match v {
+            SettingValue::Str(s) => RawSetting::Str(s),
+            SettingValue::List(l) => RawSetting::List(l),
+        })
+    })
+}
+
+/// The engine settings of a sorted (or unsorted) index's shards: the
+/// writer sorts, with the parent field InternalEngine gives indices
+/// created on or after INDEX_SORTING_ON_NESTED.
+fn sorted_engine_settings(index_sort: Vec<core_codec_lucene::index_sort::SortField>) -> EngineSettings {
+    let parent_field = (!index_sort.is_empty()).then(|| crate::index_sort::ROOT_DOC_FIELD_NAME.to_string());
+    EngineSettings { index_sort, parent_field, ..EngineSettings::default() }
+}
+
+/// The engine settings of an existing index's shards.
+fn index_engine_settings(meta: &IndexMetadata, mapping: &Mapping) -> Result<EngineSettings, EsException> {
+    let specs = index_sort_specs(meta)?;
+    Ok(sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name)?))
+}
+
+/// DocumentMapper.validate of a merged mapping against the index's sort
+/// (and the vectors a sorted index cannot write here).
+fn check_sort_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), EsException> {
+    let specs = index_sort_specs(meta)?;
+    crate::index_sort::validate_sort_mapping(&specs, mapping)?;
+    if !specs.is_empty() {
+        crate::index_sort::validate_sorted_vectors(mapping)?;
     }
     Ok(())
 }

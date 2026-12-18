@@ -565,6 +565,8 @@ pub struct SiParams<'a> {
     pub compound: bool,
     /// SegmentInfo.hasBlocks
     pub has_blocks: bool,
+    /// SegmentInfo.getIndexSort (empty: none)
+    pub index_sort: &'a [crate::index_sort::SortField],
     pub attributes: Vec<(String, String)>,
     pub diagnostics: Vec<(String, String)>,
 }
@@ -592,7 +594,10 @@ pub fn build_si(p: &SiParams) -> Vec<u8> {
     si.write_set_of_strings(&file_refs);
     let attrs: Vec<(&str, &str)> = p.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     si.write_map_of_strings(&attrs);
-    si.write_vint(0); // numSortFields
+    si.write_vint(p.index_sort.len() as u32);
+    for f in p.index_sort {
+        f.write(&mut si);
+    }
     si.write_footer();
     si.buf
 }
@@ -629,6 +634,7 @@ pub fn seal_flushed_segment(
     files: Vec<(String, Vec<u8>)>,
     compound: bool,
     has_blocks: bool,
+    index_sort: &[crate::index_sort::SortField],
     attributes: Vec<(String, String)>,
     diagnostics: Vec<(String, String)>,
 ) -> Vec<(String, Vec<u8>)> {
@@ -656,6 +662,7 @@ pub fn seal_flushed_segment(
         files: si_files.iter().map(str::to_string).collect(),
         compound,
         has_blocks,
+        index_sort,
         attributes,
         diagnostics,
     });
@@ -1259,6 +1266,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         files: all_files,
         compound: false,
         has_blocks: false,
+        index_sort: &[],
         attributes: vec![("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into())],
         diagnostics: vec![
             ("lucene.version".into(), "10.5.2".into()),
