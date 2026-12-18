@@ -5,7 +5,8 @@
 // Sources:
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene104/Lucene104ScalarQuantizedVectorsFormat.java
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene104/Lucene104ScalarQuantizedVectorsWriter.java
-//     (constructor, flush, writeField, writeVectors, writeMeta, finish, FieldWriter.addValue)
+//     (constructor, flush, writeField, writeVectors, writeMeta, finish, FieldWriter.addValue,
+//     mergeOneFlatVectorField, mergeAndRecalculateCentroids, calculateCentroid, getCentroid)
 //   lucene/core/src/java/org/apache/lucene/util/quantization/OptimizedScalarQuantizer.java
 //     (MINIMUM_MSE_GRID, scalarQuantize, loss, optimizeIntervals, clamp)
 //   lucene/core/src/java/org/apache/lucene/util/quantization/QuantizedByteVectorValues.java
@@ -263,6 +264,90 @@ pub struct QuantizedField<'a> {
     pub dims: u32,
     /// (doc, little-endian floats) in docID order
     pub vectors: &'a [(i32, Vec<u8>)],
+    /// the centroid the vectors are quantized against: a merge's
+    /// (`merged_centroid`); None at flush, where it is the mean of `vectors`
+    pub centroid: Option<&'a [f32]>,
+}
+
+/// What a merge reads of its inputs' vectors of a float field for
+/// mergeAndRecalculateCentroids.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CentroidMergeState {
+    /// per input holding vectors of the field, in merge order: its vector
+    /// count (FloatVectorValues.size(): deleted documents' vectors count),
+    /// whether its merge reader has live docs (any deleted document), and
+    /// the centroid its reader exposes (getCentroid: only a
+    /// Lucene104ScalarQuantizedVectorsReader has one)
+    pub inputs: Vec<(usize, bool, Option<Vec<f32>>)>,
+    /// calculateCentroid's sums: every vector of every input, deleted
+    /// documents' included, added in merge and document order
+    pub sums: Vec<f32>,
+    pub count: usize,
+}
+
+impl CentroidMergeState {
+    /// Add one input's vectors (little-endian floats, `dims` each, every
+    /// document's) and what its reader tells of them.
+    pub fn add_input(&mut self, dims: usize, vectors: &[u8], has_live_docs: bool, centroid: Option<Vec<f32>>) {
+        if self.sums.len() != dims {
+            self.sums = vec![0f32; dims];
+        }
+        let count = if dims == 0 { 0 } else { vectors.len() / (4 * dims) };
+        for v in vectors.chunks_exact(4 * dims.max(1)).take(count) {
+            for (s, x) in self.sums.iter_mut().zip(v.chunks_exact(4)) {
+                *s += f32::from_le_bytes([x[0], x[1], x[2], x[3]]);
+            }
+        }
+        self.count += count;
+        self.inputs.push((count, has_live_docs, centroid));
+    }
+}
+
+/// mergeAndRecalculateCentroids: the merged segment's centroid. The
+/// inputs' centroids weighted by their vector counts while every input
+/// exposes one and has no deleted document; otherwise calculateCentroid,
+/// the mean of every input vector, deleted documents' included (the
+/// readers' raw vectors are not filtered by the merge's live docs). The
+/// COSINE normalization is not ported: such fields are refused when written.
+pub fn merged_centroid(state: &CentroidMergeState, dims: usize) -> Vec<f32> {
+    let mut merged = vec![0f32; dims];
+    let mut total = 0usize;
+    let mut recalculate = false;
+    for (count, has_live_docs, centroid) in &state.inputs {
+        if *count == 0 {
+            continue;
+        }
+        total += count;
+        match centroid {
+            Some(c) if !has_live_docs => {
+                for (m, x) in merged.iter_mut().zip(c) {
+                    *m += x * *count as f32;
+                }
+            }
+            _ => {
+                recalculate = true;
+                break;
+            }
+        }
+    }
+    if total == 0 {
+        return merged;
+    }
+    if recalculate {
+        // calculateCentroid: cleared, then the sums over the vectors
+        let mut centroid = vec![0f32; dims];
+        if state.count == 0 {
+            return centroid;
+        }
+        for (c, s) in centroid.iter_mut().zip(&state.sums) {
+            *c = s / state.count as f32;
+        }
+        return centroid;
+    }
+    for m in &mut merged {
+        *m /= total as f32;
+    }
+    merged
 }
 
 fn floats(bytes: &[u8]) -> Vec<f32> {
@@ -298,7 +383,9 @@ pub fn build_scalar_quantized(
         }
         let count = vectors.len();
         let mut centroid = vec![0f32; dims];
-        if count > 0 {
+        if let Some(c) = f.centroid {
+            centroid.copy_from_slice(c);
+        } else if count > 0 {
             for (c, s) in centroid.iter_mut().zip(&sums) {
                 *c = s / count as f32;
             }
@@ -473,6 +560,38 @@ pub fn read_scalar_quantized(
 mod tests {
     use super::*;
 
+    fn le(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn merged_centroid_weights_input_centroids() {
+        let mut st = CentroidMergeState::default();
+        st.add_input(2, &le(&[1.0, 2.0, 3.0, 4.0]), false, Some(vec![2.0, 3.0]));
+        st.add_input(2, &le(&[0.0, 1.0]), false, Some(vec![0.0, 1.0]));
+        // (2*[2,3] + 1*[0,1]) / 3
+        assert_eq!(merged_centroid(&st, 2), vec![4.0 / 3.0, 7.0 / 3.0]);
+        assert_eq!(st.count, 3);
+    }
+
+    #[test]
+    fn merged_centroid_recalculates_over_every_vector() {
+        // an input without a centroid (another format's reader) or with
+        // deleted documents: the mean of all vectors, the deleted ones too
+        let mut st = CentroidMergeState::default();
+        st.add_input(2, &le(&[1.0, 2.0, 3.0, 4.0]), false, Some(vec![9.0, 9.0]));
+        st.add_input(2, &le(&[2.0, 0.0]), true, Some(vec![2.0, 0.0]));
+        assert_eq!(merged_centroid(&st, 2), vec![2.0, 2.0]);
+        let mut st = CentroidMergeState::default();
+        st.add_input(2, &le(&[1.0, 1.0]), false, None);
+        st.add_input(2, &le(&[3.0, 5.0]), false, Some(vec![3.0, 5.0]));
+        assert_eq!(merged_centroid(&st, 2), vec![2.0, 3.0]);
+        // empty inputs are skipped; no vector at all: zeros
+        let mut st = CentroidMergeState::default();
+        st.add_input(2, &[], true, None);
+        assert_eq!(merged_centroid(&st, 2), vec![0.0, 0.0]);
+    }
+
     #[test]
     fn writes_and_reads_a_field() {
         let id = [3u8; ID_LENGTH];
@@ -480,7 +599,7 @@ mod tests {
             .iter()
             .map(|(d, v)| (*d, v.iter().flat_map(|x| x.to_le_bytes()).collect()))
             .collect();
-        let field = QuantizedField { number: 6, similarity: EUCLIDEAN, dims: 3, vectors: &vectors };
+        let field = QuantizedField { number: 6, similarity: EUCLIDEAN, dims: 3, vectors: &vectors, centroid: None };
         let suffix = "ES94ScalarQuantizedVectorsFormat_0";
         let (vemq, veq) = build_scalar_quantized(&id, suffix, &[field], ScalarEncoding::SevenBit, 3).unwrap();
         let read = read_scalar_quantized(&vemq, &veq, &id, suffix).unwrap();

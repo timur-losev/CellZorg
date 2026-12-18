@@ -374,6 +374,9 @@ impl SegmentCodec for Es96Codec {
     fn knn_resolver(&self) -> Option<core_codec_lucene::reader::KnnResolver> {
         Some(es_codec::flat_vectors::knn_resolver)
     }
+    fn centroid_resolver(&self) -> Option<core_codec_lucene::reader::CentroidResolver> {
+        Some(es_codec::quantized_vectors::centroid_resolver)
+    }
 
     fn check_merged(&self, merged: &MergedSegment) -> Result<(), BoxErr> {
         es_codec::es_writer::check_merged_segment(merged).map_err(|e| Box::new(NotSupported(e)) as BoxErr)

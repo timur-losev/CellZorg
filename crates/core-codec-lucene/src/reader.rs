@@ -59,6 +59,11 @@ pub type PostingsResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<Stri
 /// layer above knows (PerFieldKnnVectorsFormat.FieldsReader dispatching to
 /// the field's format); None for a format it does not know.
 pub type KnnResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<crate::vectors::FlatVectors>, BoxErr>;
+/// The centroid a field's vectors reader exposes to a merge
+/// (Lucene104ScalarQuantizedVectorsWriter.getCentroid): Some only when the
+/// field's format reads through a Lucene104ScalarQuantizedVectorsReader and
+/// the segment holds a vector of it.
+pub type CentroidResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<Vec<f32>>, BoxErr>;
 
 pub struct SegmentHandle {
     dir: PathBuf,
@@ -73,6 +78,7 @@ pub struct SegmentHandle {
     pos_file_cache: BTreeMap<String, Vec<u8>>,
     postings_resolver: Option<PostingsResolver>,
     knn_resolver: Option<KnnResolver>,
+    centroid_resolver: Option<CentroidResolver>,
 }
 
 impl SegmentHandle {
@@ -123,6 +129,7 @@ impl SegmentHandle {
             pos_file_cache: BTreeMap::new(),
             postings_resolver: None,
             knn_resolver: None,
+            centroid_resolver: None,
         })
     }
 
@@ -291,6 +298,16 @@ impl SegmentHandle {
 
     pub fn set_knn_resolver(&mut self, resolver: KnnResolver) {
         self.knn_resolver = Some(resolver);
+    }
+
+    pub fn set_centroid_resolver(&mut self, resolver: CentroidResolver) {
+        self.centroid_resolver = Some(resolver);
+    }
+
+    /// The centroid this segment's reader exposes for a vector field (see
+    /// CentroidResolver); None without a resolver.
+    pub fn merge_centroid(&self, info: &FieldInfo) -> Result<Option<Vec<f32>>, BoxErr> {
+        Ok(self.centroid_resolver.map(|r| r(self, info)).transpose()?.flatten())
     }
 
     /// The raw vectors of a field that indexes vectors, read by its format.

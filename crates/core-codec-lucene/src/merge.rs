@@ -336,6 +336,16 @@ fn merge_field(
             if info.vector_dimension > 0 {
                 let vectors = input.seg.knn_vectors(&info)?;
                 let width = if vectors.docs.is_empty() { 0 } else { vectors.data.len() / vectors.docs.len() };
+                if info.vector_encoding == crate::vectors::ENCODING_FLOAT32 {
+                    // the quantized writer's mergeAndRecalculateCentroids
+                    let centroid = input.seg.merge_centroid(&info)?;
+                    fd.centroid_merge.get_or_insert_with(Default::default).add_input(
+                        info.vector_dimension as usize,
+                        &vectors.data,
+                        input.live.is_some(),
+                        centroid,
+                    );
+                }
                 for (ord, d) in vectors.docs.iter().enumerate() {
                     if map[*d as usize] >= 0 {
                         fd.vectors.push((map[*d as usize], vectors.data[ord * width..(ord + 1) * width].to_vec()));

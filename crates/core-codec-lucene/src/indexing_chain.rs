@@ -235,6 +235,9 @@ pub struct FieldData {
     pub vector: Option<VectorSchema>,
     /// (doc, vector bytes) in docID order
     pub vectors: Vec<(i32, Vec<u8>)>,
+    /// a merged float vector field: what the inputs' readers tell of their
+    /// vectors (a scalar-quantized writer derives its centroid from it)
+    pub centroid_merge: Option<crate::scalar_quantized::CentroidMergeState>,
 }
 
 impl FieldData {
@@ -256,6 +259,7 @@ impl FieldData {
             points: Vec::new(),
             vector: None,
             vectors: Vec::new(),
+            centroid_merge: None,
         }
     }
 

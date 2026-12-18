@@ -66,7 +66,7 @@ use crate::indexing_chain::{DocField, IndexOptions, IndexingChain, InvertState, 
 use crate::java_hash::JavaHashSet;
 use crate::merge::{MergeInput, MergedSegment, NotSupported};
 use crate::merge_policy::{OneMerge, SegmentStat};
-use crate::reader::{BoxErr, IndexReader, KnnResolver, PostingsResolver, SegmentHandle, SegmentRef};
+use crate::reader::{BoxErr, CentroidResolver, IndexReader, KnnResolver, PostingsResolver, SegmentHandle, SegmentRef};
 use crate::segment_infos::{self, SegmentInfos};
 use crate::segment_writer::{build_segments_n, new_segment_id, to_base36, CommitParams, CommitSegment};
 
@@ -84,6 +84,10 @@ pub trait SegmentCodec: Send + Sync {
     }
     /// How a merge reads the vectors formats this codec writes.
     fn knn_resolver(&self) -> Option<KnnResolver> {
+        None
+    }
+    /// Which of this codec's vectors readers expose a centroid to a merge.
+    fn centroid_resolver(&self) -> Option<CentroidResolver> {
         None
     }
     /// Refuse a merged segment this codec cannot write yet; asked before
@@ -1227,6 +1231,9 @@ impl IndexWriter {
             }
             if let Some(r) = self.codec.knn_resolver() {
                 h.set_knn_resolver(r);
+            }
+            if let Some(r) = self.codec.centroid_resolver() {
+                h.set_centroid_resolver(r);
             }
             handles.push(h);
         }

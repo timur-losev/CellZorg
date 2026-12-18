@@ -401,7 +401,7 @@ mod tests {
         let query: Vec<f32> = (0..dims).map(|i| (i % 5) as f32 / 4.0 - 0.5).collect();
         let id = [1u8; 16];
         for (encoding, tolerance) in [(ScalarEncoding::SevenBit, 0.02f32), (ScalarEncoding::PackedNibble, 0.15)] {
-            let field = QuantizedField { number: 0, similarity: EUCLIDEAN, dims: dims as u32, vectors: &rows };
+            let field = QuantizedField { number: 0, similarity: EUCLIDEAN, dims: dims as u32, vectors: &rows, centroid: None };
             let (vemq, veq) = build_scalar_quantized(&id, "s", &[field], encoding, 20).unwrap();
             let read = read_scalar_quantized(&vemq, &veq, &id, "s").unwrap();
             let scorer = QuantizedScorer::new(&read[&0], encoding, &query).unwrap();
@@ -415,7 +415,7 @@ mod tests {
                 assert!((bulk[d] - single).abs() <= 1e-3 * single, "{encoding:?} doc {d}: bulk {} vs {single}", bulk[d]);
             }
         }
-        let field = QuantizedField { number: 0, similarity: EUCLIDEAN, dims: dims as u32, vectors: &rows };
+        let field = QuantizedField { number: 0, similarity: EUCLIDEAN, dims: dims as u32, vectors: &rows, centroid: None };
         let (vemq, veq) = build_scalar_quantized(&id, "s", &[field], ScalarEncoding::SevenBit, 20).unwrap();
         let read = read_scalar_quantized(&vemq, &veq, &id, "s").unwrap();
         assert!(QuantizedScorer::new(&read[&0], ScalarEncoding::SevenBit, &query[..3]).is_err());

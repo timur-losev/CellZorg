@@ -35,6 +35,7 @@ use core_codec_lucene::dv_writer;
 use core_codec_lucene::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment};
 use core_codec_lucene::merge::MergedSegment;
 use core_codec_lucene::points_writer::{build_points_files, PointsFieldIn};
+use core_codec_lucene::scalar_quantized;
 use core_codec_lucene::postings_writer::IndexOpts;
 use core_codec_lucene::vectors::{per_field_suffixes, FlatVectorField};
 use core_codec_lucene::segment_writer::{
@@ -125,12 +126,6 @@ pub fn write_es96_merged_segment(
 pub fn check_merged_segment(merged: &MergedSegment) -> Result<(), String> {
     for f in &merged.segment.fields {
         let Some(schema) = &f.vector else { continue };
-        if schema.format == quantized_vectors::SQ_FORMAT_NAME || schema.format == quantized_vectors::HNSW_SQ_FORMAT_NAME {
-            return Err(format!(
-                "merging the scalar-quantized vectors of dense_vector field [{}] is not supported yet",
-                f.name
-            ));
-        }
         let threshold = schema.format_options.iter().find(|(k, _)| k == "graph_threshold");
         if let Some((_, t)) = threshold {
             let t: i32 = t.parse().map_err(|_| format!("graph threshold [{t}] of field [{}]", f.name))?;
@@ -312,11 +307,19 @@ fn write_segment(
             quantized_vectors::SQ_FORMAT_NAME | quantized_vectors::HNSW_SQ_FORMAT_NAME => {
                 let bits = option("bits").and_then(|v| v.parse().ok()).expect("a quantized field carries its bit count");
                 let direct_io = option("direct_io") == Some("true");
+                // a merge quantizes against mergeAndRecalculateCentroids' centroid
+                let merged_centroid =
+                    f.centroid_merge.as_ref().map(|st| scalar_quantized::merged_centroid(st, schema.dims as usize));
+                let centroid = merged_centroid.as_deref();
                 let built = if schema.format == quantized_vectors::SQ_FORMAT_NAME {
-                    quantized_vectors::build_sq_format_files(seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, max_doc)
+                    quantized_vectors::build_sq_format_files(
+                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, max_doc, centroid,
+                    )
                 } else {
                     let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
-                    quantized_vectors::build_hnsw_sq_format_files(seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, m, max_doc)
+                    quantized_vectors::build_hnsw_sq_format_files(
+                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, m, max_doc, centroid,
+                    )
                 };
                 // the mapping admits only float vectors under the dot
                 // product, euclidean and inner product functions here

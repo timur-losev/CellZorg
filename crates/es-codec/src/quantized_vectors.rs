@@ -5,6 +5,7 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94ScalarQuantizedVectorsFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94HnswScalarQuantizedVectorsFormat.java
+//     (fieldsReader: which reader exposes the centroid a merge reads)
 //
 // The int8 and int4 index types of a dense_vector field.
 // ES94ScalarQuantizedVectorsFormat (int8_flat, int4_flat) is Lucene's
@@ -17,8 +18,10 @@
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::hnsw::{self, build_graphless_hnsw, GraphlessField};
-use core_codec_lucene::scalar_quantized::{self, build_scalar_quantized, QuantizedField, ScalarEncoding};
-use core_codec_lucene::vectors::FlatVectorField;
+use core_codec_lucene::field_infos::FieldInfo;
+use core_codec_lucene::reader::{BoxErr, SegmentHandle};
+use core_codec_lucene::scalar_quantized::{self, build_scalar_quantized, read_scalar_quantized, QuantizedField, ScalarEncoding};
+use core_codec_lucene::vectors::{knn_field_format, FlatVectorField};
 
 use crate::flat_vectors::build_flat_format_files;
 
@@ -38,10 +41,36 @@ pub fn encoding_for_bits(bits: u8) -> Option<ScalarEncoding> {
     }
 }
 
+/// The centroid a merge reads from a segment's quantized field: the flat
+/// format reads through ESQuantizedVectorsReader, a
+/// Lucene104ScalarQuantizedVectorsReader, whose getCentroid the merge asks;
+/// the HNSW format reads through Lucene99HnswVectorsReader, which has none
+/// (the merge then recomputes the centroid), as do the unquantized formats.
+pub fn centroid_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<Vec<f32>>, BoxErr> {
+    let Some((format, suffix)) = knn_field_format(info) else {
+        return Ok(None);
+    };
+    if format != SQ_FORMAT_NAME {
+        return Ok(None);
+    }
+    let get = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).map_err(|e| format!("missing .{ext} of vector format {suffix}: {e}"));
+    let mut fields = read_scalar_quantized(
+        &get(scalar_quantized::META_EXTENSION)?,
+        &get(scalar_quantized::VECTOR_DATA_EXTENSION)?,
+        &seg.seg_id,
+        &suffix,
+    )?;
+    let field = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
+    // FieldEntry reads a centroid only for a field with vectors
+    Ok(field.wire_number.map(|_| field.centroid))
+}
+
 /// One float field's files as ES94ScalarQuantizedVectorsFormat writes them
 /// for a flushed segment, in creation order: the raw writer's .vemf, .vec
 /// and .vfi (made first: it is an argument of the quantized writer), then
-/// the quantized writer's .vemq and .veq.
+/// the quantized writer's .vemq and .veq. `centroid`: a merged segment's
+/// (scalar_quantized::merged_centroid); None at flush.
+#[allow(clippy::too_many_arguments)]
 pub fn build_sq_format_files(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
@@ -51,10 +80,12 @@ pub fn build_sq_format_files(
     use_direct_io: bool,
     on_disk_merge: bool,
     max_doc: i32,
+    centroid: Option<&[f32]>,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let encoding = encoding_for_bits(bits).ok_or_else(|| format!("{bits}-bit scalar quantization is not supported"))?;
     let mut files = build_flat_format_files(seg_id, suffix, field, raw_format, use_direct_io, on_disk_merge, max_doc);
-    let quantized = QuantizedField { number: field.number, similarity: field.similarity, dims: field.dims, vectors: field.vectors };
+    let quantized =
+        QuantizedField { number: field.number, similarity: field.similarity, dims: field.dims, vectors: field.vectors, centroid };
     let (vemq, veq) = build_scalar_quantized(seg_id, suffix, std::slice::from_ref(&quantized), encoding, max_doc)?;
     files.push((scalar_quantized::META_EXTENSION, vemq));
     files.push((scalar_quantized::VECTOR_DATA_EXTENSION, veq));
@@ -76,8 +107,10 @@ pub fn build_hnsw_sq_format_files(
     on_disk_merge: bool,
     m: i32,
     max_doc: i32,
+    centroid: Option<&[f32]>,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    let mut files = build_sq_format_files(seg_id, suffix, field, raw_format, bits, use_direct_io, on_disk_merge, max_doc)?;
+    let mut files =
+        build_sq_format_files(seg_id, suffix, field, raw_format, bits, use_direct_io, on_disk_merge, max_doc, centroid)?;
     let entry = GraphlessField {
         number: field.number,
         encoding: field.encoding,
@@ -106,7 +139,7 @@ mod tests {
         let vectors = vec![(0, le(&[0.5, -1.0, 2.0, 0.0])), (1, le(&[1.5, 0.25, -0.5, 3.0]))];
         let field = FlatVectorField { number: 4, encoding: ENCODING_FLOAT32, similarity: 3, dims: 4, vectors: &vectors };
         let suffix = "ES94HnswScalarQuantizedVectorsFormat_0";
-        let files = build_hnsw_sq_format_files(&id, suffix, &field, RAW_FLOAT_BYTE_FORMAT, 4, true, false, 16, 2).unwrap();
+        let files = build_hnsw_sq_format_files(&id, suffix, &field, RAW_FLOAT_BYTE_FORMAT, 4, true, false, 16, 2, None).unwrap();
         let names: Vec<&str> = files.iter().map(|(e, _)| *e).collect();
         assert_eq!(names, ["vemf", "vec", "vfi", "vemq", "veq", "vem", "vex"]);
         let by_ext: HashMap<&str, Vec<u8>> = files.into_iter().collect();

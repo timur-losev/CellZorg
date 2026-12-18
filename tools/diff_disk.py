@@ -412,6 +412,38 @@ MAPPINGS["quantized"] = {"properties": {
                                "index_options": {"type": "int4_hnsw", "flat_index_threshold": 2000}}}},
 }}
 
+# merges of scalar-quantized fields: the merged centroid is the inputs'
+# centroids weighted by their vector counts for the flat formats (whose
+# reader exposes its centroid) while no input has a deleted document;
+# otherwise, and always for the HNSW formats, the mean of every input
+# vector, deleted documents' included; every vector is quantized again
+# against it. The last merge drops a deleted document the leases no longer
+# retain (after one quiet retention lease sync) whose vector still counts.
+SCENARIOS["merge_quantized"] = [
+    ("index 0..39", "POST", "/_bulk", None,
+     _quantized_bulk(0, 40, {"q8": 1, "q8l": 2, "q8m": 3, "q4": 1, "q4f": 5, "d": 1, "c": 1, "w": 4})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 40..69", "POST", "/_bulk", None,
+     _quantized_bulk(40, 30, {"q8": 1, "q8l": 3, "q8m": 1, "q4": 2, "q4f": 1, "d": 1, "c": 1, "w": 1})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 70..89", "POST", "/_bulk", None,
+     _quantized_bulk(70, 20, {"q8": 2, "q8l": 1, "q8m": 1, "q4": 1, "q4f": 3, "d": 1, "c": 4, "w": 2})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("index 90..109", "POST", "/_bulk", None,
+     _quantized_bulk(90, 20, {"q8": 1, "q8l": 1, "q8m": 2, "q4": 1, "q4f": 1, "d": 2, "c": 1, "w": 3})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("delete 96", "DELETE", "/_doc/96", None, None),
+    ("delete 12", "DELETE", "/_doc/12", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("quiet past one retention lease sync", "SLEEP", None, 32, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+]
+MAPPINGS["merge_quantized"] = MAPPINGS["quantized"]
+# the first merge alone: the flat formats' weighted centroids reach disk
+SCENARIOS["merge_quantized_clean"] = SCENARIOS["merge_quantized"][:7]
+MAPPINGS["merge_quantized_clean"] = MAPPINGS["quantized"]
+
 # force merges: flush first (buffered documents become a segment), the
 # merge policy's picks (TieredMergePolicy as Elasticsearch configures it),
 # ShuffleForcedMergePolicy's order of the inputs (by name, oldest and newest
