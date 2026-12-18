@@ -72,7 +72,8 @@
       "index_options": {
        "type": "int8_hnsw",
        "m": 32,
-       "ef_construction": 200
+       "ef_construction": 200,
+       "confidence_interval": 0.9
       }
      },
      "z": {
@@ -124,7 +125,8 @@
       "dims": 16,
       "index": true,
       "index_options": {
-       "type": "int8_flat"
+       "type": "int8_flat",
+       "confidence_interval": 0
       },
       "similarity": "l2_norm"
      },
@@ -3635,7 +3637,8 @@
       "index_options": {
        "type": "int8_hnsw",
        "m": 32,
-       "ef_construction": 200
+       "ef_construction": 200,
+       "confidence_interval": 0.9
       }
      },
      "z": {
@@ -3687,7 +3690,8 @@
       "dims": 16,
       "index": true,
       "index_options": {
-       "type": "int8_flat"
+       "type": "int8_flat",
+       "confidence_interval": 0
       },
       "similarity": "l2_norm"
      },

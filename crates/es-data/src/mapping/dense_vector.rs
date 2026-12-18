@@ -676,17 +676,15 @@ fn node_double(v: &Value) -> Result<f64, MappingError> {
     parsed.map(|d| sign * d).ok_or_else(|| failed("number_format_exception", format!("For input string: \"{t}\"")))
 }
 
-/// parseConfidenceInterval: a float when given. Elasticsearch accepts it
-/// with a deprecation warning, which this port cannot send yet.
-fn confidence_interval(v: Option<&Value>, full: &str, pending: &mut Pending) -> Result<Option<f32>, MappingError> {
+/// parseConfidenceInterval: a float when given, any value. The mapping
+/// keeps it; no vectors format reads it any more. Elasticsearch answers it
+/// with a deprecation warning header, which this port does not send
+/// (DIVERGENCES D-0006).
+fn confidence_interval(v: Option<&Value>) -> Result<Option<f32>, MappingError> {
     let Some(v) = v else {
         return Ok(None);
     };
-    let c = node_double(v)? as f32;
-    pending.unsupported(format!(
-        "[confidence_interval] in [index_options] on field [{full}] is not supported yet (it is deprecated)"
-    ));
-    Ok(Some(c))
+    Ok(Some(node_double(v)? as f32))
 }
 
 /// RescoreVector.fromIndexOptions for an index created on this version
@@ -753,7 +751,7 @@ fn parse_index_options(
         }
         IndexType::Int8Hnsw | IndexType::Int4Hnsw => {
             let (m, ef) = (map.remove("m"), map.remove("ef_construction"));
-            io.confidence_interval = confidence_interval(map.remove("confidence_interval"), full, pending)?;
+            io.confidence_interval = confidence_interval(map.remove("confidence_interval"))?;
             let (on_disk_rescore, threshold) = (map.remove("on_disk_rescore"), map.remove("flat_index_threshold"));
             io.m = node_int(m, DEFAULT_M)?;
             io.ef_construction = node_int(ef, DEFAULT_EF_CONSTRUCTION)?;
@@ -768,7 +766,7 @@ fn parse_index_options(
         }
         IndexType::Int8Flat | IndexType::Int4Flat => {
             let on_disk_rescore = map.remove("on_disk_rescore");
-            io.confidence_interval = confidence_interval(map.remove("confidence_interval"), full, pending)?;
+            io.confidence_interval = confidence_interval(map.remove("confidence_interval"))?;
             io.rescore_oversample = rescore_vector(map.remove("rescore_vector"), full, pending)?;
             if node_bool(on_disk_rescore, false)? {
                 return Err(iae(ON_DISK_RESCORE_UNSUPPORTED));
