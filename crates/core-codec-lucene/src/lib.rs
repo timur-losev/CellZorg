@@ -43,6 +43,7 @@ mod sorter;
 pub mod terms;
 pub mod terms_writer;
 pub mod vectors;
+pub mod hnsw;
 
 use input::ByteSliceInput;
 

@@ -31,7 +31,9 @@
 //   AbstractGeometryFieldMapper}.java (geo_point: PointParser.parse, parseAndConsumeFromObject, index)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (removeSyntheticVectorFields)
-//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse,
+//     getKnnVectorsFormatForField)
+//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (getDefaultKnnVectorsFormat)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -55,9 +57,10 @@
 // the mapping before indexing the document again. Not ported: runtime
 // fields (dynamic: runtime), dynamic templates and the dense_vector mapping
 // of long float arrays; each fails with feature_not_supported. So does a
-// vector value for an indexed dense_vector field (index: true) whose index
-// type is not `flat`; a flat one indexes it into the field's vectors, an
-// unindexed one stores it as a binary doc value (vector_value).
+// vector value for an indexed dense_vector field (index: true) whose format
+// is not ported (the quantized index types); a `flat` or `hnsw` one indexes
+// it into the field's vectors, an unindexed one stores it as a binary doc
+// value (vector_value).
 //
 // When the mapping has dense_vector fields, the stored _source is the
 // document re-written through the JSON generator without their values
@@ -745,8 +748,9 @@ fn remove_synthetic_vector_fields(node: &Node, path: &str, vectors: &HashSet<Str
 /// is refused, a null is no value; the first value of a field without a
 /// dimension count sets it through a mapping update (the document is
 /// parsed again once it is merged); an unindexed field stores the vector
-/// as a binary doc value; an indexed one of the `flat` index type indexes it
-/// into the field's vectors (the other index types are not ported yet).
+/// as a binary doc value; an indexed one of the `flat` or `hnsw` index type
+/// (or a byte or bit field without index_options) indexes it into the
+/// field's vectors (the other index types are not ported yet).
 fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &Node) -> Result<(), DocError> {
     if ctx.vectors.contains(&f.full_path) {
         return Err(failed_to_parse(
@@ -796,19 +800,35 @@ fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &
 /// parseKnnVectorAndIndex: the magnitude doc value of a normalized float
 /// vector (added first, with its own key), then the vector field, whose
 /// format is the one PerFieldFormatSupplier asks the mapper for
-/// (getKnnVectorsFormatForField): only `flat` is written so far.
+/// (getKnnVectorsFormatForField): the index type's format, or for a byte
+/// or bit field without index_options ES93HnswVectorsFormat with its
+/// defaults (the codec's default format for byte fields, which stores them
+/// under the float raw format: the same files). Only the flat and hnsw
+/// formats are written so far.
 fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32, doc: &str, node: &Node) -> Result<(), DocError> {
-    let ty = dv.index_options.as_ref().map(|io| io.ty);
-    if ty != Some(IndexType::Flat) {
-        let what = match ty {
-            Some(t) => format!("the [{}] index type", t.name()),
-            None => "the default vectors format".to_string(),
-        };
-        return Err(DocError::new(
-            "feature_not_supported",
-            format!("indexing a vector into dense_vector field [{}] with {what} is not supported yet", f.full_path),
-        ));
-    }
+    use es_codec::hnsw_vectors::{resolve_threshold, HNSW_FORMAT_NAME, HNSW_GRAPH_THRESHOLD};
+    let element = dv.element_type;
+    let io = dv.index_options.as_ref();
+    // (format, maxConn, graph threshold)
+    let (format, hnsw) = match io.map(|io| io.ty) {
+        Some(IndexType::Flat) => (es_codec::flat_vectors::FLAT_FORMAT_NAME, None),
+        Some(IndexType::Hnsw) => {
+            let io = io.expect("matched");
+            (HNSW_FORMAT_NAME, Some((io.m, resolve_threshold(io.flat_index_threshold, HNSW_GRAPH_THRESHOLD))))
+        }
+        // DEFAULT_MAX_CONN, the default threshold
+        None if matches!(element, ElementType::Byte | ElementType::Bit) => (HNSW_FORMAT_NAME, Some((16, HNSW_GRAPH_THRESHOLD))),
+        ty => {
+            let what = match ty {
+                Some(t) => format!("the [{}] index type", t.name()),
+                None => "the default vectors format".to_string(),
+            };
+            return Err(DocError::new(
+                "feature_not_supported",
+                format!("indexing a vector into dense_vector field [{}] with {what} is not supported yet", f.full_path),
+            ));
+        }
+    };
     let value = vector_value::knn_vector(&f.full_path, dv, dims, doc, node)?;
     if let Some(length) = value.magnitude {
         // FloatDocValuesField: the float's raw bits as a long
@@ -826,13 +846,17 @@ fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32
     if dv.index_options.as_ref().is_some_and(|io| io.on_disk_merge) {
         format_options.push(("on_disk_merge".to_string(), "true".to_string()));
     }
+    if let Some((m, threshold)) = hnsw {
+        format_options.push(("m".to_string(), m.to_string()));
+        format_options.push(("graph_threshold".to_string(), threshold.to_string()));
+    }
     let mut field = DocField::new(&f.full_path);
     field.vector = Some(KnnVector {
         schema: VectorSchema {
             dims: vector_value::vector_length(element, dims as usize) as u32,
             encoding: if element == ElementType::Float { 1 } else { 0 },
             similarity: vector_value::similarity_function(similarity, element),
-            format: "ES93FlatVectorFormat".to_string(),
+            format: format.to_string(),
             format_options,
         },
         data: value.data,

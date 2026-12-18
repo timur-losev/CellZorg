@@ -520,6 +520,12 @@ impl IndexWriter {
     }
 
     /// Documents in the in-memory buffer.
+    /// The vectors of field `name` in the documents buffered for the next
+    /// segment.
+    pub fn pending_vectors(&self, name: &str) -> usize {
+        self.buffer.pending_vectors(name)
+    }
+
     pub fn buffered_docs(&self) -> i32 {
         self.buffer.max_doc()
     }

@@ -646,6 +646,13 @@ impl Engine {
                     // below maxSeqNoOfUpdatesOrDeletes (the translog's max), so
                     // each one is compared against the document in safe access
                     self.vm.enforce();
+                    if self.check_vector_graphs(&fields).is_err() {
+                        // the operations were accepted in smaller segments:
+                        // a segment is written before the vector that would
+                        // need a graph (Elasticsearch builds the graph)
+                        self.refresh(Scope::Internal)?;
+                        self.check_vector_graphs(&fields).map_err(|e| format!("translog replay of [{id}]: {}", e.reason))?;
+                    }
                     let addr = match self.versions.get(&id).copied() {
                         Some(v) => self.writer.soft_update_document(v.loc, &fields, &es_norm)?,
                         None => self.writer.add_document(&fields, &es_norm)?,
@@ -851,6 +858,7 @@ impl Engine {
         // canOptimizeAddDocument ? 1 : VersionType.INTERNAL.updateVersion
         let version = if auto_id || current_version == NOT_FOUND { 1 } else { current_version + 1 };
 
+        self.check_vector_graphs(&fields).map_err(EngineError::Document)?;
         let seq_no = self.max_seq_no + 1;
         set_seq_id(&mut fields, version, seq_no, self.primary_term);
         // useLuceneUpdateDocument = !currentNotFoundOrDeleted
@@ -1245,6 +1253,35 @@ impl Engine {
             source: d.source.clone(),
             vectors: docs.vectors_of(loc.doc as usize),
         }))
+    }
+
+    /// Lucene99HnswVectorsWriter.FieldWriter.addValue starts building a
+    /// field's HNSW graph once the buffer holds enough of its vectors for a
+    /// graph to pay off (the format's graph threshold). Graphs are not
+    /// built here: the document whose vector would start one is refused
+    /// before it takes a sequence number.
+    fn check_vector_graphs(&self, fields: &[DocField]) -> Result<(), DocError> {
+        for f in fields {
+            let Some(knn) = &f.vector else { continue };
+            let Some(threshold) = knn.schema.format_options.iter().find(|(k, _)| k == "graph_threshold") else {
+                continue;
+            };
+            let threshold: i32 = threshold.1.parse().expect("a numeric graph threshold");
+            let count = self.writer.pending_vectors(&f.name) + 1;
+            if core_codec_lucene::hnsw::should_create_graph(threshold, count as i32) {
+                return Err(DocError {
+                    error_type: "feature_not_supported".into(),
+                    reason: format!(
+                        "a segment of {count} vectors of dense_vector field [{}] needs an HNSW graph, which is not supported yet",
+                        f.name
+                    ),
+                    caused_by: None,
+                    java: false,
+                    parse_location: None,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The vectors of a translog operation's document: TranslogDirectoryReader

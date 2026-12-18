@@ -25,7 +25,7 @@ Scenarios with auto-generated ids differ in every file holding an _id; for
 them the dump masks 15-byte ids and the byte check is informational.
 
 ES keeps documents it is still buffering in _N.fdt/_N.fdm, the vector files
-of the fields it met (.vec, .vemf, .vfi) and temp files before the segment
+of the fields it met (.vec, .vemf, .vfi, .vem, .vex) and temp files before the segment
 exists; those are left out of the per-step listing.
 """
 import argparse
@@ -324,6 +324,30 @@ MAPPINGS["vectors"] = {"properties": {
 }}
 
 
+# the hnsw index type and the default format of byte and bit fields
+# (ES93HnswVectorsFormat): the flat files under each field's suffix, then
+# the HNSW .vem and .vex; every segment stays below the size that makes a
+# graph worth building (1043 vectors with the default threshold), so the
+# metadata records no graph levels
+SCENARIOS["hnsw"] = [
+    ("index 0..39", "POST", "/_bulk", None, _vector_bulk(0, 40, {"v": 1, "u": 3, "l": 7, "b": 2, "bits": 5, "w": 4})),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 40..1039", "POST", "/_bulk", None, _vector_bulk(40, 1000, {"v": 1, "u": 9, "l": 1, "b": 3, "bits": 700, "w": 1})),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["hnsw"] = {"properties": {
+    "n": {"type": "long"},
+    "v": {"type": "dense_vector", "dims": 5, "similarity": "cosine", "index_options": {"type": "hnsw"}},
+    "u": {"type": "dense_vector", "dims": 3, "similarity": "cosine", "index_options": {"type": "hnsw", "m": 8}},
+    "l": {"type": "dense_vector", "dims": 3, "similarity": "l2_norm",
+          "index_options": {"type": "hnsw", "m": 24, "ef_construction": 50, "on_disk_merge": True}},
+    "b": {"type": "dense_vector", "dims": 4, "element_type": "byte", "similarity": "dot_product"},
+    "bits": {"type": "dense_vector", "dims": 24, "element_type": "bit", "similarity": "l2_norm"},
+    "o": {"properties": {"w": {"type": "dense_vector", "dims": 2, "similarity": "max_inner_product",
+                               "index_options": {"type": "hnsw", "flat_index_threshold": 2000}}}},
+}}
+
+
 # closing and reopening: the close verification force-flushes, the closed
 # copy (NoOpEngine) opens its translog once (a new generation), reopening
 # recovers and trims it; the primary term and the shard and index state
@@ -367,7 +391,7 @@ def listing(index_dir):
         seg = "_" + f.split(".")[0].split("_")[1]
         # stored fields and the vector files of a field its indexing met
         # (the format's writer opens them when it adds the field)
-        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm", ".vec", ".vemf", ".vfi"))
+        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm", ".vec", ".vemf", ".vfi", ".vem", ".vex"))
 
     return sorted(f for f in names if not buffered(f))
 

@@ -5,6 +5,7 @@
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsWriter.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsReader.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/DirectIOCapableLucene99FlatVectorsFormat.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93HnswVectorsFormat.java (fieldsReader)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -100,12 +101,14 @@ pub fn read_flat_format(
 }
 
 /// The search reader's vectors resolver: the raw vectors of a field the
-/// flat format wrote; None for a field of another format.
+/// flat format wrote, or the HNSW format (whose reader reads its vectors
+/// through the same flat format, under the same suffix); None for a field
+/// of another format.
 pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<FlatVectors>, BoxErr> {
     let Some((format, suffix)) = knn_field_format(info) else {
         return Ok(None);
     };
-    if format != FLAT_FORMAT_NAME {
+    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME {
         return Ok(None);
     }
     let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();

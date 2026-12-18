@@ -35,6 +35,7 @@ use core_codec_lucene::segment_writer::{
 
 use crate::bloom_filter;
 use crate::flat_vectors;
+use crate::hnsw_vectors;
 
 /// Lucene field that holds the document id (bloom-filtered postings).
 pub const ID_FIELD: &str = "_id";
@@ -221,10 +222,19 @@ pub fn write_es96_segment(
             dims: schema.dims,
             vectors: &f.vectors,
         };
-        assert_eq!(schema.format, flat_vectors::FLAT_FORMAT_NAME, "vector format {} is not written by this codec", schema.format);
         let raw = option("raw_format").unwrap_or(flat_vectors::RAW_FLOAT_BYTE_FORMAT);
         let on_disk_merge = option("on_disk_merge") == Some("true");
-        for (ext, bytes) in flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, on_disk_merge, max_doc) {
+        let format_files = match schema.format.as_str() {
+            flat_vectors::FLAT_FORMAT_NAME => {
+                flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, on_disk_merge, max_doc)
+            }
+            hnsw_vectors::HNSW_FORMAT_NAME => {
+                let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
+                hnsw_vectors::build_hnsw_format_files(seg_id, &suffix, &field, raw, on_disk_merge, m, max_doc)
+            }
+            other => panic!("vector format {other} is not written by this codec"),
+        };
+        for (ext, bytes) in format_files {
             let name = format!("{seg}_{suffix}.{ext}");
             vector_files.push(name[seg.len()..].to_string());
             files.push((name, bytes));

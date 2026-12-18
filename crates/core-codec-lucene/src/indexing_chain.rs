@@ -394,6 +394,12 @@ impl IndexingChain {
         &self.numbers
     }
 
+    /// The vectors the buffer holds for field `name` (the node count of
+    /// its vectors writer).
+    pub fn pending_vectors(&self, name: &str) -> usize {
+        self.by_name.get(name).map_or(0, |&i| self.fields[i].vectors.len())
+    }
+
     pub fn field_numbers_mut(&mut self) -> &mut FieldNumbers {
         &mut self.numbers
     }

@@ -12,6 +12,7 @@ pub mod cluster_state;
 pub mod es_segment;
 pub mod es_writer;
 pub mod flat_vectors;
+pub mod hnsw_vectors;
 pub mod index_metadata;
 pub mod settings_tree;
 pub mod smile;
