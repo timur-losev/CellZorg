@@ -22,7 +22,11 @@ pub fn java_float(f: f32) -> String {
     let (mant, exp) = sci.split_once('e').expect("scientific format");
     let exp: i32 = exp.parse().expect("exponent");
     let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();
-    let (digits, exp) = two_digits_when_closer(digits, exp, format!("{:.40e}", f.abs()), |t| t.parse::<f32>().ok() == Some(f.abs()));
+    let rounds = |t: &str| t.parse::<f32>().ok() == Some(f.abs());
+    let approx = format!("{:.40e}", f.abs());
+    let (digits, exp) = two_digits_when_closer(digits, exp, approx.clone(), rounds);
+    // an f32's decimal expansion has at most 112 significant digits
+    let (digits, exp) = even_on_tie(digits, exp, &approx, || format!("{:.120e}", f.abs()), rounds);
     let mut out = String::new();
     if f < 0.0 {
         out.push('-');
@@ -74,7 +78,11 @@ pub fn java_double(f: f64) -> String {
     let (mant, exp) = sci.split_once('e').expect("scientific format");
     let exp: i32 = exp.parse().expect("exponent");
     let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();
-    let (digits, exp) = two_digits_when_closer(digits, exp, format!("{:.40e}", f.abs()), |t| t.parse::<f64>().ok() == Some(f.abs()));
+    let rounds = |t: &str| t.parse::<f64>().ok() == Some(f.abs());
+    let approx = format!("{:.40e}", f.abs());
+    let (digits, exp) = two_digits_when_closer(digits, exp, approx.clone(), rounds);
+    // an f64's decimal expansion has at most 767 significant digits
+    let (digits, exp) = even_on_tie(digits, exp, &approx, || format!("{:.800e}", f.abs()), rounds);
     java_layout(f < 0.0, &digits, exp)
 }
 
@@ -100,6 +108,44 @@ fn two_digits_when_closer(digits: String, exp: i32, exact: String, rounds: impl 
     for (_, c, q) in candidates {
         if rounds(&format!("{c}e{q}")) {
             return if c % 10 == 0 { ((c / 10).to_string(), q + 1) } else { (c.to_string(), q + 1) };
+        }
+    }
+    (digits, exp)
+}
+
+/// Of two decimals of the shortest length equally close to the value,
+/// Float.toString / Double.toString take the one with the even
+/// significand, where Rust's shortest formatting takes the greater: a
+/// value lying exactly halfway between them (0.126953125f prints
+/// 0.12695312). `approx` is the value's decimal expansion to 41
+/// significant digits ("d.ddd...e<n>"), `exact` gives it in full (asked
+/// for only when `approx` shows a tie), `rounds` whether a decimal rounds
+/// to the value. The digits and the exponent of the decimal.
+fn even_on_tie(digits: String, exp: i32, approx: &str, exact: impl Fn() -> String, rounds: impl Fn(&str) -> bool) -> (String, i32) {
+    let n = digits.len();
+    // the expansion's digits when the value lies halfway after its n-th
+    // significant digit, within the decade of `digits`
+    let halfway = |expansion: &str| -> Option<u64> {
+        let (mant, e) = expansion.split_once('e')?;
+        if e.parse::<i32>().ok()? != exp {
+            return None;
+        }
+        let all: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).collect();
+        if all.len() <= n || all[n] != b'5' || all[n + 1..].iter().any(|&d| d != b'0') {
+            return None;
+        }
+        std::str::from_utf8(&all[..n]).ok()?.parse().ok()
+    };
+    if halfway(approx).is_none() {
+        return (digits, exp);
+    }
+    let Some(below) = halfway(&exact()) else { return (digits, exp) };
+    let q = exp - n as i32 + 1;
+    for c in [below, below + 1] {
+        if c % 2 == 0 && rounds(&format!("{c}e{q}")) {
+            let text = c.to_string();
+            let trimmed = text.trim_end_matches('0');
+            return (trimmed.to_string(), q + text.len() as i32 - 1);
         }
     }
     (digits, exp)
@@ -168,5 +214,30 @@ mod tests {
         assert_eq!(java_float(0.1), "0.1");
         assert_eq!(java_float(2.0), "2.0");
         assert_eq!(java_float(1.0e10), "1.0E10");
+        // halfway between two shortest decimals: the even one (as
+        // Elasticsearch prints these _score values)
+        assert_eq!(java_float(0.126953125), "0.12695312");
+        assert_eq!(java_float(0.0556640625), "0.055664062");
+        assert_eq!(java_float(0.158203125), "0.15820312");
+        assert_eq!(java_float(0.87546873), "0.87546873");
+    }
+
+    #[test]
+    fn halfway_values_take_the_even_decimal() {
+        // every f32 k / 2^m printed as Rust prints it differs from Java's
+        // choice only on a tie, and then by one in the last digit
+        for m in 1..=30 {
+            for k in (1u32..2000).step_by(7) {
+                let f = k as f32 / (1u64 << m) as f32;
+                let java = java_float(f);
+                let back: f32 = java.parse().unwrap();
+                assert_eq!(back, f, "{java} does not round to {f}");
+                let last = java.trim_end_matches(|c: char| !c.is_ascii_digit()).chars().last().unwrap();
+                let rust = format!("{f}");
+                if java.replace("E", "e") != rust && !java.contains('E') {
+                    assert!(last.to_digit(10).unwrap() % 2 == 0, "{java} (rust {rust})");
+                }
+            }
+        }
     }
 }

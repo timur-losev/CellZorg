@@ -8,7 +8,8 @@
 //   search/builder/SearchSourceBuilder.java (the knn section)
 //   search/dfs/DfsPhase.java (executeKnnVectorQuery, singleKnnSearch)
 //   search/internal/{ContextIndexSearcher (searchLeaf),CancellableBulkScorer}.java
-//   index/mapper/vectors/DenseVectorFieldMapper.java (createKnnQuery, createKnn{Float,Byte,Bit}Query)
+//   index/mapper/vectors/DenseVectorFieldMapper.java (createKnnQuery, createKnn{Float,Byte,Bit}Query,
+//     effectiveOversample, needsRescore, isFlat)
 //   common/lucene/search/function/MinScoreScorer.java
 //
 // k-nearest-neighbour search: the `knn` section of a search (one object or
@@ -21,8 +22,8 @@
 // request's query and the other entries. The knn query runs on each shard
 // on its own, as any query.
 //
-// The field's index type decides the search. A flat field is searched
-// exactly: every vector of a live document that passes the filters is
+// The field's index type decides the search. A flat field (`flat`,
+// `int8_flat`, `int4_flat`) is searched exactly: every vector of a live document that passes the filters is
 // scored (DenseVectorQuery). As the only query of a search, its documents
 // are scored in batches of at most 64 within the windows the cancellable
 // bulk scorer opens (4096 documents, doubling to 16384, each starting at
@@ -30,29 +31,37 @@
 // similarity threshold (a two-phase MinScoreScorer), under another query,
 // or in a segment with fewer live documents than maxDoc / 128, one by one.
 // The scorer's batched and single kernels round differently, so the path
-// shows in a score's last bits. An `hnsw` field (the default of byte and
-// bit fields) is searched approximately, num_candidates per segment, best
+// shows in a score's last bits. An hnsw field (`hnsw`, `int8_hnsw`,
+// `int4_hnsw`; the default of byte and bit fields, and int8_hnsw of float
+// fields below 384 dimensions) is searched approximately, num_candidates per segment, best
 // k per shard; segments without a graph are scored exhaustively, which is
 // exact (core_codec_lucene::knn). A similarity threshold keeps the
 // documents whose score reaches the threshold's score.
 //
-// Not served, each an explicit error: the quantized and bbq index types
-// and bfloat16 vectors (they score quantized or other vectors), segments
-// holding an HNSW graph, a filter on an hnsw field (Elasticsearch
-// post-filters it with a selectivity heuristic), query_vector_builder,
-// rescore_vector, inner_hits, _name, a flat knn query under another query,
-// and read-only indices (no mapping).
+// A segment is scored on the vectors of the format it was written with:
+// the raw vectors of the flat and hnsw formats, the quantized vectors of
+// the int8 and int4 ones (es_codec::knn_scorer::QuantizedScorer).
+//
+// Not served, each an explicit error: the bbq index types and bfloat16
+// vectors (they score other vectors), rescoring quantized vectors (a
+// mapping's rescore_vector oversample), segments holding an HNSW graph, an
+// approximate search over a segment written with a flat index type, a
+// filter on an hnsw field (Elasticsearch post-filters it with a
+// selectivity heuristic), query_vector_builder, rescore_vector,
+// inner_hits, _name, a flat knn query under another query, and read-only
+// indices (no mapping).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use core_codec_lucene::java_math::{min_f32, round_f32};
-use core_codec_lucene::knn::{exhaustive_top_k, merge_top_docs, next_bulk_batch};
+use core_codec_lucene::knn::{exhaustive_top_k, merge_top_docs, next_bulk_batch, OrdScorer};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{matching_docs_with_deleted, Query};
 use core_codec_lucene::vectors::knn_field_format;
 use es_codec::flat_vectors::{search_vectors, SearchVectors, FLAT_FORMAT_NAME};
-use es_codec::knn_scorer::{similarity_threshold, QueryVector, VectorScorer};
+use es_codec::knn_scorer::{similarity_threshold, QuantizedScorer, QueryVector, VectorScorer};
+use es_codec::quantized_vectors::SQ_FORMAT_NAME;
 use es_data::json::{JVal, Node as JNode};
 use es_data::mapping::dense_vector::{ElementType, IndexType};
 use es_data::mapping::{LeafKind, Mapping};
@@ -466,10 +475,13 @@ pub(crate) fn translate(
         ResolvedQueryVector::Floats(v) => QueryVector::Float(v),
         ResolvedQueryVector::Bytes(b) => QueryVector::Byte(b.into_iter().map(|x| x as i8).collect()),
     };
-    let hnsw = match dv.index_options.as_ref().map(|io| io.ty) {
-        Some(IndexType::Flat) => false,
-        Some(IndexType::Hnsw) => true,
-        None if matches!(element, ElementType::Byte | ElementType::Bit) => true,
+    // (approximate, quantized): isFlat, isQuantized
+    let (hnsw, quantized) = match dv.index_options.as_ref().map(|io| io.ty) {
+        Some(IndexType::Flat) => (false, false),
+        Some(IndexType::Hnsw) => (true, false),
+        Some(IndexType::Int8Flat | IndexType::Int4Flat) => (false, true),
+        Some(IndexType::Int8Hnsw | IndexType::Int4Hnsw) => (true, true),
+        None if matches!(element, ElementType::Byte | ElementType::Bit) => (true, false),
         other => {
             let what = other.map_or("the default vectors format".to_string(), |t| format!("the [{}] index type", t.name()));
             return Err(EsException::not_supported(format!(
@@ -477,13 +489,22 @@ pub(crate) fn translate(
             )));
         }
     };
+    // needsRescore over effectiveOversample: the request's rescore_vector
+    // is refused by the parser, the mapping's is here
+    let mapping_oversample = dv.index_options.as_ref().and_then(|io| io.rescore_oversample);
+    if let Some(oversample) = mapping_oversample.filter(|o| quantized && *o > 0.0) {
+        return Err(EsException::not_supported(format!(
+            "a knn search on dense_vector field [{field}] rescoring its quantized vectors (rescore_vector oversample [{oversample}]) is not supported yet"
+        )));
+    }
     let filter = match filters.len() {
         0 => None,
         _ => Some(Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: filters }),
     };
     if hnsw && filter.is_some() {
+        let ty = dv.index_options.as_ref().map_or("hnsw", |io| io.ty.name());
         return Err(EsException::not_supported(format!(
-            "a filtered knn search on dense_vector field [{field}] with the [hnsw] index type is not supported yet"
+            "a filtered knn search on dense_vector field [{field}] with the [{ty}] index type is not supported yet"
         )));
     }
     if hnsw && num_candidates < 1 {
@@ -525,25 +546,36 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
     for (li, leaf) in reader.leaves.iter().enumerate() {
         let Some(info) = leaf.seg.field(&plan.field) else { continue };
         let Some((format, _)) = knn_field_format(info) else { continue };
-        if plan.hnsw && format == FLAT_FORMAT_NAME {
+        if plan.hnsw && (format == FLAT_FORMAT_NAME || format == SQ_FORMAT_NAME) {
             return Err(EsException::not_supported(format!(
-                "an approximate knn search of field [{}] over a segment written with the [flat] index type is not supported yet",
+                "an approximate knn search of field [{}] over a segment written with a flat index type is not supported yet",
                 plan.field
             )));
         }
-        let (raw_format, vectors) = match search_vectors(&leaf.seg, info).map_err(read_error)? {
-            SearchVectors::Raw { raw_format, vectors } => (raw_format, vectors),
+        let search = search_vectors(&leaf.seg, info).map_err(read_error)?;
+        // the segment's scorer and its ordinals' documents: the raw formats
+        // score the raw vectors, the scalar-quantized ones the quantized
+        let (scorer, vector_docs): (Box<dyn OrdScorer + '_>, &[i32]) = match &search {
+            SearchVectors::Raw { raw_format, vectors } => {
+                (Box::new(VectorScorer::new(vectors, raw_format, plan.query.clone()).map_err(read_error)?), &vectors.docs)
+            }
+            SearchVectors::Quantized { vectors, .. } if vectors.docs.is_empty() => continue,
+            SearchVectors::Quantized { encoding, vectors } => {
+                let QueryVector::Float(query) = &plan.query else {
+                    return Err(EsException::internal(format!("field [{}] holds quantized vectors of a byte field", plan.field)));
+                };
+                (Box::new(QuantizedScorer::new(vectors, *encoding, query).map_err(read_error)?), &vectors.docs)
+            }
             SearchVectors::NotSupported(what) => {
                 return Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")));
             }
         };
-        let scorer = VectorScorer::new(&vectors, &raw_format, plan.query.clone()).map_err(read_error)?;
         let live = leaf.live.as_deref();
         let is_live = |doc: i32| live.is_none_or(|bits| bits[doc as usize]);
         if plan.hnsw {
             // Lucene99HnswVectorsReader.search: the live documents' ordinals
-            let accepted = |ord: usize| is_live(vectors.docs[ord]);
-            hnsw_lists.push(exhaustive_top_k(&scorer, &accepted, plan.num_candidates));
+            let accepted = |ord: usize| is_live(vector_docs[ord]);
+            hnsw_lists.push(exhaustive_top_k(&*scorer, &accepted, plan.num_candidates));
             hnsw_leaves.push(li);
             continue;
         }
@@ -553,7 +585,7 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
             Some(per_leaf) => {
                 let mut passing = per_leaf[li].iter().peekable();
                 let mut out = Vec::new();
-                for (ord, &doc) in vectors.docs.iter().enumerate() {
+                for (ord, &doc) in vector_docs.iter().enumerate() {
                     while passing.next_if(|d| **d < doc).is_some() {}
                     if passing.peek().is_some_and(|d| **d == doc) {
                         out.push((doc, ord));
@@ -561,7 +593,7 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
                 }
                 out
             }
-            None => vectors.docs.iter().enumerate().map(|(ord, &doc)| (doc, ord)).collect(),
+            None => vector_docs.iter().enumerate().map(|(ord, &doc)| (doc, ord)).collect(),
         };
         let num_docs = live.map_or(leaf.seg.max_doc as usize, |bits| bits.iter().filter(|b| **b).count());
         let bulk = top_level && plan.min_score.is_none() && num_docs >= (leaf.seg.max_doc >> 7) as usize;

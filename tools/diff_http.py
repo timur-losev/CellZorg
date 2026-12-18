@@ -17,6 +17,10 @@ A case is an object:
                          Content-Type) or a list of [name, value] pairs
                          (sent in order, repeats included)
   compare                false for setup / teardown steps (default true)
+  repeat                 how many times to send a setup step to each node
+                         (default 1): warm-up traffic, where ES's output
+                         depends on how far its JIT has compiled the code
+                         (DIVERGENCES D-0026)
   unordered_keys         true when ES itself does not fix the order of the
                          top-level keys (maps whose iteration order depends
                          on per-JVM identity hashes): the top-level members
@@ -227,6 +231,9 @@ def run(path):
         es = call(9200, c)
         cz = call(9201, c)
         if not c.get("compare", True):
+            for _ in range(c.get("repeat", 1) - 1):
+                call(9200, c)
+                call(9201, c)
             continue
         compared += 1
         es_body, cz_body = norm(es[2]), norm(cz[2])

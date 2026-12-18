@@ -11,7 +11,9 @@
 //   lucene/core/src/java/org/apache/lucene/util/quantization/QuantizedByteVectorValues.java
 //     (ScalarEncoding: PACKED_NIBBLE, SEVEN_BIT)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene104/OffHeapScalarQuantizedVectorValues.java
-//     (packNibbles)
+//     (packNibbles; the per-vector record the reader views)
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene104/Lucene104ScalarQuantizedVectorsReader.java
+//     (constructor, readFields, readField, FieldEntry.create, validateFieldEntry)
 //
 // Scalar-quantized float vectors of a segment: .vemq metadata and .veq data
 // beside the raw vectors the format delegates to. Each field's vectors are
@@ -28,16 +30,21 @@
 // normalize first, never come from Elasticsearch (it stores cosine float
 // vectors normalized under DOT_PRODUCT) and are refused.
 
-use crate::codec_util::ID_LENGTH;
+use std::collections::HashMap;
+
+use crate::codec_util::{self, ID_LENGTH};
+use crate::input::ByteSliceInput;
 use crate::java_math::{max_f32, max_f64, min_f32, min_f64, round_f32, round_f64};
 use crate::output::Output;
 use crate::vector_util::dot_product;
-use crate::vectors::{align, write_stored_meta};
+use crate::vectors::{align, read_stored_meta, write_stored_meta};
+use crate::CorruptIndex;
 
 pub const META_CODEC_NAME: &str = "Lucene104ScalarQuantizedVectorsFormatMeta";
 pub const VECTOR_DATA_CODEC_NAME: &str = "Lucene104ScalarQuantizedVectorsFormatData";
 pub const META_EXTENSION: &str = "vemq";
 pub const VECTOR_DATA_EXTENSION: &str = "veq";
+pub const VERSION_START: i32 = 0;
 pub const VERSION_CURRENT: i32 = 0;
 
 /// VectorSimilarityFunction ordinals the quantizer tells apart.
@@ -61,6 +68,15 @@ impl ScalarEncoding {
         match self {
             ScalarEncoding::PackedNibble => 1,
             ScalarEncoding::SevenBit => 2,
+        }
+    }
+
+    /// ScalarEncoding.fromWireNumber, for the two encodings modelled here
+    pub fn from_wire_number(n: u32) -> Option<ScalarEncoding> {
+        match n {
+            1 => Some(ScalarEncoding::PackedNibble),
+            2 => Some(ScalarEncoding::SevenBit),
+            _ => None,
         }
     }
 
@@ -333,9 +349,157 @@ pub fn build_scalar_quantized(
     Ok((meta.buf, data.buf))
 }
 
+/// Bytes after each quantized vector: the lower and upper interval and the
+/// additional correction (floats), then the quantized component sum (int).
+pub const CORRECTIONS_BYTES: usize = 3 * 4 + 4;
+
+/// One field of a .vemq / .veq pair, as the reader's FieldEntry and its
+/// off-heap quantized values see it.
+pub struct QuantizedVectors {
+    pub similarity: u8,
+    pub dims: u32,
+    /// the encoding's wire number (no vector: none was written)
+    pub wire_number: Option<u32>,
+    pub centroid: Vec<f32>,
+    pub centroid_dp: f32,
+    /// documents with a vector, in ordinal order
+    pub docs: Vec<i32>,
+    /// each vector's record in ordinal order: its quantized bytes, then
+    /// CORRECTIONS_BYTES of corrections (little-endian)
+    pub data: Vec<u8>,
+}
+
+/// One quantized vector's corrections.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corrections {
+    pub lower_interval: f32,
+    pub upper_interval: f32,
+    pub additional_correction: f32,
+    pub quantized_component_sum: i32,
+}
+
+impl QuantizedVectors {
+    /// The bytes of one record: the quantized vector and its corrections.
+    pub fn record_len(&self, encoding: ScalarEncoding) -> usize {
+        encoding.doc_packed_length(self.dims as usize) + CORRECTIONS_BYTES
+    }
+
+    /// The record of ordinal `ord`.
+    pub fn record(&self, encoding: ScalarEncoding, ord: usize) -> &[u8] {
+        let n = self.record_len(encoding);
+        &self.data[ord * n..(ord + 1) * n]
+    }
+}
+
+/// The corrections that follow a record's `vector_bytes` quantized bytes.
+pub fn corrections(record: &[u8], vector_bytes: usize) -> Corrections {
+    let word = |i: usize| {
+        let at = vector_bytes + 4 * i;
+        [record[at], record[at + 1], record[at + 2], record[at + 3]]
+    };
+    Corrections {
+        lower_interval: f32::from_le_bytes(word(0)),
+        upper_interval: f32::from_le_bytes(word(1)),
+        additional_correction: f32::from_le_bytes(word(2)),
+        quantized_component_sum: i32::from_le_bytes(word(3)),
+    }
+}
+
+/// Lucene104ScalarQuantizedVectorsReader: every field of the .vemq / .veq
+/// pair, keyed by field number.
+pub fn read_scalar_quantized(
+    vemq: &[u8],
+    veq: &[u8],
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+) -> crate::Result<HashMap<i32, QuantizedVectors>> {
+    codec_util::check_footer(vemq)?;
+    codec_util::check_footer(veq)?;
+    let mut meta = ByteSliceInput::new(vemq);
+    let version = codec_util::check_index_header(&mut meta, META_CODEC_NAME, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
+    let mut data_in = ByteSliceInput::new(veq);
+    let data_version =
+        codec_util::check_index_header(&mut data_in, VECTOR_DATA_CODEC_NAME, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
+    if version != data_version {
+        return Err(CorruptIndex::msg(0, format!("Format versions mismatch: meta={version}, vector data={data_version}")));
+    }
+    let mut out = HashMap::new();
+    loop {
+        let number = meta.read_le_i32()?;
+        if number == -1 {
+            break;
+        }
+        // readField: the encoding and the similarity, then FieldEntry.create
+        let encoding = meta.read_le_i32()?;
+        if encoding != ENCODING_FLOAT32 {
+            return Err(CorruptIndex::msg(meta.position(), format!("unexpected vector encoding [{encoding}]")));
+        }
+        let similarity = meta.read_le_i32()? as u8;
+        let dims = meta.read_vint()? as u32;
+        let offset = meta.read_vlong()? as u64;
+        let length = meta.read_vlong()? as u64;
+        let size = meta.read_vint()? as u64;
+        let (wire_number, centroid, centroid_dp) = if size > 0 {
+            let wire = meta.read_vint()? as u32;
+            let mut centroid = Vec::with_capacity(dims as usize);
+            for _ in 0..dims {
+                centroid.push(f32::from_bits(meta.read_le_i32()? as u32));
+            }
+            (Some(wire), centroid, f32::from_bits(meta.read_le_i32()? as u32))
+        } else {
+            (None, Vec::new(), 0.0)
+        };
+        let docs = read_stored_meta(&mut meta, veq, size)?;
+        // validateFieldEntry, for the encodings modelled here
+        if let Some(encoding) = wire_number.and_then(ScalarEncoding::from_wire_number) {
+            let expected = (encoding.doc_packed_length(dims as usize) + CORRECTIONS_BYTES) as u64 * size;
+            if expected != length {
+                return Err(CorruptIndex::msg(
+                    meta.position(),
+                    format!("vector data length {length} not matching size = {size} * (dims={dims} + 16) = {expected}"),
+                ));
+            }
+        }
+        let data = veq
+            .get(offset as usize..(offset + length) as usize)
+            .ok_or_else(|| CorruptIndex::msg(meta.position(), "vector data out of bounds".to_string()))?
+            .to_vec();
+        out.insert(number, QuantizedVectors { similarity, dims, wire_number, centroid, centroid_dp, docs, data });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_and_reads_a_field() {
+        let id = [3u8; ID_LENGTH];
+        let vectors: Vec<(i32, Vec<u8>)> = [(0, [0.5f32, -1.0, 0.25]), (2, [1.5, 0.0, -0.75])]
+            .iter()
+            .map(|(d, v)| (*d, v.iter().flat_map(|x| x.to_le_bytes()).collect()))
+            .collect();
+        let field = QuantizedField { number: 6, similarity: EUCLIDEAN, dims: 3, vectors: &vectors };
+        let suffix = "ES94ScalarQuantizedVectorsFormat_0";
+        let (vemq, veq) = build_scalar_quantized(&id, suffix, &[field], ScalarEncoding::SevenBit, 3).unwrap();
+        let read = read_scalar_quantized(&vemq, &veq, &id, suffix).unwrap();
+        let f = &read[&6];
+        assert_eq!((f.dims, f.wire_number, f.docs.clone()), (3, Some(2), vec![0, 2]));
+        assert_eq!(f.centroid, vec![1.0, -0.5, -0.25]);
+        assert_eq!(f.centroid_dp, dot_product(&f.centroid, &f.centroid));
+        let enc = ScalarEncoding::SevenBit;
+        let mut v = [0.5f32, -1.0, 0.25];
+        let mut q = [0u8; 3];
+        let r = scalar_quantize(EUCLIDEAN, &mut v, &mut q, 7, &f.centroid);
+        let record = f.record(enc, 0);
+        assert_eq!(&record[..3], &q);
+        let c = corrections(record, 3);
+        assert_eq!(
+            (c.lower_interval, c.upper_interval, c.additional_correction, c.quantized_component_sum),
+            (r.lower_interval, r.upper_interval, r.additional_correction, r.quantized_component_sum)
+        );
+    }
 
     #[test]
     fn encodings() {

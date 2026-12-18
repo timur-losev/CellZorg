@@ -8,6 +8,11 @@
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Float32VectorScorer.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int8VectorScorer.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/ESVectorUtil.java (hammingScore)
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94ScalarQuantizedVectorsFormat.java
+//     (ESQuantizedFlatVectorsScorer.getRandomVectorScorer(sim, values, float[]))
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int7uOSQVectorScorer.java
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int4VectorScorer.java
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int4Corrections.java
 //
 // Scoring a query vector against the raw vectors of a segment, as the
 // generic flat format's scorer does at search time on a node that loaded
@@ -21,12 +26,22 @@
 // formulas: (1 + dot) / 2 clamped at 0, 1 / (1 + distance), and the
 // maximum inner product scaling; byte dot products are scaled by
 // dims * 2^15, byte cosines are not clamped.
+//
+// A scalar-quantized field (int8: 7 bits, int4: packed 4 bits) is scored
+// on its quantized vectors: the query is quantized against the segment's
+// centroid (osq_query), compared by exact integer dot products, and the
+// result corrected with both vectors' intervals and correction terms. The
+// one-vector path corrects in Java float arithmetic, the batched path in
+// the native library (simdvec), and they round differently.
 
 use core_codec_lucene::java_math::max_f32;
 use core_codec_lucene::vectors::{FlatVectors, ENCODING_BYTE, ENCODING_FLOAT32};
 
+use core_codec_lucene::scalar_quantized::{corrections, QuantizedVectors, ScalarEncoding};
+
 use crate::flat_vectors::RAW_BIT_FORMAT;
-use crate::simdvec;
+use crate::osq_query::quantize_query;
+use crate::simdvec::{self, CorrectionParams};
 
 const EUCLIDEAN: u8 = 0;
 const COSINE: u8 = 2;
@@ -225,6 +240,116 @@ impl core_codec_lucene::knn::OrdScorer for VectorScorer<'_> {
     }
 }
 
+/// The quantized scorers' RandomVectorScorer over one segment's quantized
+/// vectors of a field (Int7uOSQVectorScorer, Int4VectorScorer).
+pub struct QuantizedScorer<'a> {
+    vectors: &'a QuantizedVectors,
+    encoding: ScalarEncoding,
+    vector_bytes: usize,
+    /// the quantized query, one value per byte
+    query: Vec<u8>,
+    params: CorrectionParams,
+}
+
+impl<'a> QuantizedScorer<'a> {
+    /// ESQuantizedFlatVectorsScorer.getRandomVectorScorer for a float query
+    /// of the field's dimensions: the query quantized with the encoding's
+    /// query bits (7 for int7, 4 for int4) against the centroid.
+    pub fn new(vectors: &'a QuantizedVectors, encoding: ScalarEncoding, query: &[f32]) -> Result<Self, String> {
+        let dims = vectors.dims as usize;
+        if query.len() != dims {
+            return Err(format!("vector query dimension: {} differs from field dimension: {dims}", query.len()));
+        }
+        if vectors.similarity == COSINE {
+            return Err("scoring quantized vectors under the COSINE similarity function is not supported".into());
+        }
+        if encoding == ScalarEncoding::PackedNibble && dims % 2 != 0 {
+            return Err(format!("int4 vectors need an even number of dimensions, got {dims}"));
+        }
+        let (quantized, c) = quantize_query(vectors.similarity, query, encoding.bits(), &vectors.centroid);
+        // LIMIT_SCALE: 1 / (2^bits - 1)
+        let scale = 1f32 / ((1i32 << encoding.bits()) - 1) as f32;
+        let params = CorrectionParams {
+            similarity: vectors.similarity,
+            dims: dims as i32,
+            query: c,
+            query_bit_scale: scale,
+            index_bit_scale: scale,
+            centroid_dp: vectors.centroid_dp,
+        };
+        let vector_bytes = encoding.doc_packed_length(dims);
+        Ok(QuantizedScorer { vectors, encoding, vector_bytes, query: quantized, params })
+    }
+
+    fn record(&self, ord: usize) -> &[u8] {
+        self.vectors.record(self.encoding, ord)
+    }
+
+    /// The integer dot product of the query and a quantized vector.
+    fn raw(&self, record: &[u8]) -> i32 {
+        let vector = &record[..self.vector_bytes];
+        match self.encoding {
+            ScalarEncoding::SevenBit => simdvec::dot_i7u(&self.query, vector),
+            ScalarEncoding::PackedNibble => simdvec::dot_i4(&self.query, vector),
+        }
+    }
+
+    /// score: the corrections in Java float arithmetic (applyCorrections,
+    /// Int4Corrections)
+    pub fn score(&self, ord: usize) -> f32 {
+        let record = self.record(ord);
+        let raw_score = self.raw(record) as f32;
+        let doc = corrections(record, self.vector_bytes);
+        let p = &self.params;
+        let ax = doc.lower_interval;
+        let lx = (doc.upper_interval - ax) * p.index_bit_scale;
+        let ay = p.query.lower_interval;
+        let ly = (p.query.upper_interval - ay) * p.query_bit_scale;
+        let y1 = p.query.quantized_component_sum as f32;
+        let x1 = doc.quantized_component_sum as f32;
+        let score = ax * ay * p.dims as f32 + ay * lx * x1 + ax * ly * y1 + lx * ly * raw_score;
+        let q_ac = p.query.additional_correction;
+        match p.similarity {
+            EUCLIDEAN => {
+                let score = q_ac + doc.additional_correction - 2.0 * score;
+                normalize_distance(max_f32(score, 0.0))
+            }
+            MAXIMUM_INNER_PRODUCT => scale_max_inner_product(score + (q_ac + doc.additional_correction - p.centroid_dp)),
+            _ => {
+                let score = score + (q_ac + doc.additional_correction - p.centroid_dp);
+                normalize_to_unit_interval(core_codec_lucene::java_math::min_f32(1.0, max_f32(score, -1.0)))
+            }
+        }
+    }
+
+    /// bulkScore: the integer dot products, then the library's bulk
+    /// corrections
+    pub fn bulk_score(&self, ords: &[usize]) -> Vec<f32> {
+        let records: Vec<&[u8]> = ords.iter().map(|&o| self.record(o)).collect();
+        let mut scores: Vec<f32> = records.iter().map(|r| self.raw(r) as f32).collect();
+        simdvec::apply_corrections_bulk(&self.params, &records, self.vector_bytes, &mut scores);
+        scores
+    }
+}
+
+impl core_codec_lucene::knn::OrdScorer for QuantizedScorer<'_> {
+    fn max_ord(&self) -> usize {
+        self.vectors.docs.len()
+    }
+
+    fn ord_to_doc(&self, ord: usize) -> i32 {
+        self.vectors.docs[ord]
+    }
+
+    fn score(&self, ord: usize) -> f32 {
+        QuantizedScorer::score(self, ord)
+    }
+
+    fn bulk_score(&self, ords: &[usize]) -> Vec<f32> {
+        QuantizedScorer::bulk_score(self, ords)
+    }
+}
+
 /// DenseVectorFieldMapper's similarity threshold for `knn.similarity`:
 /// the score a document needs (VectorSimilarity.score), for the field's
 /// similarity name and element type.
@@ -265,6 +390,35 @@ mod tests {
         let s = VectorScorer::new(&f, "Lucene99FlatVectorsFormat", QueryVector::Float(vec![1.0, 1.0])).unwrap();
         assert_eq!(s.score(0), 4.0);
         assert_eq!(s.score(1), 1.0 / 3.5);
+    }
+
+    #[test]
+    fn quantized_scores_approach_the_float_ones() {
+        use core_codec_lucene::scalar_quantized::{build_scalar_quantized, read_scalar_quantized, QuantizedField};
+        let dims = 18usize;
+        let docs: Vec<Vec<f32>> = (0..20).map(|d| (0..dims).map(|i| ((d * 7 + i * 3) % 11) as f32 / 5.0 - 1.0).collect()).collect();
+        let rows: Vec<(i32, Vec<u8>)> = docs.iter().enumerate().map(|(d, v)| (d as i32, v.iter().flat_map(|x| x.to_le_bytes()).collect())).collect();
+        let query: Vec<f32> = (0..dims).map(|i| (i % 5) as f32 / 4.0 - 0.5).collect();
+        let id = [1u8; 16];
+        for (encoding, tolerance) in [(ScalarEncoding::SevenBit, 0.02f32), (ScalarEncoding::PackedNibble, 0.15)] {
+            let field = QuantizedField { number: 0, similarity: EUCLIDEAN, dims: dims as u32, vectors: &rows };
+            let (vemq, veq) = build_scalar_quantized(&id, "s", &[field], encoding, 20).unwrap();
+            let read = read_scalar_quantized(&vemq, &veq, &id, "s").unwrap();
+            let scorer = QuantizedScorer::new(&read[&0], encoding, &query).unwrap();
+            let ords: Vec<usize> = (0..20).collect();
+            let bulk = scorer.bulk_score(&ords);
+            for (d, v) in docs.iter().enumerate() {
+                let dist: f32 = v.iter().zip(&query).map(|(a, b)| (a - b) * (a - b)).sum();
+                let exact = 1.0 / (1.0 + dist);
+                let single = scorer.score(d);
+                assert!((single - exact).abs() <= tolerance * exact, "{encoding:?} doc {d}: {single} vs {exact}");
+                assert!((bulk[d] - single).abs() <= 1e-3 * single, "{encoding:?} doc {d}: bulk {} vs {single}", bulk[d]);
+            }
+        }
+        let field = QuantizedField { number: 0, similarity: EUCLIDEAN, dims: dims as u32, vectors: &rows };
+        let (vemq, veq) = build_scalar_quantized(&id, "s", &[field], ScalarEncoding::SevenBit, 20).unwrap();
+        let read = read_scalar_quantized(&vemq, &veq, &id, "s").unwrap();
+        assert!(QuantizedScorer::new(&read[&0], ScalarEncoding::SevenBit, &query[..3]).is_err());
     }
 
     #[test]

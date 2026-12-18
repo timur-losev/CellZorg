@@ -198,6 +198,27 @@ impl FlatVectors {
     }
 }
 
+/// OrdToDocDISIReaderConfiguration.fromStoredMeta: the documents of the
+/// `size` vectors of a field, in ordinal order (the IndexedDISI and the
+/// ordinal-to-doc table live in `data`).
+pub(crate) fn read_stored_meta(meta: &mut ByteSliceInput, data: &[u8], size: u64) -> Result<Vec<i32>> {
+    let docs_offset = meta.read_le_i64()?;
+    let docs_length = meta.read_le_i64()?;
+    let _jump_table_entry_count = meta.read_le_i16()?;
+    let dense_rank_power = meta.read_u8()? as i8;
+    if docs_offset > -1 {
+        let _addresses_offset = meta.read_le_i64()?;
+        let block_shift = meta.read_vint()? as u32;
+        load_monotonic_meta(meta, size, block_shift)?;
+        let _addresses_length = meta.read_le_i64()?;
+    }
+    Ok(match docs_offset {
+        -2 => Vec::new(),
+        -1 => (0..size as i32).collect(),
+        off => disi_all_docs(data, off as u64, docs_length as u64, dense_rank_power, size)?,
+    })
+}
+
 /// Lucene99FlatVectorsReader: every field of the .vemf / .vec pair, keyed by
 /// field number.
 pub fn read_flat_vectors(
@@ -228,22 +249,7 @@ pub fn read_flat_vectors(
         let length = meta.read_vlong()? as u64;
         let dims = meta.read_vint()? as u32;
         let size = meta.read_le_i32()? as u64;
-        // OrdToDocDISIReaderConfiguration.fromStoredMeta
-        let docs_offset = meta.read_le_i64()?;
-        let docs_length = meta.read_le_i64()?;
-        let _jump_table_entry_count = meta.read_le_i16()?;
-        let dense_rank_power = meta.read_u8()? as i8;
-        if docs_offset > -1 {
-            let _addresses_offset = meta.read_le_i64()?;
-            let block_shift = meta.read_vint()? as u32;
-            load_monotonic_meta(&mut meta, size, block_shift)?;
-            let _addresses_length = meta.read_le_i64()?;
-        }
-        let docs: Vec<i32> = match docs_offset {
-            -2 => Vec::new(),
-            -1 => (0..size as i32).collect(),
-            off => disi_all_docs(vec, off as u64, docs_length as u64, dense_rank_power, size)?,
-        };
+        let docs = read_stored_meta(&mut meta, vec, size)?;
         let width = if encoding as u8 == ENCODING_BYTE { 1 } else { 4 };
         if length != size * dims as u64 * width {
             return Err(CorruptIndex::msg(

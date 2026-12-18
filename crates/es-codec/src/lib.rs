@@ -14,6 +14,7 @@ pub mod es_writer;
 pub mod flat_vectors;
 pub mod hnsw_vectors;
 pub mod knn_scorer;
+pub mod osq_query;
 pub mod quantized_vectors;
 pub mod simdvec;
 pub mod index_metadata;

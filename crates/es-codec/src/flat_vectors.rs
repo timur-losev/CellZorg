@@ -10,6 +10,7 @@
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/DirectIOCapableLucene99FlatVectorsFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93HnswVectorsFormat.java (fieldsReader)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94ScalarQuantizedVectorsFormat.java (fieldsReader)
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94HnswScalarQuantizedVectorsFormat.java (fieldsReader)
 //
 // The `flat` index type of a dense_vector field: ES93FlatVectorFormat over
 // ES93GenericFlatVectorsFormat, which records per field the raw format it
@@ -18,7 +19,9 @@
 // bit vectors. The format searches by scoring every vector. A search
 // reads a field's raw vectors and the raw format they were written with
 // (whose scorer it takes) from the flat format, or from the HNSW format
-// when the segment holds no graph for the field.
+// when the segment holds no graph for the field; from the scalar-quantized
+// formats (int8 and int4, flat or HNSW without a graph) it reads the
+// quantized vectors, which those formats score.
 
 use std::collections::HashMap;
 
@@ -28,6 +31,9 @@ use core_codec_lucene::input::ByteSliceInput;
 use core_codec_lucene::output::Output;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 use core_codec_lucene::vectors::{build_flat_vectors, knn_field_format, read_flat_vectors, FlatVectorField, FlatVectors};
+use core_codec_lucene::scalar_quantized::{self, read_scalar_quantized, QuantizedVectors, ScalarEncoding};
+
+use crate::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
 
 /// ES93FlatVectorFormat.NAME: the PerFieldKnnVectorsFormat name.
 pub const FLAT_FORMAT_NAME: &str = "ES93FlatVectorFormat";
@@ -128,29 +134,46 @@ pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<Flat
 pub enum SearchVectors {
     /// the raw format named in the .vfi, and the raw vectors
     Raw { raw_format: String, vectors: FlatVectors },
+    /// the scalar-quantized vectors of an int8 or int4 field
+    Quantized { encoding: ScalarEncoding, vectors: QuantizedVectors },
     /// a format or segment shape the search does not read (the reason)
     NotSupported(String),
 }
 
-/// The raw vectors a search scores for a field of the flat format or of
-/// the HNSW format without a graph in this segment (ES93FlatVectorFormat
-/// and ES93HnswVectorsFormat fieldsReader, through
-/// ES93GenericFlatVectorsReader); the scalar-quantized formats score
-/// their quantized vectors, which is not served.
+/// The vectors a search scores for a field of a segment without an HNSW
+/// graph for it: the raw vectors of the flat and HNSW formats
+/// (ES93FlatVectorFormat and ES93HnswVectorsFormat fieldsReader, through
+/// ES93GenericFlatVectorsReader), the quantized vectors of the
+/// scalar-quantized ones (ES94ScalarQuantizedVectorsFormat and
+/// ES94HnswScalarQuantizedVectorsFormat, through Lucene's
+/// Lucene104ScalarQuantizedVectorsReader).
 pub fn search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVectors, BoxErr> {
     let Some((format, suffix)) = knn_field_format(info) else {
         return Ok(SearchVectors::NotSupported(format!("field [{}] of segment [{}] indexes no vectors", info.name, seg.seg_name)));
     };
-    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME {
+    let quantized = format == SQ_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME;
+    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME && !quantized {
         return Ok(SearchVectors::NotSupported(format!("vectors of the format [{format}]")));
     }
     let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
     let get = |ext: &str| load(ext).ok_or_else(|| format!("missing .{ext} of vector format {suffix}"));
-    if format == crate::hnsw_vectors::HNSW_FORMAT_NAME {
+    if format == crate::hnsw_vectors::HNSW_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME {
         let (entries, _) = core_codec_lucene::hnsw::read_hnsw_entries(&get("vem")?, &get("vex")?, &seg.seg_id, &suffix)?;
         if !entries.contains_key(&info.number) {
             return Ok(SearchVectors::NotSupported(format!("a segment holding an HNSW graph for field [{}]", info.name)));
         }
+    }
+    if quantized {
+        let mut fields =
+            read_scalar_quantized(&get(scalar_quantized::META_EXTENSION)?, &get(scalar_quantized::VECTOR_DATA_EXTENSION)?, &seg.seg_id, &suffix)?;
+        let vectors = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
+        let wire = vectors.wire_number;
+        return Ok(match wire.map(ScalarEncoding::from_wire_number) {
+            Some(Some(encoding)) => SearchVectors::Quantized { encoding, vectors },
+            Some(None) => SearchVectors::NotSupported(format!("quantized vectors of the scalar encoding [{}]", wire.unwrap_or(0))),
+            // no vector in this segment: nothing to score
+            None => SearchVectors::Quantized { encoding: ScalarEncoding::SevenBit, vectors },
+        });
     }
     let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, &seg.seg_id, &suffix)?;
     let raw_format = raw.get(&info.number).cloned().ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
