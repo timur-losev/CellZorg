@@ -156,6 +156,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-18 | `_source` filtering, document field-name checks, JSON comments (b94f26d) | 418 (16.1%): no regressions; 18 new passes (11 of `search/10_source_filtering`, the 6 include/exclude cases of `mget/70_source_filtering`, `get_source/70_source_filtering`) |
 | 2026-12-18 | update API, bulk update items (ed41777) | 433 (16.7%): no regressions; 15 new passes (14 of `update/*`, `bulk/40_source`) |
 | 2026-12-18 | update index settings, index blocks (43f8254) | 446 (17.2%): no regressions; 13 new passes (9 of `indices.put_settings/*`, `indices.exists/20_read_only_index`, 3 of the simulate template APIs) |
+| 2026-12-18 | add and remove index block APIs, ack timeouts, dense_vector mappings (a83493e) | 463 (17.8%): no regressions; 17 new passes (9 of `search.vectors/180_update_dense_vector_type`, 6 of `search.vectors/80_dense_vector_indexed_by_default`, 2 of `indices.blocks/10_basic`) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
