@@ -160,6 +160,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-18 | update API, bulk update items (ed41777) | 433 (16.7%): no regressions; 15 new passes (14 of `update/*`, `bulk/40_source`) |
 | 2026-12-18 | update index settings, index blocks (43f8254) | 446 (17.2%): no regressions; 13 new passes (9 of `indices.put_settings/*`, `indices.exists/20_read_only_index`, 3 of the simulate template APIs) |
 | 2026-12-18 | add and remove index block APIs, ack timeouts, dense_vector mappings (a83493e) | 463 (17.8%): no regressions; 17 new passes (9 of `search.vectors/180_update_dense_vector_type`, 6 of `search.vectors/80_dense_vector_indexed_by_default`, 2 of `indices.blocks/10_basic`) |
+| 2026-12-18 | dense_vector values: unindexed, flat and graph-less HNSW (84fe63f) | 474 (18.3%): no regressions; 11 new passes (5 of `search.vectors/45_knn_search_bit`, 2 of `search.vectors/45_knn_search_bit_flat`, `search.vectors/40_knn_search`, `search.vectors/42_knn_search_flat`, 2 of `search.vectors/270_dense_vector_query*`) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
