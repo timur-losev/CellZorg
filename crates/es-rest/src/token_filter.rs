@@ -17,7 +17,7 @@
 
 use es_data::json::{JVal, Node};
 
-use crate::json::{java_double, string};
+use crate::json::string;
 
 /// What a TokenFilter answers for a property: TokenFilter.INCLUDE_ALL,
 /// null, or another filter for the property's value.
@@ -160,33 +160,8 @@ pub(crate) fn write_node(n: &Node, out: &mut String) {
     }
 }
 
-/// A scalar as copied: an integer token is written as the int, long or
-/// BigInteger it holds (so `-0` is `0`), another number as the double it
-/// holds (Double.toString; non-finite values as quoted strings, Jackson's
-/// default for them).
+/// A scalar as copied (integers as their value, other numbers through
+/// Double.toString, strings re-escaped).
 pub(crate) fn scalar(v: &JVal) -> String {
-    match v {
-        JVal::Null => "null".into(),
-        JVal::Bool(b) => b.to_string(),
-        JVal::Str(s) => string(s),
-        JVal::Num { raw, is_int: true } => {
-            let digits = raw.strip_prefix('-').unwrap_or(raw);
-            if digits.bytes().all(|b| b == b'0') {
-                "0".into()
-            } else {
-                raw.clone()
-            }
-        }
-        JVal::Num { raw, is_int: false } => {
-            let d: f64 = raw.parse().unwrap_or(0.0);
-            if d.is_nan() {
-                "\"NaN\"".into()
-            } else if d.is_infinite() {
-                if d > 0.0 { "\"Infinity\"".into() } else { "\"-Infinity\"".into() }
-            } else {
-                java_double(d)
-            }
-        }
-        JVal::Obj(_) | JVal::Arr(_) => unreachable!("not a scalar"),
-    }
+    es_data::json::copy_scalar(v)
 }

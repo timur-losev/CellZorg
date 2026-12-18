@@ -26,6 +26,7 @@
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/CommonAnalysisPlugin.java
 //   server/src/main/java/org/elasticsearch/index/similarity/SimilarityService.java (built-in similarities)
 //   server/src/main/java/org/elasticsearch/common/Numbers.java (exact int conversions)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (syntheticVectorFields)
 //
 // Failures surface in Elasticsearch's order: parameters in the order the
 // (HashMap-ordered) mapping holds them, each failing as it is parsed, then
@@ -34,7 +35,8 @@
 // mapping Elasticsearch would accept (Pending).
 //
 // The mapping model for the field types the write path supports: object,
-// text, keyword, long, integer, short, byte, float, double, date, boolean.
+// text, keyword, long, integer, short, byte, float, double, date, boolean,
+// ip, binary, geo_point, dense_vector (its parameters: mapping/dense_vector.rs).
 // Every parameter ES accepts for these types is either honoured or rejected
 // with an explicit "not supported yet" error; unknown parameters and types
 // fail the way ES fails them. Multi-fields are kept sorted by full path
@@ -54,6 +56,8 @@ use serde_json::Value;
 use crate::date::DateFormat;
 
 /// Lucene IndexWriter.MAX_TERM_LENGTH, the keyword preflight limit.
+pub mod dense_vector;
+
 pub const MAX_TERM_LENGTH: usize = 32766;
 /// TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
 pub const POSITION_INCREMENT_GAP: u32 = 100;
@@ -167,6 +171,7 @@ pub enum LeafKind {
     Binary,
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
     GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
+    DenseVector(Box<dense_vector::DenseVector>),
 }
 
 impl LeafKind {
@@ -181,6 +186,7 @@ impl LeafKind {
             LeafKind::Ip { .. } => "ip",
             LeafKind::Binary => "binary",
             LeafKind::GeoPoint { .. } => "geo_point",
+            LeafKind::DenseVector(_) => "dense_vector",
         }
     }
 }
@@ -676,6 +682,29 @@ impl Mapping {
         count(&self.root)
     }
 
+    /// MappingLookup.syntheticVectorFields: the full paths of the fields
+    /// whose values the stored _source leaves out, to be put back from the
+    /// index when fetched. Every dense_vector field: its mapper has a
+    /// synthetic vectors loader once index.mapping.exclude_source_vectors
+    /// is true (the default on indices of this version) and the source is
+    /// stored (always, here).
+    pub fn synthetic_vector_fields(&self) -> std::collections::HashSet<String> {
+        fn collect(o: &ObjectMapping, out: &mut std::collections::HashSet<String>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_)) => {
+                        out.insert(f.full_path.clone());
+                    }
+                    Mapper::Leaf(_) => {}
+                    Mapper::Object(child) => collect(child, out),
+                }
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        collect(&self.root, &mut out);
+        out
+    }
+
     /// The mapping a dynamic update gives (MetadataMappingService merging a
     /// MAPPING_AUTO_UPDATE): every new mapper inserted at its path, parents
     /// first. A path the mapping already holds (a concurrent update added
@@ -889,7 +918,7 @@ pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, Mapping
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip",
-    "binary", "geo_point",
+    "binary", "geo_point", "dense_vector",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -909,6 +938,9 @@ fn parse_mapper(
 ) -> Result<Option<Mapper>, MappingError> {
     if ty == "object" {
         return parse_object(full, key, obj, pending).map(|o| Some(Mapper::Object(o)));
+    }
+    if ty == "dense_vector" {
+        return dense_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
@@ -1018,6 +1050,48 @@ const GEO_POINT_PARAMS: &[&str] = &[
 /// Parameter.acceptsNull
 const NULLABLE_PARAMS: &[&str] = &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric"];
 
+/// FieldMapper.Builder.parse's own keys, whatever the field type: `type`,
+/// the multi-fields, copy_to, boost and synthetic_source_keep. True when
+/// `k` is one of them (handled).
+#[allow(clippy::too_many_arguments)]
+fn builder_param(
+    k: &str,
+    v: &Value,
+    full: &str,
+    name: &str,
+    in_multi_field: bool,
+    multi_fields: &mut Vec<FieldMapping>,
+    pending: &mut Pending,
+    unsupported: &dyn Fn(&str) -> String,
+) -> Result<bool, MappingError> {
+    match k {
+        "type" => {}
+        "fields" => parse_multi_fields(multi_fields, full, name, v, in_multi_field, pending)?,
+        "copy_to" => {
+            // TypeParsers.parseCopyFields, then CopyTo.withAddedFields
+            // (List.copyOf: a null throws an NPE without a message)
+            let has_null = match v {
+                Value::Null => true,
+                Value::Array(a) => a.iter().any(Value::is_null),
+                _ => false,
+            };
+            if has_null {
+                return Err(failed("null_pointer_exception", "null"));
+            }
+            if !matches!(v, Value::Array(a) if a.is_empty()) {
+                pending.unsupported(unsupported(k));
+            }
+        }
+        "boost" => return Err(mpe(format!("Unknown parameter [boost] on mapper [{name}]"))),
+        "synthetic_source_keep" => {
+            source_keep_mode(v)?;
+            pending.unsupported(unsupported(k));
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// FieldMapper.Builder.parse for a field named `name` (its leaf name, as
 /// messages print it) at `full`: the parameters in the map's order, each
 /// failing when parsed; then validate(); build-time checks are pending.
@@ -1093,37 +1167,10 @@ fn parse_leaf(
     let mut index_terms = false;
     let mut format_supported = true;
     for (k, v) in obj {
-        let k = k.as_str();
-        match k {
-            "type" => continue,
-            "fields" => {
-                parse_multi_fields(&mut f.multi_fields, full, name, v, in_multi_field, pending)?;
-                continue;
-            }
-            "copy_to" => {
-                // TypeParsers.parseCopyFields, then CopyTo.withAddedFields
-                // (List.copyOf: a null throws an NPE without a message)
-                let has_null = match v {
-                    Value::Null => true,
-                    Value::Array(a) => a.iter().any(Value::is_null),
-                    _ => false,
-                };
-                if has_null {
-                    return Err(failed("null_pointer_exception", "null"));
-                }
-                if !matches!(v, Value::Array(a) if a.is_empty()) {
-                    pending.unsupported(unsupported(k));
-                }
-                continue;
-            }
-            "boost" => return Err(mpe(format!("Unknown parameter [boost] on mapper [{name}]"))),
-            "synthetic_source_keep" => {
-                source_keep_mode(v)?;
-                pending.unsupported(unsupported(k));
-                continue;
-            }
-            _ => {}
+        if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, pending, &unsupported)? {
+            continue;
         }
+        let k = k.as_str();
         let Some(&param) = params.iter().find(|p| **p == k) else {
             return Err(mpe(format!("unknown parameter [{k}] on mapper [{name}] of type [{ty}]")));
         };
@@ -1529,6 +1576,9 @@ fn parse_multi_fields(
         }
         if NON_FIELD_TYPES.contains(&ty.as_str()) {
             return Err(mpe(format!("Type [{ty}] cannot be used in multi field")));
+        }
+        if ty == "dense_vector" {
+            return Err(dense_vector::not_in_multi_fields(sub));
         }
         let sub_full = format!("{full}.{sub}");
         if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {

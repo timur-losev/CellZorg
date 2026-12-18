@@ -17,6 +17,7 @@
 //   server/src/main/java/org/elasticsearch/index/store/Store.java (createEmpty, associateIndexWithNewTranslog)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java, VersionConflictEngineException.java (messages)
 //   server/src/main/java/org/elasticsearch/common/lucene/uid/VersionsAndSeqNoResolver.java (loadDocIdAndVersion)
+//   server/src/main/java/org/elasticsearch/index/engine/TranslogDirectoryReader.java (stored fields read directly)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -1175,6 +1176,9 @@ impl Engine {
                     if let Some(Operation::Index { version, seq_no, primary_term, source, routing, .. }) =
                         self.translog.read_operation(location)?
                     {
+                        // TranslogDirectoryReader: the source as sent, unless
+                        // the mapping has vector fields (es_data stored_source)
+                        let source = es_data::document::stored_source(&self.mapping, &source);
                         return Ok(Some(GetResult { version, seq_no, primary_term, routing, source }));
                     }
                 }

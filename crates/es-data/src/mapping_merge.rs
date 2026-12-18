@@ -17,6 +17,7 @@
 //     TextParams.java, NumberFieldMapper.java, DateFieldMapper.java, BooleanFieldMapper.java,
 //     IpFieldMapper.java, BinaryFieldMapper.java, GeoPointFieldMapper.java,
 //     AbstractGeometryFieldMapper.java (getParameters order, updateable flags)
+//   (dense_vector's merge rules: mapping/dense_vector.rs)
 //
 // A put-mapping update (MergeReason.MAPPING_UPDATE) merged into the current
 // mapping. Elasticsearch re-parses the stored mapping into builders and
@@ -38,6 +39,7 @@
 use core_codec_lucene::java_hash::hash_map_order;
 
 use crate::document::TOTAL_FIELDS_LIMIT;
+use crate::mapping::dense_vector::{self, Invalid};
 use crate::mapping::{FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping};
 
 /// A mapping update Elasticsearch refuses.
@@ -48,6 +50,8 @@ pub enum MergeError {
     IllegalArgument(String),
     /// a MapperException (500): an object's `enabled` changed
     Mapper(String),
+    /// a MapperParsingException thrown by a merged field's validate() (400)
+    MapperParsing(String),
     /// a parse or build failure, which MapperService wraps as
     /// "Failed to parse mapping: ..."
     Parse(MappingError),
@@ -209,6 +213,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_z_value"),
             Param::updateable("meta"),
         ],
+        // merged by dense_vector::merge
+        LeafKind::DenseVector(_) => Vec::new(),
     }
 }
 
@@ -262,12 +268,21 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
     if from != to {
         return Err(MergeError::IllegalArgument(format!("mapper [{full}] cannot be changed from type [{from}] to [{to}]")));
     }
-    let conflicts: Vec<String> = params(existing)
-        .iter()
-        .zip(params(incoming).iter())
-        .filter(|(mine, theirs)| !mine.accepts(theirs))
-        .map(|(mine, theirs)| format!("Cannot update parameter [{}] from [{}] to [{}]", mine.name, mine.shown, theirs.shown))
-        .collect();
+    let dense = match (&existing.kind, &incoming.kind) {
+        (LeafKind::DenseVector(mine), LeafKind::DenseVector(theirs)) => {
+            Some(dense_vector::merge(existing, mine, incoming, theirs))
+        }
+        _ => None,
+    };
+    let conflicts: Vec<String> = match &dense {
+        Some(merge) => merge.conflicts.clone(),
+        None => params(existing)
+            .iter()
+            .zip(params(incoming).iter())
+            .filter(|(mine, theirs)| !mine.accepts(theirs))
+            .map(|(mine, theirs)| format!("Cannot update parameter [{}] from [{}] to [{}]", mine.name, mine.shown, theirs.shown))
+            .collect(),
+    };
     let mut subs = existing.multi_fields.clone();
     let incoming_subs = hash_ordered(
         incoming.multi_fields.iter().map(|s| (leaf_name(s, &incoming.full_path), s.seq, s)).collect(),
@@ -283,8 +298,16 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
     }
     // MultiFields: built sorted by full path (String.compareTo)
     subs.sort_by(|a, b| a.full_path.encode_utf16().cmp(b.full_path.encode_utf16()));
-    // validate() passes: the incoming builder passed it when parsed, and
-    // the merged parameters hold the incoming values
+    // validate(): the incoming builder passed it when parsed, and where
+    // the merged parameters hold the incoming values it passes again; a
+    // dense_vector field's parameters that conflict keep their own values,
+    // which its validators look at together
+    if let Some(merge) = &dense {
+        merge.validate().map_err(|e| match e {
+            Invalid::Mpe(m) => MergeError::MapperParsing(m),
+            Invalid::Iae(m) => MergeError::IllegalArgument(m),
+        })?;
+    }
     if !conflicts.is_empty() {
         return Err(MergeError::IllegalArgument(format!(
             "Mapper for [{full}] conflicts with existing mapper:\n\t{}",

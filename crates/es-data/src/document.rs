@@ -30,6 +30,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{GeoPointFieldMapper,AbstractPointGeometryFieldMapper,
 //   AbstractGeometryFieldMapper}.java (geo_point: PointParser.parse, parseAndConsumeFromObject, index)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
+//   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (removeSyntheticVectorFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse: null values)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -52,7 +54,14 @@
 // come back as the document's dynamic update, which the caller merges into
 // the mapping before indexing the document again. Not ported: runtime
 // fields (dynamic: runtime), dynamic templates and the dense_vector mapping
-// of long float arrays; each fails with feature_not_supported.
+// of long float arrays; each fails with feature_not_supported. So does a
+// vector value for a dense_vector field (a null one indexes nothing, as in
+// Elasticsearch).
+//
+// When the mapping has dense_vector fields, the stored _source is the
+// document re-written through the JSON generator without their values
+// (SourceFieldMapper.removeSyntheticVectorFields): fetching puts them back
+// from the index. The translog keeps the source as sent.
 //
 // JVM artifact not carried over: the streaming XContentParser cursor and the
 // per-document context objects; the document is walked as a tree that keeps
@@ -64,7 +73,7 @@ use core_codec_lucene::indexing_chain::{
 use core_codec_lucene::segment_writer::{
     double_to_sortable_long, float_to_sortable_int, int_to_sortable_bytes, long_to_sortable_bytes, StoredW,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::date::{DateFormat, ParseFailure};
@@ -332,7 +341,7 @@ pub fn parse_routed_document(
         ctx.add_to_field_names("_routing");
     }
     let mut source_field = DocField::new("_source");
-    source_field.stored = Some(StoredW::Bin(source.to_vec()));
+    source_field.stored = Some(StoredW::Bin(stored_source_of(mapping, &root, source)));
     ctx.fields.push(source_field);
     let mut version = DocField::new("_version");
     version.doc_value = Some(DocValue::Numeric(seq.version));
@@ -654,9 +663,79 @@ fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -
     ctx.dynamic.add(full, object, location)
 }
 
+/// The _source SourceFieldMapper.preParse stores for a document: the source
+/// as sent, or without the synthetic vector fields when the mapping has
+/// some. A realtime get answered from the translog returns this too when
+/// the mapping has vector fields: Elasticsearch's translog reader then
+/// parses the operation into an in-memory index to look for the vectors.
+pub fn stored_source(mapping: &Mapping, source: &[u8]) -> Vec<u8> {
+    match json::parse(source) {
+        Ok(root) => stored_source_of(mapping, &root, source),
+        Err(_) => source.to_vec(),
+    }
+}
+
+fn stored_source_of(mapping: &Mapping, root: &Node, source: &[u8]) -> Vec<u8> {
+    let vectors = mapping.synthetic_vector_fields();
+    if vectors.is_empty() {
+        return source.to_vec();
+    }
+    let mut out = String::with_capacity(source.len());
+    remove_synthetic_vector_fields(root, "", &vectors, &mut out);
+    out.into_bytes()
+}
+
+/// SourceFieldMapper.removeSyntheticVectorFields: `node` copied token by
+/// token as the JSON generator writes it, without the values of the fields
+/// at `vectors` (full paths; array elements share their array's path), the
+/// objects around them kept even when left empty.
+fn remove_synthetic_vector_fields(node: &Node, path: &str, vectors: &HashSet<String>, out: &mut String) {
+    match &node.val {
+        JVal::Obj(entries) => {
+            out.push('{');
+            let mut first = true;
+            for (key, value) in entries {
+                let full = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                if vectors.contains(&full) {
+                    continue;
+                }
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                out.push_str(&json::string(key));
+                out.push(':');
+                remove_synthetic_vector_fields(value, &full, vectors, out);
+            }
+            out.push('}');
+        }
+        JVal::Arr(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                remove_synthetic_vector_fields(item, path, vectors, out);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&json::copy_scalar(scalar)),
+    }
+}
+
 /// A leaf mapper's value: arrays are flattened into their elements
-/// (geo_point reads arrays itself: parsesArrayValue).
+/// (geo_point and dense_vector read arrays themselves: parsesArrayValue).
 fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    if let LeafKind::DenseVector(_) = f.kind {
+        // DenseVectorFieldMapper.parse: a null is no value
+        if matches!(node.val, JVal::Null) {
+            return Ok(());
+        }
+        return Err(DocError::new(
+            "feature_not_supported",
+            format!("indexing a vector into field [{}] of type [dense_vector] is not supported yet", f.full_path),
+        ));
+    }
     if let LeafKind::GeoPoint { ignore_malformed, ignore_z_value } = f.kind {
         return parse_geo_point(ctx, f, node, ignore_malformed, ignore_z_value);
     }
@@ -1673,6 +1752,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         }
         // parsed by parse_geo_point, never through parseCreateField
         LeafKind::GeoPoint { .. } => unreachable!("geo_point values go through parse_geo_point"),
+        LeafKind::DenseVector(_) => unreachable!("dense_vector values are refused in parse_leaf"),
         LeafKind::Binary => {
             // BinaryFieldMapper.parseCreateField
             if !f.store && !f.doc_values {

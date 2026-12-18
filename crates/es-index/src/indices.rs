@@ -240,6 +240,7 @@ pub fn merge_exception(e: MergeError) -> EsException {
         MergeError::IllegalArgument(m) => EsException::illegal_argument(m),
         // MapperException: an ElasticsearchException without a status of its own
         MergeError::Mapper(m) => EsException::new("mapper_exception", m, 500),
+        MergeError::MapperParsing(m) => EsException::new("mapper_parsing_exception", m, 400),
         MergeError::Parse(e) => mapping_exception(e),
     }
 }

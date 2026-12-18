@@ -15,6 +15,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java, BinaryFieldMapper.java,
 //   GeoPointFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java
+//     (getParameters order, serializer checks: mapping/dense_vector.rs)
 //
 // The mapping source Elasticsearch keeps in IndexMetadata (compressed) and
 // returns from the mapping APIs: `{"_doc": {...}}` with every object's
@@ -314,6 +316,10 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.doc_values {
                 put("doc_values", true.into());
             }
+        }
+        LeafKind::DenseVector(dv) => {
+            dv.write_params(f.index, &mut put);
+            meta(e, &mut put);
         }
         LeafKind::Boolean { null_value } => {
             meta(e, &mut put);

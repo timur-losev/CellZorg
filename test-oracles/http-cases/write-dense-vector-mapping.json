@@ -1,0 +1,9028 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 63
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 383
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 384
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 4096
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "float"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "float"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "bit"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "bfloat16"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bfloat16"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "FLOAT"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "FLOAT"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "Byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "Byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": "half"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "half"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": ""
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": ""
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 16,
+      "element_type": 1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": 1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 0
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": -1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 4097
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 32768
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": "3"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3.0
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3.5
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": true
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": [
+       3
+      ]
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": {
+       "a": 1
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 2147483648
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 1099511627776
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "dims": 7
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "dims": 8
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "dims": 9
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "dims": 32768
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "dims": 32769
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "dims": 4097
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": true
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": "true"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": "false"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": "no"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": 1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index": false
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false,
+      "similarity": "cosine"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false,
+      "similarity": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false,
+      "index_options": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false,
+      "element_type": "byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "index": false,
+      "element_type": "bit"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false,
+      "element_type": "bfloat16"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": true,
+      "similarity": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "l2_norm"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "cosine"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "dot_product"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "max_inner_product"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "L2_NORM"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "Cosine"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "euclidean"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": ""
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": 1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "bit",
+      "similarity": "l2_norm"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "byte",
+      "similarity": "l2_norm"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "bit",
+      "similarity": "cosine"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "byte",
+      "similarity": "cosine"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "bit",
+      "similarity": "dot_product"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "byte",
+      "similarity": "dot_product"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "bit",
+      "similarity": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "byte",
+      "similarity": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "bit"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 8,
+      "element_type": "bfloat16"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 384,
+      "element_type": "bfloat16"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 384,
+      "element_type": "byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": 32,
+       "ef_construction": 200
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": "32",
+       "ef_construction": "200"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": 1.5
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": "x"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": null
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "flat_index_threshold": 10
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "flat_index_threshold": 0
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "flat_index_threshold": -1
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "flat_index_threshold": -5
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "on_disk_rescore": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "on_disk_rescore": false
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "on_disk_merge": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "on_disk_merge": "yes"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "confidence_interval": 0.9
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "foo": 1
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "foo": 1,
+       "bar": 2
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "m": 8,
+       "ef_construction": 50,
+       "confidence_interval": 0.95
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "confidence_interval": 0
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "on_disk_rescore": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 2
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 0
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 0.5
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 1
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 10
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 10.5
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 1.25
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {}
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": {
+        "oversample": 2,
+        "x": 1
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "rescore_vector": 3
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "flat_index_threshold": 7,
+       "on_disk_merge": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_hnsw",
+       "m": 20,
+       "confidence_interval": 0.5,
+       "rescore_vector": {
+        "oversample": 3
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat",
+       "on_disk_merge": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat",
+       "on_disk_rescore": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat",
+       "m": 16
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_flat",
+       "confidence_interval": 0.9,
+       "rescore_vector": {
+        "oversample": 2
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_flat",
+       "on_disk_rescore": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_flat",
+       "rescore_vector": {
+        "oversample": 4
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_hnsw",
+       "rescore_vector": {
+        "oversample": 0
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_hnsw",
+       "m": 24,
+       "on_disk_rescore": true
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_flat",
+       "rescore_vector": {
+        "oversample": 5
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_disk"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "foo"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": null
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": 1
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "m": 16
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {}
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "byte",
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bit",
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "element_type": "bfloat16",
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": null
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": "hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": [
+       "hnsw"
+      ]
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "meta": {
+       "unit": "x"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "meta": {
+       "unit": 1
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "foo": 1
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "doc_values": true
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "store": true
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "boost": 2
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "copy_to": "other"
+     },
+     "other": {
+      "type": "keyword"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "copy_to": []
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "fields": {}
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "keyword",
+      "fields": {
+       "vec": {
+        "type": "dense_vector",
+        "dims": 3
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "synthetic_source_keep": "none"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "element_type": "byte",
+      "similarity": "dot_product",
+      "index": true,
+      "index_options": {
+       "type": "hnsw",
+       "m": 5
+      },
+      "meta": {
+       "a": "b"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 0,
+      "similarity": "foo"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "similarity": "foo",
+      "dims": 0
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "bit",
+      "similarity": "cosine",
+      "dims": 7
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "element_type": "byte",
+      "index_options": {
+       "type": "int8_hnsw"
+      },
+      "dims": 3
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index": false,
+      "index_options": {
+       "type": "int4_hnsw"
+      },
+      "dims": 3
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index_options": {
+       "type": "int4_hnsw"
+      },
+      "dims": 3,
+      "element_type": "byte"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "o": {
+      "type": "object",
+      "properties": {
+       "v": {
+        "type": "dense_vector",
+        "dims": 2,
+        "index": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "a.b": {
+      "type": "dense_vector",
+      "dims": 2
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 4
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector"
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "element_type": "byte"
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "similarity": "l2_norm"
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "similarity": "cosine"
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "index": false
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "index": true
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "meta": {
+      "a": "b"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "keyword"
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "keyword"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int4_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int4_flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int4_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": 32
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "hnsw",
+      "m": 16
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": 16
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "hnsw",
+      "m": 32,
+      "ef_construction": 50
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw",
+       "m": 32
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int4_hnsw",
+      "m": 16
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "hnsw",
+       "m": 32
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 500,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 500
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_flat",
+      "rescore_vector": {
+       "oversample": 2
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "bbq_flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "bbq_flat",
+      "rescore_vector": {
+       "oversample": 5
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 64,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 64,
+     "index_options": {
+      "type": "int8_hnsw",
+      "rescore_vector": {
+       "oversample": 5
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "index_options": {
+      "type": "flat"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "index_options": {
+      "type": "hnsw"
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "index": false
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "index": false,
+     "dims": 3
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "index_options": {
+      "type": "hnsw",
+      "m": 8
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-mu/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "dense_vector",
+     "dims": 3,
+     "index_options": {
+      "type": "int8_hnsw",
+      "on_disk_merge": true
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-mu/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "v": {
+      "type": "dense_vector",
+      "dims": 3
+     },
+     "o": {
+      "properties": {
+       "w": {
+        "type": "dense_vector",
+        "dims": 2,
+        "index": false
+       }
+      }
+     },
+     "off": {
+      "type": "object",
+      "enabled": false
+     }
+    }
+   }
+  },
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m/_doc/1",
+  "raw": "{\"a\": 1.50, \"b\" : \"x\\u00e9\\n\\/\", \"off\": {\"big\": 12345678901234567890123, \"v\": [1], \"arr\": [1, 2.0, {\"x\": true}, null, [], -0.0, 1e400]}, \"neg0\": -0, \"e\": 1e2, \"f\": 0.000001, \"o\": {\"k\": 1}, \"arr\": [1, 2.0, null], \"s\": {}}",
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m/_doc/2",
+  "raw": "{\"a\": 1.50, \"b\" : \"x\\u00e9\\n\\/\", \"off\": {\"big\": 12345678901234567890123, \"v\": [1], \"arr\": [1, 2.0, {\"x\": true}, null, [], -0.0, 1e400]}, \"neg0\": -0, \"e\": 1e2, \"f\": 0.000001, \"o\": {\"k\": 1}, \"arr\": [1, 2.0, null], \"s\": {}}",
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m/_doc/3?refresh=true",
+  "raw": "{\"v\": null, \"o\": {\"w\": null, \"k\": [1,2]}, \"z\": 1, \"o.w\": null}",
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dv-m/_doc/4",
+  "raw": "{\"v\": null}",
+  "mask": [
+   "available types are \\[[a-z0-9, ]+\\]",
+   "IndexOptions@[0-9a-f]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/4"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dv-m/_refresh"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/4"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_doc/1?realtime=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dv-m/_source/2"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-m",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dv-mu",
+  "compare": false
+ }
+]

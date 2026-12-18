@@ -149,6 +149,58 @@ pub fn skip_insignificant(bytes: &[u8], from: usize) -> Result<usize, JsonError>
     Ok(r.i)
 }
 
+/// JSON string literal with Jackson-style escaping.
+pub fn string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A scalar as Jackson's generator copies a parser's token: an integer
+/// token is written as the int, long or BigInteger it holds (so `-0` is
+/// `0`), another number as the double it holds (Double.toString;
+/// non-finite values as quoted strings, Jackson's default for them).
+pub fn copy_scalar(v: &JVal) -> String {
+    match v {
+        JVal::Null => "null".into(),
+        JVal::Bool(b) => b.to_string(),
+        JVal::Str(s) => string(s),
+        JVal::Num { raw, is_int: true } => {
+            let digits = raw.strip_prefix('-').unwrap_or(raw);
+            if digits.bytes().all(|b| b == b'0') {
+                "0".into()
+            } else {
+                raw.clone()
+            }
+        }
+        JVal::Num { raw, is_int: false } => {
+            let d: f64 = raw.parse().unwrap_or(0.0);
+            if d.is_nan() {
+                "\"NaN\"".into()
+            } else if d.is_infinite() {
+                if d > 0.0 { "\"Infinity\"".into() } else { "\"-Infinity\"".into() }
+            } else {
+                crate::java_fmt::java_double(d)
+            }
+        }
+        JVal::Obj(_) | JVal::Arr(_) => unreachable!("not a scalar"),
+    }
+}
+
 impl<'a> Reader<'a> {
     /// A UTF-8 byte order mark before the first token, which Jackson's
     /// byte-source bootstrapping skips.

@@ -238,6 +238,10 @@ def run(path):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         if c.get("unordered_elements"):
             es_body, cz_body = sort_elements(es_body, c["unordered_elements"]), sort_elements(cz_body, c["unordered_elements"])
+        # text Elasticsearch prints differently from one JVM to the next
+        # (DIVERGENCES): each regex match is compared as "<masked>"
+        for pattern in c.get("mask", []):
+            es_body, cz_body = re.sub(pattern, "<masked>", es_body), re.sub(pattern, "<masked>", cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
                 and es_body == cz_body and es[3] == cz[3] and es[4] == cz[4])
         if same:
