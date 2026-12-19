@@ -244,6 +244,8 @@ pub(crate) fn dsl_exception(e: DslError) -> EsException {
     let exception = |kind: &str, reason: String, cause: Option<EsException>| {
         let mut out = EsException::new(kind, reason, 400);
         out.is_elasticsearch = !es_index::errors::is_java_exception(kind);
+        // reflection's InvocationTargetException has no message
+        out.null_reason = kind == "invocation_target_exception";
         out.caused_by = cause.map(Box::new);
         out
     };

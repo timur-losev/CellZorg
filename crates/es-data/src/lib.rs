@@ -21,6 +21,7 @@ pub mod json;
 pub mod mapping;
 pub mod mapping_merge;
 pub mod mapping_source;
+pub mod rounding;
 pub mod synthetic;
 pub mod time_series;
 pub mod vector_value;

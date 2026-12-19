@@ -1827,8 +1827,12 @@ fn parse_request(
                 }
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
                 "search_after" => search_after = Some(sort::parse_search_after(node)?),
-                // aggs parsed separately by body_aggs; _source, fields and
-                // track_total_hits by search_params
+                // AggregatorFactories.parseAggregators, in the body's order
+                // (body_aggs keeps the result); _source, fields and
+                // track_total_hits are parsed by search_params
+                "aggs" | "aggregations" => {
+                    crate::aggs::parse_aggs(&crate::admin::to_value(node)).map_err(dsl_exception)?;
+                }
                 _ => {}
             }
         }

@@ -1,0 +1,494 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-hi1",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hi1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "i": {
+      "type": "integer"
+     },
+     "x": {
+      "type": "double"
+     },
+     "f": {
+      "type": "float"
+     },
+     "d": {
+      "type": "date"
+     },
+     "dn": {
+      "type": "date_nanos"
+     },
+     "dc": {
+      "type": "date",
+      "format": "yyyy/MM/dd HH:mm||epoch_millis"
+     },
+     "ip": {
+      "type": "ip"
+     },
+     "nd": {
+      "type": "long",
+      "doc_values": false
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": "abc"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": {}
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": 5,
+      "interval": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "min_doc_count": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "keyed": "yes"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "extended_bounds": {
+       "min": 10,
+       "max": 0
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "extended_bounds": {
+       "min": "x"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "extended_bounds": {
+       "lo": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "extended_bounds": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "order": {
+       "_key": "up"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "h": {
+     "histogram": {
+      "field": "n",
+      "interval": 5,
+      "order": []
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "2d"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": ""
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "fixed_interval": "1M"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "fixed_interval": "abc"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "fixed_interval": "1d"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "fixed_interval": "1d",
+      "calendar_interval": "month"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "time_zone": 19
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "offset": ""
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "offset": "1x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "offset": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "min_doc_count": "1.5x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "extended_bounds": {
+       "min": true
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": "month",
+      "extended_bounds": {
+       "x": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hi1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "d": {
+     "date_histogram": {
+      "field": "d",
+      "calendar_interval": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hi1",
+  "compare": false
+ }
+]

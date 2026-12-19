@@ -41,8 +41,9 @@
 // (Kahan-compensated sums in collection order; date metrics add
 // *_as_string). Unmapped fields give the empty result with the raw format,
 // as ES's unmapped values source does. Every level's values source is
-// resolved before a doc is collected, as ES builds the factories. Other
-// types are explicit errors.
+// resolved before a doc is collected, as ES builds the factories. The
+// `histogram` and `date_histogram` bucket aggregations are in
+// aggs/histogram.rs. Other types are explicit errors.
 //
 // Each shard collects its partial result (`collect`); the coordinating
 // node reduces the shard results in shard order (`reduce`) as
@@ -73,8 +74,12 @@ use es_data::java_fmt::{java_parse_double, JavaNumberError};
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
+mod histogram;
+
 pub enum AggKind {
     Terms { size: usize, order: TermsOrder },
+    Histogram(Box<histogram::HistogramSpec>),
+    DateHistogram(Box<histogram::DateHistogramSpec>),
     Min,
     Max,
     Sum,
@@ -159,21 +164,21 @@ fn token_name(v: &Value) -> &'static str {
     }
 }
 
-/// A failure of a terms aggregation field's parser, which ObjectParser
-/// wraps as "[terms] failed to parse field [name]" (DIVERGENCES D-0001:
-/// no [line:col] prefix, no line and col of a parsing_exception).
-fn field_failure(field: &str, causes: Vec<(&'static str, String)>) -> DslError {
+/// A failure of an aggregation field's parser, which ObjectParser wraps
+/// as "[<type>] failed to parse field [name]" (DIVERGENCES D-0001: no
+/// [line:col] prefix, no line and col of a parsing_exception).
+fn field_failure(ty: &str, field: &str, causes: Vec<(&'static str, String)>) -> DslError {
     DslError {
         kind: "x_content_parse_exception",
-        reason: format!("[terms] failed to parse field [{field}]"),
+        reason: format!("[{ty}] failed to parse field [{field}]"),
         to_query_cause: None,
         caused_by: causes,
     }
 }
 
 /// InternalOrder.Parser's ParsingException under the field failure.
-fn order_failure(reason: impl Into<String>) -> DslError {
-    field_failure("order", vec![("parsing_exception", reason.into())])
+fn order_failure(ty: &str, reason: impl Into<String>) -> DslError {
+    field_failure(ty, "order", vec![("parsing_exception", reason.into())])
 }
 
 /// An int field of an aggregation's ObjectParser (ValueType.INT: a number
@@ -188,16 +193,18 @@ fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
             let len = text.encode_utf16().count();
             if len > 1000 {
                 return Err(field_failure(
+                    agg,
                     field,
                     vec![("illegal_argument_exception", format!("Numeric value length [{len}] exceeds the maximum of [1000]"))],
                 ));
             }
             let d = java_parse_double(text).map_err(|e| match e {
-                JavaNumberError::Format(m) => field_failure(field, vec![("number_format_exception", m)]),
+                JavaNumberError::Format(m) => field_failure(agg, field, vec![("number_format_exception", m)]),
                 JavaNumberError::Unsupported(m) => unsupported(format!("[{agg}] [{field}] given as a {m} is not supported yet")),
             })?;
             if d < i32::MIN as f64 || d > i32::MAX as f64 {
                 return Err(field_failure(
+                    agg,
                     field,
                     vec![("illegal_argument_exception", format!("Value [{text}] is out of range for an integer"))],
                 ));
@@ -215,7 +222,7 @@ fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
             // `at [Source: ...]` suffix)
             in_range.ok_or_else(|| {
                 let m = format!("Numeric value ({n}) out of range of int (-2147483648 - 2147483647)");
-                field_failure(field, vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
+                field_failure(agg, field, vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
             })
         }
         other => Err(DslError {
@@ -227,32 +234,32 @@ fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
     }
 }
 
-/// The `order` of a terms aggregation: declareObjectArray over
+/// The `order` of a terms or histogram aggregation (`ty`): declareObjectArray over
 /// InternalOrder.Parser.parseOrderParam. An object is one order element,
 /// an array several. In an object the last field names what is compared
 /// and the last direction string sets the direction; a field other than
 /// _key and _count is a sub-aggregation path. A scalar in an array starts
 /// parseOrderParam on the token after it, where only direction strings
 /// can follow before it fails.
-fn parse_order(v: &Value) -> Result<TermsOrder, DslError> {
-    fn param(o: &serde_json::Map<String, Value>) -> Result<Result<(OrderBy, bool), String>, DslError> {
+fn parse_order(ty: &str, v: &Value) -> Result<TermsOrder, DslError> {
+    let param = |o: &serde_json::Map<String, Value>| -> Result<Result<(OrderBy, bool), String>, DslError> {
         let (mut key, mut asc) = (None, false);
         for (k, v) in o {
             key = Some(k.as_str());
             match v {
                 Value::String(dir) if dir.eq_ignore_ascii_case("asc") => asc = true,
                 Value::String(dir) if dir.eq_ignore_ascii_case("desc") => asc = false,
-                Value::String(dir) => return Err(order_failure(format!("Unknown order direction [{dir}]"))),
-                other => return Err(order_failure(format!("Unexpected token [{}] for [order]", token_name(other)))),
+                Value::String(dir) => return Err(order_failure(ty, format!("Unknown order direction [{dir}]"))),
+                other => return Err(order_failure(ty, format!("Unexpected token [{}] for [order]", token_name(other)))),
             }
         }
         Ok(match key {
-            None => return Err(order_failure("Must specify at least one field for [order]")),
+            None => return Err(order_failure(ty, "Must specify at least one field for [order]")),
             Some("_key") => Ok((OrderBy::Key, asc)),
             Some("_count") => Ok((OrderBy::Count, asc)),
             Some(path) => Err(path.to_string()),
         })
-    }
+    };
     let mut elements = Vec::new();
     let mut paths = Vec::new();
     let mut push = |e: Result<(OrderBy, bool), String>| match e {
@@ -268,6 +275,7 @@ fn parse_order(v: &Value) -> Result<TermsOrder, DslError> {
                     // ObjectParser.parseArray's own check
                     Value::Array(_) => {
                         return Err(field_failure(
+                            ty,
                             "order",
                             vec![("illegal_state_exception", "expected value but got [START_ARRAY]".into())],
                         ))
@@ -277,19 +285,20 @@ fn parse_order(v: &Value) -> Result<TermsOrder, DslError> {
                         for next in &items[i + 1..] {
                             match next {
                                 Value::String(dir) if dir.eq_ignore_ascii_case("asc") || dir.eq_ignore_ascii_case("desc") => {}
-                                Value::String(dir) => return Err(order_failure(format!("Unknown order direction [{dir}]"))),
+                                Value::String(dir) => return Err(order_failure(ty, format!("Unknown order direction [{dir}]"))),
                                 other => {
-                                    return Err(order_failure(format!("Unexpected token [{}] for [order]", token_name(other))))
+                                    return Err(order_failure(ty, format!("Unexpected token [{}] for [order]", token_name(other))))
                                 }
                             }
                         }
-                        return Err(order_failure("Unexpected token [END_ARRAY] for [order]"));
+                        return Err(order_failure(ty, "Unexpected token [END_ARRAY] for [order]"));
                     }
                 }
             }
             if items.is_empty() {
                 // order(List) reads orders.get(0)
                 return Err(field_failure(
+                    ty,
                     "order",
                     vec![("index_out_of_bounds_exception", "Index 0 out of bounds for length 0".into())],
                 ));
@@ -298,14 +307,14 @@ fn parse_order(v: &Value) -> Result<TermsOrder, DslError> {
         other => {
             return Err(DslError {
                 kind: "x_content_parse_exception",
-                reason: format!("[terms] order doesn't support values of type: {}", token_name(other)),
+                reason: format!("[{ty}] order doesn't support values of type: {}", token_name(other)),
                 to_query_cause: None,
                 caused_by: Vec::new(),
             })
         }
     }
     if let Some(path) = paths.first() {
-        return Err(unsupported(format!("[terms] order on the sub-aggregation path [{path}] is not supported yet")));
+        return Err(unsupported(format!("[{ty}] order on the sub-aggregation path [{path}] is not supported yet")));
     }
     Ok(TermsOrder::of(elements))
 }
@@ -315,6 +324,8 @@ impl AggKind {
     fn name(&self) -> &'static str {
         match self {
             AggKind::Terms { .. } => "terms",
+            AggKind::Histogram(_) => "histogram",
+            AggKind::DateHistogram(_) => "date_histogram",
             AggKind::Min => "min",
             AggKind::Max => "max",
             AggKind::Sum => "sum",
@@ -322,6 +333,12 @@ impl AggKind {
             AggKind::ValueCount => "value_count",
             AggKind::Stats => "stats",
         }
+    }
+
+    /// A bucket aggregation, which takes sub-aggregations (not a
+    /// ValuesSourceAggregationBuilder.LeafOnly)
+    fn is_bucket(&self) -> bool {
+        matches!(self, AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_))
     }
 }
 
@@ -422,7 +439,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec
             return Err(parsing(format!("Missing definition for aggregation [{name}]")));
         };
         // ValuesSourceAggregationBuilder.LeafOnly.subAggregations
-        if subs.is_some() && !matches!(kind, AggKind::Terms { .. }) {
+        if subs.is_some() && !kind.is_bucket() {
             return Err(DslError {
                 kind: "illegal_argument_exception",
                 reason: format!("Aggregator [{name}] of type [{ty}] cannot accept sub-aggregations"),
@@ -437,6 +454,11 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec
 
 /// The builder of aggregation type `ty` from its body: its kind and field.
 fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Result<(AggKind, String), DslError> {
+    match ty {
+        "histogram" => return histogram::parse_histogram(name, b),
+        "date_histogram" => return histogram::parse_date_histogram(name, b),
+        _ => {}
+    }
     if !matches!(ty, "terms" | "min" | "max" | "sum" | "avg" | "value_count" | "stats") {
         return Err(unsupported(format!("aggregation type [{ty}] is not supported yet")));
     }
@@ -462,12 +484,13 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                         size = int_value("terms", "size", v)?;
                         if size <= 0 {
                             return Err(field_failure(
+                                "terms",
                                 "size",
                                 vec![("illegal_argument_exception", format!("[size] must be greater than 0. Found [{size}] in [{name}]"))],
                             ));
                         }
                     }
-                    "order" => order = parse_order(v)?,
+                    "order" => order = parse_order("terms", v)?,
                     _ => {}
                 }
             }
@@ -628,6 +651,18 @@ pub enum ShardAgg {
         other: u64,
         shard_size: usize,
     },
+    /// InternalHistogram and InternalDateHistogram
+    Histogram {
+        format: histogram::HistFormat,
+        /// by key ascending: a histogram's double keys as sortable longs,
+        /// a date histogram's keys
+        buckets: Vec<Bucket<i64>>,
+        /// min_doc_count 0 (EmptyBucketInfo): the sub-aggregations' empty
+        /// results
+        empty: Option<Vec<ShardAgg>>,
+        /// a date histogram's extended bounds, parsed and rounded
+        bounds: Option<(Option<i64>, Option<i64>)>,
+    },
     Metric {
         format: Format,
         /// the field is mapped on the shard (an unmapped min or max cannot
@@ -700,16 +735,22 @@ enum Source {
 /// An aggregation's resolved source and its sub-aggregations'.
 struct Resolved {
     source: Source,
+    /// what a histogram's factory resolved
+    histogram: Option<histogram::Built>,
     subs: Vec<Resolved>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
-/// its source, then builds its sub-aggregations' factories (depth first,
-/// in request order).
+/// its source and makes its own checks (innerBuild), then builds its
+/// sub-aggregations' factories (depth first, in request order).
 fn resolve_all(specs: &[AggSpec], types: &FieldTypes) -> Result<Vec<Resolved>, DslError> {
     specs
         .iter()
-        .map(|spec| Ok(Resolved { source: resolve(spec, types)?, subs: resolve_all(&spec.subs, types)? }))
+        .map(|spec| {
+            let source = resolve(spec, types)?;
+            let histogram = histogram::build(spec, source, types)?;
+            Ok(Resolved { source, histogram, subs: resolve_all(&spec.subs, types)? })
+        })
         .collect()
 }
 
@@ -794,6 +835,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
             }
             Ok(Source::Bytes(format))
         }
+        (AggKind::Histogram(_) | AggKind::DateHistogram(_), None) => numeric(kind).ok_or_else(|| {
+            unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))
+        }),
         (_, None) => numeric(kind).ok_or_else(|| {
             unsupported(format!("metric aggregation on [{}] ({kind:?}) is not supported yet", spec.field))
         }),
@@ -844,6 +888,7 @@ pub fn collect(
     match_all: bool,
 ) -> Result<Vec<ShardAgg>, DslError> {
     let resolved = resolve_all(specs, types)?;
+    histogram::creation_checks(specs)?;
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
 }
 
@@ -862,6 +907,7 @@ fn collect_level(
     for (spec, r) in specs.iter().zip(resolved) {
         out.push(match &spec.kind {
             AggKind::Terms { size, order } => collect_terms(reader, matching, spec, r, types, *size, order)?,
+            AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::collect_histogram(reader, matching, spec, r, types)?,
             _ => collect_metric(reader, matching, spec, r.source, types, top == Some(true))?,
         });
     }
@@ -1131,10 +1177,21 @@ pub fn reduce(specs: &[AggSpec], shards: &[Vec<ShardAgg>]) -> Result<String, Dsl
 /// aggregation of every result, and so come out in its iteration order.
 /// Each reduced aggregation rendered as `"name":{...}`.
 fn reduce_aggs(specs: &[AggSpec], lists: &[&[ShardAgg]]) -> Result<Vec<String>, DslError> {
+    reduce_aggs_in(specs, lists, lists.len() == 1)
+}
+
+/// AggregatorsReducer over the results of one key's buckets, as a
+/// BucketReducer uses it: its HashMap's order even for one bucket.
+fn reduce_aggs_hashed(specs: &[AggSpec], lists: &[&[ShardAgg]]) -> Result<Vec<String>, DslError> {
+    reduce_aggs_in(specs, lists, false)
+}
+
+/// reduce_aggs, in request order or in the HashMap's.
+fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool) -> Result<Vec<String>, DslError> {
     if specs.is_empty() {
         return Ok(Vec::new());
     }
-    let order: Vec<usize> = if lists.len() == 1 {
+    let order: Vec<usize> = if request_order {
         (0..specs.len()).collect()
     } else {
         let mut names = JavaHashSet::with_capacity(specs.len());
@@ -1151,6 +1208,7 @@ fn reduce_aggs(specs: &[AggSpec], lists: &[&[ShardAgg]]) -> Result<Vec<String>, 
         let aggs: Vec<&ShardAgg> = lists.iter().map(|l| &l[i]).collect();
         let body = match &spec.kind {
             AggKind::Terms { size, order } => reduce_terms(spec, *size, order, &aggs)?,
+            AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::reduce_histogram(spec, &aggs)?,
             metric => reduce_metric(metric, &aggs)?,
         };
         parts.push(format!("{}:{}", string(&spec.name), body));
@@ -1184,7 +1242,7 @@ fn reduce_terms(spec: &AggSpec, size: usize, order: &TermsOrder, aggs: &[&ShardA
     fn terms(a: &ShardAgg) -> (&TermBuckets, u64, usize) {
         match a {
             ShardAgg::Terms { buckets, other, shard_size } => (buckets, *other, *shard_size),
-            ShardAgg::Metric { .. } => unreachable!("a terms aggregation's shard results are terms"),
+            _ => unreachable!("a terms aggregation's shard results are terms"),
         }
     }
     fn key_type(b: &TermBuckets) -> Option<KeyType> {
@@ -1340,7 +1398,7 @@ fn merge_sorted<T: Copy>(lists: &[Vec<(Key, T)>], desc: bool) -> Vec<(Key, Vec<T
 fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError> {
     let metric = |a: &ShardAgg| match a {
         ShardAgg::Metric { format, mapped, count, min, max, sum } => (*format, *mapped, *count, *min, *max, *sum),
-        ShardAgg::Terms { .. } => unreachable!("a metric aggregation's shard results are metrics"),
+        _ => unreachable!("a metric aggregation's shard results are metrics"),
     };
     // Min and Max: only a non-empty (mapped) result leads; with none the
     // first result stands. The others: the first result leads.
@@ -1408,7 +1466,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
             s.push('}');
             s
         }
-        AggKind::Terms { .. } => unreachable!(),
+        AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) => unreachable!(),
     })
 }
 
@@ -1542,7 +1600,7 @@ mod tests {
     #[test]
     fn order_parses_as_parse_order_param_does() {
         use serde_json::json;
-        let order = |v: Value| parse_order(&v);
+        let order = |v: Value| parse_order("terms", &v);
         let (k, c) = (OrderBy::Key, OrderBy::Count);
         assert_eq!(order(json!({"_key": "asc"})).unwrap(), TermsOrder(vec![(k, true)]));
         assert_eq!(order(json!({"_key": "DESC"})).unwrap(), TermsOrder(vec![(k, false)]));

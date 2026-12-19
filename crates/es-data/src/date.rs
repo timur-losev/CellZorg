@@ -1409,11 +1409,24 @@ impl DateFormatter {
     /// parse_date_math_millis, then Resolution.convert of the instant (its
     /// failure DateMathError::Convert).
     pub fn parse_date_math(&self, text: &str, round_up: bool, resolution: Resolution) -> Result<i64, DateMathError> {
+        self.parse_date_math_at(text, round_up, resolution, 0)
+    }
+
+    /// parse_date_math with the parser's time zone a fixed offset of
+    /// `offset` seconds (JavaDateMathParser.parse with a ZoneOffset): the
+    /// zone of a date that does not name its own.
+    pub fn parse_date_math_at(
+        &self,
+        text: &str,
+        round_up: bool,
+        resolution: Resolution,
+        offset: i32,
+    ) -> Result<i64, DateMathError> {
         if text.is_empty() {
             return Err(DateMathError::Parse("cannot parse empty datetime".into(), None));
         }
         let parsed = if round_up { self.round_up_parse(text) } else { self.parse(text) };
-        let zoned = parsed.and_then(|a| date_formatters::from(&a, Locale::Root, &Zone::offset(0)));
+        let zoned = parsed.and_then(|a| date_formatters::from(&a, Locale::Root, &Zone::offset(offset)));
         match zoned {
             Ok(z) => z.to_value(resolution).map_err(DateMathError::Convert),
             Err(DateParseError::Unsupported(m)) => Err(DateMathError::Unsupported(m)),

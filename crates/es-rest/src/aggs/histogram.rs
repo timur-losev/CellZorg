@@ -1,0 +1,1117 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/search/aggregations/:
+//   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder,
+//     DateIntervalWrapper,DoubleBounds,LongBounds,AbstractHistogramAggregator,
+//     NumericHistogramAggregator,DateHistogramAggregator,InternalHistogram,
+//     InternalDateHistogram}.java
+//   bucket/BucketReducer.java, support/ValuesSourceAggregationBuilder.java
+//     (declareFields), support/CoreValuesSourceType.java (getFormatter)
+//   (and libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
+//   support/AbstractXContentParser}.java: field failures, booleanValue, longValue;
+//   search/DocValueFormat.java: RAW.parseLong, DateTime.parseLong and format;
+//   index/mapper/MappedFieldType.java: checkNoTimeZone)
+//
+// The `histogram` and `date_histogram` aggregations. A histogram puts each
+// value v in the bucket floor((v - offset) / interval) * interval + offset;
+// a date histogram puts it in the bucket its Rounding gives (a calendar unit
+// or a fixed interval, in a fixed-offset time zone, shifted by the offset).
+// A doc counts once per distinct bucket. Each shard returns its buckets by
+// key ascending, with the empty results of the sub-aggregations when
+// min_doc_count is 0 (EmptyBucketInfo). The reduce merges the shards'
+// lists through Lucene's PriorityQueue, reduces each key's buckets through
+// a BucketReducer (whose AggregatorsReducer HashMap orders the
+// sub-aggregations, even for one bucket), drops buckets below
+// min_doc_count, fills the gaps (and the extended bounds) with empty
+// buckets when it is 0, and orders the result. The first shard result
+// leads: its format and its empty-bucket info stand for all.
+//
+// Not ported, each an explicit error: `missing`, `script`, `value_type`,
+// a numeric `format` (DocValueFormat.Decimal), time zones with
+// transitions, date math ("now", "||") in bounds, boolean and range fields,
+// and a result of more buckets than search.max_buckets (65536) allows.
+
+use serde_json::{Map, Value};
+
+use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::segment_writer::sortable_long_to_double;
+use es_data::date::{DateFormatter, DateMathError, Resolution};
+use es_data::java_fmt::{java_parse_double, JavaNumberError};
+use es_data::rounding::{DateTimeUnit, Rounding};
+
+use super::{
+    collect_level, decode_floating, double_to_sortable_long, field_failure, int_value, merge_sorted, nanos_to_millis,
+    parse_order, reduce_aggs, reduce_aggs_hashed, terms_buckets, token_name, unsupported, AggKind, AggSpec, Bucket, Format,
+    Key, OrderBy, Resolved, ShardAgg, Source, TermsOrder,
+};
+use crate::dsl::{DslError, FieldTypes};
+use crate::json::{java_double, string};
+
+/// search.max_buckets' default
+const MAX_BUCKETS: usize = 65_536;
+
+/// DoubleBounds: a histogram's extended or hard bounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DoubleBounds {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+impl DoubleBounds {
+    fn contain(&self, v: f64) -> bool {
+        !(self.max.is_some_and(|m| v > m) || self.min.is_some_and(|m| v < m))
+    }
+
+    /// toString: "min--max", an absent bound empty
+    fn text(&self) -> String {
+        format!("{}--{}", self.min.map(java_double).unwrap_or_default(), self.max.map(java_double).unwrap_or_default())
+    }
+}
+
+/// One bound of a LongBounds as the request gave it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LongBound {
+    Long(i64),
+    Text(String),
+}
+
+/// LongBounds before parseAndValidate: a date histogram's extended or hard
+/// bounds as the request gave them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LongBounds {
+    pub min: Option<LongBound>,
+    pub max: Option<LongBound>,
+}
+
+impl LongBounds {
+    /// toString of the unparsed bounds: each bound's number or text
+    fn text(&self) -> String {
+        let one = |b: &Option<LongBound>| match b {
+            Some(LongBound::Long(v)) => v.to_string(),
+            Some(LongBound::Text(s)) => s.clone(),
+            None => String::new(),
+        };
+        format!("{}--{}", one(&self.min), one(&self.max))
+    }
+}
+
+/// A `histogram` request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistogramSpec {
+    pub interval: f64,
+    pub offset: f64,
+    pub order: TermsOrder,
+    pub keyed: bool,
+    pub min_doc_count: i64,
+    pub extended: Option<DoubleBounds>,
+    pub hard: Option<DoubleBounds>,
+    pub format: Option<String>,
+}
+
+/// DateIntervalWrapper: no interval yet, a calendar unit or a fixed
+/// interval in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DateInterval {
+    None,
+    Calendar(DateTimeUnit),
+    Fixed(i64),
+}
+
+/// A `date_histogram` request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DateHistogramSpec {
+    pub interval: DateInterval,
+    pub offset: i64,
+    /// the time zone's fixed offset in seconds; None: UTC, unset
+    pub zone: Option<i32>,
+    pub format: Option<String>,
+    pub order: TermsOrder,
+    pub keyed: bool,
+    pub min_doc_count: i64,
+    pub extended: Option<LongBounds>,
+    pub hard: Option<LongBounds>,
+}
+
+/// The DocValueFormat of a histogram's keys.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HistFormat {
+    Raw,
+    /// DocValueFormat.DateTime: a formatter at a fixed offset (seconds)
+    Date(&'static DateFormatter, i32),
+}
+
+/// What a histogram's factory resolved (ValuesSourceConfig.resolve and
+/// innerBuild): the key format and, for a date histogram, the rounding and
+/// the parsed, rounded bounds.
+#[derive(Debug, Clone, Copy)]
+pub struct Built {
+    format: HistFormat,
+    rounding: Option<Rounding>,
+    extended: Option<(Option<i64>, Option<i64>)>,
+    hard: Option<(Option<i64>, Option<i64>)>,
+}
+
+// ------------------------------------------------------------- parsing
+
+/// ObjectParser's failure for a value of a token the field's ValueType
+/// does not take.
+fn type_failure(ty: &str, field: &str, v: &Value) -> DslError {
+    DslError {
+        kind: "x_content_parse_exception",
+        reason: format!("[{ty}] {field} doesn't support values of type: {}", token_name(v)),
+        to_query_cause: None,
+        caused_by: Vec::new(),
+    }
+}
+
+fn iae(reason: impl Into<String>) -> DslError {
+    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+}
+
+/// A setter's IllegalArgumentException under ObjectParser's field failure.
+fn setter_failure(ty: &str, field: &str, reason: impl Into<String>) -> DslError {
+    field_failure(ty, field, vec![("illegal_argument_exception", reason.into())])
+}
+
+/// AbstractXContentParser.checkNumericStringLength
+fn numeric_length(ty: &str, field: &str, text: &str) -> Result<(), DslError> {
+    let len = text.encode_utf16().count();
+    if len > 1000 {
+        return Err(setter_failure(ty, field, format!("Numeric value length [{len}] exceeds the maximum of [1000]")));
+    }
+    Ok(())
+}
+
+fn string_value<'v>(ty: &str, field: &str, v: &'v Value) -> Result<&'v str, DslError> {
+    match v {
+        Value::String(s) => Ok(s),
+        other => Err(type_failure(ty, field, other)),
+    }
+}
+
+/// declareDouble: XContentParser.doubleValue (a string through
+/// Double.parseDouble)
+fn double_value(ty: &str, field: &str, v: &Value) -> Result<f64, DslError> {
+    match v {
+        Value::Number(n) => Ok(n.as_f64().expect("a JSON number")),
+        Value::String(text) => {
+            numeric_length(ty, field, text)?;
+            java_parse_double(text).map_err(|e| match e {
+                JavaNumberError::Format(m) => field_failure(ty, field, vec![("number_format_exception", m)]),
+                JavaNumberError::Unsupported(m) => unsupported(format!("[{ty}] [{field}] given as a {m} is not supported yet")),
+            })
+        }
+        other => Err(type_failure(ty, field, other)),
+    }
+}
+
+/// declareBoolean: XContentParser.booleanValue (a string through
+/// Booleans.parseBoolean, an empty one false)
+fn bool_value(ty: &str, field: &str, v: &Value) -> Result<bool, DslError> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        Value::String(s) if s == "true" => Ok(true),
+        Value::String(s) if s == "false" || s.is_empty() => Ok(false),
+        Value::String(s) => {
+            Err(setter_failure(ty, field, format!("Failed to parse value [{s}] as only [true] or [false] are allowed.")))
+        }
+        other => Err(type_failure(ty, field, other)),
+    }
+}
+
+/// declareLong: XContentParser.longValue with coercion (a string through
+/// toLong, a fraction truncated)
+fn long_value(ty: &str, field: &str, v: &Value) -> Result<i64, DslError> {
+    match v {
+        Value::Number(n) => {
+            let in_range = match n.as_i64() {
+                Some(i) => Some(i),
+                None if n.is_u64() => None,
+                None => n.as_f64().filter(|f| *f >= i64::MIN as f64 && *f <= i64::MAX as f64).map(|f| f as i64),
+            };
+            // Jackson's InputCoercionException, rethrown as an
+            // XContentParseException (D-0001: without its source location)
+            in_range.ok_or_else(|| {
+                let m = format!("Numeric value ({n}) out of range of long (-9223372036854775808 - 9223372036854775807)");
+                field_failure(ty, field, vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
+            })
+        }
+        Value::String(text) => {
+            numeric_length(ty, field, text)?;
+            es_data::document::to_long(text, true).map_err(|e| setter_failure(ty, field, e.reason))
+        }
+        other => Err(type_failure(ty, field, other)),
+    }
+}
+
+/// The default order of a histogram: BucketOrder.key(true)
+fn key_asc() -> TermsOrder {
+    TermsOrder(vec![(OrderBy::Key, true)])
+}
+
+/// ValuesSourceAggregationBuilder's required field set: `field` or
+/// `script`.
+fn required_field(field: Option<String>) -> Result<String, DslError> {
+    field.ok_or_else(|| iae("Required one of fields [field, script], but none were specified."))
+}
+
+/// An option of ValuesSourceAggregationBuilder.declareFields this port
+/// does not take, or an unknown one.
+fn other_option(ty: &str, key: &str) -> DslError {
+    unsupported(format!("[{ty}] option [{key}] is not supported yet"))
+}
+
+/// DoubleBounds.PARSER (min and max, each a double or null), then the
+/// constructor's checks. The parser builds the bounds when its last
+/// constructor argument arrives: inside the second of min and max to be
+/// read when both are, after the object otherwise.
+fn double_bounds(ty: &str, field: &str, v: &Value) -> Result<DoubleBounds, DslError> {
+    let Value::Object(o) = v else { return Err(type_failure(ty, field, v)) };
+    let mut b = DoubleBounds { min: None, max: None };
+    let both = o.contains_key("min") && o.contains_key("max");
+    let last = o.keys().rfind(|k| *k == "min" || *k == "max").cloned().unwrap_or_default();
+    let inner = |e: DslError| {
+        let mut causes = vec![(e.kind, e.reason)];
+        causes.extend(e.caused_by);
+        field_failure(ty, field, causes)
+    };
+    for (k, x) in o {
+        let slot = match k.as_str() {
+            "min" => &mut b.min,
+            "max" => &mut b.max,
+            _ => {
+                return Err(inner(DslError {
+                    kind: "x_content_parse_exception",
+                    reason: format!("[double_bounds] unknown field [{k}]"),
+                    to_query_cause: None,
+                    caused_by: Vec::new(),
+                }))
+            }
+        };
+        *slot = match x {
+            Value::Null => None,
+            _ => Some(double_value("double_bounds", k, x).map_err(inner)?),
+        };
+    }
+    let failure = |m: String| {
+        let mut causes = Vec::new();
+        if both {
+            causes.push(("x_content_parse_exception", format!("[double_bounds] failed to parse field [{last}]")));
+        }
+        causes.extend([
+            ("x_content_parse_exception", "Failed to build [double_bounds] after last required field arrived".into()),
+            (
+                "illegal_argument_exception",
+                "Cannot instantiate an object of org.elasticsearch.search.aggregations.bucket.histogram.DoubleBounds".into(),
+            ),
+            ("invocation_target_exception", String::new()),
+            ("illegal_argument_exception", m),
+        ]);
+        field_failure(ty, field, causes)
+    };
+    if let Some(m) = b.min.filter(|m| !m.is_finite()) {
+        return Err(failure(format!("min bound must be finite, got: {}", java_double(m))));
+    }
+    if let Some(m) = b.max.filter(|m| !m.is_finite()) {
+        return Err(failure(format!("max bound must be finite, got: {}", java_double(m))));
+    }
+    if let (Some(lo), Some(hi)) = (b.min, b.max) {
+        if hi < lo {
+            return Err(failure(format!("max bound [{}] must be greater than min bound [{}]", java_double(hi), java_double(lo))));
+        }
+    }
+    Ok(b)
+}
+
+/// LongBounds.PARSER: min and max, each a long, a string or null.
+fn long_bounds(ty: &str, field: &str, v: &Value) -> Result<LongBounds, DslError> {
+    let Value::Object(o) = v else { return Err(type_failure(ty, field, v)) };
+    let mut b = LongBounds::default();
+    for (k, x) in o {
+        let slot = match k.as_str() {
+            "min" => &mut b.min,
+            "max" => &mut b.max,
+            _ => {
+                return Err(field_failure(ty, field, vec![("x_content_parse_exception", format!("[bounds] unknown field [{k}]"))]))
+            }
+        };
+        *slot = match x {
+            Value::Null => None,
+            Value::String(s) => Some(LongBound::Text(s.clone())),
+            Value::Number(n) => match n.as_i64() {
+                Some(i) => Some(LongBound::Long(i)),
+                None => return Err(unsupported(format!("[{ty}] a [{field}.{k}] of [{n}] is not supported yet"))),
+            },
+            // ValueType.LONG_OR_NULL
+            other => {
+                let e = type_failure("bounds", k, other);
+                return Err(field_failure(ty, field, vec![(e.kind, e.reason)]));
+            }
+        };
+    }
+    Ok(b)
+}
+
+/// HistogramAggregationBuilder.PARSER: the fields in the body's order,
+/// each setter failing as it is called.
+pub(super) fn parse_histogram(name: &str, b: &Map<String, Value>) -> Result<(AggKind, String), DslError> {
+    let ty = "histogram";
+    let mut spec = HistogramSpec {
+        interval: 0.0,
+        offset: 0.0,
+        order: key_asc(),
+        keyed: false,
+        min_doc_count: 0,
+        extended: None,
+        hard: None,
+        format: None,
+    };
+    let mut field = None;
+    for (k, v) in b {
+        match k.as_str() {
+            "field" => field = Some(string_value(ty, k, v)?.to_string()),
+            "format" => spec.format = Some(string_value(ty, k, v)?.to_string()),
+            "interval" => {
+                let d = double_value(ty, k, v)?;
+                if d <= 0.0 {
+                    return Err(setter_failure(ty, k, format!("[interval] must be >0 for histogram aggregation [{name}]")));
+                }
+                spec.interval = d;
+            }
+            "offset" => spec.offset = double_value(ty, k, v)?,
+            "keyed" => spec.keyed = bool_value(ty, k, v)?,
+            "min_doc_count" => spec.min_doc_count = min_doc_count(ty, name, v)?,
+            "extended_bounds" => spec.extended = Some(double_bounds(ty, k, v)?),
+            "hard_bounds" => spec.hard = Some(double_bounds(ty, k, v)?),
+            "order" => spec.order = parse_order(ty, v)?,
+            other => return Err(other_option(ty, other)),
+        }
+    }
+    Ok((AggKind::Histogram(Box::new(spec)), required_field(field)?))
+}
+
+fn min_doc_count(ty: &str, name: &str, v: &Value) -> Result<i64, DslError> {
+    let n = long_value(ty, "min_doc_count", v)?;
+    if n < 0 {
+        return Err(setter_failure(
+            ty,
+            "min_doc_count",
+            format!("[minDocCount] must be greater than or equal to 0. Found [{n}] in [{name}]"),
+        ));
+    }
+    Ok(n)
+}
+
+/// DateHistogramAggregationBuilder.PARSER
+pub(super) fn parse_date_histogram(name: &str, b: &Map<String, Value>) -> Result<(AggKind, String), DslError> {
+    let ty = "date_histogram";
+    let mut spec = DateHistogramSpec {
+        interval: DateInterval::None,
+        offset: 0,
+        zone: None,
+        format: None,
+        order: key_asc(),
+        keyed: false,
+        min_doc_count: 0,
+        extended: None,
+        hard: None,
+    };
+    let mut field = None;
+    // DateIntervalWrapper.setIntervalType
+    let set_type = |current: DateInterval, calendar: bool, field: &str| -> Result<(), DslError> {
+        match (current, calendar) {
+            (DateInterval::Fixed(_), true) => {
+                Err(setter_failure(ty, field, "Cannot use [calendar_interval] with [fixed_interval] configuration option."))
+            }
+            (DateInterval::Calendar(_), false) => {
+                Err(setter_failure(ty, field, "Cannot use [fixed_interval] with [calendar_interval] configuration option."))
+            }
+            _ => Ok(()),
+        }
+    };
+    for (k, v) in b {
+        match k.as_str() {
+            "field" => field = Some(string_value(ty, k, v)?.to_string()),
+            "format" => spec.format = Some(string_value(ty, k, v)?.to_string()),
+            "calendar_interval" => {
+                let text = string_value(ty, k, v)?;
+                if text.is_empty() {
+                    return Err(setter_failure(ty, k, "[interval] must not be null: [date_histogram]"));
+                }
+                let unit = DateTimeUnit::of_calendar_interval(text).ok_or_else(|| {
+                    setter_failure(ty, k, format!("The supplied interval [{text}] could not be parsed as a calendar interval."))
+                })?;
+                set_type(spec.interval, true, k)?;
+                spec.interval = DateInterval::Calendar(unit);
+            }
+            "fixed_interval" => {
+                let text = string_value(ty, k, v)?;
+                if text.is_empty() {
+                    return Err(setter_failure(ty, k, "[interval] must not be null: [date_histogram]"));
+                }
+                set_type(spec.interval, false, k)?;
+                let millis = es_index::settings::parse_time_value(text, "date_histogram.fixedInterval")
+                    .map_err(|e| field_failure(ty, k, vec![(es_kind(&e.error_type), e.reason)]))?;
+                spec.interval = DateInterval::Fixed(millis);
+            }
+            "offset" => {
+                spec.offset = match v {
+                    Value::Number(_) => long_value(ty, k, v)?,
+                    Value::String(text) => parse_string_offset(text).map_err(|(kind, m)| field_failure(ty, k, vec![(kind, m)]))?,
+                    other => return Err(type_failure(ty, k, other)),
+                }
+            }
+            "time_zone" => {
+                spec.zone = Some(match v {
+                    Value::String(text) => match es_data::java_time::zone_id_of(text) {
+                        Ok(Some(zone)) => zone.offset,
+                        Ok(None) => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
+                        Err(m) => return Err(unsupported(format!("[{ty}] the [time_zone] [{text}]: {m}"))),
+                    },
+                    Value::Number(_) => {
+                        // ZoneOffset.ofHours(intValue)
+                        let hours = int_value(ty, k, v)?;
+                        if !(-18..=18).contains(&hours) {
+                            return Err(field_failure(
+                                ty,
+                                k,
+                                vec![(
+                                    "date_time_exception",
+                                    format!("Zone offset hours not in valid range: value {hours} is not in the range -18 to 18"),
+                                )],
+                            ));
+                        }
+                        hours * 3600
+                    }
+                    other => return Err(type_failure(ty, k, other)),
+                })
+            }
+            "keyed" => spec.keyed = bool_value(ty, k, v)?,
+            "min_doc_count" => spec.min_doc_count = min_doc_count(ty, name, v)?,
+            "extended_bounds" => spec.extended = Some(long_bounds(ty, k, v)?),
+            "hard_bounds" => spec.hard = Some(long_bounds(ty, k, v)?),
+            "order" => spec.order = parse_order(ty, v)?,
+            other => return Err(other_option(ty, other)),
+        }
+    }
+    Ok((AggKind::DateHistogram(Box::new(spec)), required_field(field)?))
+}
+
+/// An EsException's type as the static name a DslError cause carries.
+fn es_kind(t: &str) -> &'static str {
+    match t {
+        "illegal_argument_exception" => "illegal_argument_exception",
+        "parse_exception" => "parse_exception",
+        "number_format_exception" => "number_format_exception",
+        _ => "exception",
+    }
+}
+
+/// DateHistogramAggregationBuilder.parseStringOffset: a leading '-'
+/// negates the time value, a leading '+' is skipped.
+fn parse_string_offset(text: &str) -> Result<i64, (&'static str, String)> {
+    let setting = "DateHistogramAggregationBuilder.parseOffset";
+    let parse = |s: &str| es_index::settings::parse_time_value(s, setting).map_err(|e| (es_kind(&e.error_type), e.reason));
+    match text.chars().next() {
+        None => Err(("string_index_out_of_bounds_exception", "Index 0 out of bounds for length 0".into())),
+        Some('-') => Ok(parse(&text[1..])?.wrapping_neg()),
+        Some('+') => parse(&text[1..]),
+        Some(_) => parse(text),
+    }
+}
+
+// ------------------------------------------------- the factory's checks
+
+/// The factory build of a histogram (after its values source resolved):
+/// the key format, the rounding and bounds of a date histogram, and their
+/// checks. None for other aggregations.
+pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Result<Option<Built>, DslError> {
+    match &spec.kind {
+        AggKind::Histogram(h) => {
+            let format = numeric_format(spec, source, types, h.format.as_deref(), None)?;
+            if let (Some(hard), Some(ext)) = (h.hard, h.extended) {
+                let outside = matches!((hard.max, ext.max), (Some(a), Some(b)) if a < b)
+                    || matches!((hard.min, ext.min), (Some(a), Some(b)) if a > b);
+                if outside {
+                    let shown = |b: Option<f64>| b.map_or_else(|| "null".to_string(), java_double);
+                    return Err(iae(format!(
+                        "Extended bounds have to be inside hard bounds, hard bounds: [{}], extended bounds: [{}--{}]",
+                        hard.text(),
+                        shown(ext.min),
+                        shown(ext.max)
+                    )));
+                }
+            }
+            Ok(Some(Built { format, rounding: None, extended: None, hard: None }))
+        }
+        AggKind::DateHistogram(d) => {
+            let format = numeric_format(spec, source, types, d.format.as_deref(), Some(d.zone))?;
+            let zone = d.zone.unwrap_or(0);
+            // DateIntervalWrapper.createRounding
+            let rounding = match d.interval {
+                DateInterval::None => return Err(iae("Invalid interval specified, must be non-null and non-empty")),
+                DateInterval::Calendar(unit) => Rounding::of_unit(unit, zone, d.offset),
+                DateInterval::Fixed(ms) => Rounding::of_interval(ms, zone, d.offset).map_err(iae)?,
+            };
+            let parse = |b: &LongBounds, what: &str| -> Result<(Option<i64>, Option<i64>), DslError> {
+                let one = |x: &Option<LongBound>| -> Result<Option<i64>, DslError> {
+                    match x {
+                        None => Ok(None),
+                        Some(LongBound::Long(v)) => Ok(Some(*v)),
+                        Some(LongBound::Text(s)) => parse_long(format, s).map(Some),
+                    }
+                };
+                let (min, max) = (one(&b.min)?, one(&b.max)?);
+                if let (Some(lo), Some(hi)) = (min, max) {
+                    if lo > hi {
+                        return Err(iae(format!(
+                            "[{what}.min][{lo}] cannot be greater than [{what}.max][{hi}] for histogram aggregation [{}]",
+                            spec.name
+                        )));
+                    }
+                }
+                let plain = rounding.without_offset();
+                Ok((min.map(|v| plain.round(v)), max.map(|v| plain.round(v))))
+            };
+            let extended = d.extended.as_ref().map(|b| parse(b, "extended_bounds")).transpose()?;
+            let hard = d.hard.as_ref().map(|b| parse(b, "hard_bounds")).transpose()?;
+            if let (Some(ext), Some(hb)) = (extended, hard) {
+                let outside = matches!((ext.1, hb.1), (Some(a), Some(b)) if a > b)
+                    || matches!((ext.0, hb.0), (Some(a), Some(b)) if a < b);
+                if outside {
+                    return Err(iae(format!(
+                        "Extended bounds have to be inside hard bounds, hard bounds: [{}], extended bounds: [{}]",
+                        d.hard.as_ref().expect("hard").text(),
+                        d.extended.as_ref().expect("extended").text()
+                    )));
+                }
+            }
+            Ok(Some(Built { format, rounding: Some(rounding), extended, hard }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The key format the values source config resolves: a date field's
+/// DocValueFormat.DateTime (its formatter, or the `format` pattern in its
+/// locale; at the time zone, else UTC); a number's RAW; an unmapped
+/// field's that of the aggregation's default values source type (DATE for
+/// a date histogram, NUMERIC for a histogram). `zone`: Some for a date
+/// histogram, holding its time zone if set.
+fn numeric_format(
+    spec: &AggSpec,
+    source: Source,
+    types: &FieldTypes,
+    pattern: Option<&str>,
+    zone: Option<Option<i32>>,
+) -> Result<HistFormat, DslError> {
+    let ty = spec.kind.name();
+    let with_pattern = |p: &str, locale| match es_data::date::mapped_formatter(p, locale) {
+        Ok(f) => Ok(f),
+        Err(es_data::date::FormatError::Invalid(m, _)) => Err(iae(m)),
+        Err(es_data::date::FormatError::Unsupported(m)) => Err(unsupported(m)),
+    };
+    let offset = zone.flatten().unwrap_or(0);
+    let decimal = || unsupported(format!("[{ty}] a numeric [format] (DocValueFormat.Decimal) is not supported yet"));
+    match source {
+        Source::Long { format: Format::Date(f), .. } => {
+            let f = match pattern {
+                Some(p) => with_pattern(p, f.locale())?,
+                None => f,
+            };
+            Ok(HistFormat::Date(f, offset))
+        }
+        Source::Unmapped if zone.is_some() => {
+            let f = match pattern {
+                Some(p) => with_pattern(p, es_data::java_time::Locale::Root)?,
+                None => es_data::date::default_formatter(),
+            };
+            Ok(HistFormat::Date(f, offset))
+        }
+        Source::Unmapped => match pattern {
+            Some(_) => Err(decimal()),
+            None => Ok(HistFormat::Raw),
+        },
+        _ => {
+            // NumberFieldType.docValueFormat: checkNoTimeZone, then RAW or
+            // a DocValueFormat.Decimal
+            if zone.flatten().is_some() {
+                let type_name = types.mapped(&spec.field).map_or("long", |m| m.type_name);
+                return Err(iae(format!("Field [{}] of type [{type_name}] does not support custom time zones", spec.field)));
+            }
+            match pattern {
+                Some(_) => Err(decimal()),
+                None => Ok(HistFormat::Raw),
+            }
+        }
+    }
+}
+
+/// DocValueFormat.parseLong (roundUp false) of a bound given as text: a
+/// date through the format's parser at its time zone; RAW through
+/// Long.parseLong, else Double.parseDouble floored and rounded.
+fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError> {
+    match format {
+        HistFormat::Date(f, zone) => {
+            if text.starts_with("now") || text.contains("||") {
+                return Err(unsupported(format!("date math [{text}] is not supported yet")));
+            }
+            f.parse_date_math_at(text, false, Resolution::Milliseconds, zone).map_err(|e| match e {
+                DateMathError::Parse(reason, _) => DslError {
+                    kind: "parse_exception",
+                    reason,
+                    to_query_cause: None,
+                    caused_by: Vec::new(),
+                },
+                DateMathError::Convert(e) => iae(e.message()),
+                DateMathError::Unsupported(m) => unsupported(m),
+            })
+        }
+        HistFormat::Raw => {
+            let digits_from = usize::from(text.starts_with(['-', '+']));
+            if text.len() > digits_from && text[digits_from..].bytes().all(|c| c.is_ascii_digit()) {
+                if let Ok(v) = text.strip_prefix('+').unwrap_or(text).parse::<i64>() {
+                    return Ok(v);
+                }
+            }
+            let d = java_parse_double(text).map_err(|e| match e {
+                JavaNumberError::Format(m) => DslError {
+                    kind: "number_format_exception",
+                    reason: m,
+                    to_query_cause: None,
+                    caused_by: Vec::new(),
+                },
+                JavaNumberError::Unsupported(m) => unsupported(format!("a bound given as a {m} is not supported yet")),
+            })?;
+            // Math.round(Math.floor(d)): NaN 0, saturating
+            Ok(d.floor() as i64)
+        }
+    }
+}
+
+/// The checks of aggregator creation, after every factory is built:
+/// AbstractHistogramAggregator's interval (its sub-aggregators are created
+/// first, in its super constructor).
+pub(super) fn creation_checks(specs: &[AggSpec]) -> Result<(), DslError> {
+    for spec in specs {
+        creation_checks(&spec.subs)?;
+        if let AggKind::Histogram(h) = &spec.kind {
+            if h.interval <= 0.0 {
+                return Err(iae(format!("interval must be positive, got: {}", java_double(h.interval))));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ----------------------------------------------------------- collection
+
+/// A histogram's shard result: its buckets by key ascending, each holding
+/// the docs with a value in it; the sub-aggregations' empty results when
+/// min_doc_count is 0.
+pub(super) fn collect_histogram(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+) -> Result<ShardAgg, DslError> {
+    let built = r.histogram.expect("a histogram's factory");
+    let leaves = reader.leaves.len();
+    let mut keyed: Vec<Vec<(i32, i64, u64)>> = Vec::with_capacity(leaves);
+    let min_doc_count = match &spec.kind {
+        AggKind::Histogram(h) => h.min_doc_count,
+        AggKind::DateHistogram(d) => d.min_doc_count,
+        _ => unreachable!("a histogram"),
+    };
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        let mut pairs = Vec::new();
+        let values = match r.source {
+            Source::Unmapped => None,
+            _ => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(super::internal)?,
+        };
+        if let Some(values) = values {
+            let doc_counts = super::DocCounts::load(leaf).map_err(super::internal)?;
+            for &d in docs {
+                let n = doc_counts.of(d);
+                match &spec.kind {
+                    AggKind::Histogram(h) => {
+                        // NumericHistogramAggregator: a doc's values in
+                        // order, a repeat of the previous key skipped
+                        let mut previous = f64::NEG_INFINITY;
+                        for v in &values[d as usize] {
+                            let x = double_of(r.source, *v)?;
+                            let key = ((x - h.offset) / h.interval).floor();
+                            if key == previous {
+                                continue;
+                            }
+                            let bucket = key * h.interval + h.offset;
+                            if h.hard.is_none_or(|b| b.contain(bucket)) {
+                                pairs.push((d, double_to_sortable_long(bucket), n));
+                            }
+                            previous = key;
+                        }
+                    }
+                    AggKind::DateHistogram(_) => {
+                        // DateHistogramAggregator: the long values rounded
+                        let rounding = built.rounding.expect("a date histogram's rounding");
+                        let mut previous = i64::MIN;
+                        for v in &values[d as usize] {
+                            let rounded = rounding.round(long_of(r.source, *v)?);
+                            if rounded == previous {
+                                continue;
+                            }
+                            // LongBounds.contain: min <= v < max
+                            let inside = built.hard.is_none_or(|(lo, hi)| {
+                                !(hi.is_some_and(|m| rounded >= m) || lo.is_some_and(|m| rounded < m))
+                            });
+                            if inside {
+                                pairs.push((d, rounded, n));
+                            }
+                            previous = rounded;
+                        }
+                    }
+                    _ => unreachable!("a histogram"),
+                }
+            }
+        }
+        keyed.push(pairs);
+    }
+    let (buckets, _) = terms_buckets(reader, keyed, spec, r, types, usize::MAX, &key_asc())?;
+    // EmptyBucketInfo: buildEmptySubAggregations
+    let empty = if min_doc_count == 0 {
+        Some(collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?)
+    } else {
+        None
+    };
+    Ok(ShardAgg::Histogram { format: built.format, buckets, empty, bounds: built.extended })
+}
+
+/// A value of a numeric values source as a double
+/// (SortedNumericDoubleValues): a date_nanos value in milliseconds.
+fn double_of(source: Source, v: i64) -> Result<f64, DslError> {
+    Ok(match source {
+        Source::Long { nanos: true, .. } => nanos_to_millis(v)? as f64,
+        Source::Long { .. } => v as f64,
+        Source::Double(t) => decode_floating(t, v),
+        _ => unreachable!("a numeric source"),
+    })
+}
+
+/// A value of a numeric values source as a long (SortedNumericLongValues):
+/// a floating point value cast as Java's (long) does.
+fn long_of(source: Source, v: i64) -> Result<i64, DslError> {
+    Ok(match source {
+        Source::Long { nanos: true, .. } => nanos_to_millis(v)?,
+        Source::Long { .. } => v,
+        Source::Double(t) => decode_floating(t, v) as i64,
+        _ => unreachable!("a numeric source"),
+    })
+}
+
+// --------------------------------------------------------------- reduce
+
+/// InternalHistogram and InternalDateHistogram's leader reducer, final.
+pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<String, DslError> {
+    type Parts<'a> = (HistFormat, &'a [Bucket<i64>], Option<&'a [ShardAgg]>, Option<(Option<i64>, Option<i64>)>);
+    fn parts(a: &ShardAgg) -> Parts<'_> {
+        match a {
+            ShardAgg::Histogram { format, buckets, empty, bounds } => (*format, buckets, empty.as_deref(), *bounds),
+            _ => unreachable!("a histogram's shard results are histograms"),
+        }
+    }
+    let (order, keyed, min_doc_count) = match &spec.kind {
+        AggKind::Histogram(h) => (&h.order, h.keyed, h.min_doc_count),
+        AggKind::DateHistogram(d) => (&d.order, d.keyed, d.min_doc_count),
+        _ => unreachable!("a histogram"),
+    };
+    let double = matches!(spec.kind, AggKind::Histogram(_));
+    // the first result leads
+    let (format, _, empty, bounds) = parts(aggs[0]);
+    let lists: Vec<Vec<(Key, (u64, &[ShardAgg]))>> = aggs
+        .iter()
+        .map(|a| parts(a).1.iter().map(|b| (Key::Long(b.key), (b.count, b.subs.as_slice()))).collect())
+        .collect();
+    // reduceBuckets: the merge by key, each key's buckets through a
+    // BucketReducer, kept when they reach min_doc_count
+    let mut buckets: Vec<(i64, u64, Vec<String>)> = Vec::new();
+    for (k, held) in merge_sorted(&lists, false) {
+        let Key::Long(key) = k else { unreachable!("long keys") };
+        let count: u64 = held.iter().map(|(c, _)| c).sum();
+        let sub_lists: Vec<&[ShardAgg]> = held.into_iter().map(|(_, subs)| subs).collect();
+        let subs = reduce_aggs_hashed(&spec.subs, &sub_lists)?;
+        if count >= min_doc_count as u64 {
+            buckets.push((key, count, subs));
+        }
+        if buckets.len() > MAX_BUCKETS {
+            return Err(too_many(&spec.name));
+        }
+    }
+    if min_doc_count == 0 {
+        let empty_subs = match empty {
+            Some(list) => reduce_aggs(&spec.subs, &[list])?,
+            None => Vec::new(),
+        };
+        let keys: Vec<i64> = buckets.iter().map(|b| b.0).collect();
+        let filled = match &spec.kind {
+            AggKind::Histogram(h) => empty_double_keys(h, &keys, &spec.name)?,
+            AggKind::DateHistogram(d) => {
+                let rounding = match d.interval {
+                    DateInterval::Calendar(unit) => Rounding::of_unit(unit, d.zone.unwrap_or(0), 0),
+                    DateInterval::Fixed(ms) => Rounding::of_interval(ms, d.zone.unwrap_or(0), 0).map_err(iae)?,
+                    DateInterval::None => unreachable!("built"),
+                };
+                empty_long_keys(rounding, d.offset, bounds, &keys, &spec.name)?
+            }
+            _ => unreachable!("a histogram"),
+        };
+        // the empty keys, in order, merged between the buckets
+        let mut all = Vec::with_capacity(buckets.len() + filled.len());
+        let mut it = buckets.into_iter().peekable();
+        for key in filled {
+            // (histogram keys as sortable longs order as Double.compare)
+            while let Some(b) = it.next_if(|b| b.0 < key) {
+                all.push(b);
+            }
+            all.push((key, 0, empty_subs.clone()));
+        }
+        all.extend(it);
+        buckets = all;
+    }
+    if order.0[0] == (OrderBy::Key, false) {
+        buckets.reverse();
+    } else if order.0[0] != (OrderBy::Key, true) {
+        buckets.sort_by(|a, b| order.compare((&a.0, a.1), (&b.0, b.1)));
+    }
+    let mut shown = Vec::with_capacity(buckets.len());
+    for (key, count, subs) in &buckets {
+        let (key_json, key_text) = if double {
+            let k = sortable_long_to_double(*key);
+            let text = match format {
+                HistFormat::Raw => java_double(k),
+                // DocValueFormat.DateTime.format(double): the value cast to a long
+                HistFormat::Date(f, zone) => date_text(f, k as i64, zone)?,
+            };
+            (if k.is_finite() { java_double(k) } else { string(&java_double(k)) }, text)
+        } else {
+            let text = match format {
+                HistFormat::Raw => key.to_string(),
+                HistFormat::Date(f, zone) => date_text(f, *key, zone)?,
+            };
+            (key.to_string(), text)
+        };
+        let mut s = if keyed { format!("{}:{{", string(&key_text)) } else { "{".to_string() };
+        if format != HistFormat::Raw {
+            s.push_str(&format!(r#""key_as_string":{},"#, string(&key_text)));
+        }
+        s.push_str(&format!(r#""key":{key_json},"doc_count":{count}"#));
+        for part in subs {
+            s.push(',');
+            s.push_str(part);
+        }
+        s.push('}');
+        shown.push(s);
+    }
+    Ok(if keyed {
+        format!(r#"{{"buckets":{{{}}}}}"#, shown.join(","))
+    } else {
+        format!(r#"{{"buckets":[{}]}}"#, shown.join(","))
+    })
+}
+
+/// DocValueFormat.DateTime.format(long): the instant at the zone,
+/// printed.
+fn date_text(f: &DateFormatter, millis: i64, zone: i32) -> Result<String, DslError> {
+    f.format_millis_at(millis, zone)
+        .map_err(|_| iae(format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern())))
+}
+
+fn too_many(name: &str) -> DslError {
+    unsupported(format!(
+        "histogram [{name}] of more than [{MAX_BUCKETS}] buckets (search.max_buckets, too_many_buckets_exception) is not supported yet"
+    ))
+}
+
+/// InternalHistogram.iterateEmptyBuckets: the keys of the empty buckets
+/// (as sortable longs), before, between and after the buckets' keys.
+fn empty_double_keys(h: &HistogramSpec, keys: &[i64], name: &str) -> Result<Vec<i64>, DslError> {
+    let round = |key: f64| ((key - h.offset) / h.interval).floor() * h.interval + h.offset;
+    let next = |key: f64| round(key + h.interval + h.interval / 2.0);
+    let min_bound = h.extended.and_then(|b| b.min).unwrap_or(f64::INFINITY);
+    let max_bound = h.extended.and_then(|b| b.max).unwrap_or(f64::NEG_INFINITY);
+    let mut out = Vec::new();
+    let emit = |key: f64, out: &mut Vec<i64>| -> Result<(), DslError> {
+        out.push(double_to_sortable_long(key));
+        if out.len() + keys.len() > MAX_BUCKETS {
+            return Err(too_many(name));
+        }
+        Ok(())
+    };
+    let as_double = |k: i64| sortable_long_to_double(k);
+    if keys.is_empty() {
+        let mut key = round(min_bound);
+        while key <= max_bound {
+            emit(key, &mut out)?;
+            key = next(key);
+        }
+        return Ok(out);
+    }
+    let first = as_double(keys[0]);
+    if min_bound.is_finite() {
+        let mut key = round(min_bound);
+        while key < first {
+            emit(key, &mut out)?;
+            key = next(key);
+        }
+    }
+    for pair in keys.windows(2) {
+        let (last, following) = (as_double(pair[0]), as_double(pair[1]));
+        let mut key = next(last);
+        while key < following {
+            emit(key, &mut out)?;
+            key = next(key);
+        }
+    }
+    let mut key = next(as_double(*keys.last().expect("not empty")));
+    while key <= max_bound {
+        emit(key, &mut out)?;
+        key = next(key);
+    }
+    Ok(out)
+}
+
+/// InternalDateHistogram.iterateEmptyBuckets with the rounding without
+/// its offset (nextKey: the next rounding value of key - offset, plus
+/// offset) and the shard's rounded extended bounds.
+fn empty_long_keys(
+    rounding: Rounding,
+    offset: i64,
+    bounds: Option<(Option<i64>, Option<i64>)>,
+    keys: &[i64],
+    name: &str,
+) -> Result<Vec<i64>, DslError> {
+    let next = |key: i64| rounding.next_rounding_value(key.wrapping_sub(offset)).wrapping_add(offset);
+    let mut out = Vec::new();
+    let emit = |key: i64, out: &mut Vec<i64>| -> Result<(), DslError> {
+        out.push(key);
+        if out.len() + keys.len() > MAX_BUCKETS {
+            return Err(too_many(name));
+        }
+        Ok(())
+    };
+    if let Some((min, max)) = bounds {
+        match keys.first() {
+            None => {
+                if let (Some(min), Some(max)) = (min, max) {
+                    let (mut key, max) = (min.wrapping_add(offset), max.wrapping_add(offset));
+                    while key <= max {
+                        emit(key, &mut out)?;
+                        key = next(key);
+                    }
+                }
+            }
+            Some(&first) => {
+                if let Some(min) = min {
+                    let mut key = min.wrapping_add(offset);
+                    while key < first {
+                        emit(key, &mut out)?;
+                        key = next(key);
+                    }
+                }
+            }
+        }
+    }
+    for pair in keys.windows(2) {
+        let mut key = next(pair[0]);
+        while key < pair[1] {
+            emit(key, &mut out)?;
+            key = next(key);
+        }
+    }
+    if let (Some((_, Some(max))), Some(&last)) = (bounds, keys.last()) {
+        let max = max.wrapping_add(offset);
+        if max > last {
+            let mut key = next(last);
+            while key <= max {
+                emit(key, &mut out)?;
+                key = next(key);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn spec(v: Value) -> HistogramSpec {
+        match parse_histogram("h", v.as_object().expect("an object")).expect("parses").0 {
+            AggKind::Histogram(h) => *h,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn histogram_options_fail_as_their_setters_do() {
+        let err = |v: Value| parse_histogram("h", v.as_object().expect("an object")).err().expect("fails");
+        let e = err(json!({"field": "n", "interval": 0}));
+        assert_eq!((e.kind, e.reason.as_str()), ("x_content_parse_exception", "[histogram] failed to parse field [interval]"));
+        assert_eq!(e.caused_by[0].1, "[interval] must be >0 for histogram aggregation [h]");
+        let e = err(json!({"field": "n", "interval": 5, "min_doc_count": -1}));
+        assert_eq!(e.caused_by[0].1, "[minDocCount] must be greater than or equal to 0. Found [-1] in [h]");
+        let e = err(json!({"interval": 5}));
+        assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", "Required one of fields [field, script], but none were specified."));
+        let e = err(json!({"field": "n", "interval": 5, "extended_bounds": {"min": 10, "max": 0}}));
+        assert_eq!(e.caused_by[0].1, "[double_bounds] failed to parse field [max]");
+        assert_eq!(e.caused_by.last().expect("a cause").1, "max bound [0.0] must be greater than min bound [10.0]");
+        // a missing interval passes the parser and fails the aggregator
+        let specs = parse_aggs_of(json!({"h": {"histogram": {"field": "n"}}}));
+        assert_eq!(creation_checks(&specs).err().expect("fails").reason, "interval must be positive, got: 0.0");
+    }
+
+    fn parse_aggs_of(v: Value) -> Vec<AggSpec> {
+        super::super::parse_aggs(&v).expect("parses")
+    }
+
+    #[test]
+    fn empty_histogram_buckets_fill_gaps_and_bounds() {
+        let keys = |xs: &[f64]| xs.iter().map(|x| double_to_sortable_long(*x)).collect::<Vec<_>>();
+        let back = |ks: Vec<i64>| ks.into_iter().map(sortable_long_to_double).collect::<Vec<_>>();
+        let h = spec(json!({"field": "n", "interval": 5}));
+        assert_eq!(back(empty_double_keys(&h, &keys(&[0.0, 15.0]), "h").expect("fits")), vec![5.0, 10.0]);
+        let h = spec(json!({"field": "n", "interval": 5, "extended_bounds": {"min": -7, "max": 26}}));
+        assert_eq!(
+            back(empty_double_keys(&h, &keys(&[0.0, 15.0]), "h").expect("fits")),
+            vec![-10.0, -5.0, 5.0, 10.0, 20.0, 25.0]
+        );
+        // no bucket: the bounds alone, from the rounded minimum
+        assert_eq!(back(empty_double_keys(&h, &[], "h").expect("fits")).len(), 8);
+        let h = spec(json!({"field": "n", "interval": 2.5, "offset": 1}));
+        assert_eq!(back(empty_double_keys(&h, &keys(&[-1.5, 6.0]), "h").expect("fits")), vec![1.0, 3.5]);
+    }
+
+    #[test]
+    fn empty_date_buckets_step_by_the_rounding() {
+        let month = Rounding::of_unit(DateTimeUnit::MonthOfYear, 0, 0);
+        // 2020-01-01 and 2020-04-01
+        let (jan, apr) = (1_577_836_800_000, 1_585_699_200_000);
+        let feb_mar = empty_long_keys(month, 0, None, &[jan, apr], "d").expect("fits");
+        assert_eq!(feb_mar, vec![1_580_515_200_000, 1_583_020_800_000]);
+        // extended bounds after the last bucket, with an offset of a day
+        let day = 86_400_000;
+        let after = empty_long_keys(month, day, Some((None, Some(apr))), &[jan + day], "d").expect("fits");
+        assert_eq!(after, vec![1_580_515_200_000 + day, 1_583_020_800_000 + day, apr + day]);
+    }
+
+    #[test]
+    fn string_offsets_parse_as_signed_time_values() {
+        assert_eq!(parse_string_offset("-1d"), Ok(-86_400_000));
+        assert_eq!(parse_string_offset("+6h"), Ok(21_600_000));
+        assert_eq!(parse_string_offset("90m"), Ok(5_400_000));
+        assert_eq!(parse_string_offset("").err().expect("fails").0, "string_index_out_of_bounds_exception");
+    }
+}

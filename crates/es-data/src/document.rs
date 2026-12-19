@@ -2597,7 +2597,7 @@ fn validate_finite(v: f64, ty: FloatType) -> Result<f64, DocError> {
 
 /// AbstractXContentParser.toLong(text, coerce): Long.parseLong, then
 /// BigDecimal with ES's scale rules.
-pub(crate) fn to_long(text: &str, coerce: bool) -> Result<i64, DocError> {
+pub fn to_long(text: &str, coerce: bool) -> Result<i64, DocError> {
     let b = text.as_bytes();
     // Long.parseLong: optional sign, then ASCII digits
     let digits_from = usize::from(matches!(b.first(), Some(b'-' | b'+')));

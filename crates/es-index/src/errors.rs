@@ -220,6 +220,8 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "number_format_exception"
             | "array_index_out_of_bounds_exception"
             | "index_out_of_bounds_exception"
+            | "string_index_out_of_bounds_exception"
+            | "invocation_target_exception"
             | "arithmetic_exception"
             | "unsupported_operation_exception"
             | "null_pointer_exception"
