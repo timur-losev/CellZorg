@@ -13,6 +13,8 @@
 //   lucene/core/src/java/org/apache/lucene/document/SortedSetDocValuesField.java
 //     (newSlowExactQuery, newSlowSetQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
+//   lucene/core/src/java/org/apache/lucene/search/IndexSearcher.java (search:
+//     the leaves in order, each collected in docID order)
 //
 // Search runtime over IndexReader leaves:
 // - TermQuery scored with BM25 (k1 1.2, b 0.75) using corpus-wide stats
@@ -794,6 +796,24 @@ pub fn matching_docs_with_deleted(reader: &mut IndexReader, q: &Query) -> Result
     let mut out = Vec::with_capacity(reader.leaves.len());
     for leaf in reader.leaves.iter_mut() {
         out.push(eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?.into_keys().collect());
+    }
+    Ok(out)
+}
+
+/// Each leaf's live matches with their scores, in docID order: what a
+/// collector is handed by IndexSearcher.search, leaf after leaf, when no
+/// scorer skips documents (local docIDs).
+pub fn live_matches_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity) -> Result<Vec<Vec<(i32, f32)>>, BoxErr> {
+    let q = &crate::rewrite::rewrite(q);
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, sim, 1.0, &mut scorers)?;
+    let mut out = Vec::with_capacity(reader.leaves.len());
+    for leaf in reader.leaves.iter_mut() {
+        let docs: Vec<(i32, f32)> = eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?
+            .into_iter()
+            .filter(|(d, _)| leaf.live.as_ref().is_none_or(|bits| bits[*d as usize]))
+            .collect();
+        out.push(docs);
     }
     Ok(out)
 }

@@ -1227,7 +1227,7 @@ fn jackson_numeric_error(v: &JNode, kind: &str, message: String) -> EsException 
 }
 
 /// Jackson's "Current token (VALUE_TRUE) not numeric" for a boolean.
-fn not_numeric(v: &JNode) -> EsException {
+pub(crate) fn not_numeric(v: &JNode) -> EsException {
     let token = if matches!(v.val, JVal::Bool(true)) { "VALUE_TRUE" } else { "VALUE_FALSE" };
     jackson_numeric_error(v, "json_parse_exception", format!("Current token ({token}) not numeric, can not use numeric value accessors"))
 }

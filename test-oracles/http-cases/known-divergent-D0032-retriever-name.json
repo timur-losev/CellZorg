@@ -1,0 +1,494 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-rt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtv",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtq",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "type": {
+      "type": "keyword"
+     },
+     "name": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     },
+     "color": {
+      "type": "keyword"
+     },
+     "count": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/1",
+  "body": {
+   "type": "domestic",
+   "name": "cow",
+   "color": "brown",
+   "count": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/2",
+  "body": {
+   "type": "domestic",
+   "name": "cow cow",
+   "color": "spotted",
+   "count": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/3",
+  "body": {
+   "type": "domestic",
+   "name": "cow cow cow",
+   "color": "spotted",
+   "count": 3
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/4",
+  "body": {
+   "type": "domestic",
+   "name": "pig",
+   "color": "pink",
+   "count": 4
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/5",
+  "body": {
+   "type": "domestic",
+   "name": "pig pig",
+   "color": "pink",
+   "count": 5
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/6",
+  "body": {
+   "type": "domestic",
+   "name": "pig pig pig",
+   "color": "spotted",
+   "count": 6
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/7",
+  "body": {
+   "type": "domestic",
+   "name": "chicken",
+   "color": "white",
+   "count": 7
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/8",
+  "body": {
+   "type": "domestic",
+   "name": "chicken chicken",
+   "color": "brown",
+   "count": 8
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_refresh",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/9",
+  "body": {
+   "type": "domestic",
+   "name": "chicken chicken chicken",
+   "color": "spotted",
+   "count": 9
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/10",
+  "body": {
+   "type": "wild",
+   "name": "coyote",
+   "color": "gray",
+   "count": 10
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/11",
+  "body": {
+   "type": "wild",
+   "name": "coyote coyote",
+   "color": "gray",
+   "count": 11
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/12",
+  "body": {
+   "type": "wild",
+   "name": "coyote coyote coyote",
+   "color": "white",
+   "count": 12
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/13",
+  "body": {
+   "type": "wild",
+   "name": "rabbit",
+   "color": "brown",
+   "count": 13
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/14",
+  "body": {
+   "type": "wild",
+   "name": "rabbit rabbit",
+   "color": "spotted",
+   "count": 14
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/15",
+  "body": {
+   "type": "wild",
+   "name": "rabbit rabbit rabbit",
+   "color": "white",
+   "count": 15
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_segments",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "l2_norm",
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/1",
+  "body": {
+   "name": "cow",
+   "v": [
+    1,
+    1,
+    1
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/2",
+  "body": {
+   "name": "moose",
+   "v": [
+    2,
+    2,
+    2
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/3",
+  "body": {
+   "name": "rabbit",
+   "v": [
+    3,
+    3,
+    3
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/4",
+  "body": {
+   "name": "pig",
+   "v": [
+    2,
+    2,
+    3
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_refresh",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "vector": {
+      "type": "dense_vector",
+      "dims": 5,
+      "index": true,
+      "similarity": "l2_norm",
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq/_doc/1",
+  "body": {
+   "name": "cow.jpg",
+   "vector": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq/_doc/2",
+  "body": {
+   "name": "moose.jpg",
+   "vector": [
+    2,
+    2,
+    2,
+    2,
+    2
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq/_doc/3",
+  "body": {
+   "name": "rabbit.jpg",
+   "vector": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtq/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     },
+     "_name": "ignored"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": {
+        "query": "cow",
+        "_name": "own"
+       }
+      }
+     },
+     "_name": "ignored"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     },
+     "_name": "ignored",
+     "min_score": 0.1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "knn": {
+       "field": "v",
+       "query_vector": [
+        1,
+        1,
+        1
+       ],
+       "k": 2
+      }
+     },
+     "_name": "ignored"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtv",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtq",
+  "compare": false
+ }
+]

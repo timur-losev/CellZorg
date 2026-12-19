@@ -6,6 +6,7 @@
 //   search/vectors/{KnnSearchBuilder,KnnVectorQueryBuilder,VectorData,KnnScoreDocQueryBuilder,
 //     KnnScoreDocQuery,VectorSimilarityQuery,DenseVectorQuery,FilteredDenseVectorQuery}.java
 //   search/builder/SearchSourceBuilder.java (the knn section)
+//   search/retriever/KnnRetrieverBuilder.java (PARSER and its constructor's checks)
 //   search/dfs/DfsPhase.java (executeKnnVectorQuery, singleKnnSearch)
 //   search/internal/{ContextIndexSearcher (searchLeaf),CancellableBulkScorer}.java
 //   index/mapper/vectors/DenseVectorFieldMapper.java (createKnnQuery, createKnn{Float,Byte,Bit}Query,
@@ -113,6 +114,22 @@ const QUERY_FIELDS: &[&str] = &[
     "_name",
 ];
 
+/// The fields the knn retriever's parser declares (KnnRetrieverBuilder.PARSER,
+/// then RetrieverBuilder.declareBaseParserFields).
+const RETRIEVER_FIELDS: &[&str] = &[
+    "field",
+    "query_vector",
+    "query_vector_builder",
+    "k",
+    "num_candidates",
+    "visit_percentage",
+    "similarity",
+    "rescore_vector",
+    "filter",
+    "_name",
+    "min_score",
+];
+
 /// A knn section entry or a knn query as parsed.
 #[derive(Clone, Debug)]
 pub(crate) struct KnnRequest {
@@ -159,7 +176,9 @@ fn fail(v: &JNode, e: EsException) -> Fail {
 fn supports(name: &str, v: &JVal) -> bool {
     match name {
         "field" | "_name" => matches!(v, JVal::Str(_)),
-        "k" | "num_candidates" | "visit_percentage" | "similarity" | "boost" => matches!(v, JVal::Num { .. } | JVal::Str(_)),
+        "k" | "num_candidates" | "visit_percentage" | "similarity" | "boost" | "min_score" => {
+            matches!(v, JVal::Num { .. } | JVal::Str(_))
+        }
         "query_vector" => matches!(v, JVal::Obj(_) | JVal::Arr(_) | JVal::Str(_) | JVal::Num { .. }),
         "filter" => matches!(v, JVal::Obj(_) | JVal::Arr(_)),
         _ => matches!(v, JVal::Obj(_)),
@@ -219,10 +238,12 @@ fn filter_values(v: &JNode) -> Result<Vec<Value>, Fail> {
     Ok(out)
 }
 
-/// The ObjectParser loop of the section's or the query's parser over an
-/// object: unknown fields, value types, and each value's parse failure
-/// wrapped in "[knn] failed to parse field [...]".
-fn parse_fields(node: &JNode, declared: &[&'static str]) -> Result<KnnRequest, EsException> {
+/// The ObjectParser loop of the section's, the query's or the retriever's
+/// parser over an object: unknown fields, value types, and each value's
+/// parse failure wrapped in "[knn] failed to parse field [...]"; then the
+/// required constructor arguments: `field`, and `k` when `k_required`
+/// (ConstructingObjectParser lists the missing ones in their order).
+fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Result<KnnRequest, EsException> {
     let mut r = KnnRequest {
         field: None,
         vector: None,
@@ -255,6 +276,11 @@ fn parse_fields(node: &JNode, declared: &[&'static str]) -> Result<KnnRequest, E
                 "visit_percentage" => r.visit_percentage = Some(float_value(v)?),
                 "similarity" => r.similarity = Some(float_value(v)?),
                 "boost" => r.boost = float_value(v)?,
+                // the retriever's min_score (a top-level knn retriever
+                // does not apply it: extractToSearchSourceBuilder)
+                "min_score" => {
+                    float_value(v)?;
+                }
                 "_name" => {
                     let JVal::Str(s) = &v.val else { unreachable!("checked") };
                     r.name = Some(s.clone());
@@ -270,9 +296,17 @@ fn parse_fields(node: &JNode, declared: &[&'static str]) -> Result<KnnRequest, E
             return Err(xcp(loc, format!("[knn] failed to parse field [{name}]")).with_cause(e));
         }
     }
+    // ConstructingObjectParser.Target.finish: the required constructor
+    // arguments not given
+    let mut missing = Vec::new();
     if r.field.is_none() {
-        // ConstructingObjectParser: a required constructor argument
-        return Err(EsException::illegal_argument("Required [field]"));
+        missing.push("field");
+    }
+    if k_required && r.k.is_none() {
+        missing.push("k");
+    }
+    if !missing.is_empty() {
+        return Err(EsException::illegal_argument(format!("Required [{}]", missing.join(", "))));
     }
     Ok(r)
 }
@@ -285,7 +319,7 @@ fn not_served(parameter: &str) -> EsException {
 /// them.
 pub(crate) fn parse_section(node: &JNode) -> Result<Vec<KnnRequest>, EsException> {
     match &node.val {
-        JVal::Obj(_) => Ok(vec![parse_fields(node, SECTION_FIELDS)?]),
+        JVal::Obj(_) => Ok(vec![parse_fields(node, SECTION_FIELDS, false)?]),
         JVal::Arr(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -298,7 +332,7 @@ pub(crate) fn parse_section(node: &JNode) -> Result<Vec<KnnRequest>, EsException
                         ),
                     ));
                 }
-                out.push(parse_fields(item, SECTION_FIELDS)?);
+                out.push(parse_fields(item, SECTION_FIELDS, false)?);
             }
             Ok(out)
         }
@@ -357,7 +391,7 @@ pub(crate) fn parse_nested_query(node: &JNode) -> Result<KnnRequest, EsException
 }
 
 pub(crate) fn parse_query(node: &JNode) -> Result<KnnRequest, EsException> {
-    let request = parse_fields(node, QUERY_FIELDS)?;
+    let request = parse_fields(node, QUERY_FIELDS, false)?;
     let check = || -> Result<(), EsException> {
         if request.k.is_some_and(|k| k < 1) {
             return Err(EsException::illegal_argument("[k] must be greater than 0"));
@@ -377,6 +411,33 @@ pub(crate) fn parse_query(node: &JNode) -> Result<KnnRequest, EsException> {
             return Err(EsException::illegal_argument("either [query_vector] or [query_vector_builder] must be provided"));
         }
         Ok(())
+    };
+    check().map_err(|e| {
+        EsException::java("x_content_parse_exception", "Failed to build [knn] after last required field arrived").with_cause(e)
+    })?;
+    if let Some(p) = request.unsupported {
+        return Err(not_served(p));
+    }
+    Ok(request)
+}
+
+/// KnnRetrieverBuilder.PARSER over the retriever's object, then its
+/// constructor's checks (a failure there wrapped as the
+/// ConstructingObjectParser wraps it). A parameter not served is refused
+/// here, before the retriever is extracted into a knn section entry.
+pub(crate) fn parse_retriever(node: &JNode) -> Result<KnnRequest, EsException> {
+    let request = parse_fields(node, RETRIEVER_FIELDS, true)?;
+    let builder = matches!(&node.val, JVal::Obj(fields) if fields.iter().any(|(k, _)| k == "query_vector_builder"));
+    let check = || -> Result<(), EsException> {
+        match (request.vector.is_some(), builder) {
+            (false, false) => {
+                Err(EsException::illegal_argument("either [query_vector] or [query_vector_builder] must be provided"))
+            }
+            (true, true) => {
+                Err(EsException::illegal_argument("only one of [query_vector] and [query_vector_builder] must be provided"))
+            }
+            _ => Ok(()),
+        }
     };
     check().map_err(|e| {
         EsException::java("x_content_parse_exception", "Failed to build [knn] after last required field arrived").with_cause(e)

@@ -63,6 +63,11 @@ pub struct SearchParams {
     pub track_scores: Option<bool>,
     /// include_named_queries_score: matched queries with their scores
     pub named_queries_score: bool,
+    /// the `terminate_after` URL parameter (replaces the body's; a count
+    /// always sets it, 0 being none)
+    pub terminate_after: Option<i32>,
+    /// the `min_score` URL parameter of a count
+    pub min_score: Option<f32>,
 }
 
 impl SearchParams {
@@ -86,6 +91,14 @@ const QUERY_STRING_PARAMS: [&str; 5] = ["df", "analyzer", "analyze_wildcard", "l
 
 /// RestSearchAction.suggestQueryStringParams
 const SUGGEST_QUERY_STRING_PARAMS: [&str; 3] = ["suggest_text", "suggest_size", "suggest_mode"];
+
+/// SearchSourceBuilder.terminateAfter
+pub fn terminate_after(t: i32) -> Result<i32, EsException> {
+    if t < 0 {
+        return Err(EsException::illegal_argument("terminateAfter must be > 0"));
+    }
+    Ok(t)
+}
 
 fn mark(not_yet: &mut Vec<&'static str>, key: &'static str, present: bool) {
     if present {
@@ -245,8 +258,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         nv.push("timeout");
     }
     if req.has_param("terminate_after") {
-        req.param_as_int("terminate_after")?;
-        nv.push("terminate_after");
+        let t = req.param_as_int("terminate_after")?.unwrap_or(0);
+        p.terminate_after = Some(terminate_after(t)?);
     }
     // RestSearchAction: the URL's stored_fields replace the body's, its
     // docvalue_fields (comma-separated names) add to the body's
@@ -456,10 +469,11 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     }
     p.routing = search_routing(req)?;
     let nv = &mut p.not_yet;
-    mark(nv, "min_score", req.param_as_float("min_score")?.is_some_and(|s| s != -1.0));
+    // paramAsFloat("min_score", -1f): -1 is none
+    p.min_score = req.param_as_float("min_score")?.filter(|s| *s != -1.0);
     mark(nv, "preference", req.param("preference").is_some());
     mark(nv, "stats", req.param("stats").is_some());
-    mark(nv, "terminate_after", req.param_as_int("terminate_after")?.is_some_and(|t| t != 0));
+    p.terminate_after = Some(terminate_after(req.param_as_int("terminate_after")?.unwrap_or(0))?);
     Ok(p)
 }
 

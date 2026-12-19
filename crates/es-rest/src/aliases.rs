@@ -247,13 +247,18 @@ pub(crate) fn xcp(loc: (usize, usize), message: impl std::fmt::Display) -> EsExc
 
 /// ObjectParser's message for an unknown field (SuggestingErrorOnUnknown)
 pub(crate) fn unknown_field(parser: &str, field: &str, candidates: &[&str]) -> String {
-    let scored = suggestions(field, candidates.iter().copied());
-    let suggestion = match scored.as_slice() {
+    format!("[{parser}] unknown field [{field}]{}", did_you_mean(field, candidates))
+}
+
+/// SuggestingErrorOnUnknown.suggest: the close candidates as a message
+/// suffix, empty when there are none.
+pub(crate) fn did_you_mean(name: &str, candidates: &[&str]) -> String {
+    let scored = suggestions(name, candidates.iter().copied());
+    match scored.as_slice() {
         [] => String::new(),
         [(_, one)] => format!(" did you mean [{one}]?"),
         many => format!(" did you mean any of [{}]?", many.iter().map(|(_, c)| *c).collect::<Vec<_>>().join(", ")),
-    };
-    format!("[{parser}] unknown field [{field}]{suggestion}")
+    }
 }
 
 /// A filter object as Alias / AliasActions keep it: none when empty, else

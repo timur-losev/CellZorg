@@ -88,6 +88,7 @@ use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{java_float, string};
 use crate::knn::{KnnPlan, KnnRequest, KnnSearch, LeafHit};
+use crate::query_phase::{Limits, Shape};
 use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
 use crate::rest::RestRequest;
 use crate::source_filter::{detected_as_json, not_x_content, undetected_source, FetchSourceContext, SourceFilter};
@@ -123,6 +124,9 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "track_total_hits",
     "stored_fields",
     "docvalue_fields",
+    "retriever",
+    "terminate_after",
+    "min_score",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -430,6 +434,8 @@ struct Translated {
     track_scores: bool,
     /// the named queries (`_name`), in the order they were built
     named: Vec<(String, Named)>,
+    /// min_score and terminate_after
+    limits: Limits,
 }
 
 /// A named query: one built from the request's query (its knn queries
@@ -560,6 +566,9 @@ struct ShardRequest {
     /// the `sort` and `track_scores` URL parameters
     url_sort: Option<String>,
     url_track_scores: Option<bool>,
+    /// the `terminate_after` URL parameter, and a count's `min_score`
+    url_terminate_after: Option<i32>,
+    url_min_score: Option<f32>,
     /// docvalue_fields (FetchDocValuesContext is built with the query)
     docvalue_fields: Option<Vec<FieldAndFormat>>,
 }
@@ -577,16 +586,43 @@ impl ShardRequest {
     /// built against `types`, and the knn section.
     fn parse(&self, types: &dsl::FieldTypes) -> Result<Parsed, EsException> {
         let (size, from) = if self.is_search { (self.size, self.from) } else { (None, None) };
-        let url = UrlSort { sort: self.url_sort.as_deref(), track_scores: self.url_track_scores };
+        let url = UrlParams {
+            sort: self.url_sort.as_deref(),
+            track_scores: self.url_track_scores,
+            terminate_after: self.url_terminate_after,
+            min_score: self.url_min_score,
+        };
         parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search)
     }
 
-    /// SearchRequest.validate, which runs before any shard: `from` with
-    /// search_after, then `extra` (the stored_fields checks); a body that
-    /// does not parse fails in the REST layer first.
+    /// SearchRequest.validate, which runs before any shard: a retriever
+    /// beside what it would set, `from` with search_after, then `extra`
+    /// (the stored_fields checks); a body that does not parse fails in the
+    /// REST layer first.
     fn validation_failure(&self, types: &dsl::FieldTypes, extra: &[String]) -> Option<EsException> {
         let parsed = self.parse(types).ok()?;
         let mut errors = Vec::new();
+        if parsed.retriever {
+            let mut specified = Vec::new();
+            if parsed.has_query {
+                specified.push("query");
+            }
+            if !parsed.knn.is_empty() {
+                specified.push("knn");
+            }
+            if parsed.search_after.is_some() {
+                specified.push("search_after");
+            }
+            if parsed.limits.terminate_after != crate::query_phase::DEFAULT_TERMINATE_AFTER {
+                specified.push("terminate_after");
+            }
+            if parsed.sort_given {
+                specified.push("sort");
+            }
+            if !specified.is_empty() {
+                errors.push(format!("cannot specify [retriever] and [{}]", specified.join(", ")));
+            }
+        }
         if parsed.from > 0 && parsed.search_after.is_some() {
             errors.push("[from] parameter must be set to 0 when [search_after] is used".to_string());
         }
@@ -683,6 +719,7 @@ impl ShardRequest {
             search_after,
             track_scores: parsed.track_scores,
             named,
+            limits: parsed.limits,
         })
     }
 
@@ -745,6 +782,8 @@ struct ShardResult {
     reader: IndexReader,
     /// each named query's matches on the shard: per leaf, doc -> score
     named: Vec<(String, Vec<std::collections::BTreeMap<i32, f32>>)>,
+    /// QuerySearchResult.terminatedEarly (set with terminate_after)
+    terminated_early: Option<bool>,
 }
 
 /// A hit of the returned window: its shard, doc, score (None renders
@@ -785,6 +824,8 @@ impl Node {
             sort: url_sort,
             track_scores: url_track_scores,
             named_queries_score,
+            terminate_after: url_terminate_after,
+            min_score: url_min_score,
             ..
         } = params;
         let stored_errors = crate::fetch_doc_fields::validation_errors(
@@ -792,8 +833,18 @@ impl Node {
             fetch_source.as_ref().map(|f| f.fetch),
             fetch_fields.is_some(),
         );
-        let request =
-            ShardRequest { q, size, from, body, is_search, url_sort, url_track_scores, docvalue_fields: docvalue_fields.clone() };
+        let mut request = ShardRequest {
+            q,
+            size,
+            from,
+            body,
+            is_search,
+            url_sort,
+            url_track_scores,
+            url_terminate_after,
+            url_min_score,
+            docvalue_fields: docvalue_fields.clone(),
+        };
         // RestSearchAction / RestCountAction parse the body
         // (SearchSourceBuilder), then ActionRequest.validate runs, before
         // any index is resolved: the failures that need no mapping come
@@ -810,6 +861,13 @@ impl Node {
             }
         }
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
+        // TransportSearchAction rewrites the source once the indices are
+        // resolved: a retriever extracts itself into it
+        if is_search {
+            if let Some(body) = crate::retriever::extract(&request.body)? {
+                request.body = body;
+            }
+        }
         if is_search {
             // a body that only parses against a mapping (a nested path) is
             // validated here (the DSL translator builds queries as it parses)
@@ -945,31 +1003,75 @@ impl Node {
         }
 
         // the query phase, shard by shard
+        let up_to = track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO);
         let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
         for (s, (&(_, t), mut reader)) in shards.iter().zip(readers).enumerate() {
             let translated = tr(t);
             let kinds = &translated.kinds;
             let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s)?;
             let query = &query;
-            let total = count(&mut reader, query).map_err(internal)?;
-            let aggs = if specs.is_empty() {
-                None
-            } else {
-                let matching = matching_docs(&mut reader, query).map_err(internal)?;
-                let types = dsl::FieldTypes::Mapping(kinds);
-                Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
-            };
             let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
-            if is_search && from + size > 0 {
-                match &translated.sort {
-                    Some(sort) => {
-                        // the comparators exist once the top-docs collector does
-                        sort.check_missing()?;
-                        let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(internal)?;
-                        max_score = all.first().map(|h| h.score);
-                        sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
+            let mut terminated_early = None;
+            let (total, aggs);
+            if !translated.limits.none() {
+                // QueryPhaseCollector: the documents min_score keeps, up to
+                // terminate_after
+                let shape = Shape {
+                    size_zero: size == 0 || !is_search,
+                    up_to: if is_search { up_to } else { TRACK_TOTAL_HITS_ACCURATE },
+                    aggs: !specs.is_empty(),
+                    by_score: translated.sort.as_ref().is_none_or(|s| s.score_index() == Some(0)),
+                };
+                let collected =
+                    crate::query_phase::collect(&mut reader, query, ES_DEFAULT_SIMILARITY, translated.limits, shape)?;
+                total = collected.total();
+                terminated_early = collected.terminated_early;
+                aggs = if specs.is_empty() {
+                    None
+                } else {
+                    let matching: Vec<Vec<i32>> =
+                        collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
+                    let types = dsl::FieldTypes::Mapping(kinds);
+                    Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
+                };
+                if is_search && from + size > 0 {
+                    let mut all: Vec<Hit> = Vec::with_capacity(total);
+                    for (leaf, docs) in reader.leaves.iter().zip(&collected.leaves) {
+                        all.extend(docs.iter().map(|&(doc, score)| Hit { doc: leaf.doc_base + doc, score }));
                     }
-                    None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?,
+                    all.sort_by(|a, b| b.score.partial_cmp(&a.score).expect("finite scores").then(a.doc.cmp(&b.doc)));
+                    match &translated.sort {
+                        Some(sort) => {
+                            sort.check_missing()?;
+                            max_score = all.first().map(|h| h.score);
+                            sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
+                        }
+                        None => {
+                            all.truncate(from + size);
+                            hits = all;
+                        }
+                    }
+                }
+            } else {
+                total = count(&mut reader, query).map_err(internal)?;
+                aggs = if specs.is_empty() {
+                    None
+                } else {
+                    let matching = matching_docs(&mut reader, query).map_err(internal)?;
+                    let types = dsl::FieldTypes::Mapping(kinds);
+                    Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
+                };
+                if is_search && from + size > 0 {
+                    match &translated.sort {
+                        Some(sort) => {
+                            // the comparators exist once the top-docs collector does
+                            sort.check_missing()?;
+                            let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(internal)?;
+                            max_score = all.first().map(|h| h.score);
+                            sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
+                        }
+                        None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?,
+                    }
                 }
             }
             // MatchedQueriesPhase: each named query's weight over the shard
@@ -980,7 +1082,7 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(internal)?));
                 }
             }
-            results.push(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores });
+            results.push(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early });
         }
 
         // skipped shards count as successful; RestCountAction reports none
@@ -990,10 +1092,19 @@ impl Node {
             n = total_shards,
             s = if is_search { skipped } else { 0 }
         );
-        // TopDocsStats: the shard counts add up
+        // TopDocsStats: the shard counts add up; a shard terminated early
+        // makes the search terminated early
         let total: usize = results.iter().map(|r| r.total).sum();
+        let terminated: Option<bool> = results.iter().filter_map(|r| r.terminated_early).reduce(|a, b| a || b);
         if !is_search {
-            return Ok(Response::json(200, format!(r#"{{"count":{total},{shards_json}}}"#)));
+            // RestCountAction: terminated_early with terminate_after (the
+            // count-only consumer's, false unless a shard terminated)
+            let terminated_json = match request.url_terminate_after.unwrap_or(0) {
+                0 => String::new(),
+                _ if shards.is_empty() => r#""terminated_early":null,"#.to_string(),
+                _ => format!(r#""terminated_early":{},"#, terminated.unwrap_or(false)),
+            };
+            return Ok(Response::json(200, format!(r#"{{{terminated_json}"count":{total},{shards_json}}}"#)));
         }
 
         let sorts: Vec<&ShardSort> = shards.iter().filter_map(|&(_, t)| tr(t).sort.as_ref()).collect();
@@ -1107,16 +1218,13 @@ impl Node {
         // suggest, rank and profile are not served here) is reduced by
         // CountOnlyQueryPhaseResultConsumer, whose terminatedEarly is always
         // set; a search of no shard has no consumer
-        let terminated_early = if !shards.is_empty()
-            && size == 0
-            && !aggs_requested
-            && knn_count == 0
-            && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE
-        {
-                r#""terminated_early":false,"#
-            } else {
-                ""
-            };
+        let count_only =
+            !shards.is_empty() && size == 0 && !aggs_requested && knn_count == 0 && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE;
+        let terminated_early = match (count_only, terminated) {
+            (true, t) => format!(r#""terminated_early":{},"#, t.unwrap_or(false)),
+            (false, Some(t)) => format!(r#""terminated_early":{t},"#),
+            (false, None) => String::new(),
+        };
         let aggs_json = if specs.is_empty() || results.is_empty() {
             None
         } else {
@@ -1551,13 +1659,21 @@ struct Parsed {
     sort: Vec<SortSpec>,
     track_scores: bool,
     search_after: Option<Vec<AfterValue>>,
+    /// the body has a retriever (extracted once the indices are resolved)
+    retriever: bool,
+    /// a sort was given, by the body (an empty one too) or the URL
+    sort_given: bool,
+    /// min_score and terminate_after
+    limits: Limits,
 }
 
-/// The URL parameters that add to the body's sort.
+/// The URL parameters applied on top of the body's.
 #[derive(Clone, Copy)]
-struct UrlSort<'a> {
+struct UrlParams<'a> {
     sort: Option<&'a str>,
     track_scores: Option<bool>,
+    terminate_after: Option<i32>,
+    min_score: Option<f32>,
 }
 
 /// Parse the body (allowed keys only, in their order), then apply the URL
@@ -1569,7 +1685,7 @@ fn parse_request(
     q: Option<String>,
     size_param: Option<i32>,
     from_param: Option<i32>,
-    url: UrlSort,
+    url: UrlParams,
     body: &[u8],
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
@@ -1582,6 +1698,9 @@ fn parse_request(
     let mut body_from: Option<i32> = None;
     let mut main: Option<MainQuery> = None;
     let mut knn_section: Vec<KnnRequest> = Vec::new();
+    let mut retriever = false;
+    let mut sort_given = false;
+    let mut limits = Limits::default();
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
         let JVal::Obj(fields) = &root.val else {
@@ -1600,20 +1719,22 @@ fn parse_request(
                 }));
             }
             match k.as_str() {
-                "query" => {
-                    main = Some(match knn_query(node) {
-                        Some(inner) => MainQuery::Knn(crate::knn::parse_query(inner)?),
-                        None => {
-                            let value = crate::admin::to_value(node);
-                            let parsed = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
-                            let mut bodies = Vec::with_capacity(parsed.knn_count);
-                            nested_knn_bodies(node, &mut bodies);
-                            assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
-                            let nested = bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
-                            MainQuery::Dsl(parsed.query, nested, parsed.named)
-                        }
-                    })
+                "query" => main = Some(main_query(node, types)?),
+                "retriever" => {
+                    // a query inside it fails here as the body's query does
+                    // (one that needs a mapping fails on the shards)
+                    let check = |q: &JNode| match main_query(q, types) {
+                        Err(e) if e.error_type != "query_shard_exception" => Err(e),
+                        _ => Ok(()),
+                    };
+                    crate::retriever::parse(node, Some(&check))?;
+                    retriever = true;
                 }
+                "terminate_after" => {
+                    let n = crate::documents::int_value(node)?;
+                    limits.terminate_after = crate::search_params::terminate_after(n)?;
+                }
+                "min_score" => limits.min_score = Some(float_value(node)?),
                 "size" | "from" => {
                     // XContentParser.intValue of a value token (any other
                     // token is a key the builder does not know for it)
@@ -1637,7 +1758,10 @@ fn parse_request(
                     }
                 }
                 "knn" => knn_section = crate::knn::parse_section(node)?,
-                "sort" => sort_specs = sort::parse_body(node)?,
+                "sort" => {
+                    sort_specs = sort::parse_body(node)?;
+                    sort_given = true;
+                }
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
                 "search_after" => search_after = Some(sort::parse_search_after(node)?),
                 // aggs parsed separately by body_aggs; _source, fields and
@@ -1660,6 +1784,13 @@ fn parse_request(
     if let Some(t) = url.track_scores {
         track_scores = t;
     }
+    sort_given |= url.sort.is_some();
+    if let Some(t) = url.terminate_after {
+        limits.terminate_after = t;
+    }
+    if let Some(m) = url.min_score {
+        limits.min_score = Some(m);
+    }
     let request_size = size_param.or(body_size);
     Ok(Parsed {
         main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new(), Vec::new())),
@@ -1671,7 +1802,38 @@ fn parse_request(
         sort: sort_specs,
         track_scores,
         search_after,
+        retriever,
+        sort_given,
+        limits,
     })
+}
+
+/// The body's query (or a retriever's): a knn query as the whole query,
+/// else the query DSL with the knn queries nested in it.
+fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsException> {
+    Ok(match knn_query(node) {
+        Some(inner) => MainQuery::Knn(crate::knn::parse_query(inner)?),
+        None => {
+            let value = crate::admin::to_value(node);
+            let parsed = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
+            let mut bodies = Vec::with_capacity(parsed.knn_count);
+            nested_knn_bodies(node, &mut bodies);
+            assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
+            let nested = bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
+            MainQuery::Dsl(parsed.query, nested, parsed.named)
+        }
+    })
+}
+
+/// XContentParser.floatValue on a body value (SearchSourceBuilder's
+/// min_score): a string through Float.parseFloat, a number's text the
+/// same way, a boolean not numeric.
+fn float_value(node: &JNode) -> Result<f32, EsException> {
+    match &node.val {
+        JVal::Num { raw, .. } => es_data::document::java_parse_float(raw).map_err(Into::into),
+        JVal::Str(s) => es_data::document::java_parse_float(s).map_err(Into::into),
+        _ => Err(crate::documents::not_numeric(node)),
+    }
 }
 
 /// A query object whose one key is `knn` with an object value: that
@@ -1776,6 +1938,8 @@ mod tests {
             is_search: true,
             url_sort: None,
             url_track_scores: None,
+            url_terminate_after: None,
+            url_min_score: None,
             docvalue_fields: None,
         };
         let can_rewrite = |req: ShardRequest| {

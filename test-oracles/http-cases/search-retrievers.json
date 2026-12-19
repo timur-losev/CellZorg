@@ -1,0 +1,2385 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-rt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtv",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtq",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "type": {
+      "type": "keyword"
+     },
+     "name": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     },
+     "color": {
+      "type": "keyword"
+     },
+     "count": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/1",
+  "body": {
+   "type": "domestic",
+   "name": "cow",
+   "color": "brown",
+   "count": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/2",
+  "body": {
+   "type": "domestic",
+   "name": "cow cow",
+   "color": "spotted",
+   "count": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/3",
+  "body": {
+   "type": "domestic",
+   "name": "cow cow cow",
+   "color": "spotted",
+   "count": 3
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/4",
+  "body": {
+   "type": "domestic",
+   "name": "pig",
+   "color": "pink",
+   "count": 4
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/5",
+  "body": {
+   "type": "domestic",
+   "name": "pig pig",
+   "color": "pink",
+   "count": 5
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/6",
+  "body": {
+   "type": "domestic",
+   "name": "pig pig pig",
+   "color": "spotted",
+   "count": 6
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/7",
+  "body": {
+   "type": "domestic",
+   "name": "chicken",
+   "color": "white",
+   "count": 7
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/8",
+  "body": {
+   "type": "domestic",
+   "name": "chicken chicken",
+   "color": "brown",
+   "count": 8
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_refresh",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/9",
+  "body": {
+   "type": "domestic",
+   "name": "chicken chicken chicken",
+   "color": "spotted",
+   "count": 9
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/10",
+  "body": {
+   "type": "wild",
+   "name": "coyote",
+   "color": "gray",
+   "count": 10
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/11",
+  "body": {
+   "type": "wild",
+   "name": "coyote coyote",
+   "color": "gray",
+   "count": 11
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/12",
+  "body": {
+   "type": "wild",
+   "name": "coyote coyote coyote",
+   "color": "white",
+   "count": 12
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/13",
+  "body": {
+   "type": "wild",
+   "name": "rabbit",
+   "color": "brown",
+   "count": 13
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/14",
+  "body": {
+   "type": "wild",
+   "name": "rabbit rabbit",
+   "color": "spotted",
+   "count": 14
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rt/_doc/15",
+  "body": {
+   "type": "wild",
+   "name": "rabbit rabbit rabbit",
+   "color": "white",
+   "count": 15
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_segments",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "l2_norm",
+      "index_options": {
+       "type": "flat"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/1",
+  "body": {
+   "name": "cow",
+   "v": [
+    1,
+    1,
+    1
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/2",
+  "body": {
+   "name": "moose",
+   "v": [
+    2,
+    2,
+    2
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/3",
+  "body": {
+   "name": "rabbit",
+   "v": [
+    3,
+    3,
+    3
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtv/_doc/4",
+  "body": {
+   "name": "pig",
+   "v": [
+    2,
+    2,
+    3
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_refresh",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "vector": {
+      "type": "dense_vector",
+      "dims": 5,
+      "index": true,
+      "similarity": "l2_norm",
+      "index_options": {
+       "type": "int8_hnsw"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq/_doc/1",
+  "body": {
+   "name": "cow.jpg",
+   "vector": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq/_doc/2",
+  "body": {
+   "name": "moose.jpg",
+   "vector": [
+    2,
+    2,
+    2,
+    2,
+    2
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rtq/_doc/3",
+  "body": {
+   "name": "rabbit.jpg",
+   "vector": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtq/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "term": {
+       "color": "spotted"
+      }
+     },
+     "sort": [
+      {
+       "name.raw": "asc"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "bool": {
+       "should": [
+        {
+         "term": {
+          "color": "spotted"
+         }
+        },
+        {
+         "term": {
+          "color": "pink"
+         }
+        }
+       ]
+      }
+     },
+     "sort": [
+      {
+       "color": "asc"
+      },
+      {
+       "count": "desc"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "filter": {
+      "bool": {
+       "must_not": {
+        "term": {
+         "color": "spotted"
+        }
+       }
+      }
+     },
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "filter": [
+      {
+       "match": {
+        "name": "cow"
+       }
+      },
+      {
+       "range": {
+        "count": {
+         "gt": 1,
+         "lt": 3
+        }
+       }
+      }
+     ],
+     "query": {
+      "term": {
+       "color": "spotted"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "filter": [
+      {
+       "match": {
+        "name": "cow"
+       }
+      },
+      {
+       "range": {
+        "count": {
+         "gt": 1,
+         "lt": 4
+        }
+       }
+      }
+     ],
+     "sort": [
+      {
+       "count": "desc"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "bool": {
+       "should": [
+        {
+         "term": {
+          "color": "spotted"
+         }
+        },
+        {
+         "term": {
+          "color": "pink"
+         }
+        }
+       ]
+      }
+     },
+     "sort": [
+      {
+       "count": "desc"
+      }
+     ]
+    }
+   },
+   "size": 3
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "search_after": [
+      6
+     ],
+     "query": {
+      "bool": {
+       "should": [
+        {
+         "term": {
+          "color": "spotted"
+         }
+        },
+        {
+         "term": {
+          "color": "pink"
+         }
+        }
+       ]
+      }
+     },
+     "sort": [
+      {
+       "count": "desc"
+      }
+     ]
+    }
+   },
+   "size": 3
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "search_after": [
+      3
+     ],
+     "query": {
+      "bool": {
+       "should": [
+        {
+         "term": {
+          "color": "spotted"
+         }
+        },
+        {
+         "term": {
+          "color": "pink"
+         }
+        }
+       ]
+      }
+     },
+     "sort": [
+      {
+       "count": "desc"
+      }
+     ]
+    }
+   },
+   "size": 3
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "filter": {
+      "bool": {
+       "must_not": {
+        "match": {
+         "name": "cow"
+        }
+       }
+      }
+     },
+     "sort": [
+      {
+       "count": "asc"
+      }
+     ],
+     "terminate_after": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {}
+   },
+   "track_total_hits": true,
+   "size": 10
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "term": {
+       "color": "brown"
+      }
+     },
+     "_name": "ignored"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     },
+     "_name": "ignored",
+     "filter": {
+      "term": {
+       "type": "domestic"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "_name": "ignored"
+    }
+   },
+   "size": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "chicken cow"
+      }
+     }
+    }
+   },
+   "size": 2,
+   "from": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "chicken cow"
+      }
+     }
+    }
+   },
+   "aggs": {
+    "c": {
+     "terms": {
+      "field": "color"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow cow"
+      }
+     },
+     "min_score": 1.0
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow cow"
+      }
+     },
+     "min_score": "0.9"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "filter": {
+      "term": {
+       "type": "wild"
+      }
+     },
+     "min_score": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "min_score": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "min_score": 1.5
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "pig cow"
+      }
+     },
+     "terminate_after": "2"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "pig cow"
+      }
+     },
+     "terminate_after": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     }
+    }
+   },
+   "min_score": 0.5
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match": {
+       "name": "cow"
+      }
+     },
+     "min_score": 0.1
+    }
+   },
+   "min_score": 5
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "knn": {
+       "field": "v",
+       "query_vector": [
+        2,
+        2,
+        2
+       ],
+       "k": 2
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "query": {
+      "match_all": {}
+     }
+    }
+   },
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {}
+   },
+   "sort": [
+    "count"
+   ],
+   "search_after": [
+    1
+   ],
+   "terminate_after": 5,
+   "knn": {
+    "field": "v",
+    "query_vector": [
+     1,
+     1,
+     1
+    ],
+    "k": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {}
+   },
+   "sort": []
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search?q=name:cow",
+  "body": {
+   "retriever": {
+    "standard": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search?sort=count",
+  "body": {
+   "retriever": {
+    "standard": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search?terminate_after=2",
+  "body": {
+   "retriever": {
+    "standard": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "fields": [
+    "name",
+    "count"
+   ],
+   "_source": false,
+   "retriever": {
+    "standard": {
+     "search_after": [
+      3
+     ],
+     "sort": [
+      "count"
+     ]
+    }
+   },
+   "from": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {}
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standart": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "kn": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {},
+    "knn": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": []
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "size": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "sort": "count"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "terminate_after": true
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "min_score": "abc"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "min_score": null
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "_name": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "query": []
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "filter": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "search_after": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "terminate_after": "abc"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "terminate_after": -1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt-missing/_search",
+  "body": {
+   "retriever": {
+    "standard": {
+     "terminate_after": -1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "fields": [
+    "name"
+   ],
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 2,
+     "num_candidates": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "fields": [
+    "name"
+   ],
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": "QAAAAEAAAABAQAAA",
+     "k": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "fields": [
+    "name"
+   ],
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 3,
+     "filter": {
+      "term": {
+       "name": "rabbit"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 2,
+     "_name": "near",
+     "filter": [
+      {
+       "terms": {
+        "name": [
+         "cow",
+         "pig"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 4,
+     "min_score": 100
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 2,
+     "similarity": 1.5
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "size": 1,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 0
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 3,
+     "num_candidates": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      2,
+      2,
+      3
+     ],
+     "k": 3,
+     "visit_percentage": 101
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "query_vector": [
+      1,
+      1,
+      1
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "k": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "k": 1,
+     "query_vector": [
+      1,
+      1,
+      1
+     ],
+     "boost": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "k": true,
+     "query_vector": [
+      1,
+      1,
+      1
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtv/_search",
+  "body": {
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "v",
+     "k": 1,
+     "query_vector": [
+      1,
+      1,
+      1
+     ]
+    }
+   },
+   "knn": {
+    "field": "v",
+    "query_vector": [
+     1,
+     1,
+     1
+    ],
+    "k": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtq/_search",
+  "body": {
+   "fields": [
+    "name"
+   ],
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "vector",
+     "query_vector": [
+      2,
+      2,
+      2,
+      2,
+      3
+     ],
+     "k": 2,
+     "num_candidates": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtq/_search",
+  "body": {
+   "fields": [
+    "name"
+   ],
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "vector",
+     "query_vector": [
+      2,
+      2,
+      2,
+      2,
+      3
+     ],
+     "k": 2,
+     "visit_percentage": 1.0
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rtq/_search",
+  "body": {
+   "fields": [
+    "name"
+   ],
+   "_source": false,
+   "retriever": {
+    "knn": {
+     "field": "vector",
+     "query_vector": [
+      2,
+      2,
+      2,
+      2,
+      3
+     ],
+     "k": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "pig cow"
+    }
+   },
+   "terminate_after": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "pig cow"
+    }
+   },
+   "terminate_after": 2,
+   "sort": [
+    "count"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "term": {
+     "color": "spotted"
+    }
+   },
+   "terminate_after": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match_all": {}
+   },
+   "terminate_after": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "terminate_after": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 8
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 7
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 15
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 20
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 3,
+   "size": 2,
+   "from": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 4,
+   "aggs": {
+    "c": {
+     "terms": {
+      "field": "color"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 4,
+   "size": 0,
+   "min_score": 0,
+   "aggs": {
+    "c": {
+     "terms": {
+      "field": "color"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow pig"
+    }
+   },
+   "size": 0,
+   "min_score": 0.1,
+   "terminate_after": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow pig"
+    }
+   },
+   "size": 0,
+   "min_score": 0.1,
+   "terminate_after": 2,
+   "track_total_hits": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow pig"
+    }
+   },
+   "size": 0,
+   "min_score": 0.1,
+   "terminate_after": 2,
+   "track_total_hits": 1,
+   "aggs": {
+    "c": {
+     "terms": {
+      "field": "color"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 1,
+   "track_total_hits": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 2,
+   "track_total_hits": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search?terminate_after=3",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search?terminate_after=3",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 9
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": -1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search?terminate_after=-1",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": "4"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must_not": {
+      "term": {
+       "color": "zzz"
+      }
+     }
+    }
+   },
+   "terminate_after": 2.7
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": 0.8
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": 0.8,
+   "sort": [
+    "count"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": 0.8,
+   "sort": [
+    "count"
+   ],
+   "track_scores": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow chicken"
+    }
+   },
+   "min_score": 0.8,
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow chicken"
+    }
+   },
+   "min_score": 0.8,
+   "aggs": {
+    "c": {
+     "terms": {
+      "field": "color"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow chicken"
+    }
+   },
+   "min_score": 0.8,
+   "track_total_hits": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "min_score": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "min_score": 1.01
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": "0.8"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": "abc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "match": {
+     "name": "cow"
+    }
+   },
+   "min_score": []
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?q=name:cow&min_score=0.8"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?q=name:cow&min_score=50"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?q=name:cow&min_score=0.1&terminate_after=2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?q=name:cow&min_score=0.1&terminate_after=5"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?terminate_after=0"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?terminate_after=-1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rt/_count?min_score=abc"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rt/_count?min_score=0.8",
+  "body": {
+   "query": {
+    "match": {
+     "name": "cow chicken"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtv",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rtq",
+  "compare": false
+ }
+]
