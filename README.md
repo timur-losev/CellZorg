@@ -21,11 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 32b8b9f (YAML run 49), with the ES812 postings format: the default postings of time_series indices (and of `index.use_legacy_postings_format`), written byte-identical with Elasticsearch 9.6.0, and time_series text fields without norms.*
+*Last updated 2026-12-19, at commit 6064e11 (YAML run 50), with the total fields limit settings: `index.mapping.total_fields.limit` and `ignore_dynamic_beyond_limit` checked at mapping and document time as Elasticsearch does, the fields beyond the limit kept in `_ignored_source`.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **951 of 2,595 (36.6%)**, run on b41f8f6 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **956 of 2,595 (36.8%)**, run on 37bbd6d against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 111,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -65,6 +65,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | time_series search, terms order | 939 (36.2%) |
 | 2026-12-19 | date_nanos | 951 (36.6%) |
 | 2026-12-19 | ES812 postings (a disk-format change) | 951 (36.6%) |
+| 2026-12-19 | total fields limit | 956 (36.8%) |
 
 ## Milestones
 
