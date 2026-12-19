@@ -275,8 +275,11 @@ pub struct Echo {
     pub fielddata_frequency_filter: Option<Value>,
     /// date: null_value as given (a string)
     pub null_value_text: Option<String>,
-    /// numbers: coerce / ignore_malformed were given (Explicit<Boolean>
-    /// parameters are serialized whenever given, default value or not)
+    /// coerce / ignore_malformed were given (Explicit<Boolean> parameters,
+    /// those of numbers, booleans and geo_points, are serialized whenever
+    /// given, default value or not; the date and ip mappers' boolParam
+    /// when it differs from the index default). Without it the parameter
+    /// takes the index default (Mapping::apply_index_defaults).
     pub explicit_coerce: bool,
     pub explicit_ignore_malformed: bool,
     /// geo_point: ignore_z_value was given
@@ -460,6 +463,9 @@ pub struct Mapping {
     pub time_series: Option<TimeSeriesSettings>,
     /// the index's total fields limit settings (not parsed from the mapping)
     pub field_limits: FieldLimits,
+    /// the index settings that give parameters their defaults (not parsed
+    /// from the mapping; Mapping::apply_index_defaults)
+    pub param_defaults: ParamDefaults,
     /// the fields the parsed definition claims from the parse-time total
     /// fields budget (MappingParserContext.tryAddFields)
     pub declared_fields: usize,
@@ -499,6 +505,28 @@ pub struct FieldLimits {
     /// _ignored_source, its name in _ignored) instead of failing the
     /// document
     pub ignore_dynamic_beyond_limit: bool,
+}
+
+/// The index settings the mappers' builders take parameter defaults from
+/// (FieldMapper.IGNORE_MALFORMED_SETTING, NumberFieldMapper.COERCE_SETTING,
+/// IndexSettings.IGNORE_ABOVE_SETTING): the settings, else their index
+/// mode's defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParamDefaults {
+    /// index.mapping.ignore_malformed: number, date, ip, boolean and
+    /// geo_point fields
+    pub ignore_malformed: bool,
+    /// index.mapping.coerce: number fields
+    pub coerce: bool,
+    /// index.mapping.ignore_above: keyword fields (Integer.MAX_VALUE: no
+    /// value is ignored)
+    pub ignore_above: i32,
+}
+
+impl Default for ParamDefaults {
+    fn default() -> Self {
+        ParamDefaults { ignore_malformed: false, coerce: true, ignore_above: i32::MAX }
+    }
 }
 
 impl Default for FieldLimits {
@@ -919,6 +947,49 @@ impl Mapping {
             if f.echo.index_given.is_none() && !matches!(f.kind, LeafKind::DenseVector(_)) {
                 f.index = m.default_index(f);
             }
+            // the parameters whose defaults the index settings give
+            let d = m.param_defaults;
+            let given = f.echo.explicit_ignore_malformed;
+            let coerce_given = f.echo.explicit_coerce;
+            match &mut f.kind {
+                LeafKind::Number { ignore_malformed, coerce, .. } | LeafKind::FloatingPoint { ignore_malformed, coerce, .. } => {
+                    if !given {
+                        *ignore_malformed = d.ignore_malformed;
+                    }
+                    if !coerce_given {
+                        *coerce = d.coerce;
+                    }
+                }
+                LeafKind::Boolean { ignore_malformed, .. }
+                | LeafKind::Ip { ignore_malformed, .. }
+                | LeafKind::GeoPoint { ignore_malformed, .. } => {
+                    if !given {
+                        *ignore_malformed = d.ignore_malformed;
+                    }
+                }
+                LeafKind::Date { ignore_malformed, .. } => {
+                    if !given {
+                        *ignore_malformed = d.ignore_malformed;
+                    }
+                    // DateFieldMapper.Builder.build: the @timestamp of a
+                    // mapping whose _data_stream_timestamp is enabled
+                    // (MappingBuilder.isDataStream) keeps no malformed
+                    // value unless ignore_malformed is configured, given
+                    // and other than the index default
+                    let configured = given && *ignore_malformed != d.ignore_malformed;
+                    if f.full_path == "@timestamp" && m.metadata.data_stream_timestamp_enabled() && !configured {
+                        *ignore_malformed = false;
+                    }
+                }
+                LeafKind::Keyword { ignore_above, .. } => {
+                    // Parameter.ignoreAboveParam's default: the index's
+                    // ignore_above (no limit at Integer.MAX_VALUE)
+                    if ignore_above.is_none() && d.ignore_above != i32::MAX {
+                        *ignore_above = Some(d.ignore_above as usize);
+                    }
+                }
+                _ => {}
+            }
             let norms_given = f.echo.norms_given;
             if let (None, LeafKind::Text { norms, .. }) = (norms_given, &mut f.kind) {
                 *norms = m.default_text_norms();
@@ -1106,6 +1177,7 @@ impl Mapping {
             metadata: MetadataMappers::default(),
             time_series: None,
             field_limits: FieldLimits::default(),
+            param_defaults: ParamDefaults::default(),
             declared_fields: declared_fields(obj.get("properties")),
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
@@ -2164,6 +2236,7 @@ fn parse_leaf(
             }
             ("ignore_malformed", LeafKind::Date { ignore_malformed, .. }) => {
                 *ignore_malformed = bool_param(v, k)?;
+                f.echo.explicit_ignore_malformed = true;
                 if *ignore_malformed {
                     configured.push("ignore_malformed");
                 }
@@ -2189,6 +2262,7 @@ fn parse_leaf(
             }
             ("ignore_malformed", LeafKind::Ip { ignore_malformed, .. }) => {
                 *ignore_malformed = bool_param(v, k)?;
+                f.echo.explicit_ignore_malformed = true;
                 if *ignore_malformed {
                     configured.push("ignore_malformed");
                 }

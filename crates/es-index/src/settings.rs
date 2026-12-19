@@ -14,9 +14,14 @@
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
 //     (validate: every key, the first failure with the others suppressed)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (refresh_interval,
-//     index.mapping.source.mode, index.recovery.use_synthetic_source, USE_DOC_VALUES_SKIPPER)
-//   server/src/main/java/org/elasticsearch/index/IndexVersions.java (STATELESS_SKIPPERS_ENABLED_FOR_TSDB, SEQ_NO_WITHOUT_POINTS)
-//   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep)
+//     index.mapping.source.mode, index.recovery.use_synthetic_source, USE_DOC_VALUES_SKIPPER,
+//     IGNORE_ABOVE_SETTING)
+//   server/src/main/java/org/elasticsearch/index/IndexVersions.java (STATELESS_SKIPPERS_ENABLED_FOR_TSDB, SEQ_NO_WITHOUT_POINTS,
+//     ENABLE_IGNORE_MALFORMED_LOGSDB, ENABLE_IGNORE_ABOVE_LOGSDB)
+//   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep,
+//     IgnoreAbove defaults)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (IGNORE_MALFORMED_SETTING)
+//   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (COERCE_SETTING)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
 //   (the index.sort.* settings: index_sort.rs)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/AutoExpandReplicas.java (parse,
@@ -684,13 +689,67 @@ pub fn field_limits(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::map
     Ok(es_data::mapping::FieldLimits { total, ignore_dynamic_beyond_limit })
 }
 
+/// FieldMapper.IGNORE_MALFORMED_SETTING (Property.IndexScope): a boolean,
+/// true by default for a logsdb or logsdb_columnar index created on or
+/// after ENABLE_IGNORE_MALFORMED_LOGSDB.
+pub const INDEX_MAPPING_IGNORE_MALFORMED: &str = "index.mapping.ignore_malformed";
+/// NumberFieldMapper.COERCE_SETTING (Property.IndexScope): a boolean, true
+/// by default.
+pub const INDEX_MAPPING_COERCE: &str = "index.mapping.coerce";
+/// IndexSettings.IGNORE_ABOVE_SETTING (Property.IndexScope): an int of at
+/// least 0, by default Mapper.IgnoreAbove.getIgnoreAboveDefaultValue
+/// (8191 for a logsdb or logsdb_columnar index created on or after
+/// ENABLE_IGNORE_ABOVE_LOGSDB, else Integer.MAX_VALUE).
+pub const INDEX_MAPPING_IGNORE_ABOVE: &str = "index.mapping.ignore_above";
+/// The settings mapping parameters take their defaults from; neither
+/// dynamic nor final.
+pub const MAPPING_PARAM_SETTINGS: [&str; 3] = [INDEX_MAPPING_IGNORE_MALFORMED, INDEX_MAPPING_COERCE, INDEX_MAPPING_IGNORE_ABOVE];
+
+/// IndexVersions.ENABLE_IGNORE_MALFORMED_LOGSDB
+const ENABLE_IGNORE_MALFORMED_LOGSDB: i32 = 8_514_000;
+/// IndexVersions.ENABLE_IGNORE_ABOVE_LOGSDB
+const ENABLE_IGNORE_ABOVE_LOGSDB: i32 = 8_517_000;
+/// Mapper.IgnoreAbove.IGNORE_ABOVE_DEFAULT_VALUE_FOR_LOGSDB_INDICES
+const IGNORE_ABOVE_DEFAULT_FOR_LOGSDB: i32 = 8191;
+
+/// The parser of a parameter default setting: Setting.boolSetting's or
+/// Setting.intSetting's (min 0).
+pub fn parse_mapping_param(key: &str, text: &str) -> Result<(), EsException> {
+    if key == INDEX_MAPPING_IGNORE_ABOVE {
+        parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ())
+    } else {
+        parse_bool_setting(text).map(|_| ())
+    }
+}
+
+/// The parameter defaults of an index's mappers: its settings, else the
+/// defaults its mode and version give.
+pub fn param_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::mapping::ParamDefaults, EsException> {
+    let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
+    let logsdb_like = matches!(settings_index_mode(get), IndexMode::Logsdb | IndexMode::LogsdbColumnar);
+    let ignore_malformed = match get(INDEX_MAPPING_IGNORE_MALFORMED) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => logsdb_like && created >= ENABLE_IGNORE_MALFORMED_LOGSDB,
+    };
+    let coerce = match get(INDEX_MAPPING_COERCE) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => true,
+    };
+    let ignore_above = match get(INDEX_MAPPING_IGNORE_ABOVE) {
+        Some(text) => parse_int_setting(&text, 0, i32::MAX as i64, INDEX_MAPPING_IGNORE_ABOVE)? as i32,
+        None if logsdb_like && created >= ENABLE_IGNORE_ABOVE_LOGSDB => IGNORE_ABOVE_DEFAULT_FOR_LOGSDB,
+        None => i32::MAX,
+    };
+    Ok(es_data::mapping::ParamDefaults { ignore_malformed, coerce, ignore_above })
+}
+
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 42] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 45] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -733,6 +792,9 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 42] = [
     crate::time_series::SETTINGS[4],
     MAPPING_LIMIT_SETTINGS[0],
     MAPPING_LIMIT_SETTINGS[1],
+    MAPPING_PARAM_SETTINGS[0],
+    MAPPING_PARAM_SETTINGS[1],
+    MAPPING_PARAM_SETTINGS[2],
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -944,7 +1006,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || CODEC_FORMAT_SETTINGS.contains(&key.as_str())
             || key == INDEX_CODEC
             || crate::time_series::SETTINGS.contains(&key.as_str())
-            || MAPPING_LIMIT_SETTINGS.contains(&key.as_str());
+            || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
+            || MAPPING_PARAM_SETTINGS.contains(&key.as_str());
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -1117,6 +1180,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if MAPPING_LIMIT_SETTINGS.contains(&k) => {
                     let text = raw.as_text().expect("not null");
                     parse_mapping_limit(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                k if MAPPING_PARAM_SETTINGS.contains(&k) => {
+                    let text = raw.as_text().expect("not null");
+                    parse_mapping_param(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if CODEC_FORMAT_SETTINGS.contains(&k) => {
@@ -1317,6 +1385,28 @@ mod tests {
         // Setting.parseInt reads a long, then checks the int bounds
         let e = parse_search_limit(INDEX_MAX_TERMS_COUNT, "2147483648").unwrap_err();
         assert_eq!(e.reason, "Failed to parse value [2147483648] for setting [index.max_terms_count] must be <= 2147483647");
+    }
+
+    #[test]
+    fn parameter_defaults_follow_the_settings_and_the_mode() {
+        let defaults = |pairs: &[(&str, &str)]| {
+            let settings: BTreeMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            param_defaults(&|k: &str| settings.get(k).cloned())
+        };
+        let d = defaults(&[]).unwrap();
+        assert_eq!((d.ignore_malformed, d.coerce, d.ignore_above), (false, true, i32::MAX));
+        // logsdb indices of this version ignore malformed and long values
+        let d = defaults(&[(INDEX_MODE, "logsdb")]).unwrap();
+        assert_eq!((d.ignore_malformed, d.coerce, d.ignore_above), (true, true, 8191));
+        let d = defaults(&[(INDEX_MODE, "logsdb"), ("index.version.created", "8513000")]).unwrap();
+        assert_eq!((d.ignore_malformed, d.ignore_above), (false, i32::MAX));
+        let d = defaults(&[(INDEX_MODE, "time_series"), (INDEX_MAPPING_IGNORE_ABOVE, "7"), (INDEX_MAPPING_COERCE, "false")]).unwrap();
+        assert_eq!((d.ignore_malformed, d.coerce, d.ignore_above), (false, false, 7));
+        assert_eq!(
+            parse_mapping_param(INDEX_MAPPING_IGNORE_ABOVE, "-1").unwrap_err().reason,
+            "Failed to parse value [-1] for setting [index.mapping.ignore_above] must be >= 0"
+        );
+        assert!(parse_mapping_param(INDEX_MAPPING_IGNORE_MALFORMED, "yes").is_err());
     }
 
     #[test]

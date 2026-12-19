@@ -394,7 +394,7 @@ pub fn validate_template(
         let mode = crate::indices::ModeContext::of(&dummy_settings);
         crate::indices::check_new_mapping(&mode, dummy_settings.source.mode, &mapping)?;
         crate::index_sort::validate_sort_mapping(&dummy_settings.index_sort, &mapping)?;
-        crate::indices::check_metadata_supported(&mapping, mode.time_series())?;
+        crate::indices::check_metadata_supported(&mapping)?;
     }
     Ok(dummy_settings)
 }

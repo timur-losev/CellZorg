@@ -671,7 +671,7 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     let composed = compose_mappings(&mappings).and_then(|m| match &m {
         Some(m) => {
             crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
-            crate::indices::check_metadata_supported(m, mode.time_series())
+            crate::indices::check_metadata_supported(m)
         }
         None => Ok(()),
     });

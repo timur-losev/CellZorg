@@ -933,13 +933,13 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
         return Err("closed indices not verified before closing are not supported yet".into());
     }
     // the index.mapping.* settings change how documents are parsed and
-    // mapped (limits, coerce, ignore_malformed, dynamic strings); only the
-    // defaults are implemented
+    // mapped (limits, parameter defaults, dynamic strings); those this node
+    // does not implement leave the index read-only
     if let Some(key) = meta.settings.keys().find(|k| {
         k.starts_with("index.mapping.")
             && k.as_str() != RETAINS_UNMAPPED_FIELDS
             && k.as_str() != crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
-            && !crate::settings::SOURCE_SETTINGS.contains(&k.as_str())
+            && !crate::settings::SUPPORTED_INDEX_SETTINGS.contains(&k.as_str())
     }) {
         return Err(format!("index setting [{key}] is not supported yet"));
     }
@@ -1342,6 +1342,7 @@ impl IndicesService {
         );
         mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths)?;
         mapping.field_limits = crate::settings::field_limits(&given_setting)?;
+        mapping.param_defaults = crate::settings::param_defaults(&given_setting)?;
         mapping.apply_index_defaults();
         let mapping_bytes = mapping_bytes.map(|_| mapping_source_bytes(&mapping));
         // MapperService.mergeBuilders (INDEX_TEMPLATE, no mapper yet): the
@@ -1357,7 +1358,7 @@ impl IndicesService {
             crate::time_series::validate_timestamp_mapping(&mapping)?;
         }
         crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
-        check_metadata_supported(&mapping, time_series)?;
+        check_metadata_supported(&mapping)?;
         check_synthetic_mapping(&mapping)?;
         let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name)?;
         if !index_sort.is_empty() {
@@ -1789,6 +1790,7 @@ impl IndicesService {
             update.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
             update.time_series = svc.mapping().time_series.clone();
             update.field_limits = svc.mapping().field_limits;
+            update.param_defaults = svc.mapping().param_defaults;
             update.apply_index_defaults();
             let mut merged = match meta.mapping {
                 Some(_) => svc.mapping().merge_update(&update),
@@ -1800,8 +1802,9 @@ impl IndicesService {
             merged.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
             merged.time_series = svc.mapping().time_series.clone();
             merged.field_limits = svc.mapping().field_limits;
+            merged.param_defaults = svc.mapping().param_defaults;
             check_merged_mapping(&meta, &merged)?;
-            check_metadata_supported(incoming, index_mode == crate::settings::IndexMode::TimeSeries)?;
+            check_metadata_supported(incoming)?;
             check_synthetic_mapping(&merged)?;
             check_sort_mapping(&meta, &merged)?;
             let source = mapping_source_bytes(&merged);
@@ -2229,10 +2232,8 @@ pub(crate) fn check_new_mapping(
 
 /// The metadata mapper parameters this node does not honour yet: a
 /// disabled or filtered _source, a required _routing (which only a
-/// time_series index refuses), the data stream timestamp outside a
-/// time_series index (whose documents are refused) since documents are
-/// not checked for their @timestamp here.
-pub(crate) fn check_metadata_supported(mapping: &Mapping, time_series: bool) -> Result<(), EsException> {
+/// time_series index refuses).
+pub(crate) fn check_metadata_supported(mapping: &Mapping) -> Result<(), EsException> {
     if mapping.metadata.source.as_ref().is_some_and(|p| !p.is_default()) {
         return Err(EsException::not_supported(
             "metadata field [_source] with [enabled: false], [includes] or [excludes] is not supported yet",
@@ -2240,11 +2241,6 @@ pub(crate) fn check_metadata_supported(mapping: &Mapping, time_series: bool) -> 
     }
     if mapping.metadata.routing_required() {
         return Err(EsException::not_supported("metadata field [_routing] with [required: true] is not supported yet"));
-    }
-    if !time_series && mapping.metadata.data_stream_timestamp_enabled() {
-        return Err(EsException::not_supported(
-            "metadata field [_data_stream_timestamp] with [enabled: true] is not supported yet outside the time_series index mode",
-        ));
     }
     Ok(())
 }
@@ -2350,6 +2346,8 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.field_limits = crate::settings::field_limits(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.param_defaults = crate::settings::param_defaults(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.apply_index_defaults();
     Ok(mapping)

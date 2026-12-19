@@ -1,0 +1,809 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_malformed": "yes"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_malformed": 1
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.coerce": "nope"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_above": -1
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_above": "abc"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_above": 3000000000
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_above": 1.5
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-v",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_above": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-v",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd",
+  "body": {
+   "settings": {
+    "index": {
+     "mapping": {
+      "ignore_malformed": true,
+      "coerce": false,
+      "ignore_above": 5
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "n": {
+      "type": "long"
+     },
+     "n2": {
+      "type": "integer",
+      "ignore_malformed": false,
+      "coerce": true
+     },
+     "f": {
+      "type": "double"
+     },
+     "d": {
+      "type": "date"
+     },
+     "d2": {
+      "type": "date",
+      "ignore_malformed": true
+     },
+     "d3": {
+      "type": "date",
+      "ignore_malformed": false
+     },
+     "ip": {
+      "type": "ip"
+     },
+     "ip2": {
+      "type": "ip",
+      "ignore_malformed": false
+     },
+     "b": {
+      "type": "boolean"
+     },
+     "g": {
+      "type": "geo_point"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "k2": {
+      "type": "keyword",
+      "ignore_above": 5
+     },
+     "k3": {
+      "type": "keyword",
+      "ignore_above": 100
+     },
+     "k4": {
+      "type": "keyword",
+      "ignore_above": 2147483647
+     },
+     "t": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_mapping/field/k,k2,k3,n,d,d3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/1?refresh=true",
+  "body": {
+   "n": "x",
+   "f": "1.5",
+   "d": "never",
+   "ip": "nope",
+   "b": "maybe",
+   "g": "bad",
+   "k": "toolong",
+   "k2": "abc",
+   "k3": "toolong",
+   "k4": "toolong",
+   "t": "longer text"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/2?refresh=true",
+  "body": {
+   "n": "12"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/3?refresh=true",
+  "body": {
+   "n": 1.5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/4?refresh=true",
+  "body": {
+   "n2": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/5?refresh=true",
+  "body": {
+   "n2": "7"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/6?refresh=true",
+  "body": {
+   "d3": "never"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/7?refresh=true",
+  "body": {
+   "ip2": "nope"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/8?refresh=true",
+  "body": {
+   "f": 2.5,
+   "k": [
+    "abc",
+    "abcdef"
+   ],
+   "new_long": "x",
+   "new_str": "abcdefgh"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_doc/8"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_mapping"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-pd/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1",
+      "2",
+      "3",
+      "8"
+     ]
+    }
+   },
+   "fields": [
+    "n",
+    "f",
+    "k",
+    "k3",
+    "t.raw",
+    "d",
+    "ip",
+    "b"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-pd/_search",
+  "body": {
+   "query": {
+    "term": {
+     "k": "abc"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-pd/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t.raw": "longer text"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_mapping",
+  "body": {
+   "properties": {
+    "m": {
+     "type": "long"
+    },
+    "m2": {
+     "type": "keyword"
+    },
+    "k3": {
+     "type": "keyword",
+     "ignore_above": 5
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_mapping/field/m,m2,k3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_mapping",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "date",
+     "ignore_malformed": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd/_mapping/field/d"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_doc/9?refresh=true",
+  "body": {
+   "m": "x",
+   "m2": "abcdef",
+   "d": "never"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_settings",
+  "body": {
+   "index.mapping.ignore_malformed": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_settings",
+  "body": {
+   "index.mapping.ignore_above": 10
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd/_settings",
+  "body": {
+   "index.mapping.coerce": "abc"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-d",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-d",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_malformed": "true",
+    "index.mapping.ignore_above": "3"
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "strings": {
+       "match_mapping_type": "string",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-d/_doc/1?refresh=true",
+  "body": {
+   "s": "abcd",
+   "l": 5,
+   "x": {
+    "y": "ab"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-d/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-d/_doc/2?refresh=true",
+  "body": {
+   "l": "nope",
+   "s": "ab"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-d/_doc/2"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-d",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_malformed": true
+   },
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": true
+    },
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-t/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_malformed": true
+   },
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": true
+    },
+    "properties": {
+     "@timestamp": {
+      "type": "date",
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-t/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "settings": {
+    "index.mapping.ignore_malformed": false
+   },
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": true
+    },
+    "properties": {
+     "@timestamp": {
+      "type": "date",
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-t/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_doc/1?refresh=true",
+  "body": {
+   "@timestamp": "2024-01-01"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_doc/2?refresh=true",
+  "body": {
+   "x": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_doc/3?refresh=true",
+  "body": {
+   "@timestamp": "bad"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_doc/4?refresh=true",
+  "body": {
+   "@timestamp": [
+    "2024-01-01",
+    "2024-01-02"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-t/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_mapping",
+  "body": {
+   "properties": {
+    "@timestamp": {
+     "type": "date",
+     "ignore_malformed": true
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_mapping",
+  "body": {
+   "_data_stream_timestamp": {
+    "enabled": false
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": true
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": true
+    },
+    "properties": {
+     "@timestamp": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": true
+    },
+    "properties": {
+     "@timestamp": {
+      "type": "date",
+      "index": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t",
+  "body": {
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_mapping",
+  "body": {
+   "_data_stream_timestamp": {
+    "enabled": true
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-t/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-t/_doc/1?refresh=true",
+  "body": {
+   "x": 1
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-t",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-ts",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-ts",
+  "body": {
+   "settings": {
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "dim"
+    ],
+    "index.mapping.ignore_malformed": true,
+    "index.time_series.start_time": "2024-01-01T00:00:00Z",
+    "index.time_series.end_time": "2025-01-01T00:00:00Z"
+   },
+   "mappings": {
+    "properties": {
+     "dim": {
+      "type": "keyword",
+      "time_series_dimension": true
+     },
+     "v": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pd-ts/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pd-ts/_doc/1?refresh=true",
+  "body": {
+   "@timestamp": "2024-06-01T00:00:00Z",
+   "dim": "a",
+   "v": "bad"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pd-ts",
+  "compare": false
+ }
+]

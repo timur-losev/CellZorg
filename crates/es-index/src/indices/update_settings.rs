@@ -80,8 +80,10 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_MODE | crate::settings::INDEX_ROUTING_PATH => Some(Kind::Final),
         k if crate::settings::CODEC_FORMAT_SETTINGS.contains(&k) => Some(Kind::Final),
         NUMBER_OF_ROUTING_SHARDS => Some(Kind::Static),
-        // EngineConfig.INDEX_CODEC_SETTING: IndexScope, neither dynamic nor final
+        // EngineConfig.INDEX_CODEC_SETTING, the mapping parameter defaults:
+        // IndexScope, neither dynamic nor final
         crate::settings::INDEX_CODEC => Some(Kind::Static),
+        k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
         "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE | VERIFIED_READ_ONLY => {
             Some(Kind::Private { is_final: false })
         }
@@ -142,6 +144,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => crate::settings::parse_rebalance_enable(&text),
         k if crate::settings::is_search_limit(k) => crate::settings::parse_search_limit(k, &text).map(|_| ()),
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => crate::settings::parse_mapping_limit(k, &text),
+        k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => crate::settings::parse_mapping_param(k, &text),
         crate::time_series::INDEX_TIME_SERIES_END_TIME => crate::time_series::parse_date_setting(key, &text).map(|_| ()),
         _ => Ok(()),
     }

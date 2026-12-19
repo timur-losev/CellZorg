@@ -178,8 +178,10 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if e.eager_global_ordinals {
                 put("eager_global_ordinals", true.into());
             }
+            // Parameter.intParam: serialized when other than its default,
+            // the index's ignore_above
             if let Some(n) = ignore_above {
-                if *n != i32::MAX as usize {
+                if *n != m.param_defaults.ignore_above as usize {
                     put("ignore_above", (*n as i64).into());
                 }
             }
@@ -302,8 +304,10 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());
             }
-            if *ignore_malformed {
-                put("ignore_malformed", true.into());
+            // Parameter.boolParam: serialized when other than its default,
+            // index.mapping.ignore_malformed
+            if *ignore_malformed != m.param_defaults.ignore_malformed {
+                put("ignore_malformed", (*ignore_malformed).into());
             }
             meta(e, &mut put);
         }
@@ -315,8 +319,8 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
-            if *ignore_malformed {
-                put("ignore_malformed", true.into());
+            if *ignore_malformed != m.param_defaults.ignore_malformed {
+                put("ignore_malformed", (*ignore_malformed).into());
             }
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());
@@ -478,5 +482,66 @@ mod tests {
             String::from_utf8(mapping_source_bytes(&m)).unwrap(),
             r#"{"_doc":{"properties":{"a":{"type":"text"},"b":{"type":"text"},"c":{"type":"text","norms":true}}}}"#
         );
+    }
+
+    #[test]
+    fn parameters_take_the_index_defaults() {
+        use crate::mapping::{LeafKind, ParamDefaults};
+        let v = json!({
+            "_data_stream_timestamp": {"enabled": true},
+            "properties": {
+                "@timestamp": {"type": "date"},
+                "d": {"type": "date"},
+                "d2": {"type": "date", "ignore_malformed": true},
+                "d3": {"type": "date", "ignore_malformed": false},
+                "n": {"type": "long"},
+                "n2": {"type": "long", "ignore_malformed": true, "coerce": false},
+                "ip": {"type": "ip"},
+                "b": {"type": "boolean"},
+                "k": {"type": "keyword"},
+                "k2": {"type": "keyword", "ignore_above": 8191},
+                "k3": {"type": "keyword", "ignore_above": 2147483647},
+                "t": {"type": "text", "fields": {"raw": {"type": "keyword"}}}
+            }
+        });
+        let mut m = Mapping::parse(&v).unwrap();
+        m.param_defaults = ParamDefaults { ignore_malformed: true, coerce: false, ignore_above: 8191 };
+        m.apply_index_defaults();
+        let malformed = |name: &str| match m.lookup(name).unwrap().kind {
+            LeafKind::Date { ignore_malformed, .. }
+            | LeafKind::Number { ignore_malformed, .. }
+            | LeafKind::Ip { ignore_malformed, .. }
+            | LeafKind::Boolean { ignore_malformed, .. } => ignore_malformed,
+            _ => unreachable!(),
+        };
+        // the data stream's @timestamp keeps no malformed value unless
+        // configured
+        assert_eq!(
+            ["@timestamp", "d", "d2", "d3", "n", "n2", "ip", "b"].map(malformed),
+            [false, true, true, false, true, true, true, true]
+        );
+        assert!(matches!(m.lookup("n").unwrap().kind, LeafKind::Number { coerce: false, .. }));
+        assert!(matches!(m.lookup("t.raw").unwrap().kind, LeafKind::Keyword { ignore_above: Some(8191), .. }));
+        // explicit booleans echo whenever given; the date and ip ones, and
+        // ignore_above, when other than the index default
+        assert_eq!(
+            String::from_utf8(mapping_source_bytes(&m)).unwrap(),
+            concat!(
+                r#"{"_doc":{"_data_stream_timestamp":{"enabled":true},"properties":{"@timestamp":{"type":"date","ignore_malformed":false},"#,
+                r#""b":{"type":"boolean"},"d":{"type":"date"},"d2":{"type":"date"},"d3":{"type":"date","ignore_malformed":false},"#,
+                r#""ip":{"type":"ip"},"k":{"type":"keyword"},"k2":{"type":"keyword"},"k3":{"type":"keyword","ignore_above":2147483647},"#,
+                r#""n":{"type":"long"},"n2":{"type":"long","ignore_malformed":true,"coerce":false},"#,
+                r#""t":{"type":"text","fields":{"raw":{"type":"keyword"}}}}}}"#
+            )
+        );
+        // the echo parsed again gives the same mapping
+        let mut again = Mapping::parse(&serde_json::from_slice(&mapping_source_bytes(&m)).unwrap()).unwrap();
+        again.param_defaults = m.param_defaults;
+        again.apply_index_defaults();
+        assert_eq!(mapping_source_bytes(&again), mapping_source_bytes(&m));
+        assert_eq!(["@timestamp", "d3"].map(|n| match again.lookup(n).unwrap().kind {
+            LeafKind::Date { ignore_malformed, .. } => ignore_malformed,
+            _ => unreachable!(),
+        }), [false, false]);
     }
 }
