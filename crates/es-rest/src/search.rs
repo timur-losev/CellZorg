@@ -14,7 +14,7 @@
 //     TopDocsStats.getTotalHits, reducedQueryPhase, newSearchPhaseResults)
 //   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
 //   search/SearchService.java (canRewriteToMatchNone)
-//   search/internal/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window)
+//   search/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
