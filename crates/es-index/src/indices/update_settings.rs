@@ -65,8 +65,9 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
-        // IndexSortConfig: Property.Final
+        // IndexSortConfig, IndexSettings.MODE: Property.Final
         k if crate::index_sort::SORT_SETTINGS.contains(&k) => Some(Kind::Final),
+        crate::settings::INDEX_MODE | crate::settings::INDEX_ROUTING_PATH => Some(Kind::Final),
         NUMBER_OF_ROUTING_SHARDS => Some(Kind::Static),
         "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE | VERIFIED_READ_ONLY => {
             Some(Kind::Private { is_final: false })

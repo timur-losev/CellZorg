@@ -1259,6 +1259,9 @@ impl IndicesService {
         for (k, v) in &settings.allocation_settings {
             index_settings.insert(k.clone(), SettingValue::Str(v.clone()));
         }
+        if let Some(mode) = &settings.mode {
+            index_settings.insert(crate::settings::INDEX_MODE.to_string(), SettingValue::Str(mode.clone()));
+        }
         for (k, raw) in &settings.sort_settings {
             let value = match raw {
                 SettingRaw::List(l) => SettingValue::List(l.clone()),

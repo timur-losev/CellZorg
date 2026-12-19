@@ -606,6 +606,23 @@ pub(crate) fn add_index_template_v2(
     Ok(Some(t))
 }
 
+/// IndexMode.IndexModeSettingsProvider outside data streams:
+/// IndexMode.fromString of the mode the settings give, and one shard for a
+/// lookup index.
+pub(crate) fn index_mode_provider(settings: &TemplateSettings) -> Result<TemplateSettings, EsException> {
+    let mut out = TemplateSettings::new();
+    if let Some(Some(v)) = settings.get(crate::settings::INDEX_MODE) {
+        let text = match v {
+            SettingValue::Str(s) => s.clone(),
+            SettingValue::List(l) => format!("[{}]", l.join(", ")),
+        };
+        if crate::settings::index_mode_from_string(&text)? == crate::settings::IndexMode::Lookup {
+            out.insert(crate::settings::INDEX_NUMBER_OF_SHARDS.to_string(), Some(SettingValue::Str("1".into())));
+        }
+    }
+    Ok(out)
+}
+
 /// MetadataIndexTemplateService.validateIndexTemplateV2
 fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableIndexTemplate, checks: &TemplateChecks) -> Result<(), EsException> {
     t.modelled(name)?;
@@ -613,9 +630,10 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
         return Err(EsException::not_supported(format!("data stream template [{name}] is not supported yet")));
     }
     let combined = resolve_settings(t, templates)?;
-    // index setting providers add settings for data streams and index
-    // modes only: none here
-    let mut final_settings = combined;
+    // the index setting providers that act on a template making no data
+    // stream (the tier preference is validated with no setting of its own)
+    let mut final_settings = index_mode_provider(&combined)?;
+    final_settings.extend(combined);
     if let Some(s) = t.template.as_ref().and_then(|t| t.settings.as_ref()) {
         final_settings.extend(s.iter().map(|(k, v)| (k.clone(), v.clone())));
     }

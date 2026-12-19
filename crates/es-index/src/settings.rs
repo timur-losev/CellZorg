@@ -22,6 +22,8 @@
 //     calculateDesiredNumberOfReplicas)
 //   server/src/main/java/org/elasticsearch/cluster/routing/allocation/decider/EnableAllocationDecider.java
 //     (index.routing.rebalance.enable)
+//   server/src/main/java/org/elasticsearch/index/IndexMode.java (the index.mode values, LOOKUP's
+//     validateWithOtherSettings and IndexModeSettingsProvider)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -266,6 +268,8 @@ pub struct CreateIndexSettings {
     pub allocation_settings: Vec<(String, String)>,
     /// index.auto_expand_replicas resolved (None: disabled)
     pub auto_expand: Option<AutoExpandReplicas>,
+    /// index.mode as given (standard or lookup here)
+    pub mode: Option<String>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -292,13 +296,87 @@ pub const INDEX_AUTO_EXPAND_REPLICAS: &str = "index.auto_expand_replicas";
 /// (dynamic). Rebalancing moves started shards between nodes; a single
 /// node never rebalances, whatever the value.
 pub const INDEX_ROUTING_REBALANCE_ENABLE: &str = "index.routing.rebalance.enable";
+/// IndexSettings.MODE (final)
+pub const INDEX_MODE: &str = "index.mode";
+
+/// IndexMetadata.INDEX_ROUTING_PATH (final, a string list)
+pub const INDEX_ROUTING_PATH: &str = "index.routing_path";
+
+/// IndexMode, in declaration order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexMode {
+    Standard,
+    TimeSeries,
+    Logsdb,
+    Lookup,
+    Columnar,
+    LogsdbColumnar,
+    VectordbDocument,
+    VectordbColumnar,
+}
+
+impl IndexMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            IndexMode::Standard => "standard",
+            IndexMode::TimeSeries => "time_series",
+            IndexMode::Logsdb => "logsdb",
+            IndexMode::Lookup => "lookup",
+            IndexMode::Columnar => "columnar",
+            IndexMode::LogsdbColumnar => "logsdb_columnar",
+            IndexMode::VectordbDocument => "vectordb_document",
+            IndexMode::VectordbColumnar => "vectordb_columnar",
+        }
+    }
+}
+
+/// IndexMode.fromString
+pub fn index_mode_from_string(text: &str) -> Result<IndexMode, EsException> {
+    const ALL: [IndexMode; 8] = [
+        IndexMode::Standard,
+        IndexMode::TimeSeries,
+        IndexMode::Logsdb,
+        IndexMode::Lookup,
+        IndexMode::Columnar,
+        IndexMode::LogsdbColumnar,
+        IndexMode::VectordbDocument,
+        IndexMode::VectordbColumnar,
+    ];
+    let lower = text.to_lowercase();
+    ALL.into_iter().find(|m| m.name() == lower).ok_or_else(|| {
+        let names: Vec<&str> = ALL.iter().map(|m| m.name()).collect();
+        EsException::illegal_argument(format!(
+            "[{text}] is an invalid index mode, valid modes are: [{}]",
+            names.join(",")
+        ))
+    })
+}
+
+/// IndexSettings.MODE's parser (Setting.enumSetting).
+pub fn parse_index_mode(text: &str) -> Result<IndexMode, EsException> {
+    parse_enum(
+        text,
+        "org.elasticsearch.index.IndexMode",
+        &[
+            ("STANDARD", IndexMode::Standard),
+            ("TIME_SERIES", IndexMode::TimeSeries),
+            ("LOGSDB", IndexMode::Logsdb),
+            ("LOOKUP", IndexMode::Lookup),
+            ("COLUMNAR", IndexMode::Columnar),
+            ("LOGSDB_COLUMNAR", IndexMode::LogsdbColumnar),
+            ("VECTORDB_DOCUMENT", IndexMode::VectordbDocument),
+            ("VECTORDB_COLUMNAR", IndexMode::VectordbColumnar),
+        ],
+    )
+}
+
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 18] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 20] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -317,6 +395,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 18] = [
     crate::index_sort::SORT_SETTINGS[3],
     INDEX_AUTO_EXPAND_REPLICAS,
     INDEX_ROUTING_REBALANCE_ENABLE,
+    INDEX_MODE,
+    INDEX_ROUTING_PATH,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -493,12 +573,15 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         index_sort: Vec::new(),
         allocation_settings: Vec::new(),
         auto_expand: None,
+        mode: None,
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
         let sort = crate::index_sort::SORT_SETTINGS.contains(&key.as_str())
             || key == INDEX_AUTO_EXPAND_REPLICAS
-            || key == INDEX_ROUTING_REBALANCE_ENABLE;
+            || key == INDEX_ROUTING_REBALANCE_ENABLE
+            || key == INDEX_MODE
+            || key == INDEX_ROUTING_PATH;
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -606,6 +689,21 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_rebalance_enable(&text)?;
                     out.allocation_settings.push((key.clone(), text));
                 }
+                INDEX_MODE => {
+                    let text = raw.as_text().expect("not null");
+                    // the validator, with the settings it depends on
+                    if parse_index_mode(&text)? == IndexMode::Lookup {
+                        let shards = read_shards()?;
+                        if shards != 1 {
+                            return Err(EsException::illegal_argument(format!(
+                                "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
+                            )));
+                        }
+                    }
+                    out.mode = Some(text);
+                }
+                // Setting.stringListSetting: no parse failure
+                INDEX_ROUTING_PATH => {}
                 k if crate::index_sort::SORT_SETTINGS.contains(&k) => {
                     crate::index_sort::validate_sort_setting(k, raw_setting(raw).expect("not null"))?;
                     out.sort_settings.push((key.clone(), raw.clone()));
@@ -621,7 +719,36 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     if let Some(e) = EsException::first_suppressing_others(failures) {
         return Err(e);
     }
-    // the IndexSettings the index service is made with
+    // standard and lookup behave alike here (IndexModeSettingsProvider
+    // gives a lookup index the one shard it may have); the other modes
+    // change the mapping, the codec and the source
+    if let Some(text) = &out.mode {
+        let mode = parse_index_mode(text)?;
+        if !matches!(mode, IndexMode::Standard | IndexMode::Lookup) {
+            return Err(EsException::not_supported(format!(
+                "index setting [{INDEX_MODE}] set to [{}] is not supported yet",
+                mode.name()
+            )));
+        }
+    }
+    // the IndexSettings the index service is made with: IndexSettings.MODE
+    // first, whose validator (the standard mode's included) reads the
+    // routing path
+    if let Some(raw) = settings.get(INDEX_ROUTING_PATH) {
+        let empty = match raw {
+            SettingRaw::List(l) => l.is_empty(),
+            _ => false,
+        };
+        let mode = out.mode.as_deref().map(index_mode_from_string).transpose()?;
+        if !empty && matches!(mode, None | Some(IndexMode::Standard)) {
+            return Err(EsException::illegal_argument(format!(
+                "[{INDEX_ROUTING_PATH}] requires [{INDEX_MODE}=time_series]"
+            )));
+        }
+        return Err(EsException::not_supported(format!(
+            "index setting [{INDEX_ROUTING_PATH}] is not supported yet outside the time_series index mode"
+        )));
+    }
     out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
     out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
     if let Some(reason) = unsupported_source_config(&out.source) {
@@ -734,6 +861,35 @@ mod tests {
         assert_eq!(e.error_type, "illegal_argument_exception");
         let e = validate_create_settings(&flat(&[("number_of_shards", None)])).unwrap_err();
         assert_eq!(e.status, 500);
+    }
+
+    #[test]
+    fn index_mode_reads_as_elasticsearch_does() {
+        let flat = |pairs: &[(&str, &str)]| -> BTreeMap<String, SettingRaw> {
+            pairs.iter().map(|(k, v)| (format!("index.{k}"), SettingRaw::Str((*v).into()))).collect()
+        };
+        let ok = validate_create_settings(&flat(&[("mode", "LookUp")])).unwrap();
+        assert_eq!((ok.shards, ok.mode.as_deref()), (1, Some("LookUp")));
+        assert!(validate_create_settings(&flat(&[("mode", "standard"), ("number_of_shards", "3")])).is_ok());
+        let e = validate_create_settings(&flat(&[("mode", "lookup"), ("number_of_shards", "2")])).unwrap_err();
+        assert_eq!(e.reason, "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided 2");
+        // the request's settings are validated before any settings provider
+        // reads the mode
+        let e = validate_create_settings(&flat(&[("mode", "x"), ("number_of_replicas", "y")])).unwrap_err();
+        assert_eq!(e.reason, "No enum constant org.elasticsearch.index.IndexMode.X");
+        assert_eq!(e.suppressed.len(), 1);
+        assert_eq!(
+            index_mode_from_string("Bad").unwrap_err().reason,
+            "[Bad] is an invalid index mode, valid modes are: \
+             [standard,time_series,logsdb,lookup,columnar,logsdb_columnar,vectordb_document,vectordb_columnar]"
+        );
+        let e = validate_create_settings(&flat(&[("mode", "time_series")])).unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
+        // the standard mode's validator, with or without index.mode
+        for pairs in [&[("routing_path", "foo")][..], &[("routing_path", "foo"), ("mode", "standard")][..]] {
+            let e = validate_create_settings(&flat(pairs)).unwrap_err();
+            assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
+        }
     }
 
     #[test]

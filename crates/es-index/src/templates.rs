@@ -337,6 +337,14 @@ fn java_parse_int(s: &str) -> Option<i64> {
     (i32::MIN as i64..=i32::MAX as i64).contains(&v).then_some(v)
 }
 
+/// Settings.get of a stored value (a list reads as List.toString).
+fn setting_value_text(v: &SettingValue) -> String {
+    match v {
+        SettingValue::Str(s) => s.clone(),
+        SettingValue::List(l) => format!("[{}]", l.join(", ")),
+    }
+}
+
 /// MetadataIndexTemplateService.validateTemplate: the settings make a
 /// throwaway index (shard and replica counts read with getAsInt, then
 /// checked by IndexMetadata.Builder.build, then the index's settings
@@ -348,6 +356,11 @@ pub fn validate_template(settings: Option<&TemplateSettings>, mappings: Option<&
     let replicas = get_as_int(settings, INDEX_NUMBER_OF_REPLICAS, 0)?;
     parse_int_setting(&shards.to_string(), 1, MAX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_SHARDS)?;
     parse_int_setting(&replicas.to_string(), 0, i32::MAX as i64, INDEX_NUMBER_OF_REPLICAS)?;
+    // IndexMetadata.Builder.build: IndexMode.fromString of the lowercased
+    // mode
+    if let Some(Some(v)) = settings.get(crate::settings::INDEX_MODE) {
+        crate::settings::index_mode_from_string(&setting_value_text(v).to_lowercase())?;
+    }
     // a null value reads as the setting's default
     let mut dummy: BTreeMap<String, SettingRaw> = settings
         .iter()

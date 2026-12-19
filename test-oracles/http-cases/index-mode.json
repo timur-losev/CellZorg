@@ -1,0 +1,1002 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "LOOKUP"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index": {
+     "mode": "lookup",
+     "number_of_shards": 1
+    }
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup",
+    "number_of_shards": "1"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "standard"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "Standard",
+    "number_of_shards": 3
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "mode": "lookup",
+    "number_of_replicas": 0
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup",
+    "number_of_shards": 2
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup",
+    "number_of_shards": "x"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup",
+    "number_of_shards": 2,
+    "number_of_replicas": "x"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup",
+    "number_of_shards": 0
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "bogus"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "bogus",
+    "number_of_replicas": "x"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "bogus",
+    "number_of_shards": 2
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": ""
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": 5
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": true
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": [
+     "lookup"
+    ]
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.routing_path": "foo"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.routing_path": [
+     "foo",
+     "bar"
+    ]
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.routing_path": "foo",
+    "index.mode": "standard"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.routing_path": "foo",
+    "index.number_of_replicas": "x"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.routing_path": "foo",
+    "index.sort.field": "x"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im/_settings",
+  "body": {
+   "index.mode": "standard"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im/_settings",
+  "body": {
+   "index.mode": "lookup"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im/_settings",
+  "body": {
+   "index": {
+    "mode": "bogus"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im/_settings",
+  "body": {
+   "index.mode": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-im/_close"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im/_settings",
+  "body": {
+   "index.mode": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-im/_open"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "bogus"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "lookup",
+     "number_of_shards": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "lookup"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {},
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "lookup"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "number_of_shards": 2
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_shards": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "index.mode": "lookup"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "LookUp"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-im",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-im/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-im",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.mode": "bogus"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.mode": "BOGUS"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.mode": "lookup",
+     "number_of_shards": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.mode": "lookup"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.mode": "Lookup",
+     "blocks.read": "q"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.routing_path": "foo"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-ct-im",
+  "body": {
+   "template": {
+    "settings": {
+     "index.mode": "lookup"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "composed_of": [
+    "zz-ct-im"
+   ],
+   "template": {
+    "settings": {
+     "number_of_shards": 2
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-im-t",
+  "body": {
+   "index_patterns": [
+    "zz-im*"
+   ],
+   "composed_of": [
+    "zz-ct-im"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate_index/zz-im-s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-im-t",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-ct-im",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate_index/zz-im-y",
+  "body": {
+   "index_patterns": [
+    "zz-im-y*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "BOGUS"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate",
+  "body": {
+   "index_patterns": [
+    "zz-im-y*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "BOGUS"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate_index/zz-im-y",
+  "body": {
+   "index_patterns": [
+    "zz-im-y*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "lookup"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate",
+  "body": {
+   "index_patterns": [
+    "zz-im-y*"
+   ],
+   "template": {
+    "settings": {
+     "index.mode": "lookup"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lti-m",
+  "body": {
+   "index_patterns": [
+    "zz-lti-m*"
+   ],
+   "settings": {
+    "index.mode": "bogus"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lti-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lti-m",
+  "body": {
+   "index_patterns": [
+    "zz-lti-m*"
+   ],
+   "settings": {
+    "index.mode": "lookup",
+    "number_of_shards": 2
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lti-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lti-m",
+  "body": {
+   "index_patterns": [
+    "zz-lti-m*"
+   ],
+   "settings": {
+    "index.mode": "lookup"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lti-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lti-m",
+  "body": {
+   "index_patterns": [
+    "zz-lti-m*"
+   ],
+   "settings": {
+    "index.routing_path": "foo"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lti-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-lti-m",
+  "body": {
+   "index_patterns": [
+    "zz-lti-m*"
+   ],
+   "settings": {
+    "index.mode": "lookup"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-lti-m1",
+  "body": {
+   "settings": {
+    "number_of_shards": 2
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-lti-m2",
+  "body": {}
+ },
+ {
+  "method": "GET",
+  "path": "/zz-lti-m2/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-lti-m1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-lti-m2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-lti-m",
+  "compare": false
+ }
+]

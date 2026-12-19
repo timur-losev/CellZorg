@@ -11,6 +11,7 @@
 //   cluster/metadata/MetadataIndexTemplateService.java (findConflictingV1Templates,
 //     findConflictingV2Templates(project, name, patterns))
 //   cluster/routing/allocation/DataTier.java (DefaultHotAllocationSettingProvider)
+//   index/IndexMode.java (IndexModeSettingsProvider)
 //
 // The simulate APIs resolve what a composable template gives a new index
 // without changing the cluster state: a template given in the request is
@@ -19,12 +20,12 @@
 // its settings, merged mapping and aliases are returned with the templates
 // whose patterns overlap its own.
 //
-// Index setting providers: of those a node registers, only
-// DefaultHotAllocationSettingProvider adds a setting to an index that is
-// not in a data stream and has no index mode (the tier preference
-// data_content); the ES95 codec provider acts for time-series indices only
-// and the data stream module's provider for data streams, neither of which
-// is served here.
+// Index setting providers: of those a node registers, two add settings to
+// an index that is not in a data stream: DefaultHotAllocationSettingProvider
+// (the tier preference data_content) and IndexModeSettingsProvider (one
+// shard for a lookup index); the ES95 codec provider acts for time-series
+// indices only and the data stream module's provider for data streams,
+// neither of which is served here.
 
 use std::collections::BTreeMap;
 
@@ -37,7 +38,7 @@ use crate::aliases::validate_alias;
 use crate::errors::EsException;
 use crate::index_templates::{
     add_index_template_v2, collect_mappings, compose_mappings, find_conflicting_v2, find_v2_template, patterns_overlap, resolve_aliases,
-    resolve_settings, resolve_template_aliases, throwaway_index, validate_v2_request, ComposableIndexTemplate, TemplateChecks, Templates,
+    index_mode_provider, resolve_settings, resolve_template_aliases, throwaway_index, validate_v2_request, ComposableIndexTemplate, TemplateChecks, Templates,
 };
 use crate::indices::{FilterValidator, IndicesService};
 use crate::templates::TemplateSettings;
@@ -165,7 +166,8 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
     let alias_maps = resolve_aliases(template, templates)?;
     let template_settings = resolve_settings(template, templates)?;
     let mappings = collect_mappings(template, templates)?;
-    let additional = default_hot_allocation(&template_settings);
+    let mut additional = default_hot_allocation(&template_settings);
+    additional.extend(index_mode_provider(&template_settings)?);
     // the aliases are resolved and validated on an index without mappings
     let throwaway = throwaway_index(index);
     let mut validate = |alias: &str, meta: &AliasMetadata| -> Result<(), EsException> {
