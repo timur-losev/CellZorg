@@ -139,7 +139,7 @@ pub fn may_contain(bfi: &[u8], filter: &BloomFilterMeta, term: &[u8]) -> Result<
 
 /// BloomFilterHashFunctions.MurmurHash3.hash64: 128-bit x64 Murmur3 with seed
 /// 104729, returning h1 after finalization.
-fn murmur3_hash64(data: &[u8]) -> u64 {
+pub(crate) fn murmur3_hash64(data: &[u8]) -> u64 {
     const C1: u64 = 0x87c3_7b91_1142_53d5;
     const C2: u64 = 0x4cf5_ad43_2745_937f;
     const SEED: u64 = 104729;

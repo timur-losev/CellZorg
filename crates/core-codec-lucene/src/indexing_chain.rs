@@ -424,32 +424,20 @@ impl InvertedSegment {
     /// The keys an index sort field gives the documents of this buffer
     /// (IndexSorter.getDocComparator over the buffer's doc values).
     pub fn sort_keys(&self, field: &crate::index_sort::SortField) -> Result<Vec<i64>, String> {
-        use crate::index_sort::SortField;
         let max_doc = self.max_doc as usize;
         let Some(fd) = self.fields.iter().find(|f| f.name == field.field()) else {
             // DocValues.emptySortedNumeric / emptySortedSet
             return Ok(field.keys(max_doc, std::iter::empty(), false));
         };
-        match (field, fd.dv_kind) {
-            (_, DocValuesKind::None) => Ok(field.keys(max_doc, std::iter::empty(), false)),
-            (SortField::SortedNumeric { .. }, DocValuesKind::Numeric | DocValuesKind::SortedNumeric) => {
-                Ok(field.keys(max_doc, fd.dv_numbers.iter(), false))
-            }
-            (SortField::SortedSet { .. }, DocValuesKind::Sorted | DocValuesKind::SortedSet) => {
+        match fd.dv_kind {
+            DocValuesKind::None => Ok(field.keys(max_doc, std::iter::empty(), false)),
+            // DocValues.checkField
+            kind if !field.doc_values_types().contains(&kind.name()) => Err(field.unexpected_doc_values(kind.name())),
+            _ if field.reads_ordinals() => {
                 let (ords, _) = fd.ordinals();
                 Ok(field.keys(max_doc, ords.iter(), false))
             }
-            // DocValues.checkField
-            (SortField::SortedNumeric { .. }, kind) => Err(format!(
-                "unexpected docvalues type {} for field '{}' (expected one of [SORTED_NUMERIC, NUMERIC])",
-                kind.name(),
-                fd.name
-            )),
-            (SortField::SortedSet { .. }, kind) => Err(format!(
-                "unexpected docvalues type {} for field '{}' (expected one of [SORTED, SORTED_SET])",
-                kind.name(),
-                fd.name
-            )),
+            _ => Ok(field.keys(max_doc, fd.dv_numbers.iter(), false)),
         }
     }
 

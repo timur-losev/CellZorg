@@ -9,17 +9,23 @@
 //      ordinals, primarySortFieldNumber)
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesBlockReader.java
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95TSDBDocValuesProducer.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95NumericFieldReader.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95OrdinalFieldReader.java
 //
-// Reads the ES819 TSDB doc-values files of a segment (the per-field format
-// "ES8193TSDB" and its siblings "ES819TSDB") into whole-column views: the
-// metadata entries in field order, then for one field the values of every
-// document (numeric blocks decoded with TsdbDocValuesEncoder, ordinal
-// blocks with its ordinal layouts, single-ordinal and ordinal-range
-// fields), its docs (IndexedDISI) and, for sorted fields, the terms.
+// Reads the TSDB doc-values files of a segment (the per-field formats
+// "ES8193TSDB", its sibling "ES819TSDB" and "ES95TSDB") into whole-column
+// views: the metadata entries in field order, then for one field the
+// values of every document (ES819 numeric blocks decoded with
+// TsdbDocValuesEncoder, ES95 ones with the pipeline their field descriptor
+// names (tsdb_pipeline), ordinal blocks with TsdbDocValuesEncoder's
+// ordinal layouts in both, single-ordinal and ordinal-range fields), its
+// docs (IndexedDISI) and, for sorted fields, the terms.
 //
-// Binary entries are read by tsdb_binary. Not covered (explicit errors):
-// fields with a doc-values skip index (their skipper metadata is parsed, the skip list is not
-// needed for whole-column reads), tsid prefix partitions.
+// Binary entries are read by tsdb_binary. The tsid prefix partitions of
+// the primary sort field are parsed (a search reading whole columns does
+// not need them). Fields with a doc-values skip index have their skipper
+// metadata parsed; the skip list is not needed for whole-column reads.
 // JVM artifact: the producer's lazily opened slices, block caches and
 // random-access iterators; a search here reads a column at once.
 
@@ -33,12 +39,23 @@ use core_codec_lucene::reader::{BoxErr, ResolvedDocValues, SegmentHandle};
 use core_codec_lucene::{CorruptIndex, Result};
 
 use crate::tsdb_binary::{self, BinaryEntry};
-use crate::tsdb_dv_writer::{DATA_CODEC, META_CODEC, VERSION_CURRENT};
+use crate::tsdb_dv_writer::{TsdbVariant, VERSION_CURRENT};
 use crate::tsdb_encoder::TsdbDocValuesEncoder;
+use crate::tsdb_pipeline::{NumericBlockDecoder, PipelineDescriptor};
 
 /// The per-field format names this reader serves (ES819TSDBDocValuesFormat
-/// and ES819Version3TSDBDocValuesFormat share the producer).
-pub const FORMAT_NAMES: [&str; 2] = ["ES819TSDB", "ES8193TSDB"];
+/// and ES819Version3TSDBDocValuesFormat share the producer; ES95 has its
+/// own codec names).
+pub const FORMAT_NAMES: [&str; 3] = ["ES819TSDB", "ES8193TSDB", "ES95TSDB"];
+
+/// The format variant of a per-field doc-values suffix ("<format>_<n>").
+fn variant_of(suffix: &str) -> TsdbVariant {
+    if suffix.starts_with("ES95TSDB_") {
+        TsdbVariant::Es95
+    } else {
+        TsdbVariant::Es819
+    }
+}
 /// TSDBDocValuesFormatConfig.VERSION_START
 const VERSION_START: i32 = 0;
 /// TSDBDocValuesFormatConfig.VERSION_PREFIX_PARTITIONS
@@ -79,6 +96,8 @@ struct NumericEntry {
     docs_with_field_offset: i64,
     docs_with_field_length: i64,
     dense_rank_power: i8,
+    /// ES95 numeric entries: the pipeline their blocks were encoded with
+    pipeline: Option<PipelineDescriptor>,
 }
 
 /// The per-doc address list of a multi-valued entry: (offset, length, meta).
@@ -112,8 +131,10 @@ fn read_entry_tail(meta: &mut ByteSliceInput, e: &mut NumericEntry) -> Result<()
     Ok(())
 }
 
-/// TSDBDocValuesBlockReader.readFieldEntry
-fn read_numeric_entry(meta: &mut ByteSliceInput, numeric_block_shift: u32) -> Result<NumericEntry> {
+/// TSDBDocValuesBlockReader.readFieldEntry; `with_descriptor`: an ES95
+/// numeric field (ES95NumericFieldReader), whose block layout carries its
+/// pipeline's field descriptor (and block size)
+fn read_numeric_entry(meta: &mut ByteSliceInput, numeric_block_shift: u32, with_descriptor: bool) -> Result<NumericEntry> {
     let mut e = NumericEntry {
         num_values: meta.read_le_i64()?,
         num_docs_with_field: meta.read_le_i32()?,
@@ -126,6 +147,7 @@ fn read_numeric_entry(meta: &mut ByteSliceInput, numeric_block_shift: u32) -> Re
         docs_with_field_offset: 0,
         docs_with_field_length: 0,
         dense_rank_power: 0,
+        pipeline: None,
     };
     if e.num_values > 0 {
         let index_block_shift = meta.read_le_i32()?;
@@ -136,7 +158,13 @@ fn read_numeric_entry(meta: &mut ByteSliceInput, numeric_block_shift: u32) -> Re
             let block_shift = meta.read_u8()? as u32;
             Layout::OrdinalRange(doc_values::load_monotonic_meta(meta, num_ords + 1, block_shift)?)
         } else {
-            let blocks = 1 + ((e.num_values as u64 - 1) >> numeric_block_shift);
+            if with_descriptor {
+                let descriptor = PipelineDescriptor::read_field_descriptor(meta)?;
+                e.block_size = descriptor.block_size();
+                e.pipeline = Some(descriptor);
+            }
+            let block_shift = e.block_size.trailing_zeros();
+            let blocks = 1 + ((e.num_values as u64 - 1) >> block_shift);
             Layout::Blocks(doc_values::load_monotonic_meta(meta, blocks, index_block_shift as u32)?)
         });
         e.index_offset = meta.read_le_i64()? as u64;
@@ -162,14 +190,18 @@ fn read_addresses(meta: &mut ByteSliceInput, e: &NumericEntry) -> Result<Address
 /// readSorted (VERSION_PREFIX_PARTITIONS and later: terms first)
 fn read_sorted(meta: &mut ByteSliceInput, version: i32, numeric_block_shift: u32, primary_sorted: bool) -> Result<Entry> {
     if version < VERSION_PREFIX_PARTITIONS {
-        let ords = read_numeric_entry(meta, numeric_block_shift)?;
+        let ords = read_numeric_entry(meta, numeric_block_shift, false)?;
         let terms = doc_values::read_term_dict(meta)?;
         return Ok(Entry::Sorted(ords, terms));
     }
     let terms = doc_values::read_term_dict(meta)?;
-    let ords = read_numeric_entry(meta, numeric_block_shift)?;
+    let ords = read_numeric_entry(meta, numeric_block_shift, false)?;
     if primary_sorted && meta.read_u8()? == 1 {
-        return Err(CorruptIndex::msg(meta.position(), "tsid prefix partitions are not supported yet"));
+        // PrefixPartitionedEntry: the prefix bits, then the partitions'
+        // slice of the data file (the prefixes and their first docs)
+        let _partition_num_bits = meta.read_u8()?;
+        let _partition_start_pointer = meta.read_le_i64()?;
+        let _partition_data_length = meta.read_vlong()?;
     }
     Ok(Entry::Sorted(ords, terms))
 }
@@ -185,8 +217,11 @@ fn read_entries(
     mut skippers: Option<&mut BTreeMap<i32, doc_values::SkipperEntry>>,
 ) -> Result<BTreeMap<i32, Entry>> {
     codec_util::check_footer(dvm)?;
+    let variant = variant_of(suffix);
+    let es95 = variant == TsdbVariant::Es95;
     let mut meta = ByteSliceInput::new(dvm);
-    let version = codec_util::check_index_header(&mut meta, META_CODEC, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
+    let version =
+        codec_util::check_index_header(&mut meta, variant.meta_codec(), VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
     let numeric_block_shift = meta.read_u8()? as u32;
     if !(7..=9).contains(&numeric_block_shift) {
         return Err(CorruptIndex::msg(meta.position(), format!("invalid numeric block shift {numeric_block_shift}")));
@@ -210,9 +245,9 @@ fn read_entries(
             }
         }
         let entry = match kind {
-            NUMERIC => Entry::Numeric(read_numeric_entry(&mut meta, numeric_block_shift)?),
+            NUMERIC => Entry::Numeric(read_numeric_entry(&mut meta, numeric_block_shift, es95)?),
             SORTED_NUMERIC => {
-                let e = read_numeric_entry(&mut meta, numeric_block_shift)?;
+                let e = read_numeric_entry(&mut meta, numeric_block_shift, es95)?;
                 let addresses = read_addresses(&mut meta, &e)?;
                 Entry::SortedNumeric(e, addresses)
             }
@@ -220,7 +255,7 @@ fn read_entries(
             SORTED_SET => match meta.read_u8()? {
                 0 => read_sorted(&mut meta, version, numeric_block_shift, info.number == primary_sort)?,
                 1 => {
-                    let e = read_numeric_entry(&mut meta, numeric_block_shift)?;
+                    let e = read_numeric_entry(&mut meta, numeric_block_shift, false)?;
                     let addresses = read_addresses(&mut meta, &e)?;
                     let terms = doc_values::read_term_dict(&mut meta)?;
                     Entry::SortedSetMulti(e, addresses, terms)
@@ -275,6 +310,7 @@ fn decode_values(dvd: &[u8], e: &NumericEntry, max_ord: Option<u64>, max_doc: i3
             let index_data = slice(e.index_offset, e.index_length)?;
             let values = slice(e.values_offset, e.values_length)?;
             let encoder = TsdbDocValuesEncoder::new(e.block_size);
+            let pipeline = e.pipeline.as_ref().map(NumericBlockDecoder::new).transpose()?;
             let bits_per_ord = max_ord.map(|m| bits_required(m as i64 - 1));
             let blocks = 1 + (n - 1) / e.block_size;
             let mut out = Vec::with_capacity(blocks * e.block_size);
@@ -283,9 +319,10 @@ fn decode_values(dvd: &[u8], e: &NumericEntry, max_ord: Option<u64>, max_doc: i3
                 let offset = doc_values::monotonic_get(index, index_data, b as u64)?;
                 let mut input = ByteSliceInput::new(values);
                 input.seek(offset as usize)?;
-                match bits_per_ord {
-                    Some(bits) => encoder.decode_ordinals(&mut input, &mut block, bits)?,
-                    None => encoder.decode(&mut input, &mut block)?,
+                match (bits_per_ord, &pipeline) {
+                    (Some(bits), _) => encoder.decode_ordinals(&mut input, &mut block, bits)?,
+                    (None, Some(p)) => p.decode(&mut input, &mut block, e.block_size)?,
+                    (None, None) => encoder.decode(&mut input, &mut block)?,
                 }
                 out.extend_from_slice(&block);
             }
@@ -358,7 +395,14 @@ fn read_field_from(
     info: &FieldInfo,
 ) -> Result<ResolvedDocValues> {
     codec_util::check_footer(dvd)?;
-    codec_util::check_index_header(&mut ByteSliceInput::new(dvd), DATA_CODEC, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
+    codec_util::check_index_header(
+        &mut ByteSliceInput::new(dvd),
+        variant_of(suffix).data_codec(),
+        VERSION_START,
+        VERSION_CURRENT,
+        Some(seg_id),
+        suffix,
+    )?;
     let mut entries = read_entries(dvm, seg_id, suffix, fields, primary_sort, None)?;
     let Some(entry) = entries.remove(&info.number) else {
         // a field without an entry holds no values in this segment
@@ -531,7 +575,7 @@ mod tests {
             }
             let one = DvColumn::single(&[1, 2, 3], &[0, 0, 0]);
 
-            let format = TsdbFormat { numeric_block_shift: shift, large_binary_block: true };
+            let format = TsdbFormat::es819(shift, true);
             let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, -1);
             w.add_numeric(0, &n);
             w.add_sorted_numeric(1, &sn);
@@ -574,7 +618,7 @@ mod tests {
         let ords: Vec<i64> = (0..max_doc).map(|d| if d < 700 { 0 } else { 1 }).collect();
         let col = DvColumn::dense(&ords);
         let terms = vec![b"a".to_vec(), b"b".to_vec()];
-        let format = TsdbFormat { numeric_block_shift: NUMERIC_BLOCK_SHIFT, large_binary_block: true };
+        let format = TsdbFormat::es819(NUMERIC_BLOCK_SHIFT, true);
         let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, 0);
         w.add_sorted(0, &col, &terms);
         let (dvm, dvd, _) = w.finish();
@@ -585,5 +629,105 @@ mod tests {
         for d in 0..max_doc as usize {
             assert_eq!(got[d], vec![ords[d] as u64]);
         }
+    }
+
+    #[test]
+    fn es95_fields_round_trip_through_their_pipelines() {
+        use crate::tsdb_dv_writer::{TsdbVariant, PARTITION_PREFIX_BITS};
+        use crate::tsdb_pipeline::{DataType, FieldContext, MetricRole};
+        use core_codec_lucene::indexing_chain::{DocValuesKind, FieldData};
+        let id = [9u8; ID_LENGTH];
+        let suffix = "ES95TSDB_0";
+        let max_doc = 1300;
+        let skipped = |mut f: FieldInfo| {
+            f.doc_values_skip_index = 1;
+            f
+        };
+        let infos = vec![
+            skipped(field("_tsid", 0, DocValuesType::Sorted)),
+            skipped(field("@timestamp", 1, DocValuesType::SortedNumeric)),
+            field("cpu", 2, DocValuesType::SortedNumeric),
+            field("bytes", 3, DocValuesType::SortedNumeric),
+            field("_seq_no", 4, DocValuesType::Numeric),
+        ];
+        let sortable = |d: f64| {
+            let bits = d.to_bits() as i64;
+            bits ^ ((bits >> 63) & 0x7FFF_FFFF_FFFF_FFFF)
+        };
+        // 4 series of 325 docs: _tsid ascending, @timestamp descending in each
+        let tsid_terms: Vec<Vec<u8>> = (0..4u8).map(|i| vec![0x24, i * 70, 7, 1, i]).collect();
+        let mut tsid = FieldData::new("_tsid", 0);
+        tsid.dv_kind = DocValuesKind::Sorted;
+        tsid.dv_skip_index = true;
+        let mut ts = FieldData::new("@timestamp", 1);
+        ts.dv_kind = DocValuesKind::SortedNumeric;
+        ts.dv_skip_index = true;
+        let mut cpu = FieldData::new("cpu", 2);
+        cpu.dv_kind = DocValuesKind::SortedNumeric;
+        let mut bytes = FieldData::new("bytes", 3);
+        bytes.dv_kind = DocValuesKind::SortedNumeric;
+        let mut seq = FieldData::new("_seq_no", 4);
+        seq.dv_kind = DocValuesKind::Numeric;
+        let mut expected: Vec<[i64; 4]> = Vec::new();
+        for d in 0..max_doc {
+            let series = (d / 325) as usize;
+            let i = (d % 325) as i64;
+            let t = 1_619_568_000_000 + (325 - i) * 10_000;
+            let c = sortable(((d * 37) % 1000) as f64 / 100.0);
+            let b = 1_000_000 + i * 4096 + (d as i64 % 3);
+            tsid.dv_terms.push((d, vec![tsid_terms[series].clone()]));
+            ts.dv_numbers.push(d, &[t]);
+            cpu.dv_numbers.push(d, &[c]);
+            bytes.dv_numbers.push(d, &[b]);
+            seq.dv_numbers.push(d, &[max_doc as i64 - d as i64]);
+            expected.push([t, c, b, max_doc as i64 - d as i64]);
+        }
+        let format = TsdbFormat { variant: TsdbVariant::Es95, numeric_block_shift: 9, large_binary_block: true, prefix_partitions: true };
+        let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, 0);
+        let gauge = FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Gauge) };
+        let counter = FieldContext { data_type: Some(DataType::Long), metric_role: Some(MetricRole::Counter) };
+        w.add_field(&seq, FieldContext::default());
+        w.add_field(&tsid, FieldContext::default());
+        w.add_field(&ts, FieldContext { data_type: Some(DataType::Long), metric_role: None });
+        w.add_field(&cpu, gauge);
+        w.add_field(&bytes, counter);
+        let (dvm, dvd, dvs) = w.finish();
+        assert!(dvs.len() > 32, "the skip indices");
+        let entries = read_entries(&dvm, &id, suffix, &infos, 0, None).unwrap();
+        let pipeline = |n: i32| match entries.get(&n) {
+            Some(Entry::SortedNumeric(e, _)) | Some(Entry::Numeric(e)) => e.pipeline.as_ref().unwrap().to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pipeline(1), "PipelineDescriptor{stages=[splitDelta, delta, offset, gcd, bitPack], blockSize=512, dataType=LONG}");
+        assert_eq!(pipeline(2), "PipelineDescriptor{stages=[alpDouble, delta, offset, gcd, bitPack], blockSize=512, dataType=DOUBLE}");
+        assert_eq!(pipeline(3), "PipelineDescriptor{stages=[splitDelta, delta, offset, gcd, bitPack], blockSize=512, dataType=LONG}");
+        assert_eq!(pipeline(4), "PipelineDescriptor{stages=[delta, offset, gcd, bitPack], blockSize=512, dataType=LONG}");
+        let read = |f: &FieldInfo| read_field_from(&dvm, &dvd, &id, suffix, &infos, 0, max_doc, f).unwrap();
+        for (k, info) in infos[1..].iter().enumerate() {
+            let got = numbers(read(info));
+            for d in 0..max_doc as usize {
+                assert_eq!(got[d], vec![expected[d][k]], "{} doc {d}", info.name);
+            }
+        }
+        let (ords, terms) = ordinals(read(&infos[0]));
+        assert_eq!(terms, tsid_terms);
+        assert_eq!(ords[700], vec![2]);
+        // the partitions: one per 18-bit prefix (the first three terms
+        // share none), starting at each series' first doc
+        assert_eq!(crate::tsdb_dv_writer::partition_prefix(&tsid_terms[1]), (0x24 << 10) | (70 << 2));
+        let mut expected_tail = core_codec_lucene::output::Output::new();
+        expected_tail.write_vint(4);
+        let prefixes: Vec<u32> = tsid_terms.iter().map(|t| crate::tsdb_dv_writer::partition_prefix(t)).collect();
+        let mut last = 0;
+        for p in &prefixes {
+            expected_tail.write_vint(p - last);
+            last = *p;
+        }
+        for d in [0u32, 325, 325, 325] {
+            expected_tail.write_vint(d);
+        }
+        assert_eq!(PARTITION_PREFIX_BITS, 18);
+        // in the data file, right after the _tsid entry
+        assert!(dvd.windows(expected_tail.buf.len()).any(|w| w == expected_tail.buf), "the partitions");
     }
 }

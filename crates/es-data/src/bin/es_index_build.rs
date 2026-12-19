@@ -69,7 +69,7 @@ fn run(mapping_path: &str, bulk_path: &str, out_dir: &str, seg_id: Option<&str>,
         None => new_segment_id(1),
     };
     let commit_id = new_segment_id(2);
-    let mut files = es_codec::es_writer::write_es96_segment(&segment, "_0", &seg_id, compound, Default::default());
+    let mut files = es_codec::es_writer::write_es96_segment(&segment, "_0", &seg_id, compound, Default::default(), &|_| Default::default());
     let (sis_name, sis) = build_segments_n(&CommitParams {
         commit_id: &commit_id,
         generation: 1,

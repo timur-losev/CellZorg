@@ -10,6 +10,7 @@
 pub mod bfloat16_vectors;
 pub mod bloom_filter;
 pub mod cluster_state;
+pub mod es94_bloom_dv;
 pub mod es_for_util;
 pub mod es_segment;
 pub mod es_writer;
@@ -30,6 +31,7 @@ pub mod tsdb_binary;
 pub mod tsdb_dv_reader;
 pub mod tsdb_dv_writer;
 pub mod tsdb_encoder;
+pub mod tsdb_pipeline;
 pub mod zstd_stored_fields;
 
 /// Register the formats this codec family writes beside Lucene's with the

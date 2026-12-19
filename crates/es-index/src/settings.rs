@@ -429,6 +429,9 @@ pub const INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE: &str =
 pub const INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE: &str =
     "index.use_time_series_doc_values_format_large_binary_block_size";
 pub const INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED: &str = "index.time_series.es87tsdb_codec.enabled";
+/// IndexSettings.TIME_SERIES_ES95_CODEC_ENABLED_SETTING (read for the
+/// indices it is persisted on; not taken at creation)
+pub const INDEX_TIME_SERIES_ES95_CODEC_ENABLED: &str = "index.time_series.es95_codec.enabled";
 /// IndexSettings.USE_DOC_VALUES_SKIPPER: boolean, Property.IndexScope and
 /// Property.Final; defaults to false for the standard and lookup modes
 pub const INDEX_MAPPING_USE_DOC_VALUES_SKIPPER: &str = "index.mapping.use_doc_values_skipper";
@@ -513,28 +516,34 @@ pub fn doc_values_skipper(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, 
 
 /// The time series doc-values format's options when an index's doc values
 /// use it (PerFieldFormatSupplier.useTSDBDocValuesFormat's index
-/// conditions; TSDBDocValuesFormatSelector's large numeric block and
-/// ES819TSDBDocValuesFormatFactory's large binary block), None when they
-/// stay on Lucene90. The format setting defaults to indexMode.isColumnar()
-/// and the large numeric block to indexMode.isTsdb(): false for the
-/// standard and lookup modes this node creates; the large binary block
-/// defaults to true.
+/// conditions; TSDBDocValuesFormatSelector's format, large numeric block
+/// and prefix partitions; the factories' large binary block), None when
+/// they stay on Lucene90. The format setting defaults to
+/// indexMode.isColumnar() and the large numeric block to indexMode.isTsdb():
+/// true for time_series, false for the standard and lookup modes this node
+/// creates; the large binary block defaults to true. A time_series index
+/// takes ES95 (index.time_series.es95_codec.enabled, true for the indices
+/// this version creates) with the _tsid prefix partitions (its version
+/// writes them), any other ES819.
 pub fn tsdb_doc_values(
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<es_codec::tsdb_dv_writer::TsdbFormat>, EsException> {
+    use es_codec::tsdb_dv_writer::{TsdbFormat, TsdbVariant, NUMERIC_BLOCK_SHIFT, NUMERIC_LARGE_BLOCK_SHIFT};
     let flag = |key: &str, default: bool| -> Result<bool, EsException> {
         get(key).map(|t| parse_bool_setting(&t)).transpose().map(|v| v.unwrap_or(default))
     };
-    if !flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, false)? || !flag(INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, true)? {
+    let tsdb = settings_index_mode(get) == IndexMode::TimeSeries;
+    if !flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, tsdb)? || !flag(INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, true)? {
         return Ok(None);
     }
-    let numeric_block_shift = if flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, false)? {
-        es_codec::tsdb_dv_writer::NUMERIC_LARGE_BLOCK_SHIFT
+    let numeric_block_shift = if flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, tsdb)? {
+        NUMERIC_LARGE_BLOCK_SHIFT
     } else {
-        es_codec::tsdb_dv_writer::NUMERIC_BLOCK_SHIFT
+        NUMERIC_BLOCK_SHIFT
     };
     let large_binary_block = flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE, true)?;
-    Ok(Some(es_codec::tsdb_dv_writer::TsdbFormat { numeric_block_shift, large_binary_block }))
+    let variant = if tsdb && flag(INDEX_TIME_SERIES_ES95_CODEC_ENABLED, true)? { TsdbVariant::Es95 } else { TsdbVariant::Es819 };
+    Ok(Some(TsdbFormat { variant, numeric_block_shift, large_binary_block, prefix_partitions: tsdb }))
 }
 
 /// The settings that decide how documents keep their source.
@@ -1270,6 +1279,13 @@ mod tests {
             Some((7, false))
         );
         assert_eq!(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true"), (INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, "false")]), None);
+        // time_series: ES95, large numeric blocks, the _tsid partitions
+        use es_codec::tsdb_dv_writer::TsdbVariant;
+        let ts = pick(&[(INDEX_MODE, "time_series")]).unwrap();
+        assert_eq!((ts.variant, ts.numeric_block_shift, ts.prefix_partitions), (TsdbVariant::Es95, 9, true));
+        let es819 = pick(&[(INDEX_MODE, "time_series"), (INDEX_TIME_SERIES_ES95_CODEC_ENABLED, "false")]).unwrap();
+        assert_eq!(es819.variant, TsdbVariant::Es819);
+        assert_eq!(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true")]).unwrap().variant, TsdbVariant::Es819);
     }
 
     #[test]

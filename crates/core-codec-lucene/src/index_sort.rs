@@ -3,7 +3,8 @@
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 // Sources, under lucene/core/src/java/org/apache/lucene/:
-//   search/Sort.java (toString), search/SortField.java (Type, readType)
+//   search/Sort.java (toString)
+//   search/SortField.java (Type, readType, Provider, serialize, getIndexSorter, toString)
 //   search/SortedNumericSortField.java (Provider, serialize, getIndexSorter, toString)
 //   search/SortedSetSortField.java (Provider, serialize, getIndexSorter, toString)
 //   search/SortedNumericSelector.java, search/SortedSetSelector.java
@@ -14,8 +15,9 @@
 // Index sorting: the order IndexWriterConfig.setIndexSort imposes on the
 // documents of every segment, written into each segment's .si (the sort
 // field's SortFieldProvider name, then the provider's serialization).
-// Elasticsearch sorts with SortedNumericSortField (numeric fields) and
-// SortedSetSortField (keyword-like fields); those two providers are ported.
+// Elasticsearch sorts with SortedNumericSortField (numeric fields),
+// SortedSetSortField (keyword-like fields) and a plain STRING SortField
+// (the _tsid of a time_series index); those three providers are ported.
 //
 // A flush sorts the buffered documents (Sorter.sort): every sort field
 // gives each document a comparable key read from the buffer's doc values
@@ -126,6 +128,25 @@ pub enum StringMissing {
     Last,
 }
 
+/// The type and missing value of a plain SortField that can sort an index
+/// (SortField.getIndexSorter: STRING over SORTED doc values, the numeric
+/// types over NUMERIC doc values).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlainKind {
+    String(Option<StringMissing>),
+    Numeric(NumericType, Option<NumericMissing>),
+}
+
+impl PlainKind {
+    /// Type.toString
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            PlainKind::String(_) => "STRING",
+            PlainKind::Numeric(t, _) => t.name(),
+        }
+    }
+}
+
 /// A field of an index sort.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SortField {
@@ -139,22 +160,62 @@ pub enum SortField {
     },
     /// SortedSetSortField over SORTED_SET (or SORTED) doc values
     SortedSet { field: String, reverse: bool, selector: SetSelector, missing: Option<StringMissing> },
+    /// SortField over single-valued SORTED (STRING) or NUMERIC doc values
+    Plain { field: String, kind: PlainKind, reverse: bool },
 }
 
 const SORTED_NUMERIC_PROVIDER: &str = "SortedNumericSortField";
 const SORTED_SET_PROVIDER: &str = "SortedSetSortField";
+const PLAIN_PROVIDER: &str = "SortField";
 
 impl SortField {
     pub fn field(&self) -> &str {
         match self {
-            SortField::SortedNumeric { field, .. } | SortField::SortedSet { field, .. } => field,
+            SortField::SortedNumeric { field, .. } | SortField::SortedSet { field, .. } | SortField::Plain { field, .. } => {
+                field
+            }
         }
     }
 
     pub fn reverse(&self) -> bool {
         match self {
-            SortField::SortedNumeric { reverse, .. } | SortField::SortedSet { reverse, .. } => *reverse,
+            SortField::SortedNumeric { reverse, .. }
+            | SortField::SortedSet { reverse, .. }
+            | SortField::Plain { reverse, .. } => *reverse,
         }
+    }
+
+    /// Whether the field's IndexSorter reads ordinals (a StringSorter), not
+    /// numbers.
+    pub fn reads_ordinals(&self) -> bool {
+        matches!(self, SortField::SortedSet { .. } | SortField::Plain { kind: PlainKind::String(_), .. })
+    }
+
+    /// The doc values types (DocValuesType names) the field's IndexSorter
+    /// reads: DocValues.getSortedNumeric / getSortedSet accept the single
+    /// valued type too, getSorted / getNumeric only their own.
+    pub fn doc_values_types(&self) -> &'static [&'static str] {
+        match self {
+            SortField::SortedNumeric { .. } => &["SORTED_NUMERIC", "NUMERIC"],
+            SortField::SortedSet { .. } => &["SORTED", "SORTED_SET"],
+            SortField::Plain { kind: PlainKind::String(_), .. } => &["SORTED"],
+            SortField::Plain { kind: PlainKind::Numeric(..), .. } => &["NUMERIC"],
+        }
+    }
+
+    /// DocValues.checkField: the error for a sort field whose field has
+    /// doc values of the type `actual` the sorter cannot read.
+    pub fn unexpected_doc_values(&self, actual: &str) -> String {
+        let expected = self.doc_values_types();
+        let expected = if expected.len() == 1 {
+            format!("(expected={}", expected[0])
+        } else {
+            format!("(expected one of [{}]", expected.join(", "))
+        };
+        format!(
+            "unexpected docvalues type {actual} for field '{}' {expected}). Re-index with correct docvalues type.",
+            self.field()
+        )
     }
 
     /// IndexSorter.getProviderName
@@ -162,6 +223,7 @@ impl SortField {
         match self {
             SortField::SortedNumeric { .. } => SORTED_NUMERIC_PROVIDER,
             SortField::SortedSet { .. } => SORTED_SET_PROVIDER,
+            SortField::Plain { .. } => PLAIN_PROVIDER,
         }
     }
 
@@ -179,12 +241,7 @@ impl SortField {
                     None => out.write_le_i32(0),
                     Some(m) => {
                         out.write_le_i32(1);
-                        match m {
-                            NumericMissing::Int(v) => out.write_le_i32(*v),
-                            NumericMissing::Long(v) => out.write_le_i64(*v),
-                            NumericMissing::Float(v) => out.write_le_i32(float_to_sortable_int(*v)),
-                            NumericMissing::Double(v) => out.write_le_i64(double_to_sortable_long(*v)),
-                        }
+                        write_numeric_missing(out, m);
                     }
                 }
             }
@@ -197,6 +254,26 @@ impl SortField {
                     Some(StringMissing::First) => 1,
                     Some(StringMissing::Last) => 2,
                 });
+            }
+            // SortField.serialize
+            SortField::Plain { field, kind, reverse } => {
+                out.write_string(field);
+                out.write_string(kind.type_name());
+                out.write_le_i32(*reverse as i32);
+                match kind {
+                    PlainKind::String(None) | PlainKind::Numeric(_, None) => out.write_le_i32(0),
+                    PlainKind::String(Some(m)) => {
+                        out.write_le_i32(1);
+                        out.write_le_i32(match m {
+                            StringMissing::Last => 0,
+                            StringMissing::First => 1,
+                        });
+                    }
+                    PlainKind::Numeric(_, Some(m)) => {
+                        out.write_le_i32(1);
+                        write_numeric_missing(out, m);
+                    }
+                }
             }
         }
     }
@@ -234,16 +311,7 @@ impl SortField {
                         ))
                     }
                 };
-                let missing = if input.read_le_i32()? == 1 {
-                    Some(match numeric_type {
-                        NumericType::Int => NumericMissing::Int(input.read_le_i32()?),
-                        NumericType::Long => NumericMissing::Long(input.read_le_i64()?),
-                        NumericType::Float => NumericMissing::Float(sortable_int_to_float(input.read_le_i32()?)),
-                        NumericType::Double => NumericMissing::Double(sortable_long_to_double(input.read_le_i64()?)),
-                    })
-                } else {
-                    None
-                };
+                let missing = if input.read_le_i32()? == 1 { Some(read_numeric_missing(input, numeric_type)?) } else { None };
                 Ok(SortField::SortedNumeric { field, numeric_type, reverse, selector, missing })
             }
             SORTED_SET_PROVIDER => {
@@ -268,6 +336,46 @@ impl SortField {
                 };
                 Ok(SortField::SortedSet { field, reverse, selector, missing })
             }
+            // SortField.Provider.readSortField
+            PLAIN_PROVIDER => {
+                let field = input.read_string()?;
+                let type_name = input.read_string()?;
+                let reverse = input.read_le_i32()? == 1;
+                let has_missing = input.read_le_i32()? == 1;
+                let numeric_type = match type_name.as_str() {
+                    "STRING" => {
+                        let missing = if has_missing {
+                            Some(if input.read_le_i32()? == 1 { StringMissing::First } else { StringMissing::Last })
+                        } else {
+                            None
+                        };
+                        return Ok(SortField::Plain { field, kind: PlainKind::String(missing), reverse });
+                    }
+                    "INT" => NumericType::Int,
+                    "LONG" => NumericType::Long,
+                    "FLOAT" => NumericType::Float,
+                    "DOUBLE" => NumericType::Double,
+                    // Type.valueOf: the types a sort can have but an index
+                    // sort cannot (IndexWriterConfig.setIndexSort refuses
+                    // them, so no segment carries one)
+                    "SCORE" | "DOC" | "CUSTOM" | "STRING_VAL" | "REWRITEABLE" => {
+                        let message = if has_missing {
+                            format!("Cannot deserialize sort of type {type_name}")
+                        } else {
+                            format!("Cannot sort index with sort field of type {type_name}")
+                        };
+                        return Err(CorruptIndex::msg(input.position(), message));
+                    }
+                    other => {
+                        return Err(CorruptIndex::msg(
+                            input.position(),
+                            format!("Can't deserialize SortField - unknown type {other}"),
+                        ))
+                    }
+                };
+                let missing = if has_missing { Some(read_numeric_missing(input, numeric_type)?) } else { None };
+                Ok(SortField::Plain { field, kind: PlainKind::Numeric(numeric_type, missing), reverse })
+            }
             // NamedSPILoader.lookup: the providers this port knows
             other => Err(CorruptIndex::msg(
                 input.position(),
@@ -290,17 +398,7 @@ impl SortField {
     pub fn keys<'a>(&self, max_doc: usize, values: impl Iterator<Item = (i32, &'a [i64])>, merge: bool) -> Vec<i64> {
         match self {
             SortField::SortedNumeric { numeric_type, selector, missing, .. } => {
-                // the missing value (or 0 when unset) as a key
-                let missing_key = match (numeric_type, missing) {
-                    (NumericType::Int, Some(NumericMissing::Int(v))) => *v as i64,
-                    (NumericType::Long, Some(NumericMissing::Long(v))) => *v,
-                    (NumericType::Float, Some(NumericMissing::Float(v))) => float_to_sortable_int(*v) as i64,
-                    (NumericType::Double, Some(NumericMissing::Double(v))) => double_to_sortable_long(*v),
-                    (NumericType::Float, _) => float_to_sortable_int(0.0) as i64,
-                    (NumericType::Double, _) => double_to_sortable_long(0.0),
-                    _ => 0,
-                };
-                let mut keys = vec![missing_key; max_doc];
+                let mut keys = vec![numeric_missing_key(*numeric_type, missing); max_doc];
                 for (doc, vs) in values {
                     // SortedNumericSelector.wrap: a single value as it is,
                     // else the min (first) or max (last) of the sorted values
@@ -340,7 +438,88 @@ impl SortField {
                 }
                 keys
             }
+            // StringSorter over SORTED doc values: the document's ordinal
+            SortField::Plain { kind: PlainKind::String(missing), .. } => {
+                let missing_key = if *missing == Some(StringMissing::Last) { i32::MAX as i64 } else { i32::MIN as i64 };
+                let mut keys = vec![missing_key; max_doc];
+                for (doc, ords) in values {
+                    if let Some(o) = ords.first() {
+                        keys[doc as usize] = *o;
+                    }
+                }
+                keys
+            }
+            // Int/Long/Float/DoubleSorter over NUMERIC doc values
+            SortField::Plain { kind: PlainKind::Numeric(numeric_type, missing), .. } => {
+                let mut keys = vec![numeric_missing_key(*numeric_type, missing); max_doc];
+                for (doc, vs) in values {
+                    let Some(v) = vs.first() else {
+                        continue;
+                    };
+                    keys[doc as usize] = match numeric_type {
+                        NumericType::Int if !merge => *v as i32 as i64,
+                        NumericType::Int | NumericType::Long => *v,
+                        // Float.intBitsToFloat / Double.longBitsToDouble of
+                        // the stored bits, ordered by Float.compare /
+                        // Double.compare: the order of the sortable bits of
+                        // the value (all NaNs equal)
+                        NumericType::Float => {
+                            float_to_sortable_int(f32::from_bits(float_bits(f32::from_bits(*v as u32)))) as i64
+                        }
+                        NumericType::Double => {
+                            double_to_sortable_long(f64::from_bits(double_bits(f64::from_bits(*v as u64))))
+                        }
+                    };
+                }
+                keys
+            }
         }
+    }
+}
+
+/// The key of a document without a value: the missing value, or 0 when
+/// unset (Int/Long/Float/DoubleSorter).
+fn numeric_missing_key(numeric_type: NumericType, missing: &Option<NumericMissing>) -> i64 {
+    match (numeric_type, missing) {
+        (NumericType::Int, Some(NumericMissing::Int(v))) => *v as i64,
+        (NumericType::Long, Some(NumericMissing::Long(v))) => *v,
+        (NumericType::Float, Some(NumericMissing::Float(v))) => float_to_sortable_int(*v) as i64,
+        (NumericType::Double, Some(NumericMissing::Double(v))) => double_to_sortable_long(*v),
+        (NumericType::Float, _) => float_to_sortable_int(0.0) as i64,
+        (NumericType::Double, _) => double_to_sortable_long(0.0),
+        _ => 0,
+    }
+}
+
+/// The missing value of a numeric sort field as SortedNumericSortField and
+/// SortField serialize it (floating point values as their sortable bits).
+fn write_numeric_missing(out: &mut Output, m: &NumericMissing) {
+    match m {
+        NumericMissing::Int(v) => out.write_le_i32(*v),
+        NumericMissing::Long(v) => out.write_le_i64(*v),
+        NumericMissing::Float(v) => out.write_le_i32(float_to_sortable_int(*v)),
+        NumericMissing::Double(v) => out.write_le_i64(double_to_sortable_long(*v)),
+    }
+}
+
+fn read_numeric_missing(input: &mut ByteSliceInput, numeric_type: NumericType) -> Result<NumericMissing> {
+    Ok(match numeric_type {
+        NumericType::Int => NumericMissing::Int(input.read_le_i32()?),
+        NumericType::Long => NumericMissing::Long(input.read_le_i64()?),
+        NumericType::Float => NumericMissing::Float(sortable_int_to_float(input.read_le_i32()?)),
+        NumericType::Double => NumericMissing::Double(sortable_long_to_double(input.read_le_i64()?)),
+    })
+}
+
+/// Integer/Long toString; floating point values in Rust's shortest form
+/// (Java's Float.toString differs in notation for some values: error
+/// messages only)
+fn fmt_numeric_missing(f: &mut fmt::Formatter<'_>, m: &NumericMissing) -> fmt::Result {
+    match m {
+        NumericMissing::Int(v) => write!(f, " missingValue={v}"),
+        NumericMissing::Long(v) => write!(f, " missingValue={v}"),
+        NumericMissing::Float(v) => write!(f, " missingValue={}", java_float(*v as f64)),
+        NumericMissing::Double(v) => write!(f, " missingValue={}", java_float(*v)),
     }
 }
 
@@ -364,15 +543,7 @@ impl fmt::Display for SortField {
                     f.write_str("!")?;
                 }
                 if let Some(m) = missing {
-                    // Long/Integer toString; floating point values in
-                    // Rust's shortest form (Java's Float.toString differs
-                    // in notation for some values: error messages only)
-                    match m {
-                        NumericMissing::Int(v) => write!(f, " missingValue={v}")?,
-                        NumericMissing::Long(v) => write!(f, " missingValue={v}")?,
-                        NumericMissing::Float(v) => write!(f, " missingValue={}", java_float(*v as f64))?,
-                        NumericMissing::Double(v) => write!(f, " missingValue={}", java_float(*v))?,
-                    }
+                    fmt_numeric_missing(f, m)?;
                 }
                 let sel = match selector {
                     NumericSelector::Min => "MIN",
@@ -397,6 +568,26 @@ impl fmt::Display for SortField {
                     SetSelector::MiddleMax => "MIDDLE_MAX",
                 };
                 write!(f, " selector={sel}")
+            }
+            // SortField.toString
+            SortField::Plain { field, kind, reverse } => {
+                let tag = match kind {
+                    PlainKind::String(_) => "string",
+                    PlainKind::Numeric(NumericType::Int, _) => "int",
+                    PlainKind::Numeric(NumericType::Long, _) => "long",
+                    PlainKind::Numeric(NumericType::Float, _) => "float",
+                    PlainKind::Numeric(NumericType::Double, _) => "double",
+                };
+                write!(f, "<{tag}: \"{field}\">")?;
+                if *reverse {
+                    f.write_str("!")?;
+                }
+                match kind {
+                    PlainKind::String(Some(StringMissing::First)) => f.write_str(" missingValue=SortField.STRING_FIRST"),
+                    PlainKind::String(Some(StringMissing::Last)) => f.write_str(" missingValue=SortField.STRING_LAST"),
+                    PlainKind::Numeric(_, Some(m)) => fmt_numeric_missing(f, m),
+                    _ => Ok(()),
+                }
             }
         }
     }
@@ -590,6 +781,71 @@ mod tests {
         );
         assert!(is_congruent_sort(&fields[..1], &fields));
         assert!(!is_congruent_sort(&fields, &fields[..1]));
+    }
+
+    #[test]
+    fn plain_sort_fields_serialize_as_sort_field_provider_does() {
+        // the index sort of a time_series index: _tsid (a plain STRING
+        // SortField, missing last), then @timestamp descending
+        let tsid = SortField::Plain {
+            field: "_tsid".into(),
+            kind: PlainKind::String(Some(StringMissing::Last)),
+            reverse: false,
+        };
+        let mut out = Output::new();
+        tsid.write(&mut out);
+        let mut expected = Output::new();
+        expected.write_string("SortField");
+        expected.write_string("_tsid");
+        expected.write_string("STRING");
+        expected.write_le_i32(0); // reverse
+        expected.write_le_i32(1); // a missing value
+        expected.write_le_i32(0); // STRING_LAST
+        assert_eq!(out.buf, expected.buf);
+        let fields = vec![
+            tsid,
+            SortField::Plain {
+                field: "d".into(),
+                kind: PlainKind::Numeric(NumericType::Double, Some(NumericMissing::Double(-1.5))),
+                reverse: true,
+            },
+            SortField::Plain { field: "i".into(), kind: PlainKind::Numeric(NumericType::Int, None), reverse: false },
+        ];
+        let mut out = Output::new();
+        for f in &fields {
+            f.write(&mut out);
+        }
+        let mut input = ByteSliceInput::new(&out.buf);
+        let read: Vec<SortField> = (0..3).map(|_| SortField::read(&mut input).unwrap()).collect();
+        assert_eq!(read, fields);
+        assert_eq!(
+            sort_to_string(&read),
+            "<string: \"_tsid\"> missingValue=SortField.STRING_LAST,<double: \"d\">! missingValue=-1.5,<int: \"i\">"
+        );
+        // the sorter reads SORTED / NUMERIC doc values only
+        assert!(fields[0].reads_ordinals());
+        assert_eq!(fields[0].doc_values_types(), ["SORTED"]);
+        assert_eq!(
+            fields[0].unexpected_doc_values("SORTED_SET"),
+            "unexpected docvalues type SORTED_SET for field '_tsid' (expected=SORTED). \
+             Re-index with correct docvalues type."
+        );
+        // missing documents last; a document's key is its ordinal
+        let ords: Vec<(i32, Vec<i64>)> = vec![(0, vec![1]), (2, vec![0])];
+        assert_eq!(fields[0].keys(3, ords.iter().map(|(d, v)| (*d, v.as_slice())), false), [1, i32::MAX as i64, 0]);
+        // DOUBLE stores the raw bits, ordered as Double.compare orders them
+        let raw = |d: f64| d.to_bits() as i64;
+        let vals: Vec<(i32, Vec<i64>)> = vec![(0, vec![raw(-2.0)]), (1, vec![raw(-0.0)]), (2, vec![raw(0.0)])];
+        let keys = fields[1].keys(4, vals.iter().map(|(d, v)| (*d, v.as_slice())), false);
+        assert!(keys[0] < keys[3] && keys[3] < keys[1] && keys[1] < keys[2]);
+        // a type that cannot sort an index
+        let mut out = Output::new();
+        out.write_string("SortField");
+        out.write_string("x");
+        out.write_string("DOC");
+        out.write_le_i32(0);
+        out.write_le_i32(0);
+        assert!(SortField::read(&mut ByteSliceInput::new(&out.buf)).is_err());
     }
 
     #[test]

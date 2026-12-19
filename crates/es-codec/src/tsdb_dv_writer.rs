@@ -10,12 +10,23 @@
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesFormatConfig.java
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819Version3TSDBDocValuesFormat.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95TSDBDocValuesFormat.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95TSDBDocValuesFormatFactory.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95NumericFieldWriter.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es95/ES95OrdinalFieldWriter.java
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/PrefixedPartitionsWriter.java
 //
-// Flush-time writer of the ES819 TSDB doc-values format ("ES8193TSDB", the
-// one 9.6.0 picks for indices it creates): .dvm / .dvd / .dvs with the
-// ES819TSDBDocValues{Metadata,Data,Skip} headers at VERSION_CURRENT (8), the
-// numeric block shift as the metadata's first byte, then per field its
-// number, type byte and entry, and -1 at the end.
+// Flush-time writer of the TSDB doc-values formats: ES819 ("ES8193TSDB",
+// the one 9.6.0 picks for the indices of other modes that use it) and ES95
+// ("ES95TSDB", time_series indices): .dvm / .dvd / .dvs with the
+// <codec>TSDBDocValues{Metadata,Data,Skip} headers at VERSION_CURRENT (8),
+// the numeric block shift as the metadata's first byte, then per field its
+// number, type byte and entry, and -1 at the end. The two differ in the
+// numeric (not ordinal) blocks: ES95 encodes them with the field's pipeline
+// (tsdb_pipeline), whose field descriptor follows the block index shift.
+// The primary sort field of an ES95 time_series index carries prefix
+// partitions: the first ordinal and first doc of each 18-bit prefix of its
+// terms (PrefixedPartitionsWriter), in the data file after its entry.
 //
 // A numeric entry (also the ordinals of SORTED / SORTED_SET) holds the value
 // and doc counts, then either nothing more (one ordinal), an ordinal range
@@ -31,12 +42,13 @@
 // Binary fields take ZSTD-compressed blocks (tsdb_binary). A field with a
 // doc-values skip index has it written to .dvs right after its type byte
 // (writeSkipIndex, the same layout and interval as Lucene90's:
-// core_codec_lucene::dv_writer::write_skip_index). Not covered here: the
-// tsid prefix partitions of time_series indices. Merges write through the
-// flush path: the optimized merge's accumulators write the same bytes.
-// JVM artifact: the consumer's DocValuesProducer views, temp ByteBuffers
-// outputs and the terms-dict scratch buffer growth; the in-memory column is
-// read directly and the block index buffered in a local Output.
+// core_codec_lucene::dv_writer::write_skip_index). Merges write through
+// the flush path: the optimized merge's accumulators write the same bytes.
+// JVM artifacts: the consumer's DocValuesProducer views, temp ByteBuffers
+// outputs and the terms-dict scratch buffer growth (the in-memory column is
+// read directly and the block index buffered in a local Output); the
+// partitions writer's paged prefix table (the terms come in order, so
+// their prefixes do too: a list of (prefix, first ordinal) pairs).
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::dv_writer::{write_disi, write_skip_index, write_terms_dict_pub, write_terms_index_pub, DvColumn};
@@ -45,12 +57,59 @@ use core_codec_lucene::output::{direct_monotonic_write, Output};
 
 use crate::tsdb_binary::{self, CompressedBinaryBlockWriter};
 use crate::tsdb_encoder::TsdbDocValuesEncoder;
+use crate::tsdb_pipeline::{resolve_pipeline, FieldContext, NumericBlockEncoder, PipelineConfig};
 
 /// ES819Version3TSDBDocValuesFormat.CODEC_NAME: the per-field format name.
 pub const FORMAT_NAME: &str = "ES8193TSDB";
 pub const DATA_CODEC: &str = "ES819TSDBDocValuesData";
 pub const META_CODEC: &str = "ES819TSDBDocValuesMetadata";
 pub const SKIP_CODEC: &str = "ES819TSDBDocValuesSkip";
+/// ES95TSDBDocValuesFormat.CODEC_NAME and its files' codec names
+pub const ES95_FORMAT_NAME: &str = "ES95TSDB";
+pub const ES95_DATA_CODEC: &str = "ES95TSDBDocValuesData";
+pub const ES95_META_CODEC: &str = "ES95TSDBDocValuesMetadata";
+pub const ES95_SKIP_CODEC: &str = "ES95TSDBDocValuesSkip";
+
+/// Which TSDB doc-values format (TSDBDocValuesFormatSelector's choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TsdbVariant {
+    /// ES819Version3TSDBDocValuesFormat ("ES8193TSDB")
+    Es819,
+    /// ES95TSDBDocValuesFormat ("ES95TSDB"): numeric blocks through the
+    /// per-field pipeline (tsdb_pipeline)
+    Es95,
+}
+
+impl TsdbVariant {
+    /// The per-field format name.
+    pub fn format_name(self) -> &'static str {
+        match self {
+            TsdbVariant::Es819 => FORMAT_NAME,
+            TsdbVariant::Es95 => ES95_FORMAT_NAME,
+        }
+    }
+
+    pub fn data_codec(self) -> &'static str {
+        match self {
+            TsdbVariant::Es819 => DATA_CODEC,
+            TsdbVariant::Es95 => ES95_DATA_CODEC,
+        }
+    }
+
+    pub fn meta_codec(self) -> &'static str {
+        match self {
+            TsdbVariant::Es819 => META_CODEC,
+            TsdbVariant::Es95 => ES95_META_CODEC,
+        }
+    }
+
+    pub fn skip_codec(self) -> &'static str {
+        match self {
+            TsdbVariant::Es819 => SKIP_CODEC,
+            TsdbVariant::Es95 => ES95_SKIP_CODEC,
+        }
+    }
+}
 /// TSDBDocValuesFormatConfig.VERSION_CURRENT (VERSION_REMOVE_ORDINAL_BLOCK_SHIFT)
 pub const VERSION_CURRENT: i32 = 8;
 pub const NUMERIC_BLOCK_SHIFT: u32 = 7;
@@ -71,54 +130,79 @@ const INDEX_ORDINAL_RANGE: i32 = -2;
 /// AbstractTSDBDocValuesConsumer.NO_MAX_ORD
 const NO_MAX_ORD: i64 = -1;
 
-/// The ES819Version3TSDBDocValuesFormat options that change the bytes on
-/// disk (ES819TSDBDocValuesFormatFactory.createDocValuesFormat's choice).
+/// The TSDB doc-values format options that change the bytes on disk
+/// (TSDBDocValuesFormatSelector's choice and the factories' options).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TsdbFormat {
+    /// ES819 or ES95
+    pub variant: TsdbVariant,
     /// NUMERIC_BLOCK_SHIFT, or NUMERIC_LARGE_BLOCK_SHIFT
     /// (index.use_time_series_doc_values_format_large_block_size)
     pub numeric_block_shift: u32,
     /// index.use_time_series_doc_values_format_large_binary_block_size
     pub large_binary_block: bool,
+    /// writePrefixPartitions: the primary sort field's prefix partitions
+    pub prefix_partitions: bool,
 }
 
-/// The ES819 doc-values files of one segment being written.
+impl TsdbFormat {
+    /// ES819Version3TSDBDocValuesFormat with the given numeric block shift
+    pub fn es819(numeric_block_shift: u32, large_binary_block: bool) -> Self {
+        TsdbFormat { variant: TsdbVariant::Es819, numeric_block_shift, large_binary_block, prefix_partitions: false }
+    }
+}
+
+/// The TSDB doc-values files of one segment being written.
 pub struct TsdbDvOutputs {
     meta: Output,
     data: Output,
     skip: Output,
     max_doc: i32,
+    variant: TsdbVariant,
     encoder: TsdbDocValuesEncoder,
     large_binary_block: bool,
+    prefix_partitions: bool,
     /// AbstractTSDBDocValuesProducer.primarySortFieldNumber: the field of the
     /// first, ascending index-sort key, else -1
     primary_sort_field: i32,
+    /// ES95: the pipeline of the numeric field being written
+    /// (ES95NumericFieldWriter's resolver, asked per field)
+    numeric_pipeline: Option<PipelineConfig>,
 }
 
 impl TsdbDvOutputs {
     pub fn new(seg_id: &[u8; ID_LENGTH], suffix: &str, max_doc: i32, format: TsdbFormat, primary_sort_field: i32) -> Self {
         let numeric_block_shift = format.numeric_block_shift;
+        let variant = format.variant;
         let mut data = Output::new();
-        data.write_index_header(DATA_CODEC, VERSION_CURRENT, seg_id, suffix);
+        data.write_index_header(variant.data_codec(), VERSION_CURRENT, seg_id, suffix);
         let mut meta = Output::new();
-        meta.write_index_header(META_CODEC, VERSION_CURRENT, seg_id, suffix);
+        meta.write_index_header(variant.meta_codec(), VERSION_CURRENT, seg_id, suffix);
         meta.write_u8(numeric_block_shift as u8);
         let mut skip = Output::new();
-        skip.write_index_header(SKIP_CODEC, VERSION_CURRENT, seg_id, suffix);
+        skip.write_index_header(variant.skip_codec(), VERSION_CURRENT, seg_id, suffix);
         TsdbDvOutputs {
             meta,
             data,
             skip,
             max_doc,
+            variant,
             encoder: TsdbDocValuesEncoder::new(1 << numeric_block_shift),
             large_binary_block: format.large_binary_block,
+            prefix_partitions: format.prefix_partitions,
             primary_sort_field,
+            numeric_pipeline: None,
         }
     }
 
     /// One field's doc values (add*Field by its type), with its skip index
-    /// when it has one.
-    pub fn add_field(&mut self, f: &FieldData) {
+    /// when it has one. `context`: what the mapping says of the field
+    /// (PerFieldFormatSupplier.resolveFieldContext), which picks an ES95
+    /// numeric field's pipeline.
+    pub fn add_field(&mut self, f: &FieldData, context: FieldContext) {
+        if self.variant == TsdbVariant::Es95 && matches!(f.dv_kind, DocValuesKind::Numeric | DocValuesKind::SortedNumeric) {
+            self.numeric_pipeline = Some(resolve_pipeline(&f.name, context, self.encoder.block_size()));
+        }
         let skip = f.dv_skip_index;
         match f.dv_kind {
             DocValuesKind::None => {}
@@ -152,7 +236,7 @@ impl TsdbDvOutputs {
         self.meta.write_le_i32(field);
         self.meta.write_u8(NUMERIC);
         self.skip_index(skip, col);
-        self.write_field_entry(field, col, NO_MAX_ORD);
+        self.write_field_entry(field, col, NO_MAX_ORD, None);
     }
 
     /// addSortedNumericField: the values entry, then per-doc addresses when a
@@ -165,7 +249,7 @@ impl TsdbDvOutputs {
         self.meta.write_le_i32(field);
         self.meta.write_u8(SORTED_NUMERIC);
         self.skip_index(skip, col);
-        self.write_field_entry(field, col, NO_MAX_ORD);
+        self.write_field_entry(field, col, NO_MAX_ORD, None);
         self.write_addresses(col);
     }
 
@@ -221,30 +305,38 @@ impl TsdbDvOutputs {
         // writeSortedSetMultiValueField
         self.skip_index(skip, ords);
         self.meta.write_u8(1); // multiValued
-        self.write_field_entry(field, ords, terms.len() as i64);
+        self.write_field_entry(field, ords, terms.len() as i64, None);
         self.write_addresses(ords);
         write_terms_dict_pub(&mut self.meta, &mut self.data, terms);
         write_terms_index_pub(&mut self.meta, &mut self.data, terms);
     }
 
-    /// doAddSortedField (the sorted-field observer is the no-op one: prefix
-    /// partitions are only written for time_series indices)
+    /// doAddSortedField: the primary sort field gets the prefix partitions
+    /// when the format writes them (its observer sees the terms, then the
+    /// docs as the ordinals are written), every other field the no-op
+    /// observer
     fn add_single_sorted(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>], add_type_byte: bool, skip: bool) {
         self.skip_index(skip, ords);
         if add_type_byte {
             self.meta.write_u8(0); // multiValued = 0
         }
+        let mut partitions =
+            (self.prefix_partitions && field == self.primary_sort_field).then(|| PrefixPartitions::of_terms(terms));
         write_terms_dict_pub(&mut self.meta, &mut self.data, terms);
         write_terms_index_pub(&mut self.meta, &mut self.data, terms);
-        self.write_field_entry(field, ords, terms.len() as i64);
+        self.write_field_entry(field, ords, terms.len() as i64, partitions.as_mut());
         if field == self.primary_sort_field {
-            self.meta.write_u8(0); // no prefix partitions
+            self.meta.write_u8(partitions.is_some() as u8);
+        }
+        if let Some(p) = partitions {
+            p.flush(&mut self.data, &mut self.meta);
         }
     }
 
     /// TSDBDocValuesBlockWriter.writeFieldEntry; `max_ord` is NO_MAX_ORD for
-    /// numeric values, the ordinal count for ordinals
-    fn write_field_entry(&mut self, field: i32, col: &DvColumn, max_ord: i64) {
+    /// numeric values, the ordinal count for ordinals; `observer` sees the
+    /// docs and their ordinals (the sorted-field observer)
+    fn write_field_entry(&mut self, field: i32, col: &DvColumn, max_ord: i64, mut observer: Option<&mut PrefixPartitions>) {
         let num_docs_with_value = col.num_docs() as i32;
         let num_values: i64 = col.iter().map(|(_, vs)| vs.len() as i64).sum();
         self.meta.write_le_i64(num_values);
@@ -254,6 +346,9 @@ impl TsdbDvOutputs {
             let mut index_out = Output::new();
             if max_ord == 1 {
                 self.meta.write_le_i32(INDEX_SINGLE_ORDINAL);
+                if let Some(o) = observer.as_deref_mut() {
+                    o.on_doc(0, 0);
+                }
             } else if self.should_encode_ordinal_range(field, max_ord, num_docs_with_value, num_values) {
                 self.meta.write_le_i32(INDEX_ORDINAL_RANGE);
                 self.meta.write_vint(max_ord as u32);
@@ -261,11 +356,17 @@ impl TsdbDvOutputs {
                 // the first doc of each ordinal, then maxDoc
                 let mut start_docs = vec![0i64];
                 let mut last_ord = 0i64;
+                if let Some(o) = observer.as_deref_mut() {
+                    o.on_doc(0, last_ord);
+                }
                 for (doc, vs) in col.iter() {
                     let next_ord = vs[0];
                     if next_ord != last_ord {
                         last_ord = next_ord;
                         start_docs.push(doc as i64);
+                        if let Some(o) = observer.as_deref_mut() {
+                            o.on_doc(doc, next_ord);
+                        }
                     }
                 }
                 start_docs.push(self.max_doc as i64);
@@ -273,22 +374,38 @@ impl TsdbDvOutputs {
                 direct_monotonic_write(&mut self.meta, &mut self.data, base, &start_docs, ORDINAL_RANGE_ENCODING_BLOCK_SHIFT);
             } else {
                 self.meta.write_le_i32(DIRECT_MONOTONIC_BLOCK_SHIFT as i32);
+                // ES95NumericFieldWriter: the field's pipeline, its field
+                // descriptor right after the block index shift
+                let mut pipeline = (max_ord == NO_MAX_ORD && self.variant == TsdbVariant::Es95).then(|| {
+                    let config = self
+                        .numeric_pipeline
+                        .take()
+                        .unwrap_or_else(|| resolve_pipeline("", FieldContext::default(), self.encoder.block_size()));
+                    let encoder = NumericBlockEncoder::new(&config);
+                    encoder.descriptor().write_field_descriptor(&mut self.meta);
+                    encoder
+                });
                 let block_size = self.encoder.block_size();
                 let bits_per_ord = if max_ord == NO_MAX_ORD { 0 } else { bits_required((max_ord - 1).max(0)) };
                 let mut buffer: Vec<i64> = Vec::with_capacity(block_size);
                 let mut block_offsets: Vec<i64> = Vec::new();
-                for v in col.iter().flat_map(|(_, vs)| vs.iter().copied()) {
-                    buffer.push(v);
-                    if buffer.len() == block_size {
-                        block_offsets.push((self.data.len() - values_data_offset) as i64);
-                        self.encode_block(&mut buffer, max_ord, bits_per_ord);
-                        buffer.clear();
+                for (doc, vs) in col.iter() {
+                    for &v in vs {
+                        if let Some(o) = observer.as_deref_mut() {
+                            o.on_doc(doc, v);
+                        }
+                        buffer.push(v);
+                        if buffer.len() == block_size {
+                            block_offsets.push((self.data.len() - values_data_offset) as i64);
+                            self.encode_block(&mut buffer, max_ord, bits_per_ord, pipeline.as_mut());
+                            buffer.clear();
+                        }
                     }
                 }
                 if !buffer.is_empty() {
                     block_offsets.push((self.data.len() - values_data_offset) as i64);
                     buffer.resize(block_size, 0);
-                    self.encode_block(&mut buffer, max_ord, bits_per_ord);
+                    self.encode_block(&mut buffer, max_ord, bits_per_ord, pipeline.as_mut());
                 }
                 direct_monotonic_write(&mut self.meta, &mut index_out, 0, &block_offsets, DIRECT_MONOTONIC_BLOCK_SHIFT);
             }
@@ -303,11 +420,14 @@ impl TsdbDvOutputs {
         self.write_disi(col, num_docs_with_value);
     }
 
-    fn encode_block(&mut self, buffer: &mut [i64], max_ord: i64, bits_per_ord: u32) {
-        if max_ord == NO_MAX_ORD {
-            self.encoder.encode(buffer, &mut self.data);
-        } else {
+    fn encode_block(&mut self, buffer: &mut [i64], max_ord: i64, bits_per_ord: u32, pipeline: Option<&mut NumericBlockEncoder>) {
+        if max_ord != NO_MAX_ORD {
             self.encoder.encode_ordinals(buffer, &mut self.data, bits_per_ord);
+        } else if let Some(p) = pipeline {
+            let n = buffer.len();
+            p.encode(buffer, n, &mut self.data);
+        } else {
+            self.encoder.encode(buffer, &mut self.data);
         }
     }
 
@@ -376,6 +496,74 @@ impl TsdbDvOutputs {
     }
 }
 
+/// PrefixedPartitionsWriter.PARTITION_PREFIX_BITS: a term's first 18 bits
+/// (the first byte is the metric type, the remaining 10 bits give up to
+/// 1024 partitions per metric)
+pub const PARTITION_PREFIX_BITS: u32 = 18;
+
+/// PrefixedPartitionsWriter: per prefix of the terms (in prefix order) its
+/// first ordinal, and the first doc whose ordinal reaches it.
+pub struct PrefixPartitions {
+    prefixes: Vec<(u32, i64)>,
+    start_docs: Vec<i32>,
+}
+
+impl PrefixPartitions {
+    /// onTerm over the terms in ordinal order
+    fn of_terms(terms: &[Vec<u8>]) -> Self {
+        let mut prefixes: Vec<(u32, i64)> = Vec::new();
+        for (ord, term) in terms.iter().enumerate() {
+            let p = partition_prefix(term);
+            if prefixes.last().map(|(q, _)| *q) != Some(p) {
+                prefixes.push((p, ord as i64));
+            }
+        }
+        PrefixPartitions { prefixes, start_docs: Vec::new() }
+    }
+
+    /// onDoc: the doc starts every partition whose first ordinal it reaches
+    fn on_doc(&mut self, doc: i32, ord: i64) {
+        while let Some((_, first_ord)) = self.prefixes.get(self.start_docs.len()) {
+            if *first_ord > ord {
+                break;
+            }
+            self.start_docs.push(doc);
+        }
+    }
+
+    /// flush: the prefix count, the prefixes and the start docs as vint
+    /// deltas in the data file; the prefix bits, the data's offset and
+    /// length in the metadata
+    fn flush(mut self, data: &mut Output, meta: &mut Output) {
+        // a partition no doc reached keeps the array's initial 0
+        self.start_docs.resize(self.prefixes.len(), 0);
+        let start = data.len();
+        data.write_vint(self.prefixes.len() as u32);
+        let mut last = 0u32;
+        for (p, _) in &self.prefixes {
+            data.write_vint(p.wrapping_sub(last));
+            last = *p;
+        }
+        let mut last = 0i32;
+        for d in &self.start_docs {
+            data.write_vint(d.wrapping_sub(last) as u32);
+            last = *d;
+        }
+        meta.write_u8(PARTITION_PREFIX_BITS as u8);
+        meta.write_le_i64(start as i64);
+        meta.write_vlong(data.len() - start);
+    }
+}
+
+/// PrefixedPartitionsWriter.prefix: the first 18 bits of the term (its
+/// first four bytes, big-endian, zero-padded)
+pub fn partition_prefix(term: &[u8]) -> u32 {
+    let mut be = [0u8; 4];
+    let n = term.len().min(4);
+    be[..n].copy_from_slice(&term[..n]);
+    u32::from_be_bytes(be) >> (32 - PARTITION_PREFIX_BITS)
+}
+
 fn is_single_valued(col: &DvColumn) -> bool {
     col.iter().all(|(_, vs)| vs.len() == 1)
 }
@@ -392,7 +580,7 @@ mod tests {
     #[test]
     fn dense_numeric_entry_layout() {
         let id = [7u8; ID_LENGTH];
-        let mut w = TsdbDvOutputs::new(&id, "ES8193TSDB_0", 3, TsdbFormat { numeric_block_shift: NUMERIC_BLOCK_SHIFT, large_binary_block: true }, -1);
+        let mut w = TsdbDvOutputs::new(&id, "ES8193TSDB_0", 3, TsdbFormat::es819(NUMERIC_BLOCK_SHIFT, true), -1);
         let col = DvColumn::dense(&[5, 5, 5]);
         w.add_numeric(0, &col);
         let (dvm, dvd, dvs) = w.finish();
@@ -418,10 +606,10 @@ mod tests {
     #[test]
     fn single_ordinal_writes_no_blocks() {
         let id = [1u8; ID_LENGTH];
-        let mut w = TsdbDvOutputs::new(&id, "s", 4, TsdbFormat { numeric_block_shift: NUMERIC_BLOCK_SHIFT, large_binary_block: true }, -1);
+        let mut w = TsdbDvOutputs::new(&id, "s", 4, TsdbFormat::es819(NUMERIC_BLOCK_SHIFT, true), -1);
         let ords = DvColumn::single(&[0, 2], &[0, 0]);
         let data_before = w.data.len();
-        w.write_field_entry(3, &ords, 1);
+        w.write_field_entry(3, &ords, 1, None);
         // only the DISI goes to the data file (2 of 4 docs)
         assert!(w.data.len() > data_before);
         let meta = &w.meta.buf;

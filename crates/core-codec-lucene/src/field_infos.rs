@@ -44,6 +44,20 @@ pub enum DocValuesType {
     SortedNumeric,
 }
 
+impl DocValuesType {
+    /// DocValuesType.name()
+    pub fn name(self) -> &'static str {
+        match self {
+            DocValuesType::None => "NONE",
+            DocValuesType::Numeric => "NUMERIC",
+            DocValuesType::Binary => "BINARY",
+            DocValuesType::Sorted => "SORTED",
+            DocValuesType::SortedSet => "SORTED_SET",
+            DocValuesType::SortedNumeric => "SORTED_NUMERIC",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FieldInfo {
     pub name: String,

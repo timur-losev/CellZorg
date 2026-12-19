@@ -19,6 +19,8 @@
 //   server/src/main/java/org/elasticsearch/common/lucene/uid/VersionsAndSeqNoResolver.java (loadDocIdAndVersion)
 //   server/src/main/java/org/elasticsearch/index/engine/TranslogDirectoryReader.java (stored fields read directly;
 //     a synthetic source rebuilt from the operation indexed in memory)
+//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (resolveFieldContext,
+//     toPipelineDataType, toMetricRole: the codec asks the current mapping)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -64,7 +66,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use core_codec_lucene::codec_util::ID_LENGTH;
@@ -405,6 +407,40 @@ impl Default for EngineSettings {
 struct Es96Codec {
     compound: bool,
     options: es_codec::es_writer::CodecOptions,
+    /// the engine's current mapping: PerFieldFormatSupplier asks the
+    /// MapperService at each flush and merge
+    mapping: Arc<RwLock<Arc<Mapping>>>,
+}
+
+impl Es96Codec {
+    fn current_mapping(&self) -> Arc<Mapping> {
+        self.mapping.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// PerFieldFormatSupplier.resolveFieldContext: a numeric field's data type
+/// (integers collapse to LONG) and metric role, a date field's LONG, else
+/// nothing.
+fn field_context(mapping: &Mapping, name: &str) -> es_codec::tsdb_pipeline::FieldContext {
+    use es_codec::tsdb_pipeline::{DataType, FieldContext, MetricRole};
+    use es_data::mapping::FloatType;
+    let Some(f) = mapping.lookup(name) else {
+        return FieldContext::default();
+    };
+    let metric_role = match f.time_series_metric {
+        Some("gauge") => Some(MetricRole::Gauge),
+        Some("counter") => Some(MetricRole::Counter),
+        Some("histogram") => Some(MetricRole::Histogram),
+        Some("position") => Some(MetricRole::Position),
+        _ => None,
+    };
+    match &f.kind {
+        LeafKind::Number { .. } => FieldContext { data_type: Some(DataType::Long), metric_role },
+        LeafKind::FloatingPoint { ty: FloatType::Double, .. } => FieldContext { data_type: Some(DataType::Double), metric_role },
+        LeafKind::FloatingPoint { .. } => FieldContext { data_type: Some(DataType::Float), metric_role },
+        LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None },
+        _ => FieldContext::default(),
+    }
 }
 
 impl SegmentCodec for Es96Codec {
@@ -413,7 +449,8 @@ impl SegmentCodec for Es96Codec {
     }
 
     fn write_segment(&self, seg: &InvertedSegment, name: &str, id: &[u8; ID_LENGTH]) -> Vec<(String, Vec<u8>)> {
-        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound, self.options)
+        let mapping = self.current_mapping();
+        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound, self.options, &|f| field_context(&mapping, f))
     }
 
     fn postings_resolver(&self) -> Option<core_codec_lucene::reader::PostingsResolver> {
@@ -443,7 +480,10 @@ impl SegmentCodec for Es96Codec {
         details: &[(String, String)],
         compound: &dyn Fn(i64) -> bool,
     ) -> Vec<(String, Vec<u8>)> {
-        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound, self.options)
+        let mapping = self.current_mapping();
+        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound, self.options, &|f| {
+            field_context(&mapping, f)
+        })
     }
 }
 
@@ -523,6 +563,8 @@ pub struct Engine {
     shard_path: PathBuf,
     index_dir: PathBuf,
     mapping: Arc<Mapping>,
+    /// the mapping the codec sees (set_mapping keeps it current)
+    codec_mapping: Arc<RwLock<Arc<Mapping>>>,
     settings: EngineSettings,
     primary_term: i64,
     translog: Translog,
@@ -679,7 +721,9 @@ impl Engine {
             index_sort: settings.index_sort.clone(),
             parent_field: settings.parent_field.clone(),
         };
-        let codec = Box::new(Es96Codec { compound: settings.compound, options: settings.codec });
+        let codec_mapping = Arc::new(RwLock::new(mapping.clone()));
+        let codec =
+            Box::new(Es96Codec { compound: settings.compound, options: settings.codec, mapping: codec_mapping.clone() });
         let (mut writer, commit) = IndexWriter::open(&index_dir, codec, config)?;
         let ud = &commit.user_data;
         let get = |k: &str| ud.get(k).cloned().ok_or_else(|| format!("commit has no [{k}] user data"));
@@ -698,6 +742,7 @@ impl Engine {
             shard_path: shard_path.to_path_buf(),
             index_dir,
             mapping,
+            codec_mapping,
             settings,
             primary_term,
             translog,
@@ -967,6 +1012,7 @@ impl Engine {
     /// The mapping later operations parse with (MapperService.merge applied
     /// a mapping update).
     pub fn set_mapping(&mut self, mapping: Arc<Mapping>) {
+        *self.codec_mapping.write().unwrap_or_else(|e| e.into_inner()) = mapping.clone();
         self.mapping = mapping;
     }
 
@@ -2301,10 +2347,10 @@ mod tests {
         let settings = EngineSettings {
             compound: false,
             codec: es_codec::es_writer::CodecOptions {
-                tsdb_doc_values: Some(es_codec::tsdb_dv_writer::TsdbFormat {
-                    numeric_block_shift: es_codec::tsdb_dv_writer::NUMERIC_BLOCK_SHIFT,
-                    large_binary_block: true,
-                }),
+                tsdb_doc_values: Some(es_codec::tsdb_dv_writer::TsdbFormat::es819(
+                    es_codec::tsdb_dv_writer::NUMERIC_BLOCK_SHIFT,
+                    true,
+                )),
                 zstd_stored_fields: false,
             },
             ..EngineSettings::default()

@@ -134,7 +134,7 @@ impl DocValuesForUtil {
 
 /// DataInput.readZLong: a zigzag vlong of up to 10 bytes (the signed
 /// readVLong variant, unlike the 9-byte positive one).
-fn read_zlong(input: &mut ByteSliceInput) -> Result<i64> {
+pub(crate) fn read_zlong(input: &mut ByteSliceInput) -> Result<i64> {
     let mut v = 0u64;
     let mut shift = 0;
     loop {

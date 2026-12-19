@@ -15,9 +15,11 @@
 // segment (core_codec_lucene::indexing_chain): `_id` postings go through the
 // ES87BloomFilter wrapper over Lucene104 (suffix "0"), every other indexed
 // field through Lucene104 (suffix "Lucene104_0"); doc values are Lucene90
-// ("Lucene90_0"), or ES8193TSDB ("ES8193TSDB_0") for the fields
-// PerFieldFormatSupplier routes there when the index uses the time series
-// doc-values format; norms Lucene90, points Lucene90 (1D BKD), vectors the
+// ("Lucene90_0"), or the time series doc-values format (ES8193TSDB, or
+// ES95TSDB for time_series indices; suffix "<format>_0") for the fields
+// PerFieldFormatSupplier routes there when the index uses it (an ES95
+// numeric field's pipeline follows from what its mapping says of it:
+// `field_context`); norms Lucene90, points Lucene90 (1D BKD), vectors the
 // formats of their dense_vector mappings (flat_vectors), stored fields
 // Lucene90 BEST_SPEED in ES's LUCENE stored-fields mode, or Zstd814
 // BEST_COMPRESSION for the best_compression codec. Returns the segment
@@ -54,6 +56,7 @@ use crate::flat_vectors;
 use crate::hnsw_vectors;
 use crate::quantized_vectors;
 use crate::tsdb_dv_writer;
+use crate::tsdb_pipeline::FieldContext;
 use crate::zstd_stored_fields;
 
 /// Lucene field that holds the document id (bloom-filtered postings).
@@ -62,7 +65,6 @@ pub const ID_FIELD: &str = "_id";
 const POSTINGS_SUFFIX: &str = "Lucene104_0";
 const ID_POSTINGS_SUFFIX: &str = "0";
 const DV_SUFFIX: &str = "Lucene90_0";
-const TSDB_DV_SUFFIX: &str = "ES8193TSDB_0";
 
 /// What an index's settings choose inside the Elasticsearch96 codec: the
 /// stored-fields mode of its index.codec (CodecService) and the doc-values
@@ -173,8 +175,9 @@ pub fn write_es96_segment(
     seg_id: &[u8; ID_LENGTH],
     compound: bool,
     options: CodecOptions,
+    field_context: &dyn Fn(&str) -> FieldContext,
 ) -> Vec<(String, Vec<u8>)> {
-    write_segment(seg_data, None, seg, seg_id, &|_| compound, options, flush_diagnostics())
+    write_segment(seg_data, None, seg, seg_id, &|_| compound, options, field_context, flush_diagnostics())
 }
 
 /// All files of a merged segment. `details`: the diagnostics of the merge
@@ -188,8 +191,9 @@ pub fn write_es96_merged_segment(
     details: &[(String, String)],
     compound: &dyn Fn(i64) -> bool,
     options: CodecOptions,
+    field_context: &dyn Fn(&str) -> FieldContext,
 ) -> Vec<(String, Vec<u8>)> {
-    write_segment(&merged.segment, Some(merged), seg, seg_id, compound, options, merge_diagnostics(details))
+    write_segment(&merged.segment, Some(merged), seg, seg_id, compound, options, field_context, merge_diagnostics(details))
 }
 
 /// The merged segments this codec does not write yet: vector fields that
@@ -221,6 +225,7 @@ fn write_segment(
     seg_id: &[u8; ID_LENGTH],
     compound: &dyn Fn(i64) -> bool,
     options: CodecOptions,
+    field_context: &dyn Fn(&str) -> FieldContext,
     diagnostics: Vec<(String, String)>,
 ) -> Vec<(String, Vec<u8>)> {
     let tsdb_doc_values = options.tsdb_doc_values;
@@ -303,14 +308,15 @@ fn write_segment(
     }
     if let Some(format) = tsdb_doc_values.filter(|_| dv_fields.iter().any(|f| tsdb_field(f))) {
         let primary_sort = primary_sort_field_number(seg_data);
-        let mut dv = tsdb_dv_writer::TsdbDvOutputs::new(seg_id, TSDB_DV_SUFFIX, max_doc, format, primary_sort);
+        let suffix = format!("{}_0", format.variant.format_name());
+        let mut dv = tsdb_dv_writer::TsdbDvOutputs::new(seg_id, &suffix, max_doc, format, primary_sort);
         for f in dv_fields.iter().filter(|f| tsdb_field(f)) {
-            dv.add_field(f);
+            dv.add_field(f, field_context(&f.name));
         }
         let (dvm, dvd, dvs) = dv.finish();
-        files.push((format!("{seg}_{TSDB_DV_SUFFIX}.dvm"), dvm));
-        files.push((format!("{seg}_{TSDB_DV_SUFFIX}.dvd"), dvd));
-        files.push((format!("{seg}_{TSDB_DV_SUFFIX}.dvs"), dvs));
+        files.push((format!("{seg}_{suffix}.dvm"), dvm));
+        files.push((format!("{seg}_{suffix}.dvd"), dvd));
+        files.push((format!("{seg}_{suffix}.dvs"), dvs));
     }
 
     // ---- norms
@@ -427,7 +433,10 @@ fn write_segment(
         .map(|f| {
             let mut attrs: Vec<(String, String)> = Vec::new();
             if f.dv_kind != DocValuesKind::None {
-                let format = if tsdb_field(f) { tsdb_dv_writer::FORMAT_NAME } else { "Lucene90" };
+                let format = match tsdb_doc_values {
+                    Some(t) if tsdb_field(f) => t.variant.format_name(),
+                    _ => "Lucene90",
+                };
                 attrs.push(("PerFieldDocValuesFormat.format".into(), format.into()));
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
@@ -457,7 +466,8 @@ fn write_segment(
     files.push((format!("{seg}.fnm"), build_fnm(&specs, seg_id)));
 
     // ---- seal: creation order, compound file, .si
-    let rank_name = |name: &str| dv_creation_alias(&name[seg.len()..], tsdb_first);
+    // the ES95 files take the ES8193TSDB files' places
+    let rank_name = |name: &str| dv_creation_alias(&name[seg.len()..].replace("_ES95TSDB_0", "_ES8193TSDB_0"), tsdb_first);
     if merge.is_some() {
         files.sort_by_key(|(name, _)| merge_creation_rank(&rank_name(name), &vector_files));
     } else {

@@ -342,26 +342,27 @@ fn sort_doc_maps(inputs: &mut [MergeInput], sort: &[SortField]) -> Result<Option
         let mut dicts: Vec<Vec<Vec<u8>>> = Vec::with_capacity(inputs.len());
         for input in inputs.iter_mut() {
             let kind = input.seg.field(name).map(|f| f.doc_values);
-            match (field, kind) {
-                (_, None | Some(DocValuesType::None)) => {
+            match kind {
+                None | Some(DocValuesType::None) => {
                     per_reader.push(Vec::new());
                     dicts.push(Vec::new());
                 }
-                (SortField::SortedNumeric { .. }, Some(DocValuesType::Numeric | DocValuesType::SortedNumeric)) => {
-                    per_reader.push(input.seg.numeric_dv_by_doc(name)?.unwrap_or_default());
-                    dicts.push(Vec::new());
+                // DocValues.checkField
+                Some(t) if !field.doc_values_types().contains(&t.name()) => {
+                    return Err(field.unexpected_doc_values(t.name()).into())
                 }
-                (SortField::SortedSet { .. }, Some(DocValuesType::Sorted | DocValuesType::SortedSet)) => {
+                Some(_) if field.reads_ordinals() => {
                     let (ords, dict) = input.seg.ordinal_dv_by_doc(name)?.unwrap_or_default();
                     per_reader.push(ords.into_iter().map(|os| os.into_iter().map(|o| o as i64).collect()).collect());
                     dicts.push(dict);
                 }
-                (_, Some(t)) => {
-                    return Err(format!("unexpected docvalues type {t:?} for field '{name}' of the index sort").into())
+                Some(_) => {
+                    per_reader.push(input.seg.numeric_dv_by_doc(name)?.unwrap_or_default());
+                    dicts.push(Vec::new());
                 }
             }
         }
-        if matches!(field, SortField::SortedSet { .. }) {
+        if field.reads_ordinals() {
             // OrdinalMap: segment ordinals onto the ordinals of the union
             // of the segments' terms
             let mut global: Vec<&Vec<u8>> = dicts.iter().flatten().collect();
