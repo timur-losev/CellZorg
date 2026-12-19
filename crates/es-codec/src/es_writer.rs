@@ -4,7 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/Elasticsearch96Codec.java
-//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java
+//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (incl. useBloomFilter)
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesFormatSelector.java
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (default, best_compression)
 //   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES87BloomFilterPostingsFormat.java
@@ -94,6 +94,11 @@ pub struct CodecOptions {
     /// PerFieldFormatSupplier.getDefaultPostingsFormat: ES812Postings
     /// (index.use_legacy_postings_format), else Lucene104
     pub es812_postings: bool,
+    /// PerFieldFormatSupplier.useBloomFilter false: `_id` goes to the
+    /// default postings format with the other fields, without the
+    /// ES87BloomFilter (a mapping with _data_stream_timestamp enabled
+    /// outside time_series: the mapping at the time of the write decides)
+    pub plain_id_postings: bool,
 }
 
 impl CodecOptions {
@@ -309,7 +314,7 @@ fn write_segment(
     // consumer writes nothing
     let synthetic_id = |f: &FieldData| options.synthetic_id.is_some() && f.name == ID_FIELD;
     for f in fields.iter().filter(|f| in_postings(f) && !synthetic_id(f)) {
-        if f.name == ID_FIELD {
+        if f.name == ID_FIELD && !options.plain_id_postings {
             id_group.push((f.number, postings_input(f)));
         } else {
             group.push((f.number, postings_input(f)));
@@ -543,7 +548,8 @@ fn write_segment(
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
             if in_postings(f) && !synthetic_id(f) {
-                let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { options.postings_format() };
+                let format =
+                    if f.name == ID_FIELD && !options.plain_id_postings { "ES87BloomFilter" } else { options.postings_format() };
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
             }
@@ -859,5 +865,37 @@ mod tests {
             \x1eES94BloomFilterDocValuesFormat\x1dPerFieldPostingsFormat.suffix\x010\x1ePerFieldDocValuesFormat.suffix\x010\
             \x18SyntheticIdField.enabled\x04true";
         assert!(fnm.windows(attrs.len()).any(|w| w == attrs));
+    }
+
+    #[test]
+    fn plain_id_postings_skip_the_bloom_filter() {
+        let mut chain = IndexingChain::new();
+        for i in 0..3u8 {
+            let mut id = DocField::new(ID_FIELD);
+            id.invert = Some((IndexOptions::Docs, true, InvertValue::Term(vec![b'a' + i])));
+            let mut k = DocField::new("k");
+            k.invert = Some((IndexOptions::Docs, true, InvertValue::Term(b"v".to_vec())));
+            chain.add_document(&[id, k], &|_, _, _| 1).unwrap();
+        }
+        let segment = chain.finish();
+        let names = |plain: bool| -> Vec<String> {
+            let options = CodecOptions { es812_postings: true, plain_id_postings: plain, ..Default::default() };
+            let files = write_es96_segment(&segment, "_0", &[3u8; ID_LENGTH], false, options, &|_| Default::default());
+            let fnm = files.iter().find(|(n, _)| n == "_0.fnm").unwrap().1.clone();
+            let id_format: &[u8] = b"\x1dPerFieldPostingsFormat.format\x0fES87BloomFilter";
+            let mut names: Vec<String> = files.into_iter().map(|(n, _)| n).filter(|n| n.ends_with(".tim") || n.starts_with("_0_ES87")).collect();
+            if fnm.windows(id_format.len()).any(|w| w == id_format) {
+                names.push("bloom attribute".into());
+            }
+            names.sort();
+            names
+        };
+        // PerFieldFormatSupplier.useBloomFilter: _id behind the bloom filter
+        // in a postings group of its own, or with the other fields
+        assert_eq!(
+            names(false),
+            ["_0_0.tim", "_0_ES812Postings_0.tim", "_0_ES87BloomFilter_0.bfi", "_0_ES87BloomFilter_0.bfm", "bloom attribute"]
+        );
+        assert_eq!(names(true), ["_0_ES812Postings_0.tim"]);
     }
 }

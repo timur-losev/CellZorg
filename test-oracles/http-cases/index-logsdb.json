@@ -1,0 +1,666 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.mapping.source.mode": "stored"
+   },
+   "mappings": {
+    "properties": {
+     "message": {
+      "type": "text"
+     },
+     "m2": {
+      "type": "text",
+      "norms": false
+     },
+     "m3": {
+      "type": "text",
+      "norms": true
+     },
+     "host": {
+      "properties": {
+       "name": {
+        "type": "keyword"
+       }
+      }
+     },
+     "n": {
+      "type": "long"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "k2": {
+      "type": "keyword",
+      "ignore_above": 8191
+     },
+     "k3": {
+      "type": "keyword",
+      "ignore_above": 10
+     },
+     "d": {
+      "type": "date"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_mapping/field/@timestamp,message,host.name"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/1",
+  "body": {
+   "@timestamp": "2024-01-02T00:00:00Z",
+   "message": "second",
+   "host": {
+    "name": "b"
+   },
+   "n": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/2",
+  "body": {
+   "@timestamp": "2024-01-01T00:00:00Z",
+   "message": "first",
+   "host": {
+    "name": "a"
+   },
+   "n": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/3",
+  "body": {
+   "@timestamp": "2024-01-03T00:00:00Z",
+   "message": "third",
+   "host": {
+    "name": "c"
+   },
+   "d": "nope",
+   "ip": "bad",
+   "k3": "longer than ten"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/4",
+  "body": {
+   "message": "no timestamp"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/5",
+  "body": {
+   "@timestamp": "not a date"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/6",
+  "body": {
+   "@timestamp": [
+    "2024-01-04T00:00:00Z",
+    "2024-01-05T00:00:00Z"
+   ],
+   "message": "two"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_doc/3"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "query": {
+    "range": {
+     "@timestamp": {
+      "gte": "2024-01-02"
+     }
+    }
+   },
+   "sort": [
+    "@timestamp"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "query": {
+    "term": {
+     "host.name": "a"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "query": {
+    "match": {
+     "message": "third"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "max": {
+      "field": "@timestamp"
+     }
+    },
+    "n": {
+     "sum": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_ignored"
+    }
+   },
+   "sort": [
+    "@timestamp"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "docvalue_fields": [
+    "@timestamp",
+    "host.name"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_count"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_mapping",
+  "body": {
+   "properties": {
+    "t2": {
+     "type": "text"
+    },
+    "k4": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_mapping",
+  "body": {
+   "_source": {
+    "enabled": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_mapping",
+  "body": {
+   "properties": {
+    "@timestamp": {
+     "type": "date",
+     "ignore_malformed": true
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_doc/7?refresh=true",
+  "body": {
+   "@timestamp": "2024-01-06T00:00:00Z",
+   "dyn": "text value",
+   "dn": 5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_settings",
+  "body": {
+   "index.logsdb.route_on_sort_fields": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb/_settings",
+  "body": {
+   "index.mapping.use_doc_values_skipper": false
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-s",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb-s/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-s/_doc/1?refresh=true",
+  "body": {
+   "@timestamp": "2024-01-01T00:00:00.000Z",
+   "a": "x"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb-s/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb-s/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.routing_path": [
+     "host.name"
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.logsdb.route_on_sort_fields": "maybe"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.mapping.source.mode": "stored",
+    "index.logsdb.route_on_sort_fields": false
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb-v/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb"
+   },
+   "mappings": {
+    "_source": {
+     "enabled": false
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.mapping.source.mode": "disabled"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.sort.order": "desc"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date",
+      "null_value": "2024-01-01"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date_nanos"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb-v/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb"
+   },
+   "mappings": {
+    "_data_stream_timestamp": {
+     "enabled": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb-v/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-v/_doc/1?refresh=true",
+  "body": {
+   "x": 1
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-v",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-o",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-o",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.mapping.source.mode": "stored",
+    "index.sort.field": [
+     "host.name",
+     "@timestamp"
+    ],
+    "index.sort.order": [
+     "asc",
+     "desc"
+    ]
+   },
+   "mappings": {
+    "properties": {
+     "host.name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ldb-o/_settings/index.sort.*,index.mode?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-o/_doc/1",
+  "body": {
+   "@timestamp": "2024-01-01T00:00:00Z",
+   "host.name": "b"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-o/_doc/2",
+  "body": {
+   "@timestamp": "2024-01-02T00:00:00Z",
+   "host.name": "a"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-o/_doc/3",
+  "body": {
+   "@timestamp": "2024-01-03T00:00:00Z",
+   "host.name": "b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb-o/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb-o/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ldb-o/_search",
+  "body": {
+   "query": {
+    "term": {
+     "host.name": "b"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-o",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ldb-o",
+  "body": {
+   "settings": {
+    "index.mode": "logsdb",
+    "index.mapping.source.mode": "stored",
+    "index.sort.field": "missing_field"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ldb-o",
+  "compare": false
+ }
+]

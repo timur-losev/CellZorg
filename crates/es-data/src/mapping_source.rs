@@ -472,6 +472,7 @@ mod tests {
             synthetic_id: false,
             routing_paths: Vec::new(),
         });
+        m.mode.text_norms_off = true;
         m.apply_index_defaults();
         let norms = |name: &str| match m.lookup(name).unwrap().kind {
             crate::mapping::LeafKind::Text { norms, .. } => norms,

@@ -17,7 +17,8 @@
 //     index.mapping.source.mode, index.recovery.use_synthetic_source, USE_DOC_VALUES_SKIPPER,
 //     IGNORE_ABOVE_SETTING)
 //   server/src/main/java/org/elasticsearch/index/IndexVersions.java (STATELESS_SKIPPERS_ENABLED_FOR_TSDB, SEQ_NO_WITHOUT_POINTS,
-//     ENABLE_IGNORE_MALFORMED_LOGSDB, ENABLE_IGNORE_ABOVE_LOGSDB)
+//     ENABLE_IGNORE_MALFORMED_LOGSDB, ENABLE_IGNORE_ABOVE_LOGSDB, SKIPPERS_ENABLED_BY_DEFAULT_IN_LOGSDB,
+//     SKIPPERS_ENABLED_BY_DEFAULT, SKIPPER_DEFAULTS_ONLY_ON_TSDB, DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep,
 //     IgnoreAbove defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (IGNORE_MALFORMED_SETTING)
@@ -29,7 +30,12 @@
 //   server/src/main/java/org/elasticsearch/cluster/routing/allocation/decider/EnableAllocationDecider.java
 //     (index.routing.rebalance.enable)
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (the index.mode values, LOOKUP's
-//     validateWithOtherSettings and IndexModeSettingsProvider)
+//     validateWithOtherSettings and IndexModeSettingsProvider; isColumnar, isStrictColumnar,
+//     getDefaultCodec, defaultSourceMode)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (LOGSDB_ROUTE_ON_SORT_FIELDS,
+//     USE_ES_812_POSTINGS_FORMAT, USE_TIME_SERIES_DOC_VALUES_FORMAT_SETTING, useDocValuesSkipperForHostname)
+//   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (the norms default),
+//     DateFieldMapper.java (indexType), KeywordFieldMapper.java (shouldUseHostnameSkipper)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (the search limits:
 //     MAX_RESULT_WINDOW_SETTING .. MAX_SLICES_PER_SCROLL)
 //   server/src/main/java/org/elasticsearch/index/engine/EngineConfig.java (INDEX_CODEC_SETTING)
@@ -389,6 +395,37 @@ impl IndexMode {
     }
 }
 
+impl IndexMode {
+    /// IndexMode.isColumnar: time_series, logsdb and the strictly columnar
+    /// modes
+    pub fn is_columnar(self) -> bool {
+        matches!(
+            self,
+            IndexMode::TimeSeries
+                | IndexMode::Logsdb
+                | IndexMode::Columnar
+                | IndexMode::LogsdbColumnar
+                | IndexMode::VectordbColumnar
+        )
+    }
+
+    /// IndexMode.isStrictColumnar
+    pub fn is_strict_columnar(self) -> bool {
+        matches!(self, IndexMode::Columnar | IndexMode::LogsdbColumnar | IndexMode::VectordbColumnar)
+    }
+
+    /// logsdb or logsdb_columnar (the modes several defaults name together)
+    pub fn logsdb_like(self) -> bool {
+        matches!(self, IndexMode::Logsdb | IndexMode::LogsdbColumnar)
+    }
+
+    /// IndexMode.getDefaultCodec: best_compression for logsdb and the
+    /// strictly columnar modes, else default
+    pub fn default_codec_best_compression(self) -> bool {
+        self == IndexMode::Logsdb || self.is_strict_columnar()
+    }
+}
+
 /// IndexMode.fromString
 pub fn index_mode_from_string(text: &str) -> Result<IndexMode, EsException> {
     const ALL: [IndexMode; 8] = [
@@ -514,25 +551,31 @@ pub fn parse_codec(value: &str) -> Result<bool, EsException> {
 }
 
 /// The formats an index's codec settings choose (index.codec, which
-/// defaults to indexMode.getDefaultCodec(): `default` for the standard and
-/// lookup modes; the doc-values format settings).
+/// defaults to indexMode.getDefaultCodec(): `default` for the standard,
+/// lookup and time_series modes, `best_compression` for logsdb; the
+/// doc-values format settings).
 pub fn codec_options(get: &dyn Fn(&str) -> Option<String>) -> Result<es_codec::es_writer::CodecOptions, EsException> {
     Ok(es_codec::es_writer::CodecOptions {
         tsdb_doc_values: tsdb_doc_values(get)?,
-        zstd_stored_fields: get(INDEX_CODEC).map(|c| parse_codec(&c)).transpose()?.unwrap_or(false),
+        zstd_stored_fields: match get(INDEX_CODEC) {
+            Some(c) => parse_codec(&c)?,
+            None => settings_index_mode(get).default_codec_best_compression(),
+        },
         synthetic_id: synthetic_id(get)?,
         es812_postings: es812_postings(get)?,
+        // the mapping decides it at each write (engine::codec_options_for)
+        plain_id_postings: false,
     })
 }
 
 /// PerFieldFormatSupplier.getDefaultPostingsFormat for an index created
 /// on or after UPGRADE_TO_LUCENE_10_3_0 (every index this node creates):
 /// ES812Postings when index.use_legacy_postings_format, whose default is
-/// IndexMode.isColumnar (of the modes taken here: time_series).
+/// IndexMode.isColumnar (of the modes taken here: time_series and logsdb).
 pub fn es812_postings(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
     match get(INDEX_USE_LEGACY_POSTINGS_FORMAT) {
         Some(text) => parse_bool_setting(&text),
-        None => Ok(settings_index_mode(get) == IndexMode::TimeSeries),
+        None => Ok(settings_index_mode(get).is_columnar()),
     }
 }
 
@@ -558,18 +601,67 @@ pub fn synthetic_id(
 
 /// IndexVersions.STATELESS_SKIPPERS_ENABLED_FOR_TSDB
 const STATELESS_SKIPPERS_ENABLED_FOR_TSDB: i32 = 9_057_000;
+/// IndexVersions.SKIPPERS_ENABLED_BY_DEFAULT_IN_LOGSDB
+const SKIPPERS_ENABLED_BY_DEFAULT_IN_LOGSDB: i32 = 9_081_000;
+/// IndexVersions.SKIPPERS_ENABLED_BY_DEFAULT
+const SKIPPERS_ENABLED_BY_DEFAULT: i32 = 9_043_000;
+/// IndexVersions.SKIPPER_DEFAULTS_ONLY_ON_TSDB
+const SKIPPER_DEFAULTS_ONLY_ON_TSDB: i32 = 9_052_000;
+/// IndexVersions.DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB
+const DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB: i32 = 9_036_000;
+
+/// The version an index was created with (settings that hold none are an
+/// index being created: the current version).
+fn created_version(get: &dyn Fn(&str) -> Option<String>) -> i32 {
+    get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT)
+}
 
 /// IndexSettings.useDocValuesSkipper: index.mapping.use_doc_values_skipper.
 /// Its default: true for a time_series index created on or after
-/// STATELESS_SKIPPERS_ENABLED_FOR_TSDB (the settings of an index being
-/// created hold no version: the current one), false for the standard and
-/// lookup modes.
+/// STATELESS_SKIPPERS_ENABLED_FOR_TSDB, and for a logsdb or strictly
+/// columnar index created on or after SKIPPERS_ENABLED_BY_DEFAULT_IN_LOGSDB;
+/// false for the standard and lookup modes.
 pub fn doc_values_skipper(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
     if let Some(text) = get(INDEX_MAPPING_USE_DOC_VALUES_SKIPPER) {
         return parse_bool_setting(&text);
     }
-    let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
-    Ok(settings_index_mode(get) == IndexMode::TimeSeries && created >= STATELESS_SKIPPERS_ENABLED_FOR_TSDB)
+    let created = created_version(get);
+    Ok(match settings_index_mode(get) {
+        IndexMode::TimeSeries => created >= STATELESS_SKIPPERS_ENABLED_FOR_TSDB,
+        m if m == IndexMode::Logsdb || m.is_strict_columnar() => created >= SKIPPERS_ENABLED_BY_DEFAULT_IN_LOGSDB,
+        _ => false,
+    })
+}
+
+/// IndexSettings.useDocValuesSkipperForHostName: the
+/// index.mapping.use_doc_values_skipper given, else whether the index was
+/// created between SKIPPERS_ENABLED_BY_DEFAULT and
+/// SKIPPER_DEFAULTS_ONLY_ON_TSDB.
+fn doc_values_skipper_for_host_name(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
+    match get(INDEX_MAPPING_USE_DOC_VALUES_SKIPPER) {
+        Some(text) => parse_bool_setting(&text),
+        None => Ok((SKIPPERS_ENABLED_BY_DEFAULT..SKIPPER_DEFAULTS_ONLY_ON_TSDB).contains(&created_version(get))),
+    }
+}
+
+/// What an index's mode, version and sort change in its mappers
+/// (TextFieldMapper's norms default, DateFieldMapper.indexType for
+/// @timestamp, KeywordFieldMapper.shouldUseHostnameSkipper).
+pub fn mode_defaults(
+    get: &dyn Fn(&str) -> Option<String>,
+    sort: &[crate::index_sort::SortSpec],
+) -> Result<es_data::mapping::ModeDefaults, EsException> {
+    let mode = settings_index_mode(get);
+    let sorted_on = |field: &str| sort.iter().any(|s| s.field == field);
+    Ok(es_data::mapping::ModeDefaults {
+        text_norms_off: mode.is_columnar()
+            && mode != IndexMode::VectordbColumnar
+            && created_version(get) >= DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB,
+        timestamp_skipper: mode == IndexMode::Logsdb && sorted_on(es_data::document::TIMESTAMP_FIELD),
+        host_name_skipper: mode.logsdb_like()
+            && sorted_on(es_data::mapping::HOST_NAME_FIELD)
+            && doc_values_skipper_for_host_name(get)?,
+    })
 }
 
 /// IndexSettings.SEQ_NO_INDEX_OPTIONS_SETTING (Property.IndexScope,
@@ -611,8 +703,9 @@ pub fn seq_no_doc_values_only(get: &dyn Fn(&str) -> Option<String>) -> Result<bo
 /// and prefix partitions; the factories' large binary block), None when
 /// they stay on Lucene90. The format setting defaults to
 /// indexMode.isColumnar() and the large numeric block to indexMode.isTsdb():
-/// true for time_series, false for the standard and lookup modes this node
-/// creates; the large binary block defaults to true. A time_series index
+/// true for time_series and logsdb, false for the standard and lookup
+/// modes this node creates; the large numeric block defaults to
+/// indexMode.isTsdb(), the large binary block to true. A time_series index
 /// takes ES95 (index.time_series.es95_codec.enabled, true for the indices
 /// this version creates) with the _tsid prefix partitions (its version
 /// writes them), any other ES819.
@@ -623,8 +716,9 @@ pub fn tsdb_doc_values(
     let flag = |key: &str, default: bool| -> Result<bool, EsException> {
         get(key).map(|t| parse_bool_setting(&t)).transpose().map(|v| v.unwrap_or(default))
     };
-    let tsdb = settings_index_mode(get) == IndexMode::TimeSeries;
-    if !flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, tsdb)? || !flag(INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, true)? {
+    let mode = settings_index_mode(get);
+    let tsdb = mode == IndexMode::TimeSeries;
+    if !flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, mode.is_columnar())? || !flag(INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, true)? {
         return Ok(None);
     }
     let numeric_block_shift = if flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, tsdb)? {
@@ -743,13 +837,18 @@ pub fn param_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::m
     Ok(es_data::mapping::ParamDefaults { ignore_malformed, coerce, ignore_above })
 }
 
+/// IndexSettings.LOGSDB_ROUTE_ON_SORT_FIELDS (Property.IndexScope,
+/// Property.Final): a boolean, false by default. Set, a logsdb index may
+/// take a routing path (IndexMode.LOGSDB.validateWithOtherSettings).
+pub const INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS: &str = "index.logsdb.route_on_sort_fields";
+
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 45] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 46] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -795,6 +894,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 45] = [
     MAPPING_PARAM_SETTINGS[0],
     MAPPING_PARAM_SETTINGS[1],
     MAPPING_PARAM_SETTINGS[2],
+    INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -911,10 +1011,10 @@ pub fn settings_index_mode(get: &dyn Fn(&str) -> Option<String>) -> IndexMode {
     get(INDEX_MODE).and_then(|t| parse_index_mode(&t).ok()).unwrap_or(IndexMode::Standard)
 }
 
-/// IndexMode.defaultSourceMode: SYNTHETIC for a time_series index, else
-/// STORED.
+/// IndexMode.defaultSourceMode: SYNTHETIC for the columnar modes
+/// (time_series, logsdb and the strictly columnar ones), else STORED.
 fn default_source_mode(mode: IndexMode) -> SourceMode {
-    if mode == IndexMode::TimeSeries {
+    if mode.is_columnar() {
         SourceMode::Synthetic
     } else {
         SourceMode::Stored
@@ -923,7 +1023,8 @@ fn default_source_mode(mode: IndexMode) -> SourceMode {
 
 /// The source settings of an index's (valid) settings, defaults applied:
 /// the mode defaults to the index mode's (IndexMode.defaultSourceMode),
-/// the keep mode to none, synthetic recovery to whether the mode is
+/// the keep mode to arrays in a logsdb index and none in others
+/// (Mapper.SYNTHETIC_SOURCE_KEEP_INDEX_SETTING), synthetic recovery to whether the mode is
 /// synthetic (indices created on or after
 /// USE_SYNTHETIC_SOURCE_FOR_RECOVERY_BY_DEFAULT).
 pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfig, EsException> {
@@ -932,8 +1033,8 @@ pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfi
         .map(|t| parse_source_mode(&t, index_mode.name()))
         .transpose()?
         .unwrap_or(default_source_mode(index_mode));
-    let keep =
-        get(INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP).map(|t| parse_source_keep(&t)).transpose()?.unwrap_or(SourceKeepMode::None);
+    let default_keep = if index_mode == IndexMode::Logsdb { SourceKeepMode::Arrays } else { SourceKeepMode::None };
+    let keep = get(INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP).map(|t| parse_source_keep(&t)).transpose()?.unwrap_or(default_keep);
     let synthetic_recovery = match get(INDEX_RECOVERY_USE_SYNTHETIC_SOURCE) {
         Some(t) => parse_bool_setting(&t)?,
         None => mode == SourceMode::Synthetic,
@@ -1006,6 +1107,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || CODEC_FORMAT_SETTINGS.contains(&key.as_str())
             || key == INDEX_CODEC
             || crate::time_series::SETTINGS.contains(&key.as_str())
+            || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str());
         match key.as_str() {
@@ -1140,7 +1242,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                             "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
                         )));
                     }
-                    if matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries) {
+                    if matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries | IndexMode::Logsdb) {
                         crate::time_series::validate_mode_settings(mode, settings, partition)?;
                     }
                     out.mode = Some(text);
@@ -1170,6 +1272,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 }
                 k if k == crate::time_series::INDEX_ROUTING_PARTITION_SIZE => {
                     read_partition()?;
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS => {
+                    parse_bool_setting(&raw.as_text().expect("not null"))?;
                     out.mode_settings.push((key.clone(), raw.clone()));
                 }
                 k if is_search_limit(k) => {
@@ -1213,12 +1319,12 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         return Err(e);
     }
     // standard and lookup behave alike here (IndexModeSettingsProvider
-    // gives a lookup index the one shard it may have); time_series indices
-    // are created, their documents refused (IndexService); the other
-    // modes change the mapping, the codec and the source
+    // gives a lookup index the one shard it may have); time_series and
+    // logsdb change the mapping, the codec, the sort and the source; the
+    // strictly columnar and vectordb modes are not taken yet
     if let Some(text) = &out.mode {
         let mode = parse_index_mode(text)?;
-        if !matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries) {
+        if !matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries | IndexMode::Logsdb) {
             return Err(EsException::not_supported(format!(
                 "index setting [{INDEX_MODE}] set to [{}] is not supported yet",
                 mode.name()
@@ -1237,6 +1343,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     "[{INDEX_ROUTING_PATH}] requires [{INDEX_MODE}=time_series]"
                 )));
             }
+            // a logsdb index routed on its sort fields
+            // (index.logsdb.route_on_sort_fields) takes the routing path
+            // its documents are routed by (IndexRouting.ExtractFromSource
+            // .ForRoutingPath)
             return Err(EsException::not_supported(format!(
                 "index setting [{INDEX_ROUTING_PATH}] is not supported yet outside the time_series index mode"
             )));
@@ -1254,8 +1364,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
     out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
     if let Some(reason) = unsupported_source_config(&out.source) {
-        // a disabled source fails a time_series index's mapping
-        if !(mode == IndexMode::TimeSeries && out.source.mode == SourceMode::Disabled) {
+        // a disabled source fails a time_series or logsdb index's mapping
+        if !(matches!(mode, IndexMode::TimeSeries | IndexMode::Logsdb) && out.source.mode == SourceMode::Disabled) {
             return Err(EsException::not_supported(reason));
         }
     }
@@ -1439,7 +1549,24 @@ mod tests {
         let e = validate_create_settings(&flat(&[("mode", "time_series"), ("routing_path", "m"), ("routing_partition_size", "2")]))
             .unwrap_err();
         assert_eq!(e.reason, "[index.mode=time_series] is incompatible with [index.routing_partition_size]");
-        let e = validate_create_settings(&flat(&[("mode", "logsdb")])).unwrap_err();
+        // logsdb: synthetic source keeping arrays, TIMESTAMP_SORT
+        let ok = validate_create_settings(&flat(&[("mode", "logsdb")])).unwrap();
+        assert_eq!((ok.source.mode, ok.source.keep), (SourceMode::Synthetic, SourceKeepMode::Arrays));
+        let sort: Vec<(&str, bool, bool, bool)> =
+            ok.index_sort.iter().map(|s| (s.field.as_str(), s.reverse, s.max, s.missing_first)).collect();
+        assert_eq!(sort, [("@timestamp", true, true, false)]);
+        let ok = validate_create_settings(&flat(&[("mode", "logsdb"), ("sort.field", "host.name")])).unwrap();
+        assert_eq!(ok.index_sort.len(), 1);
+        let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("sort.order", "desc")])).unwrap_err();
+        assert_eq!(e.reason, "setting [index.sort.order] requires [index.sort.field] to be configured");
+        // a logsdb index takes a routing path only when routed on its sort
+        // fields (which this node does not route by yet)
+        let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("routing_path", "foo")])).unwrap_err();
+        assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
+        let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("routing_path", "foo"), ("logsdb.route_on_sort_fields", "true")]))
+            .unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
+        let e = validate_create_settings(&flat(&[("mode", "columnar")])).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         // the standard mode's validator, with or without index.mode
         for pairs in [&[("routing_path", "foo")][..], &[("routing_path", "foo"), ("mode", "standard")][..]] {

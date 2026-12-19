@@ -466,6 +466,9 @@ pub struct Mapping {
     /// the index settings that give parameters their defaults (not parsed
     /// from the mapping; Mapping::apply_index_defaults)
     pub param_defaults: ParamDefaults,
+    /// what the index mode and sort change in the mappers (not parsed from
+    /// the mapping)
+    pub mode: ModeDefaults,
     /// the fields the parsed definition claims from the parse-time total
     /// fields budget (MappingParserContext.tryAddFields)
     pub declared_fields: usize,
@@ -527,6 +530,27 @@ impl Default for ParamDefaults {
     fn default() -> Self {
         ParamDefaults { ignore_malformed: false, coerce: true, ignore_above: i32::MAX }
     }
+}
+
+/// What the index mode and the index sort change in the mappers' builders
+/// beyond parameter defaults (IndexSettings.getMode, getIndexSortConfig,
+/// the version the index was created with). All false for a standard
+/// index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModeDefaults {
+    /// TextFieldMapper's `norms` default is off: a columnar index mode
+    /// that is not search-optimized (time_series, logsdb), the index
+    /// created on or after DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB
+    pub text_norms_off: bool,
+    /// DateFieldMapper.indexType: a logsdb index whose sort has @timestamp
+    /// keeps that field in doc values with a skip index (under
+    /// index.mapping.use_doc_values_skipper); a time_series index always
+    /// sorts on it
+    pub timestamp_skipper: bool,
+    /// KeywordFieldMapper.shouldUseHostnameSkipper: a logsdb index sorted
+    /// on host.name with IndexSettings.useDocValuesSkipperForHostName keeps
+    /// that keyword in doc values with a skip index, without terms
+    pub host_name_skipper: bool,
 }
 
 impl Default for FieldLimits {
@@ -888,6 +912,9 @@ pub const METADATA_FIELDS: &[&str] = &[
     "_index_mode",
 ];
 
+/// IndexMode.HOST_NAME
+pub const HOST_NAME_FIELD: &str = "host.name";
+
 impl Mapping {
     /// FieldMapper.Parameter.useTimeSeriesDocValuesSkippers: with
     /// index.mapping.use_doc_values_skipper, the fields of a time_series
@@ -919,12 +946,23 @@ impl Mapping {
         }
     }
 
-    /// TextFieldMapper's `norms` default for an index created on or after
-    /// DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB: off in the columnar
-    /// index modes (of those taken here: time_series), except the
-    /// search-optimized ones.
+    /// TextFieldMapper's `norms` default: off in the columnar index modes
+    /// (except the search-optimized ones) for an index created on or after
+    /// DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB.
     pub fn default_text_norms(&self) -> bool {
-        self.time_series.is_none()
+        !self.mode.text_norms_off
+    }
+
+    /// The index-level settings of `from` (the index's mapping), which a
+    /// mapping parsed from a definition does not carry.
+    pub fn take_index_settings(&mut self, from: &Mapping) {
+        self.source = from.source;
+        self.doc_values_skipper = from.doc_values_skipper;
+        self.seq_no_doc_values_only = from.seq_no_doc_values_only;
+        self.time_series = from.time_series.clone();
+        self.field_limits = from.field_limits;
+        self.param_defaults = from.param_defaults;
+        self.mode = from.mode;
     }
 
     /// The `index` parameter of every field that does not give it takes
@@ -1013,15 +1051,25 @@ impl Mapping {
     /// IndexType.skippers() of the keyword, number, date, boolean and ip
     /// mappers: with index.mapping.use_doc_values_skipper, a field with
     /// doc values that is not indexed, and the @timestamp of a time_series
-    /// index (an index sort field: DateFieldMapper.indexType), which keeps
-    /// no points then whatever `index` says.
+    /// index or of a logsdb index sorted on it (DateFieldMapper.indexType),
+    /// which keeps no points then whatever `index` says; the host.name
+    /// keyword of a logsdb index sorted on it
+    /// (KeywordFieldMapper.shouldUseHostnameSkipper), which keeps no terms.
     pub fn doc_values_skip_index(&self, f: &FieldMapping) -> bool {
-        if !self.doc_values_skipper || !f.doc_values {
+        if !f.doc_values {
+            return false;
+        }
+        if self.mode.host_name_skipper && f.full_path == HOST_NAME_FIELD && matches!(f.kind, LeafKind::Keyword { .. }) {
+            return true;
+        }
+        if !self.doc_values_skipper {
             return false;
         }
         match &f.kind {
             LeafKind::Date { .. } => {
-                !f.index || (self.time_series.is_some() && f.full_path == crate::document::TIMESTAMP_FIELD)
+                !f.index
+                    || ((self.time_series.is_some() || self.mode.timestamp_skipper)
+                        && f.full_path == crate::document::TIMESTAMP_FIELD)
             }
             LeafKind::Keyword { .. }
             | LeafKind::Number { .. }
@@ -1178,6 +1226,7 @@ impl Mapping {
             time_series: None,
             field_limits: FieldLimits::default(),
             param_defaults: ParamDefaults::default(),
+            mode: ModeDefaults::default(),
             declared_fields: declared_fields(obj.get("properties")),
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");

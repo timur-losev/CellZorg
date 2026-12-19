@@ -24,7 +24,8 @@
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequest.java (validate)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkItemResponse.java, BulkResponse.java (toXContent)
 //   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java (validate, opType, autoGenerateId)
-//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (preProcess: empty _id)
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (preProcess: empty _id,
+//     autoGenerateTimeBasedId in a logsdb index)
 //   server/src/main/java/org/elasticsearch/action/DocWriteRequest.java (validateSeqNoBasedCASParams, id length)
 //   server/src/main/java/org/elasticsearch/action/DocWriteResponse.java (innerToXContent, getLocation)
 //   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
@@ -72,7 +73,7 @@ use es_index::index_templates::{index_not_found_named, patterns_string, Composab
 use es_index::indices::{CreateIndexRequest, IndexService};
 use es_index::settings::parse_active_shard_count;
 use es_index::shard::now_millis;
-use es_index::uuids::base64_uuid;
+use es_index::uuids::{base64_k_ordered_uuid, base64_uuid};
 
 use crate::action::{Node, Resolved};
 use crate::admin::body_parse_error;
@@ -676,7 +677,8 @@ pub fn execute_writes(
             None => {
                 if item.id.is_none() && !item.delete {
                     timestamp = now_millis().max(0);
-                    item.id = Some(base64_uuid());
+                    // autoGenerateTimeBasedId in a logsdb index
+                    item.id = Some(if svc.uses_time_based_ids() { base64_k_ordered_uuid() } else { base64_uuid() });
                 }
                 svc.shard_for(item.id.as_deref().expect("assigned"), item.routing.as_deref())
             }

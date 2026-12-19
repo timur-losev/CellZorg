@@ -1067,6 +1067,52 @@ SCENARIOS["tsdb_text"] = [
     ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# a logsdb index, its source kept as sent (a basic-licensed node keeps it
+# so anyway: D-0033): best_compression stored fields, ES812Postings, the
+# ES819 doc values, @timestamp sorted descending into doc values with a
+# skip index, _seq_no in doc values only, malformed values ignored
+MAPPINGS["logsdb"] = {"properties": {
+    "host": {"properties": {"name": {"type": "keyword"}}}, "message": {"type": "text"},
+    "n": {"type": "long"}, "level": {"type": "keyword"}, "ip": {"type": "ip"}, "ok": {"type": "boolean"},
+}}
+SETTINGS["logsdb"] = {"index.mode": "logsdb", "index.mapping.source.mode": "stored"}
+
+
+def _logs_doc(i):
+    doc = {"@timestamp": 1704067200000 + ((i * 7919) % 1000) * 61000 + (i % 7), "host": {"name": "h%d" % (i % 13)},
+           "message": "request %d from h%d took %d ms" % (i, i % 13, i % 50), "n": i * 31}
+    if i % 3:
+        doc["level"] = ["info", "warn", "error"][i % 3]
+    if i % 5 == 0:
+        doc["ip"] = "10.0.%d.%d" % (i % 256, (i * 7) % 256)
+    if i % 11 == 0:
+        doc["n"] = "not a number"
+    if i % 4 == 0:
+        doc["ok"] = bool(i % 8)
+    return doc
+
+
+def _logs_bulk(start, n):
+    return "".join('{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(_logs_doc(i))) for i in range(start, start + n))
+
+
+SCENARIOS["logsdb"] = [
+    ("index 0..299", "POST", "/_bulk", None, _logs_bulk(0, 300)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 300..309", "POST", "/_bulk", None, _logs_bulk(300, 10)),
+    ("overwrite 3", "PUT", "/_doc/3", _logs_doc(1003), None),
+    ("delete 4", "DELETE", "/_doc/4", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["logsdb_merge"] = MAPPINGS["logsdb"]
+SETTINGS["logsdb_merge"] = SETTINGS["logsdb"]
+SCENARIOS["logsdb_merge"] = SCENARIOS["logsdb"] + [
+    ("index 310..1709", "POST", "/_bulk", None, _logs_bulk(310, 1400)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 
 
 def call(base, method, path, body=None, raw=None):

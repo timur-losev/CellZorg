@@ -3,7 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
-//   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java
+//   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java (incl. IndexSortConfigDefaults.getSortDefault)
+//   server/src/main/java/org/elasticsearch/index/IndexVersions.java (LOGSB_OPTIONAL_SORTING_ON_HOST_NAME and its backport)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexNumericFieldData.java (indexSort)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexFieldData.java (missingObject)
 //   server/src/main/java/org/elasticsearch/index/fielddata/fieldcomparator/LongValuesComparatorSource.java (missingObject)
@@ -141,15 +142,31 @@ fn list_text<T: AsRef<str>>(items: &[T]) -> String {
 /// settings whose sort settings each parsed. Empty: no index sort.
 pub fn sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Vec<SortSpec>, EsException> {
     let field_given = get(INDEX_SORT_FIELD).is_some();
+    let mode_text = match get(crate::settings::INDEX_MODE) {
+        Some(RawSetting::Str(m)) => Some(m),
+        _ => None,
+    };
+    let mode_is = |name: &str| mode_text.is_some_and(|m| m.eq_ignore_ascii_case(name));
     // IndexSortConfig.getSortDefault: a time_series index sorts by
     // TIME_SERIES_SORT, the defaults of all four settings (given ones must
     // equal them: IndexMode.TIME_SERIES.validateWithOtherSettings)
-    let time_series = matches!(get(crate::settings::INDEX_MODE), Some(RawSetting::Str(m)) if m.eq_ignore_ascii_case("time_series"));
-    if time_series && !field_given {
+    if mode_is("time_series") && !field_given {
         return Ok(vec![
             SortSpec { field: es_data::document::TSID_FIELD.into(), reverse: false, max: false, missing_first: false },
             SortSpec { field: es_data::document::TIMESTAMP_FIELD.into(), reverse: true, max: true, missing_first: false },
         ]);
+    }
+    // a logsdb index without index.sort.field sorts by its mode's default
+    // (validateSortSettings first: the other sort settings need the field)
+    if (mode_is("logsdb") || mode_is("logsdb_columnar")) && !field_given {
+        for key in [INDEX_SORT_ORDER, INDEX_SORT_MODE, INDEX_SORT_MISSING] {
+            if get(key).is_some() {
+                return Err(EsException::illegal_argument(format!(
+                    "setting [{key}] requires [{INDEX_SORT_FIELD}] to be configured"
+                )));
+            }
+        }
+        return Ok(logsdb_default_sort(get));
     }
     let fields = get_as_list(get(INDEX_SORT_FIELD)).unwrap_or_default();
     let orders_given = get_as_list(get(INDEX_SORT_ORDER));
@@ -170,7 +187,10 @@ pub fn sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Ve
                     Some(RawSetting::List(_)) => ("array_index_out_of_bounds_exception", format!("Index {n} out of bounds for length {n}")),
                     _ => ("index_out_of_bounds_exception", format!("Index {n} out of bounds for length {n}")),
                 };
-                return Err(EsException::illegal_argument("Failed to parse value [standard] for setting [index.mode]")
+                // the index.mode validator reads the sort settings: the
+                // mode's value as given, else its default
+                let mode = mode_text.unwrap_or("standard");
+                return Err(EsException::illegal_argument(format!("Failed to parse value [{mode}] for setting [index.mode]"))
                     .with_cause(EsException::java(error_type, reason)));
             }
         }
@@ -215,6 +235,48 @@ pub fn sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Ve
         .enumerate()
         .map(|(i, field)| SortSpec { field, reverse: orders[i], max: modes[i], missing_first: missing[i] })
         .collect())
+}
+
+/// IndexVersions.LOGSB_OPTIONAL_SORTING_ON_HOST_NAME
+const LOGSB_OPTIONAL_SORTING_ON_HOST_NAME: i32 = 9_006_000;
+/// IndexVersions.LOGSB_OPTIONAL_SORTING_ON_HOST_NAME_BACKPORT
+const LOGSB_OPTIONAL_SORTING_ON_HOST_NAME_BACKPORT: i32 = 8_525_000;
+/// IndexVersions.UPGRADE_TO_LUCENE_10_0_0
+const UPGRADE_TO_LUCENE_10_0_0: i32 = 9_000_000;
+/// IndexSettings.LOGSDB_SORT_ON_HOST_NAME (private)
+pub const INDEX_LOGSDB_SORT_ON_HOST_NAME: &str = "index.logsdb.sort_on_host_name";
+/// IndexSettings.LOGSDB_SORT_ON_MESSAGE_TEMPLATE (private)
+pub const INDEX_LOGSDB_SORT_ON_MESSAGE_TEMPLATE: &str = "index.logsdb.sort_on_message_template";
+
+/// IndexSortConfigDefaults.getSortDefault for a logsdb or logsdb_columnar
+/// index: TIMESTAMP_SORT (@timestamp descending), preceded by host.name
+/// and message.template_id (ascending) as the private
+/// index.logsdb.sort_on_host_name and sort_on_message_template say (they
+/// come from a settings provider; this node never sets them); an index
+/// created before optional host name sorting sorts by
+/// HOSTNAME_TIMESTAMP_BWC_SORT (both ascending).
+fn logsdb_default_sort<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Vec<SortSpec> {
+    let created = match get("index.version.created") {
+        Some(RawSetting::Str(v)) => v.parse::<i32>().unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT),
+        _ => es_codec::index_metadata::INDEX_VERSION_CURRENT,
+    };
+    let spec = |field: &str, desc: bool| SortSpec { field: field.into(), reverse: desc, max: desc, missing_first: false };
+    let optional = created >= LOGSB_OPTIONAL_SORTING_ON_HOST_NAME
+        || (LOGSB_OPTIONAL_SORTING_ON_HOST_NAME_BACKPORT..UPGRADE_TO_LUCENE_10_0_0).contains(&created);
+    if !optional {
+        return vec![spec(es_data::mapping::HOST_NAME_FIELD, false), spec(es_data::document::TIMESTAMP_FIELD, false)];
+    }
+    // Settings.getAsBoolean(key, false)
+    let flag = |key: &str| matches!(get(key), Some(RawSetting::Str(v)) if v == "true");
+    let mut specs = Vec::new();
+    if flag(INDEX_LOGSDB_SORT_ON_HOST_NAME) {
+        specs.push(spec(es_data::mapping::HOST_NAME_FIELD, false));
+    }
+    if flag(INDEX_LOGSDB_SORT_ON_MESSAGE_TEMPLATE) {
+        specs.push(spec("message.template_id", false));
+    }
+    specs.push(spec(es_data::document::TIMESTAMP_FIELD, true));
+    specs
 }
 
 /// DocumentMapper.validate for a sorted index: no sort field may be (or

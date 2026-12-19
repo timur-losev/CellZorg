@@ -39,7 +39,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (metadata field
 //     mappers first: fields and objects defined more than once), DocumentMapper.java (validate)
 //   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource:
-//     getShard, updateShard, collectSearchShards, error)
+//     getShard, updateShard, collectSearchShards, error; shouldUseTimeBasedId)
+//   server/src/main/java/org/elasticsearch/index/IndexMode.java (LOGSDB.getDefaultMapping)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
 // the list of indices: at startup each of its indices this node can serve is
@@ -531,6 +532,24 @@ impl IndexService {
     /// IndexMetadata.getRoutingPaths: index.routing_path as a list.
     pub fn routing_paths(&self) -> Vec<String> {
         meta_routing_paths(&self.metadata.lock().unwrap())
+    }
+
+    /// IndexRouting.IdAndRoutingIndexRouting.shouldUseTimeBasedId: the
+    /// documents of a logsdb, logsdb_columnar or columnar index created on
+    /// or after TIME_BASED_K_ORDERED_DOC_ID (or between its backport and
+    /// UPGRADE_TO_LUCENE_10_0_0) get K-ordered ids
+    /// (IndexRequest.autoGenerateTimeBasedId).
+    pub fn uses_time_based_ids(&self) -> bool {
+        const TIME_BASED_K_ORDERED_DOC_ID: i32 = 9_002_000;
+        const TIME_BASED_K_ORDERED_DOC_ID_BACKPORT: i32 = 8_520_000;
+        const UPGRADE_TO_LUCENE_10_0_0: i32 = 9_000_000;
+        let meta = self.metadata.lock().unwrap();
+        let get = |k: &str| meta.setting(k).map(str::to_string);
+        let mode = crate::settings::settings_index_mode(&get);
+        let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        matches!(mode, crate::settings::IndexMode::Logsdb | crate::settings::IndexMode::LogsdbColumnar | crate::settings::IndexMode::Columnar)
+            && ((TIME_BASED_K_ORDERED_DOC_ID_BACKPORT..UPGRADE_TO_LUCENE_10_0_0).contains(&created)
+                || created >= TIME_BASED_K_ORDERED_DOC_ID)
     }
 
     /// IndexRouting.ExtractFromSource.updateShard: a time_series index
@@ -1294,11 +1313,14 @@ impl IndicesService {
         let mode = ModeContext::of(&settings);
         let time_series = mode.time_series();
         // the request's mapping alone, or merged with the templates' as
-        // MapperService.merge does for INDEX_TEMPLATE; a time_series
-        // index's mappings merge over its mode's default mapping
+        // MapperService.merge does for INDEX_TEMPLATE; a time_series or
+        // logsdb index's mappings merge over its mode's default mapping
+        // (a logsdb index adds no host.name: the private
+        // index.logsdb.add_host_name_field is never set here)
         let parsed = match (templated, &req.mapping) {
-            _ if time_series => {
-                let mut sources = vec![crate::time_series::default_mapping(mode.temporality.as_deref())];
+            _ if time_series || mode.mode == crate::settings::IndexMode::Logsdb => {
+                let temporality = if time_series { mode.temporality.as_deref() } else { None };
+                let mut sources = vec![crate::time_series::default_mapping(temporality)];
                 if templated {
                     sources.extend(creation.mapping_sources(req.mapping.as_ref())?);
                 } else if let Some(def) = &req.mapping {
@@ -1343,6 +1365,7 @@ impl IndicesService {
         mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths)?;
         mapping.field_limits = crate::settings::field_limits(&given_setting)?;
         mapping.param_defaults = crate::settings::param_defaults(&given_setting)?;
+        mapping.mode = crate::settings::mode_defaults(&given_setting, &settings.index_sort)?;
         mapping.apply_index_defaults();
         let mapping_bytes = mapping_bytes.map(|_| mapping_source_bytes(&mapping));
         // MapperService.mergeBuilders (INDEX_TEMPLATE, no mapper yet): the
@@ -1786,23 +1809,18 @@ impl IndicesService {
             crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
             // the update's mappers as the index's settings build them
             let mut update = incoming.clone();
-            update.doc_values_skipper = svc.mapping().doc_values_skipper;
-            update.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
-            update.time_series = svc.mapping().time_series.clone();
-            update.field_limits = svc.mapping().field_limits;
-            update.param_defaults = svc.mapping().param_defaults;
+            update.take_index_settings(&svc.mapping());
             update.apply_index_defaults();
             let mut merged = match meta.mapping {
                 Some(_) => svc.mapping().merge_update(&update),
                 None => Mapping::first_update(&update),
             }
             .map_err(merge_exception)?;
-            merged.source = svc.mapping().source;
-            merged.doc_values_skipper = svc.mapping().doc_values_skipper;
-            merged.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
-            merged.time_series = svc.mapping().time_series.clone();
-            merged.field_limits = svc.mapping().field_limits;
-            merged.param_defaults = svc.mapping().param_defaults;
+            merged.take_index_settings(&svc.mapping());
+            // the merged builders build with the index (the update parses
+            // with the index's metadata mappers: DateFieldMapper.Builder
+            // .build's data stream @timestamp rule sees the merged value)
+            merged.apply_index_defaults();
             check_merged_mapping(&meta, &merged)?;
             check_metadata_supported(incoming)?;
             check_synthetic_mapping(&merged)?;
@@ -2348,6 +2366,9 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     mapping.field_limits = crate::settings::field_limits(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.param_defaults = crate::settings::param_defaults(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    let sort = index_sort_specs(meta).map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.mode = crate::settings::mode_defaults(&|k| meta.setting(k).map(str::to_string), &sort)
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.apply_index_defaults();
     Ok(mapping)

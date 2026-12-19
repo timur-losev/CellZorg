@@ -5,7 +5,8 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (TIME_SERIES: validateWithOtherSettings,
 //     validateMapping, validateTemporalityField, validateAlias, getDefaultMapping, createDefaultMapping,
-//     validateSourceFieldMapper, defaultSourceMode; STANDARD.validateRoutingPathSettings; tsdbMode)
+//     validateSourceFieldMapper, defaultSourceMode; STANDARD.validateRoutingPathSettings; tsdbMode;
+//     LOGSDB.validateWithOtherSettings, validateSourceFieldMapper)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (TIME_SERIES_START_TIME,
 //     TIME_SERIES_END_TIME and its validator, SYNTHETIC_ID's validator, isValidCodecForSyntheticId,
 //     TIME_SERIES_TEMPORALITY_FIELD; the end time's update consumer)
@@ -220,8 +221,15 @@ fn sort_conflict<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Option<&'s
 pub fn validate_mode_settings(mode: IndexMode, settings: &BTreeMap<String, SettingRaw>, partition_size: i64) -> Result<(), EsException> {
     let paths = routing_paths(settings.get(crate::settings::INDEX_ROUTING_PATH));
     if mode != IndexMode::TimeSeries {
+        // LOGSDB: the routing path is the standard mode's rule unless the
+        // index is routed on its sort fields
+        let route_on_sort_fields = match settings.get(crate::settings::INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS).and_then(SettingRaw::as_text) {
+            Some(text) => crate::settings::parse_bool_setting(&text)?,
+            None => false,
+        };
+        let checked = mode == IndexMode::Standard || (mode == IndexMode::Logsdb && !route_on_sort_fields);
         // settingRequiresTimeSeries
-        if mode == IndexMode::Standard && !paths.is_empty() {
+        if checked && !paths.is_empty() {
             return Err(EsException::illegal_argument(format!("[{}] requires {TSDB_MODE}", crate::settings::INDEX_ROUTING_PATH)));
         }
         return Ok(());
@@ -269,7 +277,7 @@ fn failed_to_parse(message: &str) -> EsException {
 
 /// SourceFieldMapper.Builder.build given the index (its mode and the
 /// source mode the index settings resolve to): filtering a synthetic
-/// source, and a disabled source in a time_series index
+/// source, and a disabled source in a time_series or logsdb index
 /// (validateSourceFieldMapper), fail.
 pub fn check_source_params(params: Option<&SourceParams>, mode: IndexMode, source_mode: SourceMode) -> Result<(), EsException> {
     let default = SourceParams::default();
@@ -280,8 +288,8 @@ pub fn check_source_params(params: Option<&SourceParams>, mode: IndexMode, sourc
     // the mapper built: DISABLED when the setting says so, else enabled
     // unless `enabled: false` is given
     let enabled = source_mode != SourceMode::Disabled && p.enabled != Some(false);
-    if mode == IndexMode::TimeSeries && !enabled {
-        return Err(failed_to_parse("_source can not be disabled in index using [time_series] index mode"));
+    if matches!(mode, IndexMode::TimeSeries | IndexMode::Logsdb) && !enabled {
+        return Err(failed_to_parse(&format!("_source can not be disabled in index using [{}] index mode", mode.name())));
     }
     Ok(())
 }

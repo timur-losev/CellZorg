@@ -20,7 +20,7 @@
 //   server/src/main/java/org/elasticsearch/index/engine/TranslogDirectoryReader.java (stored fields read directly;
 //     a synthetic source rebuilt from the operation indexed in memory)
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (resolveFieldContext,
-//     toPipelineDataType, toMetricRole: the codec asks the current mapping)
+//     toPipelineDataType, toMetricRole, useBloomFilter: the codec asks the current mapping)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -449,6 +449,18 @@ fn field_context(mapping: &Mapping, name: &str) -> es_codec::tsdb_pipeline::Fiel
     }
 }
 
+/// The index's codec options with what PerFieldFormatSupplier reads from
+/// the mapping when a segment is written: useBloomFilter, false for `_id`
+/// when the mapping enables _data_stream_timestamp outside time_series (a
+/// logsdb index, a data stream's standard index; a time_series index keeps
+/// it, its ids being derived from the document).
+fn codec_options_for(options: es_codec::es_writer::CodecOptions, mapping: &Mapping) -> es_codec::es_writer::CodecOptions {
+    es_codec::es_writer::CodecOptions {
+        plain_id_postings: mapping.metadata.data_stream_timestamp_enabled() && mapping.time_series.is_none(),
+        ..options
+    }
+}
+
 impl SegmentCodec for Es96Codec {
     fn name(&self) -> &str {
         CODEC_NAME
@@ -456,7 +468,8 @@ impl SegmentCodec for Es96Codec {
 
     fn write_segment(&self, seg: &InvertedSegment, name: &str, id: &[u8; ID_LENGTH]) -> Vec<(String, Vec<u8>)> {
         let mapping = self.current_mapping();
-        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound, self.options, &|f| field_context(&mapping, f))
+        let options = codec_options_for(self.options, &mapping);
+        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound, options, &|f| field_context(&mapping, f))
     }
 
     fn postings_resolver(&self) -> Option<core_codec_lucene::reader::PostingsResolver> {
@@ -487,7 +500,8 @@ impl SegmentCodec for Es96Codec {
         compound: &dyn Fn(i64) -> bool,
     ) -> Vec<(String, Vec<u8>)> {
         let mapping = self.current_mapping();
-        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound, self.options, &|f| {
+        let options = codec_options_for(self.options, &mapping);
+        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound, options, &|f| {
             field_context(&mapping, f)
         })
     }
@@ -2422,6 +2436,7 @@ mod tests {
                 zstd_stored_fields: false,
                 synthetic_id: None,
                 es812_postings: false,
+                plain_id_postings: false,
             },
             ..EngineSettings::default()
         };
