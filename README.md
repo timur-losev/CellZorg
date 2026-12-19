@@ -25,9 +25,9 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **836 of 2,595 (32.2%)**, run on 168a145 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **846 of 2,595 (32.6%)**, run on 51039d8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 96,000 lines of Rust |
+| Code | 7 crates, about 100,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -59,6 +59,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | prefix, wildcard and regexp queries | 818 (31.5%) |
 | 2026-12-19 | standard and knn retrievers, terminate_after, min_score | 835 (32.2%) |
 | 2026-12-19 | time series doc-values format, ZSTD codecs | 836 (32.2%) |
+| 2026-12-19 | doc-values-only queries, ip queries | 846 (32.6%) |
 
 ## Milestones
 
