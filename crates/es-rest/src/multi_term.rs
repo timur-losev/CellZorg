@@ -9,7 +9,7 @@
 //   common/lucene/search/{AutomatonQueries,CaseInsensitivePrefixQuery,CaseInsensitiveWildcardQuery,
 //     CaseInsensitiveTermQuery}.java
 //   index/mapper/{StringFieldType,TermBasedFieldType,KeywordFieldMapper,TextFieldMapper,
-//     MappedFieldType}.java (the query factories of the field types)
+//     MappedFieldType,IdFieldMapper}.java (the query factories of the field types)
 //   search/runtime/{StringScriptFieldTermQuery,StringScriptFieldPrefixQuery,
 //     StringScriptFieldWildcardQuery}.java (case-insensitive queries over doc values)
 // and libs/core/src/main/java/org/elasticsearch/core/Booleans.java (parseBoolean),
@@ -327,9 +327,13 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
     let q = kind.name();
     match types.kind(field) {
         FieldKind::Keyword | FieldKind::Text => field_lookup(field, types),
-        FieldKind::Id => Err(unsupported(format!("[{q}] queries on the [_id] field are not supported yet"))),
-        _ => {
-            let type_name = types.mapped(field).map(|m| m.type_name).filter(|t| NON_STRING_TYPES.contains(t));
+        field_kind => {
+            // IdFieldMapper's AbstractIdFieldType keeps MappedFieldType's
+            // defaults too
+            let type_name = match field_kind {
+                FieldKind::Id => Some("_id"),
+                _ => types.mapped(field).map(|m| m.type_name).filter(|t| NON_STRING_TYPES.contains(t)),
+            };
             let Some(t) = type_name else {
                 return Err(unsupported(format!("[{q}] queries on field [{field}] of this type are not supported yet")));
             };
@@ -521,7 +525,17 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
                 other => Ok(other),
             }
         }
-        FieldKind::Id => Err(unsupported("case insensitive [term] queries on the [_id] field are not supported yet")),
+        // IdFieldMapper's AbstractIdFieldType keeps TermBasedFieldType's:
+        // the automaton runs over the value's UTF-8, not Uid.encodeId of it,
+        // so it meets only the terms of base64 ids that decode to those
+        // bytes; an empty value is the plain (failing) ids term query
+        FieldKind::Id => {
+            let text = value_to_string(value)?;
+            if text.is_empty() {
+                return crate::dsl::term_query(field, value, types);
+            }
+            Ok(case_insensitive_term(field, &text))
+        }
         _ => {
             let mapped = types.mapped(field);
             match mapped.map(|m| (m.type_name, m.indexed)) {

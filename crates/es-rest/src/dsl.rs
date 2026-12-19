@@ -35,7 +35,7 @@
 //     KeywordFieldMapper}.java (the term queries of a field that indexes no terms;
 //     BooleanFieldType.termsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
-//     (rangeQuery: no relation, the time zone and format ignored)
+//     (rangeQuery: no relation, the time zone and format ignored; the default refusal)
 //   server/src/main/java/org/elasticsearch/index/mapper/{TimeSeriesIdFieldMapper,
 //     TimeSeriesRoutingHashFieldMapper}.java (termQuery)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
@@ -1045,6 +1045,12 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     crate::ip_query::range_query(field, bounds.from, bounds.to, points).map_err(to_query_failure)?
                 }
                 FieldKind::Unmapped => Query::MatchNone,
+                // SimpleMappedFieldType.rangeQuery's default (the _id field
+                // type's), an IllegalArgumentException
+                // SearchExecutionContext.toQuery wraps
+                FieldKind::Id => {
+                    return Err(err("query_shard_exception", "failed to create query: Field [_id] of type [_id] does not support range queries"))
+                }
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             };
             named(cx, "range", name, Query::boosted(q, boost))
@@ -1793,6 +1799,33 @@ mod tests {
         let e = failure(json!({"ids": {"values": many}}));
         assert_eq!(e.kind, "query_shard_exception");
         assert_eq!(e.reason, "failed to create query: Too many ids specified, allowed max result window is [10000]");
+    }
+
+    #[test]
+    fn id_keeps_the_field_type_defaults_of_other_queries() {
+        // TermBasedFieldType: the automaton reads the value's UTF-8, so it
+        // accepts the term of a base64 id decoding to those bytes ("YWJj"
+        // is "abc"), never the term of the id itself
+        let Query::Automaton { field, automaton, binary } =
+            parse(json!({"term": {"_id": {"value": "ABC", "case_insensitive": true}}})).unwrap()
+        else {
+            panic!("expected an automaton on _id")
+        };
+        assert_eq!((field.as_str(), binary), ("_id", false));
+        assert!(automaton.accepts_term(&es_codec::uid::encode_id("YWJj"), binary));
+        assert!(!automaton.accepts_term(&es_codec::uid::encode_id("abc"), binary));
+        let e = failure(json!({"term": {"_id": {"value": "", "case_insensitive": true}}}));
+        assert_eq!(e.reason, "failed to create query: Ids can't be empty");
+        // MappedFieldType and SimpleMappedFieldType refuse the rest
+        for (q, reason) in [
+            (json!({"prefix": {"_id": "a"}}), "Can only use prefix queries on keyword, text and wildcard fields - not on [_id] which is of type [_id]"),
+            (json!({"wildcard": {"_id": "a*"}}), "Can only use wildcard queries on keyword, text and wildcard fields - not on [_id] which is of type [_id]"),
+            (json!({"regexp": {"_id": "a.*"}}), "Can only use regexp queries on keyword and text fields - not on [_id] which is of type [_id]"),
+            (json!({"range": {"_id": {"gte": "a"}}}), "failed to create query: Field [_id] of type [_id] does not support range queries"),
+        ] {
+            let e = failure(q);
+            assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", reason));
+        }
     }
 
     #[test]

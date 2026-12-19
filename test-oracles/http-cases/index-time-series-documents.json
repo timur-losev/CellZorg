@@ -1186,5 +1186,631 @@
   "method": "DELETE",
   "path": "/zz-tsd7",
   "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd8",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd8",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     },
+     "host": {
+      "type": "keyword",
+      "time_series_dimension": true
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-04-28T01:00:00Z",
+   "host": "a"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "_id": "ab"
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "range": {
+     "_id": {
+      "gte": "a"
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "_id": "a*"
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "_id": "a.*"
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "range": {
+     "_id": {
+      "gte": "a",
+      "format": "yyyy"
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "_id": {
+      "value": "ab",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd8",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd8",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd8",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "host"
+    ],
+    "index.mapping.source.mode": "stored",
+    "index.time_series.start_time": "2021-04-28T00:00:00Z",
+    "index.time_series.end_time": "2021-04-29T00:00:00Z"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     },
+     "host": {
+      "type": "keyword",
+      "time_series_dimension": true
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-04-28T01:00:00Z",
+   "host": "a"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "_id": "ab"
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "range": {
+     "_id": {
+      "gte": "a"
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "_id": "a*"
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "_id": "a.*"
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "range": {
+     "_id": {
+      "gte": "a",
+      "format": "yyyy"
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd8/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "_id": {
+      "value": "ab",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd8",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd9",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd9",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"YWJj\"}}\n{\"v\": 0}\n{\"index\": {\"_id\": \"abc\"}}\n{\"v\": 1}\n{\"index\": {\"_id\": \"x!y\"}}\n{\"v\": 2}\n{\"index\": {\"_id\": \"X!Y\"}}\n{\"v\": 3}\n{\"index\": {\"_id\": \"123\"}}\n{\"v\": 4}\n{\"index\": {\"_id\": \"QUJD\"}}\n{\"v\": 5}\n{\"index\": {\"_id\": \"\\u00e9t\\u00e9!\"}}\n{\"v\": 6}\n{\"index\": {\"_id\": \"A-b_c\"}}\n{\"v\": 7}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "abc",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "ABC",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "x!y",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "X!y",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "123",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": 123,
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "YWJj",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "ywjj",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "\u00c9T\u00c9!",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "a-B_C",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "ABD",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "v": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd9",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd9",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "host"
+    ],
+    "index.mapping.source.mode": "stored",
+    "index.time_series.start_time": "2021-04-28T00:00:00Z",
+    "index.time_series.end_time": "2021-04-29T00:00:00Z"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     },
+     "host": {
+      "type": "keyword",
+      "time_series_dimension": true
+     },
+     "v": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_bulk?refresh=true",
+  "raw": "{\"create\":{}}\n{\"@timestamp\": \"2021-04-28T01:00:00Z\", \"host\": \"h0\", \"v\": 0}\n{\"create\":{}}\n{\"@timestamp\": \"2021-04-28T01:01:00Z\", \"host\": \"h1\", \"v\": 1}\n{\"create\":{}}\n{\"@timestamp\": \"2021-04-28T01:02:00Z\", \"host\": \"h0\", \"v\": 2}\n{\"create\":{}}\n{\"@timestamp\": \"2021-04-28T01:03:00Z\", \"host\": \"h1\", \"v\": 3}\n{\"create\":{}}\n{\"@timestamp\": \"2021-04-28T01:04:00Z\", \"host\": \"h0\", \"v\": 4}\n{\"create\":{}}\n{\"@timestamp\": \"2021-04-28T01:05:00Z\", \"host\": \"h1\", \"v\": 5}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "JHtjgpkZHpZ3ePzU0vcX7HLIqlgo__1p6JDGrpTOzO8aNJ896H___obqApV_yrVfmw",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "jhtjgpkzhpz3epzu0vcx7hliqlgo__1p6jdgrptozo8anj896h___obqapv_yrvfmw",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "JHTJGPKZHPZ3EPZU0VCX7HLIQLGO__1P6JDGRPTOZO8ANJ896H___OBQAPV_YRVFMW",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd9/_search",
+  "body": {
+   "query": {
+    "term": {
+     "_id": {
+      "value": "abc",
+      "case_insensitive": true
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd9",
+  "compare": false
  }
 ]
