@@ -10,6 +10,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/SortedSetDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/StringStoredFieldFieldLoader.java
+//   server/src/main/java/org/elasticsearch/index/mapper/SortedSetWithOffsetsDocValuesSyntheticFieldLoaderLayer.java,
+//     ValuesWithOffsetsDocValuesLoader.java, SortedNumericWithOffsetsDocValuesSyntheticFieldLoaderLayer.java
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldArrayContext.java (getOffsetsFieldName)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (syntheticSourceMode, syntheticFieldLoader)
 //   server/src/main/java/org/elasticsearch/index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java
 //     (syntheticSourceSupport and the loader layers each builds)
@@ -23,7 +26,10 @@
 // _ignored_source. The rebuilt document lists each object's fields sorted
 // by full path (String order), arrays of doc values in doc-values order
 // (sorted, and deduplicated for keyword and ip), and a field with several
-// values as an array.
+// values as an array. A field under synthetic_source_keep: arrays that
+// recorded its array offsets (field_array) writes its arrays as they were
+// sent: in order, with duplicates and nulls, a one-element or empty array
+// as an array.
 //
 // JVM artifacts: Elasticsearch's loaders are stateful objects fed by
 // stored-field and doc-values iterators per leaf and reset after each
@@ -43,6 +49,7 @@ use core_codec_lucene::stored_fields::StoredValue;
 use crate::date::DateFormatter;
 use crate::ignored_source::{self, NameValue};
 use crate::json;
+use crate::field_array::{self, OffsetKey};
 use crate::mapping::{FieldMapping, FloatType, LeafKind, Mapper, Mapping, ObjectMapping, SourceKeepMode, SourceMode};
 use crate::xcontent_data::{self, DecodeError};
 
@@ -162,28 +169,106 @@ enum BinConv {
     Decode,
 }
 
-/// CompositeSyntheticFieldLoader.Layer
+/// CompositeSyntheticFieldLoader.Layer. A doc values layer with an
+/// `offsets` field is the WithOffsets variant of its loader.
 #[derive(Debug, Clone)]
 enum Layer {
-    SortedNumeric { field: String, conv: NumConv },
-    SortedSet { field: String, conv: SetConv },
+    SortedNumeric { field: String, conv: NumConv, offsets: Option<String> },
+    SortedSet { field: String, conv: SetConv, offsets: Option<String> },
     Stored { field: String, conv: StoredConv },
     /// BinaryDocValuesSyntheticFieldLoaderLayer over SeparateCount values
     Binary { field: String, conv: BinConv },
 }
 
+/// The values a layer writes for a document and its valueCount, which
+/// may exceed them: a layer that read array offsets counts one more than
+/// its slots (an empty array two), so that the field is written as an
+/// array whatever its length.
+struct LayerValues {
+    values: Vec<String>,
+    count: usize,
+}
+
+impl LayerValues {
+    fn plain(values: Vec<String>) -> LayerValues {
+        LayerValues { count: values.len(), values }
+    }
+}
+
+/// The ordinals the `offsets` field of a document holds, when it has one.
+fn read_offsets(doc: &DocView, offsets: &str) -> Result<Option<Vec<i32>>, SynthError> {
+    match doc.sorted_set.get(offsets).and_then(|v| v.first()) {
+        Some(encoded) => field_array::parse_offset_array(encoded)
+            .map(Some)
+            .ok_or_else(|| SynthError::Corrupt(format!("the array offsets of [{offsets}]"))),
+        None => Ok(None),
+    }
+}
+
+/// ValuesWithOffsetsDocValuesLoader.write and
+/// NumericDocValuesWithOffsetsLoader.write: each slot's value (an index
+/// into the document's distinct values), or null.
+fn values_at(distinct: &[String], offset_to_ord: &[i32], field: &str) -> Result<Vec<String>, SynthError> {
+    offset_to_ord
+        .iter()
+        .map(|&ord| match ord {
+            field_array::NULL_ORD => Ok("null".to_string()),
+            _ => usize::try_from(ord)
+                .ok()
+                .and_then(|i| distinct.get(i))
+                .cloned()
+                .ok_or_else(|| SynthError::Corrupt(format!("an array offset of [{field}] past its values"))),
+        })
+        .collect()
+}
+
 impl Layer {
-    fn values(&self, doc: &DocView) -> Result<Vec<String>, SynthError> {
+    fn values(&self, doc: &DocView) -> Result<LayerValues, SynthError> {
         Ok(match self {
-            Layer::SortedNumeric { field, conv } => match doc.numeric.get(field) {
-                Some(values) => values.iter().map(|&v| num_text(*conv, v)).collect::<Result<_, _>>()?,
-                None => Vec::new(),
+            Layer::SortedNumeric { field, conv, offsets: None } => match doc.numeric.get(field) {
+                Some(values) => LayerValues::plain(values.iter().map(|&v| num_text(*conv, v)).collect::<Result<_, _>>()?),
+                None => LayerValues::plain(Vec::new()),
             },
-            Layer::SortedSet { field, conv } => match doc.sorted_set.get(field) {
-                Some(values) => values.iter().map(|v| set_text(*conv, v)).collect::<Result<_, _>>()?,
-                None => Vec::new(),
+            // NumericDocValuesWithOffsetsLoader
+            Layer::SortedNumeric { field, conv, offsets: Some(offsets) } => {
+                let values = doc.numeric.get(field).filter(|v| !v.is_empty());
+                let offset_to_ord = read_offsets(doc, offsets)?;
+                match (values, offset_to_ord) {
+                    (None, None) => LayerValues::plain(Vec::new()),
+                    // offsets with values: the doc values deduplicated,
+                    // then each slot's
+                    (Some(values), Some(o)) if !o.is_empty() => {
+                        let mut distinct = values.clone();
+                        distinct.dedup();
+                        let distinct = distinct.iter().map(|&v| num_text(*conv, v)).collect::<Result<Vec<_>, _>>()?;
+                        LayerValues { values: values_at(&distinct, &o, field)?, count: o.len() + 1 }
+                    }
+                    // no offsets, or an empty array next to values recorded
+                    // without offsets: the doc values as they are
+                    (Some(values), _) => {
+                        LayerValues::plain(values.iter().map(|&v| num_text(*conv, v)).collect::<Result<_, _>>()?)
+                    }
+                    // only nulls, or an empty array
+                    (None, Some(o)) => LayerValues { values: o.iter().map(|_| "null".to_string()).collect(), count: 2 },
+                }
+            }
+            Layer::SortedSet { field, conv, offsets: None } => match doc.sorted_set.get(field) {
+                Some(values) => LayerValues::plain(values.iter().map(|v| set_text(*conv, v)).collect::<Result<_, _>>()?),
+                None => LayerValues::plain(Vec::new()),
             },
-            Layer::Stored { field, conv } => doc.stored_values(field).map(|v| stored_text(*conv, v)).collect(),
+            // ValuesWithOffsetsDocValuesLoader over SortedSetValuesSource
+            Layer::SortedSet { field, conv, offsets: Some(offsets) } => {
+                let values = doc.sorted_set.get(field).filter(|v| !v.is_empty());
+                let offset_to_ord = read_offsets(doc, offsets)?.filter(|o| !(o.is_empty() && values.is_some()));
+                let text = |values: &Vec<Vec<u8>>| values.iter().map(|v| set_text(*conv, v)).collect::<Result<Vec<_>, _>>();
+                match (values, offset_to_ord) {
+                    (None, None) => LayerValues::plain(Vec::new()),
+                    (Some(values), Some(o)) => LayerValues { values: values_at(&text(values)?, &o, field)?, count: o.len() + 1 },
+                    (Some(values), None) => LayerValues::plain(text(values)?),
+                    (None, Some(o)) => LayerValues { values: o.iter().map(|_| "null".to_string()).collect(), count: 2 },
+                }
+            }
+            Layer::Stored { field, conv } => LayerValues::plain(doc.stored_values(field).map(|v| stored_text(*conv, v)).collect()),
             Layer::Binary { field, conv } => match doc.binary.get(field) {
                 Some(raw) => {
                     let count = doc.numeric.get(&format!("{field}{COUNT_SUFFIX}")).and_then(|c| c.first().copied()).unwrap_or(1);
@@ -196,9 +281,10 @@ impl Layer {
                                 Ok(out)
                             }
                         })
-                        .collect::<Result<_, SynthError>>()?
+                        .collect::<Result<_, SynthError>>()
+                        .map(LayerValues::plain)?
                 }
-                None => Vec::new(),
+                None => LayerValues::plain(Vec::new()),
             },
         })
     }
@@ -310,15 +396,19 @@ impl FieldLoader {
         }
     }
 
-    /// `"leaf":value` (one value) or `"leaf":[...]`; None without values.
+    /// `"leaf":value` (a value count of one) or `"leaf":[...]`; None
+    /// without values (CompositeSyntheticFieldLoader.write).
     fn render(&self, doc: &DocView) -> Result<Option<String>, SynthError> {
-        let (leaf, values) = match self {
+        let (leaf, values, count) = match self {
             FieldLoader::Composite { leaf, layers, .. } => {
                 let mut values = Vec::new();
+                let mut count = 0;
                 for layer in layers {
-                    values.extend(layer.values(doc)?);
+                    let v = layer.values(doc)?;
+                    count += v.count;
+                    values.extend(v.values);
                 }
-                (leaf, values)
+                (leaf, values, count)
             }
             FieldLoader::CustomBinary { leaf, full } => {
                 let Some(raw) = doc.binary.get(full) else {
@@ -335,12 +425,13 @@ impl FieldLoader {
                     pos += len;
                     values.push(json::string(&xcontent_data::base64(bytes)));
                 }
-                (leaf, values)
+                let count = values.len();
+                (leaf, values, count)
             }
         };
-        Ok(match values.len() {
+        Ok(match count {
             0 => None,
-            1 => Some(format!("{}:{}", json::string(leaf), values[0])),
+            1 => Some(format!("{}:{}", json::string(leaf), values.concat())),
             _ => Some(format!("{}:[{}]", json::string(leaf), values.join(","))),
         })
     }
@@ -494,9 +585,13 @@ fn leaf_name(full: &str) -> &str {
     full.rsplit('.').next().unwrap_or(full)
 }
 
+/// The offsets field of a mapper (offsets_field), if it records one.
+type OffsetsOf<'a> = &'a dyn Fn(&FieldMapping) -> Option<String>;
+
 /// syntheticSourceSupport of a (top-level) field mapper, or why this node
-/// cannot rebuild it yet.
-fn field_support(f: &FieldMapping) -> Result<Support, String> {
+/// cannot rebuild it yet; `offsets` names the offsets field of a mapper
+/// (none when only the support mode is asked).
+fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String> {
     let full = f.full_path.clone();
     let leaf = leaf_name(&full).to_string();
     let composite = |layers: Vec<Layer>| Ok(Support::Native(FieldLoader::Composite { leaf: leaf.clone(), full: full.clone(), layers }));
@@ -511,12 +606,12 @@ fn field_support(f: &FieldMapping) -> Result<Support, String> {
         if !f.doc_values {
             return Ok(Support::Fallback);
         }
-        let mut layers = vec![Layer::SortedNumeric { field: full.clone(), conv }];
+        let mut layers = vec![Layer::SortedNumeric { field: full.clone(), conv, offsets: offsets(f) }];
         layers.extend(malformed(ignore_malformed));
         composite(layers)
     };
     match &f.kind {
-        LeafKind::Keyword { .. } => match keyword_layers(f) {
+        LeafKind::Keyword { .. } => match keyword_layers(f, offsets) {
             Some(layers) => composite(layers),
             None => Ok(Support::Fallback),
         },
@@ -527,7 +622,7 @@ fn field_support(f: &FieldMapping) -> Result<Support, String> {
             // the fallback copy this field keeps, then the delegate's values
             let mut layers = vec![Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Text }];
             if let Some(kwd) = text_delegate(f) {
-                layers.extend(keyword_layers(kwd).expect("a delegate keeps its values"));
+                layers.extend(keyword_layers(kwd, offsets).expect("a delegate keeps its values"));
             }
             composite(layers)
         }
@@ -548,7 +643,7 @@ fn field_support(f: &FieldMapping) -> Result<Support, String> {
             if !f.doc_values {
                 return Ok(Support::Fallback);
             }
-            let mut layers = vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Ip }];
+            let mut layers = vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Ip, offsets: offsets(f) }];
             layers.extend(malformed(*ignore_malformed));
             composite(layers)
         }
@@ -567,7 +662,7 @@ fn field_support(f: &FieldMapping) -> Result<Support, String> {
 
 /// KeywordFieldMapper.syntheticFieldLoaderLayers, None when the field
 /// keeps its values neither stored nor in doc values (FALLBACK).
-fn keyword_layers(f: &FieldMapping) -> Option<Vec<Layer>> {
+fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
     let LeafKind::Keyword { ignore_above, .. } = &f.kind else {
         return None;
     };
@@ -575,7 +670,7 @@ fn keyword_layers(f: &FieldMapping) -> Option<Vec<Layer>> {
     let mut layers = if f.store {
         vec![Layer::Stored { field: full.clone(), conv: StoredConv::Utf8Bytes }]
     } else if f.doc_values {
-        vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Utf8 }]
+        vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Utf8, offsets: offsets(f) }]
     } else {
         return None;
     };
@@ -597,15 +692,66 @@ pub fn text_delegate(f: &FieldMapping) -> Option<&FieldMapping> {
 /// FieldMapper.syntheticSourceMode() == FALLBACK: every value of the field
 /// goes to _ignored_source.
 pub fn is_fallback(f: &FieldMapping) -> bool {
-    matches!(field_support(f), Ok(Support::Fallback))
+    matches!(field_support(f, &|_| None), Ok(Support::Fallback))
 }
 
-fn object_loader(o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, String> {
+/// FieldArrayContext.getOffsetsFieldName: the field a keyword, ip,
+/// number, date or boolean mapper records its array offsets in, under
+/// synthetic_source_keep: arrays (its own, else the index's) when it keeps
+/// its values in doc values only, outside nested objects, without
+/// multi-fields or copy_to (which this node does not take). The index
+/// versions before the one that brought each mapper's offsets are not
+/// written here.
+pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
+    let records = matches!(
+        f.kind,
+        LeafKind::Keyword { .. }
+            | LeafKind::Ip { .. }
+            | LeafKind::Number { .. }
+            | LeafKind::FloatingPoint { .. }
+            | LeafKind::Date { .. }
+            | LeafKind::Boolean { .. }
+    );
+    (records
+        && f.source_keep.unwrap_or(mapping.source.keep) == SourceKeepMode::Arrays
+        && mapping.source.mode == SourceMode::Synthetic
+        && f.doc_values
+        && !f.store
+        && mapping.nested_parent(&f.full_path).is_none()
+        && f.multi_fields.is_empty())
+    .then(|| field_array::offsets_field_name(&f.full_path))
+}
+
+/// The value an offsets slot holds as the mapper's fallback writer writes
+/// it (the offsetsFallback of NumberFieldMapper and DateFieldMapper, the
+/// OFFSETS_FALLBACK of the keyword, ip and boolean mappers): the array of
+/// a field whose offsets are too large to store is rebuilt from them.
+pub(crate) fn offsets_value_text(kind: &LeafKind, value: &OffsetKey) -> Result<String, SynthError> {
+    match (kind, value) {
+        (LeafKind::Keyword { .. }, OffsetKey::Bytes(b)) => set_text(SetConv::Utf8, b),
+        (LeafKind::Ip { .. }, OffsetKey::Bytes(b)) => set_text(SetConv::Ip, b),
+        (LeafKind::Number { .. }, OffsetKey::Long(v)) => num_text(NumConv::Long, *v),
+        (LeafKind::FloatingPoint { ty, .. }, OffsetKey::Long(v)) => num_text(
+            match ty {
+                FloatType::Double => NumConv::Double,
+                FloatType::Float => NumConv::Float,
+                FloatType::HalfFloat => NumConv::HalfFloat,
+            },
+            *v,
+        ),
+        (LeafKind::Date { resolution, formatter, .. }, OffsetKey::Long(v)) => num_text(NumConv::Date(formatter, *resolution), *v),
+        (LeafKind::Boolean { .. }, OffsetKey::Bool(b)) => Ok(b.to_string()),
+        (kind, value) => Err(SynthError::Corrupt(format!("an offsets value {value:?} for a [{}] field", kind.type_name()))),
+    }
+}
+
+fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, String> {
+    let offsets = |f: &FieldMapping| offsets_field(mapping, f);
     let mut children = Vec::new();
     for m in o.properties.values() {
         match m {
-            Mapper::Object(child) => children.push(Child::Object(object_loader(child, false)?)),
-            Mapper::Leaf(f) => match field_support(f)? {
+            Mapper::Object(child) => children.push(Child::Object(object_loader(mapping, child, false)?)),
+            Mapper::Leaf(f) => match field_support(f, &offsets)? {
                 Support::Native(loader) => children.push(Child::Field(loader)),
                 // FALLBACK fields have no loader (NOTHING)
                 Support::Fallback => {}
@@ -617,7 +763,7 @@ fn object_loader(o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, Strin
         // root's fields; DocCountFieldMapper's is the one that writes a
         // value (its numeric doc value, as a long)
         let field = crate::document::DOC_COUNT.to_string();
-        let layers = vec![Layer::SortedNumeric { field: field.clone(), conv: NumConv::Long }];
+        let layers = vec![Layer::SortedNumeric { field: field.clone(), conv: NumConv::Long, offsets: None }];
         children.push(Child::Field(FieldLoader::Composite { leaf: field.clone(), full: field, layers }));
     }
     children.sort_by_key(|c| java_key(c.full()));
@@ -633,27 +779,21 @@ fn object_loader(o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, Strin
 /// Why this node cannot serve a mapping under synthetic source yet (the
 /// feature_not_supported reason).
 pub fn unsupported_reason(mapping: &Mapping) -> Option<String> {
-    fn walk(o: &ObjectMapping, keep_default: SourceKeepMode) -> Option<String> {
+    fn walk(o: &ObjectMapping) -> Option<String> {
         // the nested documents' values are read by a loader of their own
         // (SourceLoader.SyntheticFieldLoader of NestedObjectMapper)
         if o.is_nested() {
             return Some(format!("synthetic _source with the nested object [{}] is not supported yet", o.full_path));
         }
-        if o.source_keep.unwrap_or(keep_default) == SourceKeepMode::Arrays && !o.full_path.is_empty() {
-            return Some(format!("[synthetic_source_keep: arrays] on object [{}] is not supported yet", o.full_path));
-        }
         for m in o.properties.values() {
             match m {
                 Mapper::Object(child) => {
-                    if let Some(reason) = walk(child, keep_default) {
+                    if let Some(reason) = walk(child) {
                         return Some(reason);
                     }
                 }
                 Mapper::Leaf(f) => {
-                    if f.source_keep.unwrap_or(keep_default) == SourceKeepMode::Arrays {
-                        return Some(format!("[synthetic_source_keep: arrays] on field [{}] is not supported yet", f.full_path));
-                    }
-                    if let Err(reason) = field_support(f) {
+                    if let Err(reason) = field_support(f, &|_| None) {
                         return Some(reason);
                     }
                 }
@@ -664,7 +804,7 @@ pub fn unsupported_reason(mapping: &Mapping) -> Option<String> {
     if mapping.source.mode != SourceMode::Synthetic {
         return None;
     }
-    walk(&mapping.root, mapping.source.keep)
+    walk(&mapping.root)
 }
 
 impl SyntheticSource {
@@ -674,7 +814,7 @@ impl SyntheticSource {
         if let Some(reason) = unsupported_reason(mapping) {
             return Err(reason);
         }
-        Ok(SyntheticSource { root: object_loader(&mapping.root, true)? })
+        Ok(SyntheticSource { root: object_loader(mapping, &mapping.root, true)? })
     }
 
     /// SyntheticLeaf.write: the document's source as JSON.
@@ -706,8 +846,14 @@ impl SyntheticSource {
                     Child::Field(FieldLoader::Composite { layers, .. }) => {
                         for l in layers {
                             match l {
-                                Layer::SortedNumeric { field, .. } => out.0.push(field.clone()),
-                                Layer::SortedSet { field, .. } => out.1.push(field.clone()),
+                                Layer::SortedNumeric { field, offsets, .. } => {
+                                    out.0.push(field.clone());
+                                    out.1.extend(offsets.iter().cloned());
+                                }
+                                Layer::SortedSet { field, offsets, .. } => {
+                                    out.1.push(field.clone());
+                                    out.1.extend(offsets.iter().cloned());
+                                }
                                 Layer::Binary { field, .. } => {
                                     out.2.push(field.clone());
                                     out.0.push(format!("{field}{COUNT_SUFFIX}"));
@@ -932,7 +1078,148 @@ mod tests {
     fn unsupported_mappings_say_why() {
         let m = synthetic(serde_json::json!({"properties": {"p": {"type": "geo_point"}}}));
         assert!(unsupported_reason(&m).unwrap().contains("[geo_point]"));
-        let m = synthetic(serde_json::json!({"properties": {"p": {"type": "keyword", "synthetic_source_keep": "arrays"}}}));
-        assert!(unsupported_reason(&m).unwrap().contains("arrays"));
+        let m = synthetic(serde_json::json!({"properties": {"p": {"type": "nested"}}}));
+        assert!(unsupported_reason(&m).unwrap().contains("nested"));
+    }
+
+    fn keep_arrays(mapping: serde_json::Value) -> Mapping {
+        let mut m = synthetic(mapping);
+        m.source.keep = SourceKeepMode::Arrays;
+        m
+    }
+
+    fn sorted_doc_values(fields: &[DocField]) -> Vec<(String, Vec<u8>)> {
+        fields
+            .iter()
+            .filter_map(|f| match &f.doc_value {
+                Some(DocValue::Sorted(b)) => Some((f.name.clone(), b.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn arrays_kept_by_their_offsets() {
+        // field param - keep root array: only the fields keeping arrays
+        // write them as sent
+        let m = synthetic(serde_json::json!({"properties": {
+            "kw_default": {"type": "keyword"},
+            "kw_arrays": {"type": "keyword", "synthetic_source_keep": "arrays"},
+            "int_arrays": {"type": "integer", "synthetic_source_keep": "arrays"},
+            "d_arrays": {"type": "double", "synthetic_source_keep": "arrays"},
+            "b_arrays": {"type": "boolean", "synthetic_source_keep": "arrays"},
+            "ip_arrays": {"type": "ip", "synthetic_source_keep": "arrays"},
+            "date_arrays": {"type": "date", "synthetic_source_keep": "arrays"}
+        }}));
+        let doc = r#"{"kw_default": ["B", "A"], "kw_arrays": ["B", "A", "B", null], "int_arrays": [2, 1, 2],
+            "d_arrays": [[1.5], [], -2.0], "b_arrays": [true, false, true], "ip_arrays": ["10.0.0.2", "::1", "10.0.0.2"],
+            "date_arrays": ["2020-01-02", "2020-01-01"]}"#;
+        assert_eq!(
+            round_trip(&m, doc),
+            r#"{"b_arrays":[true,false,true],"d_arrays":[1.5,-2.0],"date_arrays":["2020-01-02T00:00:00.000Z","2020-01-01T00:00:00.000Z"],"int_arrays":[2,1,2],"ip_arrays":["10.0.0.2","::1","10.0.0.2"],"kw_arrays":["B","A","B",null],"kw_default":["A","B"]}"#
+        );
+        // a single value in an array, an empty array, only nulls; a value
+        // outside an array records nothing
+        let doc = r#"{"kw_arrays": ["x"], "int_arrays": [], "b_arrays": [null, null], "d_arrays": 3.0}"#;
+        assert_eq!(round_trip(&m, doc), r#"{"b_arrays":[null,null],"d_arrays":3.0,"int_arrays":[],"kw_arrays":["x"]}"#);
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", doc.as_bytes(), &seq).unwrap();
+        // the offsets fields in java.util.HashMap order (buckets 0, 1 and 1
+        // of 16, the bucket's entries in insertion order), after the
+        // document's fields
+        assert_eq!(
+            sorted_doc_values(&parsed.fields),
+            [
+                ("kw_arrays.offsets".to_string(), vec![2, 0]),
+                ("int_arrays.offsets".to_string(), vec![0]),
+                ("b_arrays.offsets".to_string(), vec![4, 1, 1]),
+            ]
+        );
+        let names: Vec<&str> = parsed.fields.iter().map(|f| f.name.as_str()).collect();
+        let first_offsets = names.iter().position(|n| n.ends_with(".offsets")).unwrap();
+        assert!(names[..first_offsets].contains(&"d_arrays") && names[first_offsets..].contains(&"_seq_no"));
+    }
+
+    #[test]
+    fn arrays_kept_under_the_index_setting() {
+        // index param - field ordering: arrays of objects are kept as sent,
+        // leaf arrays by their offsets
+        let m = keep_arrays(serde_json::json!({"properties": {
+            "a": {"type": "keyword"},
+            "b": {"properties": {"aa": {"type": "keyword"}, "bb": {"type": "keyword"}}},
+            "c": {"type": "keyword"},
+            "d": {"properties": {"aa": {"type": "keyword"}, "bb": {"type": "keyword"}}}
+        }}));
+        let doc = r#"{ "c": ["30", "20", "10"], "d": [ { "bb": 10, "aa": 20 }, { "aa": 30, "bb": 40 } ], "a": 2, "b": [ { "bb": 100, "aa": 200 }, { "aa": 300, "bb": 400 } ] }"#;
+        assert_eq!(
+            round_trip(&m, doc),
+            r#"{"a":"2","b":[{"bb":100,"aa":200},{"aa":300,"bb":400}],"c":["30","20","10"],"d":[{"bb":10,"aa":20},{"aa":30,"bb":40}]}"#
+        );
+        // index param - object array within array
+        let m = keep_arrays(serde_json::json!({"properties": {"stored": {"properties": {"path": {"properties": {"to": {"properties": {
+            "trace": {"type": "keyword"}, "values": {"type": "integer"}
+        }}}}}}}}));
+        let doc = r#"{ "stored": [ { "path": [{ "to": { "trace": "A", "values": [2, 1] } }, { "to": { "trace": "B", "values": [2, 1] } } ] }, { "path": { "to": { "trace": "C", "values": 3 } } } ] }"#;
+        assert_eq!(
+            round_trip(&m, doc),
+            r#"{"stored":[{"path":[{"to":{"trace":"A","values":[2,1]}},{"to":{"trace":"B","values":[2,1]}}]},{"path":{"to":{"trace":"C","values":3}}}]}"#
+        );
+    }
+
+    #[test]
+    fn values_in_the_array_scope_are_kept_one_by_one() {
+        // an array of objects that keeps none: a field keeping arrays below
+        // it keeps each of its values (SOURCE_KEEP_ARRAYS_IN_ARRAY), and
+        // records no offsets
+        let m = synthetic(serde_json::json!({"properties": {"o": {"properties": {
+            "f": {"type": "keyword", "synthetic_source_keep": "arrays"},
+            "g": {"type": "keyword"}
+        }}}}));
+        let doc = r#"{"o": [{"f": "b", "g": "y"}, {"f": ["c", "a"], "g": "x"}]}"#;
+        assert_eq!(round_trip(&m, doc), r#"{"o":{"f":["b","c","a"],"g":["x","y"]}}"#);
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", doc.as_bytes(), &seq).unwrap();
+        assert!(sorted_doc_values(&parsed.fields).is_empty());
+    }
+
+    #[test]
+    fn fields_without_offsets_keep_their_arrays_in_ignored_source() {
+        // a stored keyword and a text field keep arrays whole
+        let m = synthetic(serde_json::json!({"properties": {
+            "k": {"type": "keyword", "store": true, "synthetic_source_keep": "arrays"},
+            "t": {"type": "text", "store": true, "synthetic_source_keep": "arrays"},
+            "m": {"type": "keyword", "synthetic_source_keep": "arrays", "fields": {"r": {"type": "keyword"}}}
+        }}));
+        let doc = r#"{"k": ["b", "a", "b"], "t": ["y", "x"], "m": ["2", "1"]}"#;
+        assert_eq!(round_trip(&m, doc), r#"{"k":["b","a","b"],"m":["2","1"],"t":["y","x"]}"#);
+    }
+
+    #[test]
+    fn oversized_offsets_keep_the_array_in_ignored_source() {
+        let m = synthetic(serde_json::json!({"properties": {
+            "b": {"type": "boolean", "synthetic_source_keep": "arrays"},
+            "k": {"type": "keyword", "ignore_above": 3, "synthetic_source_keep": "arrays"}
+        }}));
+        // one byte per slot: more slots than a term can hold
+        let mut values = vec!["true"; 33_000];
+        values[7] = "false";
+        values.push("null");
+        let doc = format!(r#"{{"b": [{}]}}"#, values.join(","));
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", doc.as_bytes(), &seq).unwrap();
+        assert!(sorted_doc_values(&parsed.fields).is_empty());
+        assert_eq!(round_trip(&m, &doc), format!(r#"{{"b":[{}]}}"#, values.join(",")));
+        // a value over ignore_above takes no slot but keeps its place
+        let mut words = vec![r#""a""#; 33_000];
+        words.insert(5, r#""long""#);
+        let doc = format!(r#"{{"k": [{}]}}"#, words.join(","));
+        assert_eq!(round_trip(&m, &doc), format!(r#"{{"k":[{}]}}"#, words.join(",")));
+    }
+
+    #[test]
+    fn store_array_source_keeps_arrays() {
+        let m = Mapping::parse(&serde_json::json!({"properties": {"o": {"store_array_source": true, "properties": {}}}})).unwrap();
+        let Some(Mapper::Object(o)) = m.root.properties.get("o") else { panic!("an object") };
+        assert_eq!(o.source_keep, Some(SourceKeepMode::Arrays));
     }
 }

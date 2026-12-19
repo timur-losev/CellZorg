@@ -9,6 +9,7 @@
 pub mod date;
 pub mod date_formatters;
 pub mod document;
+pub mod field_array;
 pub mod geo;
 pub mod glob;
 pub mod ignored_source;

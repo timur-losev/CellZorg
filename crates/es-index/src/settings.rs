@@ -885,9 +885,6 @@ pub fn unsupported_source_config(c: &SourceConfig) -> Option<String> {
     match c.mode {
         // the _recovery_source a merge prunes is not written here yet
         SourceMode::Disabled => Some(format!("index setting [{INDEX_MAPPING_SOURCE_MODE}] set to [disabled] is not supported yet")),
-        SourceMode::Synthetic if c.keep == SourceKeepMode::Arrays => {
-            Some(format!("index setting [{INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP}] set to [arrays] is not supported yet"))
-        }
         SourceMode::Synthetic if !c.synthetic_recovery => {
             Some(format!("index setting [{INDEX_RECOVERY_USE_SYNTHETIC_SOURCE}] set to [false] is not supported yet"))
         }

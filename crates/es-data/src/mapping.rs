@@ -1132,8 +1132,11 @@ impl Mapping {
                     }
                     root.source_keep = Some(keep);
                 }
+                // ObjectMapper.TypeParser: the legacy parameter keeps
+                // arrays, whatever its value
+                "store_array_source" => root.source_keep = Some(SourceKeepMode::Arrays),
                 // include_in_all only logs a deprecation warning
-                "store_array_source" | "include_in_all" => pending.unsupported(root_unsupported(k)),
+                "include_in_all" => pending.unsupported(root_unsupported(k)),
                 // RootObjectMapper.processField
                 "date_detection" => m.date_detection = Some(node_bool(val, "date_detection")?),
                 "numeric_detection" => m.numeric_detection = Some(node_bool(val, "numeric_detection")?),
@@ -1718,7 +1721,9 @@ fn parse_object(
             }
             "properties" => parse_properties(v, full, &mut o.properties, pending)?,
             "synthetic_source_keep" => o.source_keep = Some(source_keep_mode(v)?),
-            "store_array_source" | "include_in_all" => pending.unsupported(unsupported(k)),
+            // the legacy parameter keeps arrays, whatever its value
+            "store_array_source" => o.source_keep = Some(SourceKeepMode::Arrays),
+            "include_in_all" => pending.unsupported(unsupported(k)),
             _ => remaining.push((k, v)),
         }
     }
