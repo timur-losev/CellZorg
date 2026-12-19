@@ -192,6 +192,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-19 | the total fields limit settings (37bbd6d) | 956 (36.8%): no regressions; 5 new passes: `indices.create/20_synthetic_source` (4: object, empty object, nested object with unmapped fields and unmapped arrays, kept in `_ignored_source` beyond `index.mapping.total_fields.limit` with `ignore_dynamic_beyond_limit`) and `tsdb/20_mapping` (`dynamic: false` matches `routing_path`) |
 | 2026-12-19 | `synthetic_source_keep` arrays (98503d7) | 974 (37.5%): no regressions; 18 new passes: `indices.create/21_synthetic_source_stored` (17: field, index and object `synthetic_source_keep` arrays over root, nested and object arrays, field ordering, the legacy `store_array_source`), kept by the `.offsets` doc values of keyword, ip, number, date and boolean fields and `_ignored_source` elsewhere, and `mapping/20_synthetic_source` (text with an ignored multi-field and multiple values, in order) |
 | 2026-12-19 | mapping parameter default settings (76dfca6) | 976 (37.6%): no regressions; 2 new passes: `get/100_synthetic_source` 'fields with ignore_malformed' (malformed values kept for synthetic source, 13e8275) and `search/530_ignore_above_stored_source` 'date ignore_above index level setting' (`index.mapping.ignore_above` and its siblings `ignore_malformed` and `coerce` at index creation) |
+| 2026-12-19 | the logsdb index mode (8ab7734) | 994 (38.3%): no regressions; 18 new passes: `logsdb/10_settings` (14: the mode's default `@timestamp` sort and its host.name variants, sort overrides, the routing path refusal, the default timestamp mapping) and `logsdb/20_source_mapping` (4: synthetic `_source` by default, stored allowed, disabled and include/exclude refused) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
@@ -218,6 +219,13 @@ index templates 41, put mapping 31, index stats 30), and index settings
 `-Eaction.destructive_requires_name=false` on the cz node, as the suite's
 test cluster sets it: without it every wipe of all indices is refused and
 each test meets the indices of the one before.
+
+The aggregations module's own YAML suites
+(`modules/aggregations/src/yamlRestTest`, 641 tests, triple-licensed like
+the core) are a supplementary corpus, run the same way with `--tests`:
+46 (7.2%) on 8642c28 (sub-aggregations). Their first failures are the
+aggregation types not served yet (`date_histogram` 114, `composite` 40,
+`histogram` 35, `percentiles` 21, `nested` 17, `top_hits` 16, ...).
 
 
 ## 4. L2 — differential harness
