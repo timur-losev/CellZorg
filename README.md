@@ -21,11 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 5716201 (YAML run 41), with the prefix, wildcard and regexp queries.*
+*Last updated 2026-12-19, at commit 53dfeb7 (YAML run 42), with the standard and knn retrievers, terminate_after and min_score.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **818 of 2,595 (31.5%)**, run on 5716201 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **835 of 2,595 (32.2%)**, run on 53dfeb7 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 96,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -57,6 +57,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | search stored_fields and docvalue_fields | 797 (30.7%) |
 | 2026-12-19 | get and mget stored_fields | 807 (31.1%) |
 | 2026-12-19 | prefix, wildcard and regexp queries | 818 (31.5%) |
+| 2026-12-19 | standard and knn retrievers, terminate_after, min_score | 835 (32.2%) |
 
 ## Milestones
 
