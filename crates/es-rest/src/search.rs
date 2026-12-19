@@ -349,6 +349,7 @@ impl Target<'_> {
                     max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
                     max_terms_count: search_limit(&get, INDEX_MAX_TERMS_COUNT) as usize,
                     max_docvalue_fields: search_limit(&get, "index.max_docvalue_fields_search") as usize,
+                    max_regex_length: search_limit(&get, "index.max_regex_length") as usize,
                 };
                 Ok(kinds)
             }

@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   index/query/{PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder,RegexpFlag,
+//     TermQueryBuilder}.java (fromXContent, doIndexMetadataRewrite, doToQuery)
+//   index/query/support/QueryParsers.java (parseRewriteMethod)
+//   common/lucene/search/{AutomatonQueries,CaseInsensitivePrefixQuery,CaseInsensitiveWildcardQuery,
+//     CaseInsensitiveTermQuery}.java
+//   index/mapper/{StringFieldType,TermBasedFieldType,KeywordFieldMapper,TextFieldMapper,
+//     MappedFieldType}.java (the query factories of the field types)
+//   search/runtime/{StringScriptFieldTermQuery,StringScriptFieldPrefixQuery,
+//     StringScriptFieldWildcardQuery}.java (case-insensitive queries over doc values)
+// and libs/core/src/main/java/org/elasticsearch/core/Booleans.java (parseBoolean),
+//   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java
+//   (booleanValue)
+//
+// The prefix, wildcard and regexp queries, the case-insensitive term query,
+// and the term queries of a keyword field that indexes no terms.
+//
+// On a keyword or text field that indexes terms, each is an automaton query
+// over the field's terms under a constant-score rewrite (the default,
+// constant_score_blended, or constant_score); the scoring rewrites
+// (scoring_boolean, top_terms_*) and constant_score_boolean (whose clause
+// limit Elasticsearch derives from the node's heap) are refused. On a
+// keyword field with doc values only, the queries read the doc values, as
+// Elasticsearch's DOC_VALUES_REWRITE and string script-field queries do
+// (the rewrite parameter is read and ignored there, as there). A prefix or
+// wildcard query on an unmapped field matches nothing before anything is
+// checked; a regexp query is checked and its automaton built first.
+//
+// Not modeled: the request circuit breaker's accounting of automata
+// (CircuitBreakingOperations, the SharedAutomaton cache): the same
+// determinization work limit applies, no memory estimate trips; and
+// search.allow_expensive_queries (cluster settings are not served: it is
+// always true here).
+
+use std::sync::Arc;
+
+use core_codec_lucene::automaton::{self as ops, Automaton, AutomatonError, DEFAULT_DETERMINIZE_WORK_LIMIT};
+use core_codec_lucene::regexp;
+use core_codec_lucene::search::{DvMatcher, Query};
+use serde_json::Value;
+
+use crate::dsl::{boost_value, check_boost, err, name_text, unsupported, value_to_string, DslError, FieldKind, FieldTypes};
+
+/// RegexpFlag.ALL (RegexpQueryBuilder.DEFAULT_FLAGS_VALUE): every syntax
+/// flag, the deprecated complement included
+const ALL_FLAGS: i32 = regexp::ALL | regexp::DEPRECATED_COMPLEMENT;
+
+/// The mapped types whose query factories are MappedFieldType's defaults
+/// for prefix, wildcard and regexp queries.
+const NON_STRING_TYPES: &[&str] =
+    &["long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip", "binary", "geo_point", "dense_vector"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MultiTerm {
+    Prefix,
+    Wildcard,
+    Regexp,
+}
+
+impl MultiTerm {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            MultiTerm::Prefix => "prefix",
+            MultiTerm::Wildcard => "wildcard",
+            MultiTerm::Regexp => "regexp",
+        }
+    }
+}
+
+/// A prefix, wildcard or regexp query as its builder holds it once parsed.
+#[derive(Debug)]
+pub(crate) struct Parsed {
+    pub kind: MultiTerm,
+    pub field: String,
+    pub value: String,
+    pub boost: f32,
+    pub name: Option<String>,
+    pub rewrite: Option<String>,
+    pub case_insensitive: bool,
+    pub flags: i32,
+    pub max_determinized_states: i32,
+}
+
+/// fromXContent: `{"field": "value"}` or `{"field": {options}}`.
+pub(crate) fn parse(kind: MultiTerm, body: &Value) -> Result<Parsed, DslError> {
+    let parsed = parse_options(kind, body)?;
+    check_boost(kind.name(), body, parsed.boost)?;
+    Ok(parsed)
+}
+
+/// What fromXContent reads, up to the builder's boost check.
+pub(crate) fn parse_options(kind: MultiTerm, body: &Value) -> Result<Parsed, DslError> {
+    let q = kind.name();
+    let obj = body
+        .as_object()
+        .ok_or_else(|| err("parsing_exception", format!("[{q}] query malformed, no start_object after query name")))?;
+    let mut field: Option<&str> = None;
+    let mut value = None;
+    let mut boost = 1.0f32;
+    let mut name = None;
+    let mut rewrite = None;
+    let mut case_insensitive = false;
+    let mut flags = ALL_FLAGS;
+    let mut max_determinized_states = DEFAULT_DETERMINIZE_WORK_LIMIT;
+    for (key, v) in obj {
+        if let Some(f) = field {
+            return Err(err("parsing_exception", format!("[{q}] query doesn't support multiple fields, found [{f}] and [{key}]")));
+        }
+        field = Some(key);
+        let Value::Object(options) = v else {
+            value = value_text(kind, key, v)?;
+            continue;
+        };
+        for (k, ov) in options {
+            match (kind, k.as_str()) {
+                (_, "_name") => name = Some(name_text(q, ov)?),
+                (_, "value") | (MultiTerm::Wildcard, "wildcard") => value = value_text(kind, k, ov)?,
+                (_, "boost") => boost = boost_value(q, ov)?,
+                (_, "rewrite") => rewrite = text_or_null(q, k, ov)?,
+                (_, "case_insensitive") => case_insensitive = boolean_value(q, k, ov)?,
+                (MultiTerm::Regexp, "flags") => flags = resolve_flags(text_or_null(q, k, ov)?.as_deref())?,
+                (MultiTerm::Regexp, "max_determinized_states") => max_determinized_states = int_value(q, k, ov)?,
+                (MultiTerm::Regexp, "flags_value") => flags = int_value(q, k, ov)?,
+                _ => return Err(err("parsing_exception", format!("[{q}] query does not support [{k}]"))),
+            }
+        }
+    }
+    // the builder's constructor, then its setters
+    let field = match field {
+        Some(f) if !f.is_empty() => f.to_string(),
+        _ => return Err(err("illegal_argument_exception", "field name is null or empty")),
+    };
+    let Some(value) = value else {
+        return Err(err("illegal_argument_exception", "value cannot be null"));
+    };
+    Ok(Parsed { kind, field, value, boost, name, rewrite, case_insensitive, flags, max_determinized_states })
+}
+
+/// The value as the parser reads it: parser.text() for a wildcard query
+/// (a null is an error there), parser.textOrNull() for the others.
+fn value_text(kind: MultiTerm, key: &str, v: &Value) -> Result<Option<String>, DslError> {
+    if kind == MultiTerm::Wildcard && v.is_null() {
+        return Err(unsupported(format!("[wildcard] a [{key}] of [null] is not supported yet")));
+    }
+    text_or_null(kind.name(), key, v)
+}
+
+/// XContentParser.textOrNull() of a value token. (The parser's error on
+/// an object or array names its location in the request, which is not
+/// modeled.)
+fn text_or_null(q: &str, key: &str, v: &Value) -> Result<Option<String>, DslError> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => value_to_string(v).map(Some),
+        other => Err(unsupported(format!("[{q}] a [{key}] of [{other}] is not supported yet"))),
+    }
+}
+
+/// XContentParser.booleanValue(): a boolean, or a string Booleans
+/// .parseBoolean reads (blank: false).
+pub(crate) fn boolean_value(q: &str, key: &str, v: &Value) -> Result<bool, DslError> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        Value::String(s) if !s.chars().any(|c| !java_is_whitespace(c)) => Ok(false),
+        Value::String(s) if s == "true" => Ok(true),
+        Value::String(s) if s == "false" => Ok(false),
+        Value::String(s) => Err(err(
+            "illegal_argument_exception",
+            format!("Failed to parse value [{s}] as only [true] or [false] are allowed."),
+        )),
+        other => Err(unsupported(format!("[{q}] a [{key}] of [{other}] is not supported yet"))),
+    }
+}
+
+/// Character.isWhitespace
+fn java_is_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r'
+            | '\u{1C}'..='\u{1F}'
+            | ' '
+            | '\u{1680}'
+            | '\u{2000}'..='\u{2006}'
+            | '\u{2008}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{205F}'
+            | '\u{3000}'
+    )
+}
+
+/// XContentParser.intValue() (coercing).
+fn int_value(q: &str, key: &str, v: &Value) -> Result<i32, DslError> {
+    crate::aggs::coerce_int(v).ok_or_else(|| unsupported(format!("[{q}] a [{key}] of [{v}] is not supported yet")))
+}
+
+/// RegexpFlag.resolveValue: flags joined by `|`, upper-cased; none (or
+/// an empty text) is RegExp.ALL, which leaves out the complement.
+fn resolve_flags(flags: Option<&str>) -> Result<i32, DslError> {
+    let Some(flags) = flags.filter(|f| !f.is_empty()) else {
+        return Ok(regexp::ALL);
+    };
+    let mut magic = regexp::NONE;
+    for s in flags.split('|').filter(|s| !s.is_empty()) {
+        let flag = match s.to_uppercase().as_str() {
+            "INTERSECTION" => regexp::INTERSECTION,
+            "COMPLEMENT" => regexp::DEPRECATED_COMPLEMENT,
+            "EMPTY" => regexp::EMPTY,
+            "ANYSTRING" => regexp::ANYSTRING,
+            "INTERVAL" => regexp::INTERVAL,
+            "NONE" => continue,
+            "ALL" => return Ok(ALL_FLAGS),
+            _ => return Err(err("illegal_argument_exception", format!("Unknown regexp flag [{s}]"))),
+        };
+        magic |= flag;
+    }
+    Ok(magic)
+}
+
+/// A failure while the query is built, which SearchExecutionContext
+/// .toQuery wraps (the cause's own type is not kept: DIVERGENCES D-0001).
+fn failed(message: impl std::fmt::Display) -> DslError {
+    err("query_shard_exception", format!("failed to create query: {message}"))
+}
+
+fn automaton_error(e: AutomatonError) -> DslError {
+    match e {
+        AutomatonError::Unsupported(m) => unsupported(m),
+        other => failed(other.message()),
+    }
+}
+
+/// The rewrite methods QueryParsers.parseRewriteMethod knows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rewrite {
+    /// none given, constant_score or constant_score_blended
+    ConstantScore,
+    /// constant_score_boolean: a boolean query of the terms, as many as
+    /// IndexSearcher's clause limit allows
+    ConstantScoreBoolean,
+    /// scoring_boolean and the top_terms_* methods
+    Scoring,
+}
+
+/// QueryParsers.parseRewriteMethod, with no default.
+fn parse_rewrite_method(rewrite: Option<&str>) -> Result<Rewrite, DslError> {
+    let Some(r) = rewrite else {
+        return Ok(Rewrite::ConstantScore);
+    };
+    match r {
+        "constant_score" | "constant_score_blended" => return Ok(Rewrite::ConstantScore),
+        "scoring_boolean" => return Ok(Rewrite::Scoring),
+        "constant_score_boolean" => return Ok(Rewrite::ConstantScoreBoolean),
+        _ => {}
+    }
+    // Character.isDigit and Integer.parseInt read any Unicode decimal
+    // digit; ASCII ones are read here, the others refused
+    if r.chars().any(|c| c.is_numeric() && !c.is_ascii()) {
+        return Err(unsupported(format!("a [rewrite] of [{r}] is not supported yet")));
+    }
+    if let Some(first_digit) = r.find(|c: char| c.is_ascii_digit()) {
+        let size = &r[first_digit..];
+        if !size.bytes().all(|b| b.is_ascii_digit()) || size.parse::<i32>().is_err() {
+            return Err(failed(format!("For input string: \"{size}\"")));
+        }
+        if matches!(&r[..first_digit], "top_terms_" | "top_terms_boost_" | "top_terms_blended_freqs_") {
+            return Ok(Rewrite::Scoring);
+        }
+    }
+    Err(failed(format!("Failed to parse rewrite_method [{r}]")))
+}
+
+/// A query over a field's terms scores as its rewrite method says: the
+/// constant-score ones are served. (Over doc values the method is not
+/// used.)
+fn check_rewrite(p: &Parsed, lookup: Lookup, rewrite: Rewrite) -> Result<(), DslError> {
+    match (lookup, rewrite) {
+        (Lookup::DocValues, _) | (_, Rewrite::ConstantScore) => Ok(()),
+        _ => Err(unsupported(format!(
+            "[{}] a [rewrite] of [{}] is not supported yet",
+            p.kind.name(),
+            p.rewrite.as_deref().unwrap_or_default()
+        ))),
+    }
+}
+
+/// Where a string field's queries look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Lookup {
+    /// its terms
+    Terms,
+    /// its doc values (a keyword field that indexes no terms)
+    DocValues,
+}
+
+/// MappedFieldType.failIfNotIndexedNorDocValuesFallback for a keyword or
+/// text field: where its queries look.
+pub(crate) fn string_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, DslError> {
+    match types.mapped(field) {
+        Some(m) if !m.indexed && m.doc_values => Ok(Lookup::DocValues),
+        Some(m) if !m.indexed => {
+            Err(failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values.")))
+        }
+        _ => Ok(Lookup::Terms),
+    }
+}
+
+/// KeywordFieldType.termsQuery (termQuery for one value): a TermInSetQuery
+/// (a TermQuery) over the terms, or the slow doc values set query.
+pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: bool, types: &FieldTypes) -> Result<Query, DslError> {
+    Ok(match string_lookup(field, types)? {
+        Lookup::Terms if single => Query::Term { field: field.into(), term: terms.pop().expect("one term") },
+        Lookup::Terms => Query::TermSet { field: field.into(), terms },
+        Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::Terms(terms) },
+    })
+}
+
+/// The field a prefix, wildcard or regexp query runs against: a string
+/// field's terms or doc values; MappedFieldType's default (a
+/// QueryShardException, not wrapped) for the other types.
+fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result<Lookup, DslError> {
+    let q = kind.name();
+    match types.kind(field) {
+        FieldKind::Keyword | FieldKind::Text => string_lookup(field, types),
+        FieldKind::Id => Err(unsupported(format!("[{q}] queries on the [_id] field are not supported yet"))),
+        _ => {
+            let type_name = types.mapped(field).map(|m| m.type_name).filter(|t| NON_STRING_TYPES.contains(t));
+            let Some(t) = type_name else {
+                return Err(unsupported(format!("[{q}] queries on field [{field}] of this type are not supported yet")));
+            };
+            Err(err(
+                "query_shard_exception",
+                match kind {
+                    MultiTerm::Regexp => {
+                        format!("Can only use regexp queries on keyword and text fields - not on [{field}] which is of type [{t}]")
+                    }
+                    _ => format!(
+                        "Can only use {q} queries on keyword, text and wildcard fields - not on [{field}] which is of type [{t}]"
+                    ),
+                },
+            ))
+        }
+    }
+}
+
+/// The automaton query over the field's terms or doc values.
+fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton, binary: bool) -> Query {
+    let automaton = Arc::new(automaton);
+    match lookup {
+        Lookup::Terms => Query::Automaton { field: field.into(), automaton, binary },
+        Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::Automaton { automaton, binary } },
+    }
+}
+
+/// The index.max_regex_length check of prefix and regexp queries (the
+/// value's length in UTF-16 units).
+fn check_length(kind: MultiTerm, value: &str, types: &FieldTypes) -> Result<(), DslError> {
+    let max = types.limits().max_regex_length;
+    let length = value.encode_utf16().count();
+    if length <= max {
+        return Ok(());
+    }
+    let what = match kind {
+        MultiTerm::Regexp => "regex [",
+        _ => "prefix [",
+    };
+    let query = match kind {
+        MultiTerm::Regexp => "Regexp",
+        _ => "Prefix",
+    };
+    Err(failed(format!(
+        "The length of {what}{length}] used in the {query} Query request has exceeded the allowed maximum of [{max}]. \
+         This maximum can be set by changing the [index.max_regex_length] index level setting."
+    )))
+}
+
+/// doIndexMetadataRewrite, then doToQuery and the field type's factory.
+pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError> {
+    let field = p.field.as_str();
+    let unmapped = types.kind(field) == FieldKind::Unmapped;
+    match p.kind {
+        MultiTerm::Prefix => {
+            if unmapped {
+                return Ok(Query::MatchNone);
+            }
+            check_length(p.kind, &p.value, types)?;
+            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let lookup = multi_term_lookup(p.kind, field, types)?;
+            let q = match (lookup, p.case_insensitive) {
+                // PrefixQuery: a binary automaton of the prefix's bytes
+                (_, false) => automaton_query(field, lookup, ops::prefix_automaton(p.value.as_bytes()), true),
+                // CaseInsensitivePrefixQuery over the terms
+                (Lookup::Terms, true) => {
+                    automaton_query(field, lookup, case_insensitive_prefix(&p.value).map_err(automaton_error)?, false)
+                }
+                // StringScriptFieldPrefixQuery over the doc values
+                (Lookup::DocValues, true) => Query::DocValues {
+                    field: field.into(),
+                    matcher: DvMatcher::StartsWithIgnoreCase(p.value.clone()),
+                },
+            };
+            check_rewrite(p, lookup, rewrite)?;
+            Ok(q)
+        }
+        MultiTerm::Wildcard => {
+            if unmapped {
+                return Ok(Query::MatchNone);
+            }
+            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let lookup = multi_term_lookup(p.kind, field, types)?;
+            // a keyword field's pattern goes through its normalizer, the
+            // keyword analyzer here (no normalizer is served), which
+            // leaves what it matches as it is
+            let automaton = if p.case_insensitive {
+                ops::wildcard_nfa(&p.value, ops::make_case_insensitive_char)
+                    .and_then(|nfa| ops::determinize(nfa, DEFAULT_DETERMINIZE_WORK_LIMIT))
+            } else {
+                ops::wildcard_automaton(&p.value, DEFAULT_DETERMINIZE_WORK_LIMIT)
+            };
+            let automaton = automaton.map_err(automaton_error)?;
+            check_rewrite(p, lookup, rewrite)?;
+            Ok(automaton_query(field, lookup, automaton, false))
+        }
+        MultiTerm::Regexp => {
+            check_length(p.kind, &p.value, types)?;
+            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let match_flags = if p.case_insensitive { regexp::CASE_INSENSITIVE } else { 0 };
+            // for BWC the irrelevant bits are masked, the deprecated
+            // complement kept
+            let syntax_flags = p.flags & (regexp::ALL | (p.flags & regexp::DEPRECATED_COMPLEMENT));
+            let lookup = if unmapped { None } else { Some(multi_term_lookup(p.kind, field, types)?) };
+            let pattern = collapse_consecutive_quantifiers(&p.value);
+            let automaton =
+                regexp::regexp_automaton(&pattern, syntax_flags, match_flags, p.max_determinized_states).map_err(automaton_error)?;
+            Ok(match lookup {
+                // an AutomatonQuery over a field with no terms
+                None => Query::MatchNone,
+                Some(lookup) => {
+                    check_rewrite(p, lookup, rewrite)?;
+                    automaton_query(field, lookup, automaton, false)
+                }
+            })
+        }
+    }
+}
+
+/// AutomatonQueries.caseInsensitivePrefix: each code point in either case,
+/// then any string.
+fn case_insensitive_prefix(s: &str) -> Result<Automaton, AutomatonError> {
+    let mut list: Vec<Automaton> = s.chars().map(|c| ops::make_case_insensitive_char(c as i32)).collect();
+    list.push(ops::make_any_string());
+    ops::concatenate(&list.iter().collect::<Vec<_>>())
+}
+
+/// AutomatonQueries.collapseConsecutiveQuantifiers: a run of `+`, `*` and
+/// `?` outside escapes, character classes and quoted strings becomes one
+/// operator of the same language (the same operator, else `*`).
+fn collapse_consecutive_quantifiers(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let (mut in_char_class, mut in_quoted_string, mut prev_was_quantifier) = (false, false, false);
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some() {
+            out.push(c);
+            out.push(chars.next().expect("peeked"));
+            prev_was_quantifier = false;
+        } else if in_quoted_string {
+            out.push(c);
+            in_quoted_string = c != '"';
+            prev_was_quantifier = false;
+        } else if in_char_class {
+            out.push(c);
+            in_char_class = c != ']';
+            prev_was_quantifier = false;
+        } else if c == '"' || c == '[' {
+            out.push(c);
+            in_quoted_string = c == '"';
+            in_char_class = c == '[';
+            prev_was_quantifier = false;
+        } else if matches!(c, '+' | '*' | '?') {
+            if prev_was_quantifier {
+                let existing = out.pop().expect("a quantifier");
+                out.push(if existing == c { c } else { '*' });
+            } else {
+                out.push(c);
+                prev_was_quantifier = true;
+            }
+        } else {
+            out.push(c);
+            prev_was_quantifier = false;
+        }
+    }
+    out
+}
+
+/// TermQueryBuilder.doToQuery with case_insensitive: the field type's
+/// termQueryCaseInsensitive (an unmapped field was rewritten to match
+/// nothing).
+pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+    match types.kind(field) {
+        FieldKind::Unmapped => Ok(Query::MatchNone),
+        FieldKind::Keyword | FieldKind::Text => {
+            let text = value_to_string(value)?;
+            Ok(match string_lookup(field, types)? {
+                // TermBasedFieldType: an empty value is a plain term query
+                Lookup::Terms if text.is_empty() => Query::Term { field: field.into(), term: Vec::new() },
+                Lookup::Terms => case_insensitive_term(field, &text),
+                // StringScriptFieldTermQuery: String.equalsIgnoreCase
+                Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::EqualsIgnoreCase(text) },
+            })
+        }
+        // TermBasedFieldType over the indexed value, T or F
+        FieldKind::Boolean => match crate::dsl::term_query(field, value, types)? {
+            Query::Term { term, .. } => Ok(case_insensitive_term(field, &String::from_utf8_lossy(&term))),
+            other => Ok(other),
+        },
+        FieldKind::Id => Err(unsupported("case insensitive [term] queries on the [_id] field are not supported yet")),
+        _ => {
+            let mapped = types.mapped(field);
+            match mapped.map(|m| (m.type_name, m.indexed)) {
+                // TermBasedFieldType.failIfNotIndexed
+                Some(("boolean", false)) => Err(failed(format!("Cannot search on field [{field}] since it is not indexed."))),
+                Some((t, _)) if t != "boolean" && NON_STRING_TYPES.contains(&t) => Err(err(
+                    "query_shard_exception",
+                    format!("[{field}] field which is of type [{t}], does not support case insensitive term queries"),
+                )),
+                _ => Err(unsupported(format!(
+                    "case insensitive [term] queries on field [{field}] of this type are not supported yet"
+                ))),
+            }
+        }
+    }
+}
+
+/// CaseInsensitiveTermQuery: Automata.makeCaseInsensitiveString of the term.
+fn case_insensitive_term(field: &str, text: &str) -> Query {
+    let code_points: Vec<i32> = text.chars().map(|c| c as i32).collect();
+    Query::Automaton { field: field.into(), automaton: Arc::new(ops::make_case_insensitive_string(&code_points)), binary: false }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn quantifier_runs_collapse() {
+        assert_eq!(collapse_consecutive_quantifiers("a+++b**?c?+"), "a+b*c*");
+        assert_eq!(collapse_consecutive_quantifiers("[+*?]+\"++\"\\++"), "[+*?]+\"++\"\\++");
+        assert_eq!(collapse_consecutive_quantifiers("a?*"), "a*");
+    }
+
+    #[test]
+    fn flags_resolve() {
+        assert_eq!(resolve_flags(None).unwrap(), 0xff);
+        assert_eq!(resolve_flags(Some("")).unwrap(), 0xff);
+        assert_eq!(resolve_flags(Some("intersection|complement")).unwrap(), 0x10001);
+        assert_eq!(resolve_flags(Some("NONE||EMPTY")).unwrap(), 4);
+        assert_eq!(resolve_flags(Some("EMPTY|ALL")).unwrap(), 0x100ff);
+        assert_eq!(resolve_flags(Some("EMPTY|foo")).unwrap_err().reason, "Unknown regexp flag [foo]");
+    }
+
+    #[test]
+    fn rewrite_methods_parse() {
+        assert_eq!(parse_rewrite_method(None).unwrap(), Rewrite::ConstantScore);
+        assert_eq!(parse_rewrite_method(Some("constant_score_blended")).unwrap(), Rewrite::ConstantScore);
+        assert_eq!(parse_rewrite_method(Some("top_terms_boost_10")).unwrap(), Rewrite::Scoring);
+        assert_eq!(parse_rewrite_method(Some("foo5")).unwrap_err().reason, "failed to create query: Failed to parse rewrite_method [foo5]");
+        assert_eq!(parse_rewrite_method(Some("top_terms_5x")).unwrap_err().reason, "failed to create query: For input string: \"5x\"");
+        assert_eq!(parse_rewrite_method(Some("x")).unwrap_err().reason, "failed to create query: Failed to parse rewrite_method [x]");
+    }
+
+    #[test]
+    fn parse_forms_and_errors() {
+        let p = parse(MultiTerm::Prefix, &json!({"k": "ab"})).unwrap();
+        assert_eq!((p.field.as_str(), p.value.as_str()), ("k", "ab"));
+        let p = parse(MultiTerm::Wildcard, &json!({"k": {"wildcard": "a*", "case_insensitive": "true", "boost": 2}})).unwrap();
+        assert!(p.case_insensitive && p.boost == 2.0 && p.value == "a*");
+        let p = parse(MultiTerm::Regexp, &json!({"k": {"value": "a.*", "flags": "", "max_determinized_states": "20"}})).unwrap();
+        assert_eq!((p.flags, p.max_determinized_states), (0xff, 20));
+        let e = |kind, body| parse(kind, &body).unwrap_err();
+        assert_eq!(e(MultiTerm::Prefix, json!({"k": {"foo": 1}})).reason, "[prefix] query does not support [foo]");
+        assert_eq!(e(MultiTerm::Prefix, json!({"k": null})).reason, "value cannot be null");
+        assert_eq!(e(MultiTerm::Prefix, json!({})).reason, "field name is null or empty");
+        assert_eq!(
+            e(MultiTerm::Regexp, json!({"a": "x", "b": "y"})).reason,
+            "[regexp] query doesn't support multiple fields, found [a] and [b]"
+        );
+        assert_eq!(
+            e(MultiTerm::Wildcard, json!({"k": {"value": "a", "case_insensitive": "yes"}})).reason,
+            "Failed to parse value [yes] as only [true] or [false] are allowed."
+        );
+        assert_eq!(e(MultiTerm::Prefix, json!({"k": {"value": "x"}, "boost": 2})).kind, "parsing_exception");
+    }
+}

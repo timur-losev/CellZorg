@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: apache/lucene releases/lucene/10.5.2
+// Derived from: apache/lucene releases/lucene/10.5.2 (sources listed below)
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+// Sources:
 //   lucene/core/src/java/org/apache/lucene/search/similarities/BM25Similarity.java
 //   lucene/core/src/java/org/apache/lucene/util/SmallFloat.java (byte4ToInt)
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
 //   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
 //   FieldExistsQuery,ConstantScoreQuery,PointInSetQuery,BoostQuery,
-//   DisjunctionMaxQuery,DisjunctionMaxScorer}.java
+//   DisjunctionMaxQuery,DisjunctionMaxScorer,AutomatonQuery,MultiTermQuery,
+//   MultiTermQueryConstantScoreBlendedWrapper,DocValuesRewriteMethod}.java
+//   lucene/core/src/java/org/apache/lucene/document/SortedSetDocValuesField.java
+//     (newSlowExactQuery, newSlowSetQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
-// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
-// Method: direct-port
 //
 // Search runtime over IndexReader leaves:
 // - TermQuery scored with BM25 (k1 1.2, b 0.75) using corpus-wide stats
@@ -17,6 +21,11 @@
 // - LongRange, IntRange and PointRange (PointRangeQuery) and PointSet
 //   (PointInSetQuery) as constant-score (1.0) queries;
 // - FieldExists (norms, else doc values) and ConstantScore: score 1.0;
+// - AutomatonQuery under a constant-score rewrite (the default blended one
+//   and the others): the docs of every term the automaton accepts, score
+//   1.0; DocValues: the docs whose SORTED / SORTED_SET values a matcher
+//   accepts (DOC_VALUES_REWRITE, the slow doc values term queries, the
+//   string script-field queries over doc values), score 1.0;
 // - BoostQuery: the boost is pushed down into the leaves' weights (times
 //   the boost the parent hands down): BM25's weight, a constant-score
 //   query's score, a kNN result's score;
@@ -32,6 +41,9 @@
 // Top-k by (score desc, global docID asc). Scores are bit-equal to Lucene.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use crate::automaton::Automaton;
 
 use crate::reader::{BoxErr, IndexReader};
 
@@ -162,6 +174,43 @@ pub enum Query {
     /// scoring its best disjunct's score plus `tie_breaker` times the sum
     /// of the others'. Build it with `Query::dis_max` (the rewrite).
     DisMax { disjuncts: Vec<Query>, tie_breaker: f32 },
+    /// AutomatonQuery (PrefixQuery, WildcardQuery, RegexpQuery, ...) under
+    /// a constant-score rewrite: the docs of every term of the field the
+    /// automaton accepts (a binary automaton reads the term's bytes, else
+    /// its code points); constant score 1.0
+    Automaton { field: String, automaton: Arc<Automaton>, binary: bool },
+    /// A query answered from the field's SORTED / SORTED_SET doc values:
+    /// the docs holding a value the matcher accepts; constant score 1.0
+    DocValues { field: String, matcher: DvMatcher },
+}
+
+/// Which doc values a `Query::DocValues` accepts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DvMatcher {
+    /// SortedSetDocValuesField.newSlowSetQuery (newSlowExactQuery for one)
+    Terms(Vec<Vec<u8>>),
+    /// an AutomatonQuery under MultiTermQuery.DOC_VALUES_REWRITE
+    Automaton { automaton: Arc<Automaton>, binary: bool },
+    /// a value String.equalsIgnoreCase to the text (read as a String: its
+    /// UTF-8 decoded, malformed bytes replaced)
+    EqualsIgnoreCase(String),
+    /// a value starting with the text, ignoring case (regionMatches)
+    StartsWithIgnoreCase(String),
+}
+
+impl DvMatcher {
+    pub fn accepts(&self, value: &[u8]) -> bool {
+        match self {
+            DvMatcher::Terms(terms) => terms.iter().any(|t| t == value),
+            DvMatcher::Automaton { automaton, binary } => automaton.accepts_term(value, *binary),
+            DvMatcher::EqualsIgnoreCase(text) => {
+                crate::java_char::equals_ignore_case(text, &String::from_utf8_lossy(value))
+            }
+            DvMatcher::StartsWithIgnoreCase(prefix) => {
+                crate::java_char::starts_with(&String::from_utf8_lossy(value), prefix, true)
+            }
+        }
+    }
 }
 
 impl Query {
@@ -350,7 +399,9 @@ fn build_scorers(
         | Query::TermSet { .. }
         | Query::FieldExists { .. }
         | Query::DocScores(_)
-        | Query::Rewrite(_) => {}
+        | Query::Rewrite(_)
+        | Query::Automaton { .. }
+        | Query::DocValues { .. } => {}
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
@@ -570,6 +621,37 @@ fn eval_leaf(
             for st in states {
                 for (doc, _) in seg.postings(field, &st)? {
                     out.insert(doc, boost);
+                }
+            }
+            Ok(out)
+        }
+        Query::Automaton { field, automaton, binary } => {
+            let mut out = Matches::new();
+            let states: Vec<_> = match seg.field_data(field)? {
+                Some(data) => data
+                    .terms
+                    .iter()
+                    .filter(|(term, _)| automaton.accepts_term(term, *binary))
+                    .map(|(_, state)| state.clone())
+                    .collect(),
+                None => return Ok(out),
+            };
+            for st in states {
+                for (doc, _) in seg.postings(field, &st)? {
+                    out.insert(doc, boost);
+                }
+            }
+            Ok(out)
+        }
+        Query::DocValues { field, matcher } => {
+            let mut out = Matches::new();
+            let Some((ords, terms)) = seg.ordinal_dv_by_doc(field)? else {
+                return Ok(out);
+            };
+            let accepted: Vec<bool> = terms.iter().map(|t| matcher.accepts(t)).collect();
+            for (doc, doc_ords) in ords.iter().enumerate() {
+                if doc_ords.iter().any(|o| accepted[*o as usize]) {
+                    out.insert(doc as i32, boost);
                 }
             }
             Ok(out)

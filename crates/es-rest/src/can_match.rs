@@ -8,7 +8,7 @@
 //   action/search/CanMatchPreFilterSearchPhase.java (getResult)
 //   index/query/{AbstractQueryBuilder,BoolQueryBuilder,TermQueryBuilder,TermsQueryBuilder,RangeQueryBuilder,
 //     ExistsQueryBuilder,IdsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,ConstantScoreQueryBuilder,
-//     Rewriteable}.java,
+//     PrefixQueryBuilder,WildcardQueryBuilder,Rewriteable}.java,
 //     search/vectors/KnnVectorQueryBuilder.java (the rewrites), search/internal/ShardSearchRequest.java
 //     (RequestRewritable, parseAliasFilter), index/mapper/DateFieldMapper.java (isFieldWithinQuery)
 //
@@ -34,7 +34,8 @@
 // match_none; only should clauses, all match_none: match_none), `terms`
 // with no values and `ids` with no ids (match_none in every context),
 // `knn` with a filter that is match_none; against the mapping, `term`,
-// `terms` and `exists` on a field it does not have (match_none; `match`
+// `terms`, `prefix`, `wildcard` and `exists` on a field it does not have
+// (match_none; `match`
 // and `match_phrase` turn into a term query only under a keyword
 // analyzer, which leaves a mapped field mapped); against a searcher,
 // `range` on an unmapped field or on a date field whose values on the
@@ -155,7 +156,9 @@ pub fn rewrite(query: &Value, ctx: &Context) -> Rewrite {
         "match_all" => Ok(MatchAll),
         "match_none" => Ok(MatchNone),
         "bool" => rewrite_bool(body, ctx),
-        "term" => Ok(single_entry(body).map_or(Other, |(field, _)| unmapped_to_none(field, ctx))),
+        // TermQueryBuilder, PrefixQueryBuilder, WildcardQueryBuilder
+        // .doIndexMetadataRewrite
+        "term" | "prefix" | "wildcard" => Ok(single_entry(body).map_or(Other, |(field, _)| unmapped_to_none(field, ctx))),
         "terms" => rewrite_terms(body, ctx),
         "range" => rewrite_range(body, ctx),
         "exists" => rewrite_exists(body, ctx),

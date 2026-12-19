@@ -32,6 +32,7 @@ pub mod knn;
 pub mod legacy_templates;
 pub mod media_type;
 pub mod multi_get;
+pub mod multi_term;
 pub mod nested_helper;
 pub mod number_query;
 pub mod path_trie;

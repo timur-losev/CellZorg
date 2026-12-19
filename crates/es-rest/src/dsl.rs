@@ -29,7 +29,9 @@
 //   server/src/main/java/org/elasticsearch/indices/IndicesModule.java
 //     (initBuiltInMetadataMappers: the metadata field names)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (getMaxResultWindow,
-//     getMaxTermsCount: the limits a query reads as it is built)
+//     getMaxTermsCount, getMaxRegexLength: the limits a query reads as it is built)
+//   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,BooleanFieldMapper,
+//     KeywordFieldMapper}.java (the term queries of a field that indexes no terms)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -169,21 +171,40 @@ pub enum ExistsVia {
 }
 
 /// A mapped field (an entry of MappingLookup's field types): its query
-/// kind, how `exists` finds it and, for text fields, the analyzers of its
-/// TextSearchInfo.
+/// kind, how `exists` finds it, for text fields the analyzers of its
+/// TextSearchInfo, whether it indexes terms (or points) and has doc
+/// values, and its type's name (MappedFieldType.typeName; empty when not
+/// known, a field inferred from field infos).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MappedField {
     pub kind: FieldKind,
     pub exists: ExistsVia,
     pub search_analyzer: Analyzer,
     pub search_quote_analyzer: Analyzer,
+    pub indexed: bool,
+    pub doc_values: bool,
+    pub type_name: &'static str,
 }
 
 impl MappedField {
     pub fn new(kind: FieldKind, exists: ExistsVia) -> Self {
-        MappedField { kind, exists, search_analyzer: Analyzer::Standard, search_quote_analyzer: Analyzer::Standard }
+        MappedField {
+            kind,
+            exists,
+            search_analyzer: Analyzer::Standard,
+            search_quote_analyzer: Analyzer::Standard,
+            indexed: true,
+            doc_values: true,
+            type_name: "",
+        }
     }
 }
+
+/// The names of the field types a mapping served here holds.
+const TYPE_NAMES: &[&str] = &[
+    "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip",
+    "binary", "geo_point", "dense_vector",
+];
 
 /// A nested object's includes, as its mapping source shows them (the
 /// values NestedObjectMapper.Builder.build settled on).
@@ -211,12 +232,14 @@ pub struct QueryLimits {
     pub max_terms_count: usize,
     /// index.max_docvalue_fields_search
     pub max_docvalue_fields: usize,
+    /// index.max_regex_length
+    pub max_regex_length: usize,
 }
 
 impl Default for QueryLimits {
     /// IndexSettings' defaults
     fn default() -> Self {
-        QueryLimits { max_result_window: 10_000, max_terms_count: 65_536, max_docvalue_fields: 100 }
+        QueryLimits { max_result_window: 10_000, max_terms_count: 65_536, max_docvalue_fields: 100, max_regex_length: 1_000 }
     }
 }
 
@@ -263,7 +286,7 @@ impl FieldTypes<'_> {
         m.limits
     }
 
-    fn mapped(&self, field: &str) -> Option<&MappedField> {
+    pub(crate) fn mapped(&self, field: &str) -> Option<&MappedField> {
         let FieldTypes::Mapping(m) = self;
         m.get(field)
     }
@@ -449,15 +472,23 @@ fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     }
 }
 
-/// The query kind of a mapped field. Numeric and date queries run over
-/// points: a field without them (`index: false`, doc values only) is not
-/// queryable yet.
+/// Whether a mapped field indexes terms or points (`index`, true by
+/// default).
+fn mapped_indexed(def: &Value) -> bool {
+    !matches!(def.get("index"), Some(Value::Bool(false))) && def.get("index").and_then(Value::as_str) != Some("false")
+}
+
+/// The query kind of a mapped field. Numeric, date and boolean queries run
+/// over points or terms: a field without them (`index: false`, doc values
+/// only) is not queryable yet; nor is a text field that indexes no terms
+/// (Elasticsearch answers its queries by re-analyzing its values). A
+/// keyword field without terms is queried through its doc values.
 fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
-    let indexed = !matches!(def.get("index"), Some(Value::Bool(false))) && def.get("index").and_then(Value::as_str) != Some("false");
+    let indexed = mapped_indexed(def);
     match ty {
-        "text" => FieldKind::Text,
+        "text" if indexed => FieldKind::Text,
         "keyword" => FieldKind::Keyword,
-        "boolean" => FieldKind::Boolean,
+        "boolean" if indexed => FieldKind::Boolean,
         "date" if indexed => date_kind(def),
         other => match NumberType::from_name(other) {
             Some(t) if indexed => FieldKind::Number(t),
@@ -485,6 +516,9 @@ fn date_kind(def: &Value) -> FieldKind {
 /// that differs from them); one cz does not port makes it unqueryable.
 fn mapped_field(ty: &str, def: &Value) -> MappedField {
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
+    f.indexed = ty != "binary" && mapped_indexed(def);
+    f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary"));
+    f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     if ty == "text" {
         let name = |k: &str, default: &'static str| def.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
         let index = name("analyzer", "default");
@@ -584,7 +618,7 @@ pub struct DslError {
     pub reason: String,
 }
 
-fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
+pub(crate) fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
     DslError { kind, reason: reason.into() }
 }
 
@@ -592,7 +626,7 @@ pub(crate) fn unsupported(reason: impl Into<String>) -> DslError {
     err("unsupported_query_exception", reason)
 }
 
-fn value_to_string(v: &Value) -> Result<String, DslError> {
+pub(crate) fn value_to_string(v: &Value) -> Result<String, DslError> {
     match v {
         Value::String(s) => Ok(s.clone()),
         Value::Number(n) => Ok(n.to_string()),
@@ -628,7 +662,7 @@ fn check_keys(name: &str, obj: &serde_json::Map<String, Value>, allowed: &[&str]
 
 /// AbstractQueryBuilder.BOOST_FIELD as a query's parser reads it
 /// (parser.floatValue()): a number, or text Float.parseFloat reads.
-fn boost_value(name: &str, v: &Value) -> Result<f32, DslError> {
+pub(crate) fn boost_value(name: &str, v: &Value) -> Result<f32, DslError> {
     match v {
         Value::Number(n) => Ok(match (n.as_i64(), n.as_u64()) {
             (Some(i), _) => i as f32,
@@ -643,7 +677,7 @@ fn boost_value(name: &str, v: &Value) -> Result<f32, DslError> {
 /// AbstractQueryBuilder.boost: a negative boost (by Float.compare, so -0.0
 /// too) fails as the parser sets it, the message printing the builder as
 /// it is then.
-fn check_boost(name: &str, body: &Value, boost: f32) -> Result<(), DslError> {
+pub(crate) fn check_boost(name: &str, body: &Value, boost: f32) -> Result<(), DslError> {
     if boost < 0.0 || (boost == 0.0 && boost.is_sign_negative()) {
         return Err(match crate::query_builder_json::negative_boost_message(name, body) {
             Some(m) => err("illegal_argument_exception", m),
@@ -667,7 +701,7 @@ fn standard_fields(name: &str, o: &serde_json::Map<String, Value>, body: &Value)
 }
 
 /// The `_name` text (parser.text() of a value).
-fn name_text(name: &str, v: &Value) -> Result<String, DslError> {
+pub(crate) fn name_text(name: &str, v: &Value) -> Result<String, DslError> {
     match v {
         Value::String(s) => Ok(s.clone()),
         Value::Number(_) | Value::Bool(_) => Ok(crate::json::value(v)),
@@ -760,9 +794,9 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         "exists" => parse_exists(body, types, cx),
         "term" => {
             let (field, spec) = single_field("term", body)?;
-            let (value, (boost, name)) = match spec {
+            let (value, (boost, name), case_insensitive) = match spec {
                 Value::Object(o) => {
-                    check_keys("term", o, &["value", "term", "boost", "_name"])?;
+                    check_keys("term", o, &["value", "term", "boost", "_name", "case_insensitive"])?;
                     // TermQueryBuilder: `term` and `value` both set the
                     // value, the last one given winning
                     let value = o
@@ -771,11 +805,20 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                         .last()
                         .map(|(_, v)| v)
                         .ok_or_else(|| err("parsing_exception", "[term] value missing"))?;
-                    (value, standard_fields("term", o, body)?)
+                    let case_insensitive = match o.get("case_insensitive") {
+                        Some(v) => crate::multi_term::boolean_value("term", "case_insensitive", v)?,
+                        None => false,
+                    };
+                    (value, standard_fields("term", o, body)?, case_insensitive)
                 }
-                other => (other, (1.0, None)),
+                other => (other, (1.0, None), false),
             };
-            named(cx, "term", name, Query::boosted(term_query(field, value, types)?, boost))
+            let q = if case_insensitive {
+                crate::multi_term::term_query_case_insensitive(field, value, types)?
+            } else {
+                term_query(field, value, types)?
+            };
+            named(cx, "term", name, Query::boosted(q, boost))
         }
         "constant_score" => parse_constant_score(body, types, cx),
         "dis_max" => parse_dis_max(body, types, cx),
@@ -815,13 +858,12 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                 ));
             }
             let q = match kind {
-                FieldKind::Keyword | FieldKind::Text => Query::TermSet {
-                    field: field.into(),
-                    terms: arr
-                        .iter()
-                        .map(|v| value_to_string(v).map(String::into_bytes))
-                        .collect::<Result<_, _>>()?,
-                },
+                FieldKind::Keyword | FieldKind::Text => crate::multi_term::string_terms_query(
+                    field,
+                    arr.iter().map(|v| value_to_string(v).map(String::into_bytes)).collect::<Result<_, _>>()?,
+                    false,
+                    types,
+                )?,
                 FieldKind::Id => id_terms(arr)?,
                 FieldKind::Number(t) => crate::number_query::terms_query(t, field, arr)?,
                 FieldKind::Unmapped => Query::MatchNone,
@@ -977,6 +1019,17 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             named(cx, "bool", name, Query::boosted(bool_query(must, should, must_not, filter), boost))
         }
         "nested" => parse_nested(body, types, cx),
+        "prefix" | "wildcard" | "regexp" => {
+            use crate::multi_term::MultiTerm;
+            let kind = match name.as_str() {
+                "prefix" => MultiTerm::Prefix,
+                "wildcard" => MultiTerm::Wildcard,
+                _ => MultiTerm::Regexp,
+            };
+            let parsed = crate::multi_term::parse(kind, body)?;
+            let q = crate::multi_term::to_query(&parsed, types)?;
+            named(cx, kind.name(), parsed.name, Query::boosted(q, parsed.boost))
+        }
         "knn" => match &mut cx.knn {
             // AbstractQueryBuilder.parseInnerQueryBuilder
             Some(_) if !body.is_object() => {
@@ -1217,14 +1270,13 @@ fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
     Ok(Query::TermSet { field: "_id".into(), terms: ids.iter().map(|i| es_codec::uid::encode_id(i)).collect() })
 }
 
-fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
     match types.kind(field) {
         // termQuery is termsQuery of the one value
         FieldKind::Id => id_terms(std::slice::from_ref(value)),
-        FieldKind::Keyword | FieldKind::Text => Ok(Query::Term {
-            field: field.into(),
-            term: value_to_string(value)?.into_bytes(),
-        }),
+        FieldKind::Keyword | FieldKind::Text => {
+            crate::multi_term::string_terms_query(field, vec![value_to_string(value)?.into_bytes()], true, types)
+        }
         FieldKind::Number(t) => crate::number_query::term_query(t, field, value),
         FieldKind::Date(formatter) => {
             // termQuery -> rangeQuery(v, v, true, true): [parse(v), parse_up(v)],
@@ -1487,7 +1539,7 @@ mod tests {
     fn index_limits_bound_terms_and_ids() {
         let mut m = FieldMap::new();
         m.insert("k".to_string(), MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists));
-        m.limits = QueryLimits { max_result_window: 2, max_terms_count: 2, max_docvalue_fields: 100 };
+        m.limits = QueryLimits { max_result_window: 2, max_terms_count: 2, ..QueryLimits::default() };
         let types = FieldTypes::Mapping(&m);
         assert!(parse_query(&json!({"terms": {"k": ["a", "b"]}}), &types).is_ok());
         let e = parse_query(&json!({"terms": {"k": ["a", "b", "a"]}}), &types).unwrap_err();

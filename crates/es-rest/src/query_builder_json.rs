@@ -10,8 +10,8 @@
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,ExistsQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,BoolQueryBuilder,NestedQueryBuilder,ConstantScoreQueryBuilder,
-//   DisMaxQueryBuilder}.java (doXContent; fromXContent: what each builder
-//   holds when its boost is set)
+//   DisMaxQueryBuilder,PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder}.java
+//   (doXContent; fromXContent: what each builder holds when its boost is set)
 //   libs/core/src/main/java/org/elasticsearch/core/Strings.java and
 //   server/src/main/java/org/elasticsearch/common/Strings.java (toString(ToXContent, pretty, human))
 //
@@ -28,6 +28,7 @@ use core_codec_lucene::java_hash::JavaHashSet;
 use serde_json::{Map, Value};
 
 use crate::json::{java_float, string, value as json_value};
+use crate::multi_term::MultiTerm;
 
 /// What the builder holds: all it parsed (an inner query), or what it
 /// holds when its own boost is set.
@@ -75,6 +76,9 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "nested" => nested(body, stage)?,
         "constant_score" => constant_score(body, stage)?,
         "dis_max" => dis_max(body, stage)?,
+        "prefix" => multi_term(MultiTerm::Prefix, body, stage)?,
+        "wildcard" => multi_term(MultiTerm::Wildcard, body, stage)?,
+        "regexp" => multi_term(MultiTerm::Regexp, body, stage)?,
         _ => return None,
     };
     Some(format!("{{{}:{inner}}}", string(name)))
@@ -177,16 +181,53 @@ fn field_query(body: &Value, value_key: &str) -> Option<(String, Map<String, Val
     Some((field.clone(), opts))
 }
 
-/// BaseTermQueryBuilder.doXContent (no case_insensitive: not served): the
-/// value (given as `value` or `term`, the last one winning); the name is
-/// set after the boost.
+/// BaseTermQueryBuilder.doXContent: the value (given as `value` or `term`,
+/// the last one winning); the name and case_insensitive are set after the
+/// boost (a built query with case_insensitive is not printed here).
 fn term(body: &Value, stage: Stage) -> Option<String> {
     let (field, o) = field_query(body, "value")?;
+    if stage == Stage::Built && o.contains_key("case_insensitive") {
+        return None;
+    }
     let mut f = Obj::new();
     let value = o.iter().filter(|(k, _)| *k == "value" || *k == "term").last()?.1;
     f.field("value", scalar(value)?);
     boost_and_name(&mut f, &o, stage, false)?;
     Some(Obj::new().field(&field, f.done()).done())
+}
+
+/// PrefixQueryBuilder, WildcardQueryBuilder and RegexpQueryBuilder
+/// .doXContent: the rewrite, the flags and max_determinized_states are set
+/// before the boost, case_insensitive and the name after it; the boost is
+/// always printed (printBoostAndQueryName).
+fn multi_term(kind: MultiTerm, body: &Value, stage: Stage) -> Option<String> {
+    let p = crate::multi_term::parse_options(kind, body).ok()?;
+    let built = stage == Stage::Built;
+    let mut f = Obj::new();
+    let value_key = if kind == MultiTerm::Wildcard { "wildcard" } else { "value" };
+    f.field(value_key, string(&p.value));
+    if kind == MultiTerm::Regexp {
+        f.field("flags_value", p.flags.to_string());
+        if built && p.case_insensitive {
+            f.field("case_insensitive", "true".into());
+        }
+        f.field("max_determinized_states", p.max_determinized_states.to_string());
+        if let Some(r) = &p.rewrite {
+            f.field("rewrite", string(r));
+        }
+    } else {
+        if let Some(r) = &p.rewrite {
+            f.field("rewrite", string(r));
+        }
+        if built && p.case_insensitive {
+            f.field("case_insensitive", "true".into());
+        }
+    }
+    f.field("boost", java_float(if built { p.boost } else { 1.0 }));
+    if let (true, Some(n)) = (built, &p.name) {
+        f.field("_name", string(n));
+    }
+    Some(Obj::new().field(&p.field, f.done()).done())
 }
 
 /// TermsQueryBuilder.doXContent (values only, no lookup); boost then name.

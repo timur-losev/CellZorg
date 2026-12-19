@@ -1,0 +1,147 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-mt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mt",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.max_regex_length": 14
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "kdv": {
+      "type": "keyword",
+      "index": false
+     },
+     "knone": {
+      "type": "keyword",
+      "index": false,
+      "doc_values": false
+     },
+     "t": {
+      "type": "text"
+     },
+     "l": {
+      "type": "long"
+     },
+     "b": {
+      "type": "boolean"
+     },
+     "ip": {
+      "type": "ip"
+     },
+     "d": {
+      "type": "date"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mt/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "k": {
+      "value": "q",
+      "foo": 1
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mt/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "k": "q",
+     "t": "x"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mt/_search",
+  "body": {
+   "query": {
+    "wildcard": "q"
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mt/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "k": {
+      "value": "q",
+      "max_determinized_states": 5,
+      "bogus": true
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mt/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": [
+      {
+       "regexp": {
+        "k": {
+         "value": "q.*",
+         "case_insensitive": true,
+         "_name": "n",
+         "boost": 2
+        }
+       }
+      },
+      {
+       "wildcard": {
+        "k": {
+         "value": "q*",
+         "case_insensitive": true,
+         "rewrite": "constant_score"
+        }
+       }
+      },
+      {
+       "prefix": {
+        "k": "q"
+       }
+      }
+     ],
+     "boost": -1
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mt",
+  "compare": false
+ }
+]

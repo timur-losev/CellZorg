@@ -7,6 +7,7 @@
 // segments_N commit, per-segment .si, .fnm field infos, .cfe compound entries.
 // Postings/stored-fields/doc-values readers are the next increment.
 
+pub mod automaton;
 pub mod codec_util;
 pub mod compound;
 pub mod doc_values;
@@ -22,6 +23,7 @@ pub mod index_sort;
 pub mod index_writer;
 pub mod indexing_chain;
 pub mod input;
+pub mod java_char;
 pub mod java_hash;
 pub mod lucene104_codec;
 pub mod lz4;
@@ -38,6 +40,7 @@ pub mod positions;
 pub mod postings;
 pub mod postings_writer;
 pub mod reader;
+pub mod regexp;
 pub mod rewrite;
 pub mod search;
 pub mod segment_info;
