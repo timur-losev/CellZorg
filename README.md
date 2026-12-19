@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 7d616b8 (YAML run 51), with `synthetic_source_keep` arrays: arrays of keyword, ip, number, date and boolean fields kept in order by their `.offsets` doc values, other arrays in `_ignored_source`, as Elasticsearch keeps them.*
+*Last updated 2026-12-19, at commit 829f5fc (YAML run 52), with the mapping parameter default settings (`index.mapping.ignore_malformed`, `coerce`, `ignore_above`) and the logsdb index mode: synthetic `_source` keeping arrays, the `@timestamp` index sort, the best_compression codec, the legacy postings and time series doc-values formats, doc-values skippers and K-ordered auto ids, with segments byte-identical to Elasticsearch's. The YAML count is from the build before logsdb.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **974 of 2,595 (37.5%)**, run on 98503d7 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **976 of 2,595 (37.6%)**, run on 76dfca6 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 112,500 lines of Rust |
+| Code | 7 crates, about 113,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -67,6 +67,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | ES812 postings (a disk-format change) | 951 (36.6%) |
 | 2026-12-19 | total fields limit | 956 (36.8%) |
 | 2026-12-19 | synthetic_source_keep arrays | 974 (37.5%) |
+| 2026-12-19 | mapping parameter default settings | 976 (37.6%) |
 
 ## Milestones
 
@@ -88,7 +89,7 @@ A single node with one copy of each shard (primaries only).
 
 | Area | Status | Details |
 |---|---|---|
-| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
+| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges); logsdb indices (ES812 postings, ES819 doc values, the `@timestamp` sort with its skip index). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
 | Shard engine | Done for one node | translog, refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
@@ -106,10 +107,12 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The logsdb and columnar index modes (about 200 failing YAML tests
-   involve these modes).
-2. Sub-aggregations and `date_histogram`, then the cluster state and
+1. Sub-aggregations and `date_histogram`, then the cluster state and
    nodes info APIs.
+2. The columnar and logsdb_columnar index modes (about 110 failing YAML
+   tests). They need the ColumNAR doc-values codec (`libs/columnar`,
+   about 18,000 lines of Java), a port of its own. The logsdb mode is
+   done.
 
 ## Repository layout
 
