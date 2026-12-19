@@ -24,6 +24,7 @@ pub mod get_index;
 pub use es_index::glob;
 pub mod health;
 pub mod http;
+pub mod ip_query;
 pub mod index_block;
 pub mod index_versions;
 pub mod indices_options;

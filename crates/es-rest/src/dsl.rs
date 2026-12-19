@@ -34,6 +34,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,BooleanFieldMapper,
 //     KeywordFieldMapper}.java (the term queries of a field that indexes no terms;
 //     BooleanFieldType.termsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
+//     (rangeQuery: no relation, the time zone and format ignored)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -160,6 +162,8 @@ pub enum FieldKind {
     /// ES `date`: epoch millis in 1D long points, and the field's
     /// formatter (its `format` with its `locale`)
     Date(&'static es_data::date::DateFormatter),
+    /// ES `ip`: 16-byte InetAddressPoint points (ip_query.rs)
+    Ip,
     Unmapped,
     Unsupported,
 }
@@ -493,6 +497,7 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
         "keyword" => FieldKind::Keyword,
         "boolean" => FieldKind::Boolean,
         "date" => date_kind(def),
+        "ip" => FieldKind::Ip,
         other => match NumberType::from_name(other) {
             Some(t) => FieldKind::Number(t),
             _ => FieldKind::Unsupported,
@@ -916,6 +921,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                         Ok(Query::SortedNumericRange { field: field.into(), lo: b, hi: b })
                     })?,
                 },
+                FieldKind::Ip => {
+                    let points = field_lookup(field, types)? == Lookup::Terms;
+                    crate::ip_query::terms_query(field, arr, points).map_err(to_query_failure)?
+                }
                 FieldKind::Unmapped => Query::MatchNone,
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
@@ -1006,6 +1015,11 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     let points = field_lookup(field, types)? == Lookup::Terms;
                     let bounds = range_bounds(o);
                     crate::number_query::range_query(t, field, bounds.from, bounds.to, points).map_err(to_query_failure)?
+                }
+                FieldKind::Ip => {
+                    let points = field_lookup(field, types)? == Lookup::Terms;
+                    let bounds = range_bounds(o);
+                    crate::ip_query::range_query(field, bounds.from, bounds.to, points).map_err(to_query_failure)?
                 }
                 FieldKind::Unmapped => Query::MatchNone,
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
@@ -1351,6 +1365,10 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
                 Lookup::Terms => Query::Term { field: field.into(), term: boolean_term(b) },
                 Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo: b as i64, hi: b as i64 },
             })
+        }
+        FieldKind::Ip => {
+            let points = field_lookup(field, types)? == Lookup::Terms;
+            crate::ip_query::term_query(field, value, points).map_err(to_query_failure)
         }
         FieldKind::Unmapped => Ok(Query::MatchNone),
         FieldKind::Unsupported => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),

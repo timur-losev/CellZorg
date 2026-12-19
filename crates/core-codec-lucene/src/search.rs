@@ -11,7 +11,8 @@
 //   DisjunctionMaxQuery,DisjunctionMaxScorer,AutomatonQuery,MultiTermQuery,
 //   MultiTermQueryConstantScoreBlendedWrapper,DocValuesRewriteMethod}.java
 //   lucene/core/src/java/org/apache/lucene/document/SortedSetDocValuesField.java
-//     (newSlowExactQuery, newSlowSetQuery)
+//     (newSlowExactQuery, newSlowSetQuery, newSlowRangeQuery)
+//   lucene/core/src/java/org/apache/lucene/search/SortedSetDocValuesRangeQuery.java
 //   lucene/core/src/java/org/apache/lucene/document/{SortedNumericDocValuesField,
 //   SortedNumericDocValuesRangeQuery}.java (newSlowRangeQuery, newSlowExactQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
@@ -208,6 +209,9 @@ pub enum DvMatcher {
     EqualsIgnoreCase(String),
     /// a value starting with the text, ignoring case (regionMatches)
     StartsWithIgnoreCase(String),
+    /// SortedSetDocValuesField.newSlowRangeQuery with both bounds
+    /// inclusive: a value within [lower, upper] in unsigned byte order
+    Range { lower: Vec<u8>, upper: Vec<u8> },
 }
 
 impl DvMatcher {
@@ -221,6 +225,7 @@ impl DvMatcher {
             DvMatcher::StartsWithIgnoreCase(prefix) => {
                 crate::java_char::starts_with(&String::from_utf8_lossy(value), prefix, true)
             }
+            DvMatcher::Range { lower, upper } => lower.as_slice() <= value && value <= upper.as_slice(),
         }
     }
 }

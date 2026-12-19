@@ -4,6 +4,7 @@
 //   lucene/core/src/java/org/apache/lucene/document/DoublePoint.java (nextUp, nextDown, encodeDimension)
 //   lucene/core/src/java/org/apache/lucene/document/IntPoint.java (encodeDimension)
 //   lucene/core/src/java/org/apache/lucene/document/LongPoint.java (encodeDimension)
+//   lucene/core/src/java/org/apache/lucene/document/InetAddressPoint.java (nextUp, nextDown)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -11,7 +12,21 @@
 // them are built: each value encoded to the sortable bytes its point type
 // indexes, so that unsigned byte order is numeric order. The float and
 // double steps treat the two zeros as distinct neighbours (-0 below +0),
-// as Float.compare and Double.compare order them.
+// as Float.compare and Double.compare order them. An address steps in its
+// 16-byte encoding (NumericUtils.add / subtract of one), an IPv4 address
+// stepping through the IPv4-mapped range like any other.
+
+/// InetAddressPoint.nextUp over the 16-byte encoding: None for the
+/// maximum address (all ones), which has no successor.
+pub fn inet_next_up(address: &[u8; 16]) -> Option<[u8; 16]> {
+    u128::from_be_bytes(*address).checked_add(1).map(u128::to_be_bytes)
+}
+
+/// InetAddressPoint.nextDown over the 16-byte encoding: None for the
+/// minimum address (all zeros).
+pub fn inet_next_down(address: &[u8; 16]) -> Option<[u8; 16]> {
+    u128::from_be_bytes(*address).checked_sub(1).map(u128::to_be_bytes)
+}
 
 /// IntPoint.encodeDimension: NumericUtils.intToSortableBytes.
 pub fn encode_int(v: i32) -> Vec<u8> {
@@ -107,5 +122,21 @@ mod tests {
         assert_eq!(encode_int(-1), vec![0x7f, 0xff, 0xff, 0xff]);
         assert_eq!(encode_long(0), vec![0x80, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(float_to_sortable_int(f32::NAN), 0x7fc0_0000);
+    }
+
+    #[test]
+    fn addresses_step_with_carries() {
+        let mut v4 = [0u8; 16];
+        v4[10] = 0xff;
+        v4[11] = 0xff;
+        v4[15] = 0xff;
+        let up = inet_next_up(&v4).unwrap();
+        assert_eq!(&up[12..], &[0, 0, 1, 0]);
+        assert_eq!(inet_next_down(&up), Some(v4));
+        assert_eq!(inet_next_up(&[0xff; 16]), None);
+        assert_eq!(inet_next_down(&[0; 16]), None);
+        let mut one = [0u8; 16];
+        one[15] = 1;
+        assert_eq!(inet_next_down(&one), Some([0; 16]));
     }
 }

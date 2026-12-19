@@ -107,6 +107,12 @@ pub(crate) fn java_number_error(e: JavaNumberError) -> DslError {
     }
 }
 
+/// The text of the Java object a query value becomes (a string's UTF-8,
+/// else toString), as IpFieldType.parse reads it.
+pub(crate) fn object_string(v: &Value) -> Result<String, DslError> {
+    Ok(JavaObject::of(v)?.string_value())
+}
+
 impl<'a> JavaObject<'a> {
     /// The object Jackson and maybeConvertToBytesRef make of a value; a
     /// null, array or object is refused by the query's parser before this.
