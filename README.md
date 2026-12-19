@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 12a4dc0 (YAML run 35), with index.mode standard and lookup, and index-level search limits.*
+*Last updated 2026-12-19, at commit c39957f (YAML run 36), with dynamic templates and search requests validated before their indices are resolved.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **748 of 2,595 (28.8%)**, run on 12a4dc0 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **752 of 2,595 (29.0%)**, run on c39957f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 88,000 lines of Rust |
+| Code | 7 crates, about 89,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -51,6 +51,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | index sorting | 737 (28.4%) |
 | 2026-12-19 | auto-expanding replicas, rebalance setting | 739 (28.5%) |
 | 2026-12-19 | index modes standard and lookup, search limits | 748 (28.8%) |
+| 2026-12-19 | dynamic templates, early search validation | 752 (29.0%) |
 
 ## Milestones
 
