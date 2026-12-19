@@ -1,0 +1,805 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-gsf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gsf",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": -1
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword",
+      "store": true
+     },
+     "t": {
+      "type": "text",
+      "store": true
+     },
+     "l": {
+      "type": "long",
+      "store": true
+     },
+     "i": {
+      "type": "integer",
+      "store": true
+     },
+     "f": {
+      "type": "float",
+      "store": true
+     },
+     "h": {
+      "type": "half_float",
+      "store": true
+     },
+     "dd": {
+      "type": "double",
+      "store": true
+     },
+     "d": {
+      "type": "date",
+      "store": true
+     },
+     "d2": {
+      "type": "date",
+      "format": "yyyy/MM/dd",
+      "store": true
+     },
+     "b": {
+      "type": "boolean",
+      "store": true
+     },
+     "ip": {
+      "type": "ip",
+      "store": true
+     },
+     "bin": {
+      "type": "binary",
+      "store": true
+     },
+     "k2": {
+      "type": "keyword"
+     },
+     "kig": {
+      "type": "keyword",
+      "ignore_above": 3,
+      "store": true
+     },
+     "obj": {
+      "properties": {
+       "inner": {
+        "type": "keyword",
+        "store": true
+       }
+      }
+     },
+     "name": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword",
+        "store": true
+       }
+      }
+     },
+     "nest": {
+      "type": "nested",
+      "properties": {
+       "k": {
+        "type": "keyword",
+        "store": true
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gsf/_doc/1",
+  "body": {
+   "k": "a",
+   "t": "quick fox",
+   "l": 5,
+   "i": [
+    7,
+    -1
+   ],
+   "f": 1.1,
+   "h": 2.5,
+   "dd": 3.3,
+   "d": "2020-01-02T03:04:05Z",
+   "d2": "2020/01/02",
+   "b": [
+    true,
+    false
+   ],
+   "ip": [
+    "192.168.0.1",
+    "::1"
+   ],
+   "bin": "aGVsbG8=",
+   "k2": "z",
+   "kig": [
+    "ab",
+    "abcdef"
+   ],
+   "obj": {
+    "inner": "in"
+   },
+   "name": "Some Name",
+   "nest": [
+    {
+     "k": "n1"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gsf/_doc/2?routing=r2",
+  "body": {
+   "k": [
+    "b",
+    "a"
+   ],
+   "l": [
+    3,
+    1
+   ],
+   "obj": [
+    {
+     "inner": "q"
+    },
+    {
+     "inner": "p"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k,t,l"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields="
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_source"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&_source=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&_source_includes=l"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=i,f,h,dd"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=d,d2,b,ip,bin"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=l,d,b,ip,bin,k,t"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=obj.inner,name.raw"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=name"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=nest.k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=nest"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k2,nope"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_id"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_ignored"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_ignored,kig"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_routing"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k,k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_seq_no,_version,_index"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&realtime=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=k,l,obj.inner"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=_routing"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields="
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=_ignored"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&_source_includes=k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=&_source=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=nope&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=_routing&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/3?stored_fields=obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/3?stored_fields=k"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gsf/_doc/1?stored_fields=k"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget",
+  "body": {
+   "docs": [
+    {
+     "_id": "1",
+     "stored_fields": [
+      "k",
+      "l"
+     ]
+    },
+    {
+     "_id": "2",
+     "routing": "r2",
+     "stored_fields": "k"
+    },
+    {
+     "_id": "1"
+    },
+    {
+     "_id": "1",
+     "stored_fields": []
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "obj"
+     ]
+    },
+    {
+     "_id": "3",
+     "stored_fields": [
+      "k"
+     ]
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "_source",
+      "t"
+     ]
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "k"
+     ],
+     "_source": true
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "k"
+     ],
+     "_source": [
+      "l"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget?stored_fields=k,l",
+  "body": {
+   "docs": [
+    {
+     "_id": "1"
+    },
+    {
+     "_id": "2",
+     "routing": "r2"
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "t"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget?stored_fields=",
+  "body": {
+   "ids": [
+    "1",
+    "2"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget",
+  "body": {
+   "docs": [
+    {
+     "_id": "2",
+     "routing": "r2",
+     "_source": false
+    },
+    {
+     "_id": "2",
+     "routing": "r2",
+     "_source": false,
+     "stored_fields": [
+      "k"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget?stored_fields=k",
+  "body": {
+   "ids": [
+    "1"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "body": {
+   "docs": [
+    {
+     "_index": "zz-gsf",
+     "_id": "1",
+     "stored_fields": "t"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_refresh"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k,t,l"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields="
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_source"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&_source=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&_source_includes=l"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=i,f,h,dd"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=d,d2,b,ip,bin"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=l,d,b,ip,bin,k,t"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=obj.inner,name.raw"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=name"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=nest.k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=nest"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k2,nope"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_id"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_ignored"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_ignored,kig"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_routing"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k,k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=_seq_no,_version,_index"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&realtime=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=k,l,obj.inner"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=_routing"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields="
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=_ignored"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&_source_includes=k"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=&_source=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=nope&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/2?routing=r2&stored_fields=_routing&_source=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/3?stored_fields=obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/3?stored_fields=k"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-gsf/_doc/1?stored_fields=k"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget",
+  "body": {
+   "docs": [
+    {
+     "_id": "1",
+     "stored_fields": [
+      "k",
+      "l"
+     ]
+    },
+    {
+     "_id": "2",
+     "routing": "r2",
+     "stored_fields": "k"
+    },
+    {
+     "_id": "1"
+    },
+    {
+     "_id": "1",
+     "stored_fields": []
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "obj"
+     ]
+    },
+    {
+     "_id": "3",
+     "stored_fields": [
+      "k"
+     ]
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "_source",
+      "t"
+     ]
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "k"
+     ],
+     "_source": true
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "k"
+     ],
+     "_source": [
+      "l"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget?stored_fields=k,l",
+  "body": {
+   "docs": [
+    {
+     "_id": "1"
+    },
+    {
+     "_id": "2",
+     "routing": "r2"
+    },
+    {
+     "_id": "1",
+     "stored_fields": [
+      "t"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget?stored_fields=",
+  "body": {
+   "ids": [
+    "1",
+    "2"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget",
+  "body": {
+   "docs": [
+    {
+     "_id": "2",
+     "routing": "r2",
+     "_source": false
+    },
+    {
+     "_id": "2",
+     "routing": "r2",
+     "_source": false,
+     "stored_fields": [
+      "k"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gsf/_mget?stored_fields=k",
+  "body": {
+   "ids": [
+    "1"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_mget",
+  "body": {
+   "docs": [
+    {
+     "_index": "zz-gsf",
+     "_id": "1",
+     "stored_fields": "t"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gsf/_doc/1",
+  "body": {
+   "k": "c",
+   "t": "quick fox",
+   "l": [
+    9,
+    8
+   ],
+   "i": [
+    7,
+    -1
+   ],
+   "f": 1.1,
+   "h": 2.5,
+   "dd": 3.3,
+   "d": "2020-01-02T03:04:05Z",
+   "d2": "2020/01/02",
+   "b": [
+    true,
+    false
+   ],
+   "ip": [
+    "192.168.0.1",
+    "::1"
+   ],
+   "bin": "aGVsbG8=",
+   "k2": "z",
+   "kig": [
+    "ab",
+    "abcdef"
+   ],
+   "obj": {
+    "inner": "in"
+   },
+   "name": "Some Name",
+   "nest": [
+    {
+     "k": "n1"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k,l,obj.inner"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gsf/_doc/1?stored_fields=k&realtime=false"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gsf",
+  "compare": false
+ }
+]

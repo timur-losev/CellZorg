@@ -4,6 +4,8 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   search/fetch/StoredFieldsContext.java (fromList, fromXContent, fromRestRequest)
+//   index/get/ShardGetService.java (normalizeFetchSourceContent, innerGetFetch: stored fields of a get)
+//   index/get/GetResult.java (toXContentEmbedded), index/fieldvisitor/{FieldsVisitor,CustomFieldsVisitor}.java
 //   search/fetch/FetchContext.java (buildFetchSourceContext)
 //   search/fetch/subphase/{StoredFieldsPhase,FetchDocValuesPhase,FetchDocValuesContext}.java
 //   search/builder/SearchSourceBuilder.java (stored_fields, docvalue_fields, validate)
@@ -551,6 +553,101 @@ pub(crate) fn hit_fields(early: Vec<DocumentField>, fetched: Vec<DocumentField>,
         .collect()
 }
 
+/// ShardGetService.normalizeFetchSourceContent: a get fetches the source
+/// it was asked for; without such a request, when it names no stored
+/// field or names `_source` among them (`Some(false)`: not fetched).
+pub(crate) fn get_fetch_source(fetch: Option<&FetchSourceContext>, stored: Option<&[String]>) -> Option<FetchSourceContext> {
+    match (fetch, stored) {
+        (Some(f), _) => Some(f.clone()),
+        (None, None) => None,
+        (None, Some(names)) if names.iter().any(|n| n == "_source") => None,
+        (None, Some(_)) => Some(FetchSourceContext::of(false, Vec::new(), Vec::new())),
+    }
+}
+
+/// The fields of a get's result (GetResult.metaFields and
+/// documentFields), each in its HashMap's order.
+#[derive(Debug, Default)]
+pub(crate) struct GetFields {
+    pub meta: Vec<DocumentField>,
+    pub doc: Vec<DocumentField>,
+}
+
+/// ShardGetService.innerGetFetch for a found document: a requested name
+/// that is an object fails the get; with neither the source nor a stored
+/// field to load, nothing is read (StoredFieldLoader.empty: not even
+/// _routing); otherwise the stored values of the requested fields and of
+/// _routing, as the fields visitor collects them (a HashMap filled by
+/// computeIfAbsent, value by value in stored order), each shown through
+/// its type (unmapped names drop out), metadata fields apart; then
+/// _ignored from its doc values when asked for. `stored`: the document's
+/// stored fields other than _id and _source (read when names were
+/// given); `routing`: its _routing.
+pub(crate) fn get_fields(
+    mapping: &Mapping,
+    requested: Option<&[String]>,
+    fetch_source: bool,
+    stored: &[(String, StoredValue)],
+    routing: Option<&str>,
+    ignored: &[String],
+) -> Result<GetFields, EsException> {
+    for name in requested.unwrap_or_default() {
+        if mapping.lookup(name).is_none() && !name.is_empty() && mapping.object(name).is_some() {
+            return Err(EsException::illegal_argument(format!("field [{name}] isn't a leaf field")));
+        }
+    }
+    if !fetch_source && requested.is_none_or(|r| r.is_empty()) {
+        return Ok(GetFields::default());
+    }
+    let routing_only: Vec<(String, StoredValue)>;
+    let (requested, stored) = match requested {
+        Some(names) => (names, stored),
+        None => {
+            routing_only = routing.map(|r| ("_routing".to_string(), StoredValue::Str(r.to_string()))).into_iter().collect();
+            (&[][..], &routing_only[..])
+        }
+    };
+    let needed = |n: &str| n == "_routing" || requested.iter().any(|r| r == n);
+    let mut visited = JavaHashSet::new();
+    for (name, _) in stored.iter().filter(|(n, _)| needed(n)) {
+        visited.compute_if_absent(name);
+    }
+    let values_of = |name: &str, display: &Display| -> Result<Vec<Fetched>, EsException> {
+        stored.iter().filter(|(n, _)| n == name).map(|(_, v)| display.show(v)).collect()
+    };
+    let (mut meta, mut doc) = (JavaHashSet::new(), JavaHashSet::new());
+    let mut out = GetFields::default();
+    for name in visited.iter() {
+        // _ignored is read from its doc values (indices since 8.15)
+        if name == "_ignored" {
+            continue;
+        }
+        if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
+            // _routing, the one stored metadata field visited here
+            meta.insert(name);
+            out.meta.push(DocumentField { name: name.to_string(), values: values_of(name, &Display::Text)?, ignored: Vec::new() });
+        } else if let Some(fm) = mapping.lookup(name) {
+            doc.insert(name);
+            out.doc.push(DocumentField { name: name.to_string(), values: values_of(name, &display(fm)?)?, ignored: Vec::new() });
+        }
+    }
+    if requested.iter().any(|r| r == "_ignored") && !ignored.is_empty() {
+        meta.insert("_ignored");
+        let values = ignored.iter().map(|s| Fetched::Str(s.clone())).collect();
+        out.meta.push(DocumentField { name: "_ignored".to_string(), values, ignored: Vec::new() });
+    }
+    let order = |set: &JavaHashSet, fields: Vec<DocumentField>| -> Vec<DocumentField> {
+        let mut slots: Vec<Option<DocumentField>> = fields.into_iter().map(Some).collect();
+        set.iter()
+            .map(|n| {
+                let i = slots.iter().position(|s| s.as_ref().is_some_and(|f| f.name == n)).expect("each field once");
+                slots[i].take().expect("each field once")
+            })
+            .collect()
+    };
+    Ok(GetFields { meta: order(&meta, out.meta), doc: order(&doc, out.doc) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +675,49 @@ mod tests {
         let none = StoredFieldsContext { fetch_fields: false, field_names: None };
         assert_eq!(validation_errors(Some(&none), Some(true), true).len(), 2);
         assert!(validation_errors(Some(&none), Some(false), false).is_empty());
+    }
+
+    #[test]
+    fn get_fields_split_metadata_and_follow_their_maps() {
+        let mapping = Mapping::parse(&serde_json::json!({"properties": {
+            "k": {"type": "keyword", "store": true}, "l": {"type": "long", "store": true},
+            "o": {"properties": {"x": {"type": "keyword", "store": true}}},
+        }}))
+        .unwrap();
+        let stored = vec![
+            ("_routing".to_string(), StoredValue::Str("r".into())),
+            ("l".to_string(), StoredValue::Long(3)),
+            ("k".to_string(), StoredValue::Str("a".into())),
+            ("l".to_string(), StoredValue::Long(1)),
+        ];
+        let names = |fields: &[DocumentField]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let asked = ["l".to_string(), "k".to_string(), "_ignored".to_string(), "nope".to_string()];
+        let got = get_fields(&mapping, Some(&asked), false, &stored, Some("r"), &["x".to_string()]).unwrap();
+        assert_eq!(names(&got.meta), vec!["_routing", "_ignored"]);
+        assert_eq!(names(&got.doc), vec!["k", "l"]);
+        assert!(matches!(got.doc[1].values[..], [Fetched::Long(3), Fetched::Long(1)]));
+        // the routing comes along unasked, unless nothing is loaded
+        assert_eq!(names(&get_fields(&mapping, Some(&[]), true, &stored, Some("r"), &[]).unwrap().meta), vec!["_routing"]);
+        assert_eq!(names(&get_fields(&mapping, None, true, &[], Some("r"), &[]).unwrap().meta), vec!["_routing"]);
+        assert!(get_fields(&mapping, Some(&[]), false, &stored, Some("r"), &[]).unwrap().meta.is_empty());
+        assert!(get_fields(&mapping, None, false, &[], Some("r"), &[]).unwrap().meta.is_empty());
+        // an object fails the get
+        let e = get_fields(&mapping, Some(&["o".to_string()]), false, &stored, None, &[]).unwrap_err();
+        assert_eq!(e.reason, "field [o] isn't a leaf field");
+        // computeIfAbsent puts a new key at the head of its bucket: four
+        // names of one bucket come back reversed
+        let four: Vec<(String, StoredValue)> =
+            ["t", "d", "T", "D"].iter().map(|n| (n.to_string(), StoredValue::Str("v".into()))).collect();
+        let m = Mapping::parse(&serde_json::json!({"properties": {
+            "t": {"type": "keyword"}, "d": {"type": "keyword"}, "T": {"type": "keyword"}, "D": {"type": "keyword"},
+        }}))
+        .unwrap();
+        let asked: Vec<String> = ["t", "d", "T", "D"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(names(&get_fields(&m, Some(&asked), false, &four, None, &[]).unwrap().doc), vec!["D", "T", "d", "t"]);
+        // the source of a get naming stored fields
+        assert!(get_fetch_source(None, None).is_none());
+        assert!(get_fetch_source(None, Some(&["_source".to_string()])).is_none());
+        assert_eq!(get_fetch_source(None, Some(&[])).map(|f| f.fetch), Some(false));
     }
 
     #[test]

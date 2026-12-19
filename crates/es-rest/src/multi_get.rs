@@ -10,6 +10,7 @@
 //   action/get/MultiGetResponse.java (toXContentChunked)
 //   index/SliceIndexing.java (validateUserSliceValue, validateSliceRoutingRequirement)
 //   rest/RestRequest.java (contentOrSourceParam)
+//   index/get/ShardGetService.java (an item's stored fields: fetch_doc_fields.rs)
 //
 // GET|POST /_mget, /{index}/_mget and /{index}/{_slice}/_mget. The body
 // is read token by token as MultiGetRequest reads it, quirks included: a
@@ -27,6 +28,7 @@ use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{Cursor, Kind};
 use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, read_block, resolve_get_index, shard_get, VersionType};
+use crate::fetch_doc_fields::GetFields;
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
 use crate::json::string;
@@ -388,8 +390,6 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
         Some("[preference] values starting with '_' are not supported yet")
     } else if force_synthetic {
         Some("[force_synthetic_source] is not supported yet")
-    } else if items.iter().any(|i| i.stored_fields.is_some()) {
-        Some("[stored_fields] is not supported yet")
     } else {
         None
     };
@@ -402,7 +402,9 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
             let index = item.index.as_deref().expect("validated");
             let id = item.id.as_deref().expect("validated");
             match get_item(node, item, index, id, realtime, refresh) {
-                Ok((concrete, found, source)) => get_result_xcontent(&concrete, id, found.as_ref(), source.as_deref()),
+                Ok((concrete, found, source, fields)) => {
+                    get_result_xcontent(&concrete, id, found.as_ref(), source.as_deref(), fields.as_ref())
+                }
                 // MultiGetResponse.Failure
                 Err((name, e)) => format!(r#"{{"_index":{},"_id":{},{}}}"#, string(&name), string(id), failure_xcontent(&e)),
             }
@@ -412,9 +414,10 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
 }
 
 /// One item: TransportMultiGetAction's resolution, then the shard's get.
-/// Ok holds the concrete index, the document and the source fetched; Err
-/// the index the failure names (the item's own for a resolution failure,
-/// the concrete one for a shard failure) and the failure.
+/// Ok holds the concrete index, the document, the source fetched and the
+/// fields of an item that names stored fields; Err the index the failure
+/// names (the item's own for a resolution failure, the concrete one for a
+/// shard failure) and the failure.
 fn get_item(
     node: &Node,
     item: &Item,
@@ -422,7 +425,7 @@ fn get_item(
     id: &str,
     realtime: bool,
     refresh: bool,
-) -> Result<(String, Option<GetResult>, Option<Vec<u8>>), (String, EsException)> {
+) -> Result<(String, Option<GetResult>, Option<Vec<u8>>, Option<GetFields>), (String, EsException)> {
     let (svc, routing) = resolve_get_index(node, index, item.routing.clone()).map_err(|e| (index.to_string(), e))?;
     // SliceIndexing.validateSliceRoutingRequirement: no index of this node
     // has [index.slice.enabled]
@@ -436,15 +439,28 @@ fn get_item(
     // the shard request: TransportShardMultiGetAction.checkRequestBlock
     read_block(&svc).map_err(|e| (concrete.clone(), e))?;
     let shard = || {
-        let found = shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type)?;
-        let source = match &found {
-            Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, item.fetch_source.as_ref())?,
+        let stored = item.stored_fields.as_deref();
+        let found = shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type, stored.is_some())?;
+        let fetch = crate::fetch_doc_fields::get_fetch_source(item.fetch_source.as_ref(), stored);
+        let fields = match &found {
+            Some(g) => Some(crate::fetch_doc_fields::get_fields(
+                &svc.mapping(),
+                stored,
+                fetch.as_ref().is_none_or(|f| f.fetch),
+                &g.stored,
+                g.routing.as_deref(),
+                &g.ignored,
+            )?),
             None => None,
         };
-        Ok((found, source))
+        let source = match &found {
+            Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?,
+            None => None,
+        };
+        Ok((found, source, fields))
     };
-    let (found, source) = shard().map_err(|e| (concrete.clone(), e))?;
-    Ok((concrete, found, source))
+    let (found, source, fields) = shard().map_err(|e| (concrete.clone(), e))?;
+    Ok((concrete, found, source, fields))
 }
 
 #[cfg(test)]

@@ -73,7 +73,7 @@ use core_codec_lucene::merge::{MergedSegment, NotSupported};
 use core_codec_lucene::indexing_chain::{DocField, DocValue, InvertedSegment};
 use core_codec_lucene::java_hash::hash_map_order;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle, SegmentRef};
-use core_codec_lucene::segment_writer::long_to_sortable_bytes;
+use core_codec_lucene::segment_writer::{long_to_sortable_bytes, StoredW};
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::{
@@ -357,6 +357,12 @@ pub struct GetResult {
     /// whose vectors the segment holds in a format this node cannot read
     /// yet: only a read that puts them back fails.
     pub vectors: Vec<(String, Result<Vec<u8>, String>)>,
+    /// the document's stored fields other than _id and _source, in stored
+    /// order (read for the `stored_fields` of a get; empty from the
+    /// translog unless asked for)
+    pub stored: Vec<(String, StoredValue)>,
+    /// the document's _ignored doc values, in term order
+    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -449,6 +455,8 @@ struct SegmentDocs {
     /// the vectors of the mapping's dense_vector fields the segment holds,
     /// by doc (Err: in a format this node cannot read yet)
     vectors: Vec<(String, Result<Vec<Option<Vec<u8>>>, String>)>,
+    /// the _ignored doc values, by doc
+    ignored: Option<Vec<Vec<String>>>,
 }
 
 impl SegmentDocs {
@@ -459,6 +467,10 @@ impl SegmentDocs {
             first -= 1;
         }
         (doc - first) as u32
+    }
+
+    fn ignored_of(&self, doc: usize) -> Vec<String> {
+        self.ignored.as_ref().map(|by_doc| by_doc[doc].clone()).unwrap_or_default()
     }
 
     fn vectors_of(&self, doc: usize) -> Vec<(String, Result<Vec<u8>, String>)> {
@@ -476,6 +488,8 @@ impl SegmentDocs {
 struct StoredDoc {
     routing: Option<String>,
     source: Vec<u8>,
+    /// the other stored fields (_routing included), in stored order
+    others: Vec<(String, StoredValue)>,
     /// why a synthetic source cannot be rebuilt (only a read of it fails)
     source_error: Option<SynthError>,
 }
@@ -1415,8 +1429,14 @@ impl Engine {
                     StoredValue::Binary(b) if Some(f.field_number) == id_no => {
                         docs.ids.entry(es_codec::uid::decode_id(&b)).or_default().push(doc as i32)
                     }
-                    StoredValue::Str(s) if Some(f.field_number) == routing_no => d.routing = Some(s),
-                    _ => {}
+                    value => {
+                        if let (StoredValue::Str(s), true) = (&value, Some(f.field_number) == routing_no) {
+                            d.routing = Some(s.clone());
+                        }
+                        if let Some(info) = handle.fields.iter().find(|i| i.number == f.field_number) {
+                            d.others.push((info.name.clone(), value));
+                        }
+                    }
                 }
             }
             docs.stored.push(d);
@@ -1439,6 +1459,14 @@ impl Engine {
             Some(by_doc) => by_doc.iter().map(|v| !v.is_empty()).collect(),
             None => vec![false; max_doc],
         };
+        docs.ignored = handle
+            .ordinal_dv_by_doc("_ignored")
+            .map_err(|e| format!("doc values [_ignored] of segment [{}]: {e}", r.name))?
+            .map(|(ords, terms)| {
+                ords.iter()
+                    .map(|o| o.iter().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned()).collect())
+                    .collect()
+            });
         // the mapping only grows, so it names every vector field the
         // segment can hold
         for name in self.mapping.synthetic_vector_field_list() {
@@ -1483,6 +1511,14 @@ impl Engine {
     /// refreshes the internal reader if it does not hold the operation yet.
     /// Everything else is read from the internal reader as it is.
     pub fn get(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
+        self.get_with(id, false)
+    }
+
+    /// `get`, with the stored fields of a document read from the translog
+    /// when `stored` (TranslogDirectoryReader indexes the operation parsed
+    /// again in memory when fields other than _id, _routing and _source
+    /// are asked for).
+    pub fn get_with(&mut self, id: &str, stored: bool) -> Result<Option<GetResult>, EngineError> {
         if self.vm.is_unsafe() {
             self.refresh(Scope::Internal)?; // "realtime_get"
             self.vm.enforce();
@@ -1511,7 +1547,11 @@ impl Engine {
                             None => source,
                         };
                         let vectors = self.translog_vectors(id, routing.as_deref(), &source);
-                        return Ok(Some(GetResult { version, seq_no, primary_term, routing, source, vectors }));
+                        let (stored, ignored) = match stored {
+                            true => self.translog_stored(id, routing.as_deref(), &source)?,
+                            false => (Vec::new(), Vec::new()),
+                        };
+                        return Ok(Some(GetResult { version, seq_no, primary_term, routing, source, vectors, stored, ignored }));
                     }
                 }
                 None => self.track_translog_location = true,
@@ -1534,6 +1574,8 @@ impl Engine {
             routing: d.routing.clone(),
             source: d.source()?,
             vectors: docs.vectors_of(loc.doc as usize),
+            stored: d.others.clone(),
+            ignored: docs.ignored_of(loc.doc as usize),
         }))
     }
 
@@ -1559,6 +1601,48 @@ impl Engine {
         let parsed = parse_routed_document(&self.mapping, id, routing, source, &seq)
             .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
         loader.synthesize(&DocView::from_fields(&parsed.fields)).map_err(synth_error)
+    }
+
+    /// The stored fields (other than _id and _source, in the order the
+    /// document adds them) and the _ignored doc values (sorted, distinct)
+    /// of a translog operation's document, parsed again with the current
+    /// mapping as TranslogDirectoryReader indexes it.
+    fn translog_stored(
+        &self,
+        id: &str,
+        routing: Option<&str>,
+        source: &[u8],
+    ) -> Result<(Vec<(String, StoredValue)>, Vec<String>), EngineError> {
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
+        let parsed = parse_routed_document(&self.mapping, id, routing, source, &seq)
+            .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
+        let mut stored = Vec::new();
+        let mut ignored: Vec<Vec<u8>> = Vec::new();
+        for f in &parsed.fields {
+            if f.name == "_ignored" {
+                if let Some(DocValue::SortedSet(term)) = &f.doc_value {
+                    ignored.push(term.clone());
+                }
+            }
+            let Some(value) = &f.stored else { continue };
+            if f.name == "_id" || f.name == "_source" {
+                continue;
+            }
+            stored.push((
+                f.name.clone(),
+                match value {
+                    StoredW::Str(s) => StoredValue::Str(s.clone()),
+                    StoredW::Bin(b) => StoredValue::Binary(b.clone()),
+                    StoredW::Int(n) => StoredValue::Int(*n),
+                    StoredW::Float(x) => StoredValue::Float(*x),
+                    StoredW::Long(n) => StoredValue::Long(*n),
+                    StoredW::Double(x) => StoredValue::Double(*x),
+                },
+            ));
+        }
+        ignored.sort();
+        ignored.dedup();
+        Ok((stored, ignored.into_iter().map(|t| String::from_utf8_lossy(&t).into_owned()).collect()))
     }
 
     /// Lucene99HnswVectorsWriter.FieldWriter.addValue starts building a
@@ -1649,6 +1733,8 @@ impl Engine {
                     routing: docs.stored[d].routing.clone(),
                     source: docs.stored[d].source()?,
                     vectors: docs.vectors_of(d),
+                    stored: docs.stored[d].others.clone(),
+                    ignored: docs.ignored_of(d),
                 }));
             }
         }

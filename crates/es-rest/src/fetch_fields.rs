@@ -1122,7 +1122,7 @@ fn extract_raw_values(path: &str, map: &Value) -> Vec<Value> {
 }
 
 /// XContentBuilder.value of a fetched value.
-fn write_fetched(v: &Fetched, out: &mut String) {
+pub(crate) fn write_fetched(v: &Fetched, out: &mut String) {
     match v {
         Fetched::Str(s) => out.push_str(&string(s)),
         Fetched::Long(n) => out.push_str(&n.to_string()),

@@ -28,6 +28,7 @@
 //   server/src/main/java/org/elasticsearch/action/DocWriteRequest.java (validateSeqNoBasedCASParams, id length)
 //   server/src/main/java/org/elasticsearch/action/DocWriteResponse.java (innerToXContent, getLocation)
 //   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
+//   server/src/main/java/org/elasticsearch/index/get/ShardGetService.java (stored fields: fetch_doc_fields.rs)
 //   server/src/main/java/org/elasticsearch/action/support/replication/TransportReplicationAction.java,
 //     TransportWriteAction.java (ReroutePhase: WRITE blocks fail a shard request)
 //   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java
@@ -942,7 +943,9 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
             "the parameter [fields] is no longer supported, please use [stored_fields] to retrieve stored fields or [_source] to load the field from _source",
         ));
     }
-    let stored_fields = req.param("stored_fields");
+    // RestGetAction: Strings.splitStringByCommaToArray (an empty value
+    // names no field, yet is a list)
+    let stored_fields = req.param("stored_fields").map(|s| crate::indices_options::split_string_by_comma(&s));
     let version = parse_version(req)?;
     let version_type = match req.param("version_type") {
         Some(v) => VersionType::from_string(&v)?,
@@ -965,8 +968,6 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
 
     let unsupported = if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
         Some("[preference] values starting with '_' are not supported yet")
-    } else if stored_fields.is_some() {
-        Some("[stored_fields] is not supported yet")
     } else if force_synthetic {
         Some("[force_synthetic_source] is not supported yet")
     } else {
@@ -977,7 +978,19 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     }
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
-    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, version, version_type)?;
+    let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
+    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, version, version_type, stored_fields.is_some())?;
+    let fields = match &found {
+        Some(g) => Some(crate::fetch_doc_fields::get_fields(
+            &svc.mapping(),
+            stored_fields.as_deref(),
+            fetch.as_ref().is_none_or(|f| f.fetch),
+            &g.stored,
+            g.routing.as_deref(),
+            &g.ignored,
+        )?),
+        None => None,
+    };
     let source = match &found {
         Some(g) => {
             let raw = fetch.as_ref().is_none_or(|f| f.fetch && !f.has_filter());
@@ -996,7 +1009,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
         None => None,
     };
     let status = if found.is_some() { 200 } else { 404 };
-    let body = get_result_xcontent(&index, &id, found.as_ref(), source.as_deref());
+    let body = get_result_xcontent(&index, &id, found.as_ref(), source.as_deref(), fields.as_ref());
     Ok(Response::json(status, if head { String::new() } else { body }))
 }
 
@@ -1065,6 +1078,7 @@ pub(crate) fn shard_get(
     refresh: bool,
     version: i64,
     version_type: VersionType,
+    stored_fields: bool,
 ) -> Result<Option<es_index::engine::GetResult>, EsException> {
     let shard_id = svc.shard_for(id, routing);
     if refresh && !realtime {
@@ -1072,7 +1086,7 @@ pub(crate) fn shard_get(
     }
     let found = {
         let mut shard = svc.shard(shard_id)?;
-        let r = if realtime { shard.engine.get(id) } else { shard.engine.get_from_searcher(id) };
+        let r = if realtime { shard.engine.get_with(id, stored_fields) } else { shard.engine.get_from_searcher(id) };
         r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id))?
     };
     // the engine checks a document it found
@@ -1086,8 +1100,15 @@ pub(crate) fn shard_get(
 }
 
 /// GetResult.toXContent; `source` is the source fetched (None: not
-/// fetched).
-pub(crate) fn get_result_xcontent(index: &str, id: &str, found: Option<&es_index::engine::GetResult>, source: Option<&[u8]>) -> String {
+/// fetched); `fields` the fields of the result (without, the metadata is
+/// the document's _routing).
+pub(crate) fn get_result_xcontent(
+    index: &str,
+    id: &str,
+    found: Option<&es_index::engine::GetResult>,
+    source: Option<&[u8]>,
+    fields: Option<&crate::fetch_doc_fields::GetFields>,
+) -> String {
     let Some(g) = found else {
         return format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(index), string(id));
     };
@@ -1099,13 +1120,40 @@ pub(crate) fn get_result_xcontent(index: &str, id: &str, found: Option<&es_index
         g.seq_no,
         g.primary_term
     );
-    if let Some(r) = &g.routing {
-        b.push_str(&format!(r#","_routing":{}"#, string(r)));
+    match fields {
+        // _ignored as its values, the others as their first value
+        Some(f) => {
+            for m in &f.meta {
+                let mut values: Vec<String> = m
+                    .values
+                    .iter()
+                    .map(|v| {
+                        let mut s = String::new();
+                        crate::fetch_fields::write_fetched(v, &mut s);
+                        s
+                    })
+                    .collect();
+                let value = match m.name.as_str() {
+                    "_ignored" => format!("[{}]", values.join(",")),
+                    _ if values.is_empty() => "null".to_string(),
+                    _ => values.swap_remove(0),
+                };
+                b.push_str(&format!(",{}:{value}", string(&m.name)));
+            }
+        }
+        None => {
+            if let Some(r) = &g.routing {
+                b.push_str(&format!(r#","_routing":{}"#, string(r)));
+            }
+        }
     }
     b.push_str(r#","found":true"#);
     if let Some(source) = source {
         b.push_str(r#","_source":"#);
         b.push_str(&String::from_utf8_lossy(source));
+    }
+    if let Some(f) = fields {
+        crate::fetch_fields::render(&f.doc, &mut b);
     }
     b.push('}');
     b
@@ -1131,7 +1179,7 @@ pub fn get_source(node: &Node, req: &RestRequest, head: bool) -> Result<Response
     }
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
-    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal)?;
+    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal, false)?;
     let source = match &found {
         Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?.unwrap_or_default(),
         None => Vec::new(),

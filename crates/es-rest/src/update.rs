@@ -451,7 +451,7 @@ pub(crate) enum Prepared {
 pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared, EsException> {
     let shard = svc.shard_for(&r.id, r.routing.as_deref());
     let shard_error = |e: EsException| e.with_shard(svc.name(), svc.uuid(), shard);
-    let found = shard_get(svc, &r.id, r.routing.as_deref(), true, false, MATCH_ANY, VersionType::Internal)?;
+    let found = shard_get(svc, &r.id, r.routing.as_deref(), true, false, MATCH_ANY, VersionType::Internal, false)?;
     if let Some(g) = &found {
         if r.if_seq_no != UNASSIGNED_SEQ_NO && (r.if_seq_no != g.seq_no || r.if_primary_term != g.primary_term) {
             let reason = format!(
