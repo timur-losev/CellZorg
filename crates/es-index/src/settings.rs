@@ -26,6 +26,8 @@
 //     validateWithOtherSettings and IndexModeSettingsProvider)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (the search limits:
 //     MAX_RESULT_WINDOW_SETTING .. MAX_SLICES_PER_SCROLL)
+//   server/src/main/java/org/elasticsearch/index/engine/EngineConfig.java (INDEX_CODEC_SETTING)
+//   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (the codec names)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -274,9 +276,9 @@ pub struct CreateIndexSettings {
     pub mode: Option<String>,
     /// the search limits given (SEARCH_LIMIT_SETTINGS), as given
     pub limit_settings: Vec<(String, String)>,
-    /// the doc-values format settings given (DOC_VALUES_FORMAT_SETTINGS),
+    /// the codec settings given (index.codec, DOC_VALUES_FORMAT_SETTINGS),
     /// with their (validated) text
-    pub doc_values_settings: Vec<(String, String)>,
+    pub codec_settings: Vec<(String, String)>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -431,25 +433,94 @@ pub const DOC_VALUES_FORMAT_SETTINGS: [&str; 4] = [
     INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED,
 ];
 
-/// The numeric block shift of the time series doc-values format when an
-/// index's doc values use it (PerFieldFormatSupplier.useTSDBDocValuesFormat's
-/// index conditions; TSDBDocValuesFormatSelector's large numeric block), None
-/// when they stay on Lucene90. The format setting defaults to
-/// indexMode.isColumnar() and the large block to indexMode.isTsdb(): false
-/// for the standard and lookup modes this node creates. The large binary
-/// block only matters to binary doc values, which this format refuses here.
-pub fn tsdb_doc_values(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<u32>, EsException> {
+/// EngineConfig.INDEX_CODEC_SETTING (Property.IndexScope, not dynamic).
+pub const INDEX_CODEC: &str = "index.codec";
+
+/// The codec names Codec.availableCodecs() holds in 9.6.0 besides
+/// CodecService's (the SPI registrations of the server and of Lucene's core
+/// and backward-codecs jars): index.codec accepts them; no index here is
+/// written with any of them.
+const SPI_CODEC_NAMES: [&str; 23] = [
+    "Elasticsearch814",
+    "Elasticsearch816",
+    "Elasticsearch900",
+    "Elasticsearch900Lucene101",
+    "Elasticsearch92Lucene103",
+    "Elasticsearch96",
+    "ES93TSDBDefaultCompressionLucene103Codec",
+    "ES94TSDBBestCompressionLucene104Codec",
+    "Lucene104",
+    "Lucene80",
+    "Lucene84",
+    "Lucene86",
+    "Lucene87",
+    "Lucene90",
+    "Lucene91",
+    "Lucene912",
+    "Lucene92",
+    "Lucene94",
+    "Lucene95",
+    "Lucene99",
+    "Lucene100",
+    "Lucene101",
+    "Lucene103",
+];
+
+/// EngineConfig.INDEX_CODEC_SETTING's parser: CodecService's names and the
+/// available codecs pass, others fail. Of them this node writes `default`
+/// (and its alias `legacy_default`) and `best_compression`; the others fail
+/// as not supported (legacy_best_compression compresses with the JDK's
+/// DEFLATE, lucene_default and the SPI codecs drop Elasticsearch's formats).
+pub fn parse_codec(value: &str) -> Result<bool, EsException> {
+    match value {
+        "default" | "legacy_default" => Ok(false),
+        "best_compression" => Ok(true),
+        "legacy_best_compression" | "lucene_default" => {
+            Err(EsException::not_supported(format!("index setting [{INDEX_CODEC}] set to [{value}] is not supported yet")))
+        }
+        v if SPI_CODEC_NAMES.contains(&v) => {
+            Err(EsException::not_supported(format!("index setting [{INDEX_CODEC}] set to [{value}] is not supported yet")))
+        }
+        v => Err(EsException::illegal_argument(format!(
+            "unknown value for [{INDEX_CODEC}] must be one of [default, best_compression] but was: {v}"
+        ))),
+    }
+}
+
+/// The formats an index's codec settings choose (index.codec, which
+/// defaults to indexMode.getDefaultCodec(): `default` for the standard and
+/// lookup modes; the doc-values format settings).
+pub fn codec_options(get: &dyn Fn(&str) -> Option<String>) -> Result<es_codec::es_writer::CodecOptions, EsException> {
+    Ok(es_codec::es_writer::CodecOptions {
+        tsdb_doc_values: tsdb_doc_values(get)?,
+        zstd_stored_fields: get(INDEX_CODEC).map(|c| parse_codec(&c)).transpose()?.unwrap_or(false),
+    })
+}
+
+/// The time series doc-values format's options when an index's doc values
+/// use it (PerFieldFormatSupplier.useTSDBDocValuesFormat's index
+/// conditions; TSDBDocValuesFormatSelector's large numeric block and
+/// ES819TSDBDocValuesFormatFactory's large binary block), None when they
+/// stay on Lucene90. The format setting defaults to indexMode.isColumnar()
+/// and the large numeric block to indexMode.isTsdb(): false for the
+/// standard and lookup modes this node creates; the large binary block
+/// defaults to true.
+pub fn tsdb_doc_values(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<es_codec::tsdb_dv_writer::TsdbFormat>, EsException> {
     let flag = |key: &str, default: bool| -> Result<bool, EsException> {
         get(key).map(|t| parse_bool_setting(&t)).transpose().map(|v| v.unwrap_or(default))
     };
     if !flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, false)? || !flag(INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, true)? {
         return Ok(None);
     }
-    Ok(Some(if flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, false)? {
+    let numeric_block_shift = if flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, false)? {
         es_codec::tsdb_dv_writer::NUMERIC_LARGE_BLOCK_SHIFT
     } else {
         es_codec::tsdb_dv_writer::NUMERIC_BLOCK_SHIFT
-    }))
+    };
+    let large_binary_block = flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE, true)?;
+    Ok(Some(es_codec::tsdb_dv_writer::TsdbFormat { numeric_block_shift, large_binary_block }))
 }
 
 /// The settings that decide how documents keep their source.
@@ -458,7 +529,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 32] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 33] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -491,6 +562,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 32] = [
     DOC_VALUES_FORMAT_SETTINGS[1],
     DOC_VALUES_FORMAT_SETTINGS[2],
     DOC_VALUES_FORMAT_SETTINGS[3],
+    INDEX_CODEC,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -669,7 +741,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         auto_expand: None,
         mode: None,
         limit_settings: Vec::new(),
-        doc_values_settings: Vec::new(),
+        codec_settings: Vec::new(),
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
@@ -679,7 +751,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_MODE
             || key == INDEX_ROUTING_PATH
             || is_search_limit(key)
-            || DOC_VALUES_FORMAT_SETTINGS.contains(&key.as_str());
+            || DOC_VALUES_FORMAT_SETTINGS.contains(&key.as_str())
+            || key == INDEX_CODEC;
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -810,7 +883,12 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if DOC_VALUES_FORMAT_SETTINGS.contains(&k) => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
-                    out.doc_values_settings.push((key.clone(), text));
+                    out.codec_settings.push((key.clone(), text));
+                }
+                INDEX_CODEC => {
+                    let text = raw.as_text().expect("not null");
+                    parse_codec(&text)?;
+                    out.codec_settings.push((key.clone(), text));
                 }
                 k if crate::index_sort::SORT_SETTINGS.contains(&k) => {
                     crate::index_sort::validate_sort_setting(k, raw_setting(raw).expect("not null"))?;
@@ -1062,7 +1140,7 @@ mod tests {
     fn doc_values_format_settings_pick_the_tsdb_block_shift() {
         let flat = |v: Value| normalize_index_prefix(flatten_settings(v.as_object().unwrap()).unwrap());
         let s = validate_create_settings(&flat(json!({"use_time_series_doc_values_format": true}))).unwrap();
-        assert_eq!(s.doc_values_settings, [(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT.to_string(), "true".to_string())]);
+        assert_eq!(s.codec_settings, [(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT.to_string(), "true".to_string())]);
         let e = validate_create_settings(&flat(json!({"use_time_series_doc_values_format": "yes"}))).unwrap_err();
         assert_eq!(e.reason, "Failed to parse value [yes] as only [true] or [false] are allowed.");
         let pick = |pairs: &[(&str, &str)]| {
@@ -1070,11 +1148,34 @@ mod tests {
             tsdb_doc_values(&|k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())).unwrap()
         };
         assert_eq!(pick(&[]), None);
-        assert_eq!(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true")]), Some(7));
+        let shifts = |p: Option<es_codec::tsdb_dv_writer::TsdbFormat>| p.map(|f| (f.numeric_block_shift, f.large_binary_block));
+        assert_eq!(shifts(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true")])), Some((7, true)));
         assert_eq!(
-            pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true"), (INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, "true")]),
-            Some(9)
+            shifts(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true"), (INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE, "true")])),
+            Some((9, true))
+        );
+        assert_eq!(
+            shifts(pick(&[
+                (INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true"),
+                (INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE, "false")
+            ])),
+            Some((7, false))
         );
         assert_eq!(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true"), (INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED, "false")]), None);
+    }
+
+    #[test]
+    fn codec_setting_chooses_the_stored_fields_mode() {
+        assert_eq!(parse_codec("best_compression").unwrap(), true);
+        assert_eq!(parse_codec("legacy_default").unwrap(), false);
+        assert_eq!(parse_codec("Lucene104").unwrap_err().error_type, "feature_not_supported");
+        assert_eq!(parse_codec("legacy_best_compression").unwrap_err().error_type, "feature_not_supported");
+        let e = parse_codec("zip").unwrap_err();
+        assert_eq!(e.reason, "unknown value for [index.codec] must be one of [default, best_compression] but was: zip");
+        let flat = |v: Value| normalize_index_prefix(flatten_settings(v.as_object().unwrap()).unwrap());
+        let s = validate_create_settings(&flat(json!({"codec": "best_compression"}))).unwrap();
+        assert_eq!(s.codec_settings, [(INDEX_CODEC.to_string(), "best_compression".to_string())]);
+        let get = |k: &str| (k == INDEX_CODEC).then(|| "best_compression".to_string());
+        assert!(codec_options(&get).unwrap().zstd_stored_fields);
     }
 }

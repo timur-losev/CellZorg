@@ -31,6 +31,7 @@ of the fields it met (.vec, .vemf, .vfi, .vem, .vex) and temp files before the s
 exists; those are left out of the per-step listing.
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -732,6 +733,30 @@ SCENARIOS["sort_nested"] = [
     ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# the best_compression codec: Zstd814 BEST_COMPRESSION stored fields (ZSTD
+# level 3, 240 KiB chunks of at most 2048 documents; a chunk of twice that
+# is sliced), the .si recording both stored-fields modes; a merge copies
+# the chunks of a reader without deletions and re-buffers the others
+MAPPINGS["zstd"] = {"properties": dict(MAPPING["properties"], blob={"type": "object", "enabled": False})}
+SETTINGS["zstd"] = {"index.codec": "best_compression"}
+SCENARIOS["zstd"] = [
+    ("index 0..2999", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n{"n":%d,"t":"v%d","s":"text number %d of the zstd scenario"}\n' % (i, i, i % 13, i)
+        for i in range(3000))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index big (sliced chunk)", "PUT", "/_doc/big", {"blob": {"x": "abcdefghij%d " * 50000 % tuple(range(50000))}}, None),
+    ("overwrite 5", "PUT", "/_doc/5", {"n": 55, "t": "w"}, None),
+    ("delete 7", "DELETE", "/_doc/7", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 3000..3009", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n{"n":%d}\n' % (i, i) for i in range(3000, 3010))),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["zstd_flush"] = MAPPINGS["zstd"]
+SETTINGS["zstd_flush"] = SETTINGS["zstd"]
+SCENARIOS["zstd_flush"] = SCENARIOS["zstd"][:8]
 SCENARIOS["close"] = CLOSE_STEPS
 # the time series doc-values format on a standard index
 # (index.use_time_series_doc_values_format): the fields
@@ -810,6 +835,65 @@ SCENARIOS["tsdb_dv_large"] = [
     ("index 0..1099", "POST", "/_bulk", None, _tsdb_bulk(0, 1100)),
     ("refresh", "POST", "/_refresh", None, None),
     ("index 1100..1109", "POST", "/_bulk", None, _tsdb_bulk(1100, 10)),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+# binary doc values under the time series doc-values format: ZSTD level-1
+# blocks closed at 512 KiB or 8096 docs (128 KiB / 1024 docs without the
+# large binary block size), a value above the byte threshold alone in its
+# block, sparse docs, then a merge (and, sorted, the optimized merge)
+MAPPINGS["tsdb_bin"] = {"properties": dict(MAPPINGS["tsdb_dv"]["properties"],
+                                           bin={"type": "binary", "doc_values": True},
+                                           v={"type": "dense_vector", "dims": 3, "index": False})}
+SETTINGS["tsdb_bin"] = SETTINGS["tsdb_dv"]
+
+
+def _tsdb_bin_doc(i):
+    doc = _tsdb_doc(i)
+    if i % 4 != 3:
+        raw = bytes(((i * 31 + k * (i % 7 + 1)) & 0xFF) for k in range(i % 53))
+        doc["bin"] = base64.b64encode(raw).decode()
+    if i % 6 == 0:
+        doc["v"] = [i / 3.0, -1.5, (i % 17) * 0.25]
+    return doc
+
+
+def _tsdb_bin_bulk(start, n):
+    return "".join('{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(_tsdb_bin_doc(i))) for i in range(start, start + n))
+
+
+_BIG_BIN = base64.b64encode(bytes(((k * 7 + (k >> 9)) & 0xFF) for k in range(600 * 1024))).decode()
+SCENARIOS["tsdb_bin"] = [
+    ("index 0..2999", "POST", "/_bulk", None, _tsdb_bin_bulk(0, 3000)),
+    ("index 3000..5999", "POST", "/_bulk", None, _tsdb_bin_bulk(3000, 3000)),
+    ("index 6000..8999", "POST", "/_bulk", None, _tsdb_bin_bulk(6000, 3000)),
+    ("index big", "PUT", "/_doc/big", {"bin": _BIG_BIN, "c": "big"}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 9000..9099", "POST", "/_bulk", None, _tsdb_bin_bulk(9000, 100)),
+    ("overwrite 4", "PUT", "/_doc/4", {"bin": "AAEC", "t": "zeta"}, None),
+    ("delete 6", "DELETE", "/_doc/6", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["tsdb_bin_flush"] = MAPPINGS["tsdb_bin"]
+SETTINGS["tsdb_bin_flush"] = SETTINGS["tsdb_bin"]
+SCENARIOS["tsdb_bin_flush"] = SCENARIOS["tsdb_bin"][:10]
+MAPPINGS["tsdb_bin_small"] = MAPPINGS["tsdb_bin"]
+SETTINGS["tsdb_bin_small"] = {"index.use_time_series_doc_values_format": True,
+                              "index.use_time_series_doc_values_format_large_binary_block_size": False}
+SCENARIOS["tsdb_bin_small"] = SCENARIOS["tsdb_bin"]
+# (without the vector field: dense_vector beside an index sort is refused)
+MAPPINGS["tsdb_bin_sort"] = {"properties": {k: v for k, v in MAPPINGS["tsdb_bin"]["properties"].items() if k != "v"}}
+SETTINGS["tsdb_bin_sort"] = SETTINGS["tsdb_dv_sort"]
+SCENARIOS["tsdb_bin_sort"] = [
+    ("index 0..4999", "POST", "/_bulk", None, _tsdb_bin_bulk(0, 5000)),
+    ("index big", "PUT", "/_doc/big", {"bin": _BIG_BIN, "g": "g3", "d": 1700000000000}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 5000..9199", "POST", "/_bulk", None, _tsdb_bin_bulk(5000, 4200)),
+    ("refresh", "POST", "/_refresh", None, None),
     ("flush", "POST", "/_flush", None, None),
     ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
     ("flush", "POST", "/_flush", None, None),

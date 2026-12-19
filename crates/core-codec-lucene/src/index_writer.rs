@@ -101,7 +101,13 @@ pub trait SegmentCodec: Send + Sync {
     /// Which of this codec's vectors readers expose a centroid to a merge.
     fn centroid_resolver(&self) -> Option<CentroidResolver> {
         None
-    }    /// Refuse a merged segment this codec cannot write yet; asked before
+    }
+    /// The stored-fields mode this codec writes (a merge copies chunks only
+    /// from segments written with the same).
+    fn stored_fields_mode(&self) -> crate::stored_fields::StoredFieldsMode {
+        crate::stored_fields::LUCENE_BEST_SPEED
+    }
+    /// Refuse a merged segment this codec cannot write yet; asked before
     /// the merge takes its name.
     fn check_merged(&self, merged: &MergedSegment) -> Result<(), BoxErr> {
         let _ = merged;
@@ -1475,7 +1481,8 @@ impl IndexWriter {
             .zip(dv_filters)
             .map(|(((seg, live), postings_filter), numeric_dv_filter)| MergeInput { seg, live, postings_filter, numeric_dv_filter })
             .collect();
-        let merged = crate::merge::merge(&mut inputs, vector_schema, &self.config.index_sort)?;
+        let stored_mode = self.codec.stored_fields_mode();
+        let merged = crate::merge::merge(&mut inputs, vector_schema, &self.config.index_sort, &stored_mode)?;
         drop(inputs);
         drop(handles);
         self.codec.check_merged(&merged)?;

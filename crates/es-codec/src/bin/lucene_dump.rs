@@ -35,6 +35,7 @@ fn usage() -> ! {
 }
 
 fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    es_codec::register_formats();
     let names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
@@ -266,7 +267,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             // the TSDB doc-values formats, read through the segment reader
             // (values per document, as the Lucene90 fields print)
             if !tsdb_fields.is_empty() {
-                tsdb_dv_reader::register();
+                es_codec::register_formats();
                 let seg = core_codec_lucene::reader::SegmentHandle::open(
                     dir, &sci.name, &sci.id, sci.del_gen, sci.field_infos_gen,
                 ).map_err(|e| e.to_string())?;

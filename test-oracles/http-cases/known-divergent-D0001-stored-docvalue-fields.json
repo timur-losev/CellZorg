@@ -76,6 +76,10 @@
       "type": "binary",
       "store": true
      },
+     "bdv": {
+      "type": "binary",
+      "doc_values": true
+     },
      "k2": {
       "type": "keyword"
      },
@@ -146,6 +150,12 @@
    "b": true,
    "ip": "192.168.0.1",
    "bin": "aGVsbG8=",
+   "bdv": [
+    "Yg==",
+    "YQ==",
+    "Yg==",
+    ""
+   ],
    "k2": [
     "z",
     "y",
@@ -216,6 +226,7 @@
     "::1",
     "10.0.0.1"
    ],
+   "bdv": "AA==",
    "k2": "w",
    "obj": [
     {
@@ -263,6 +274,21 @@
     {
      "field": "k*"
     }
+   ],
+   "query": {
+    "match_all": {}
+   },
+   "sort": [
+    "_doc"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sdf/_search",
+  "body": {
+   "docvalue_fields": [
+    "bin"
    ],
    "query": {
     "match_all": {}

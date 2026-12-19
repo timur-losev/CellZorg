@@ -438,5 +438,11 @@
   "path": "/cdm-a",
   "body": null,
   "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/cdm-%7Bx%7D",
+  "body": null,
+  "compare": false
  }
 ]

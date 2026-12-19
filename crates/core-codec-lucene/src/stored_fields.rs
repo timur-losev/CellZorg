@@ -12,7 +12,10 @@
 // reading walks .fdt chunks directly), .fdt chunks of up to 1024 docs
 // compressed with LZ4-with-preset-dict (the "dict" is the first dictLength
 // bytes of the chunk itself; every block decompresses against it).
-// ES Zstd814 modes (ZSTD_*) are a later increment and fail explicitly.
+// Other compression modes (CompressionMode with its formatName, chunk size
+// and documents per chunk) come from the codec layer above, registered by
+// the data format name their .fdt header carries; the DEFLATE mode of
+// Lucene's BEST_COMPRESSION fails explicitly.
 //
 // For merges (Lucene90CompressingStoredFieldsWriter.merge) the chunks are
 // also read raw: their header fields and compressed payload, which a bulk
@@ -21,6 +24,7 @@
 
 use crate::codec_util::{self, ID_LENGTH};
 use crate::input::ByteSliceInput;
+use crate::output::Output;
 use crate::{CorruptIndex, Result};
 
 pub const FORMAT_FAST: &str = "Lucene90StoredFieldsFastData"; // BEST_SPEED .fdt
@@ -29,6 +33,77 @@ pub const INDEX_CODEC_NAME: &str = "Lucene90FieldsIndex";
 pub const VERSION_START: i32 = 1;
 pub const VERSION_CURRENT: i32 = 1;
 pub const META_VERSION_START: i32 = 0;
+
+/// A compressing stored-fields format's parameters
+/// (Lucene90CompressingStoredFieldsFormat: formatName, CompressionMode,
+/// chunkSize, maxDocsPerChunk; blockShift is 10 for every format here).
+#[derive(Clone, Copy)]
+pub struct StoredFieldsMode {
+    /// the .fdt index header's codec name
+    pub format_name: &'static str,
+    /// chunkSize: buffered bytes that trigger a chunk (recorded in the .fdm)
+    pub chunk_size: usize,
+    /// maxDocsPerChunk: buffered documents that trigger a chunk
+    pub max_docs_per_chunk: usize,
+    /// CompressionMode.newCompressor: one per writer, which may carry state
+    /// from one chunk to the next
+    pub new_compressor: fn() -> Box<dyn FnMut(&[u8], &mut Output)>,
+    /// Decompressor.decompress of a whole block of `original_length` bytes,
+    /// appended to `out`
+    pub decompress: fn(input: &mut ByteSliceInput, original_length: usize, out: &mut Vec<u8>) -> Result<()>,
+}
+
+impl std::fmt::Debug for StoredFieldsMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StoredFieldsMode({}, chunk {}, {} docs)", self.format_name, self.chunk_size, self.max_docs_per_chunk)
+    }
+}
+
+/// Lucene90StoredFieldsFormat BEST_SPEED: LZ4 with a preset dictionary,
+/// 80 KiB chunks of at most 1024 documents.
+pub const LUCENE_BEST_SPEED: StoredFieldsMode = StoredFieldsMode {
+    format_name: FORMAT_FAST,
+    chunk_size: 80 * 1024,
+    max_docs_per_chunk: 1024,
+    new_compressor: crate::segment_writer::lz4_preset_dict_compressor,
+    decompress: lz4_with_preset_dict_decompress,
+};
+
+static REGISTERED_MODES: std::sync::RwLock<Vec<StoredFieldsMode>> = std::sync::RwLock::new(Vec::new());
+
+/// The StoredFieldsFormat SPI: the codec layer above registers, once per
+/// process, the compressing formats it writes besides Lucene's (a mode
+/// already registered under its format name is kept).
+pub fn register_stored_fields_mode(mode: StoredFieldsMode) {
+    let mut modes = REGISTERED_MODES.write().unwrap_or_else(|e| e.into_inner());
+    if !modes.iter().any(|m| m.format_name == mode.format_name) {
+        modes.push(mode);
+    }
+}
+
+/// The mode whose .fdt files carry `format_name`.
+fn mode_for(format_name: &str) -> Result<StoredFieldsMode> {
+    if format_name == FORMAT_FAST {
+        return Ok(LUCENE_BEST_SPEED);
+    }
+    if format_name == FORMAT_HIGH {
+        return Err(CorruptIndex::msg(0, "BEST_COMPRESSION (deflate) stored fields not implemented yet"));
+    }
+    let modes = REGISTERED_MODES.read().unwrap_or_else(|e| e.into_inner());
+    modes
+        .iter()
+        .find(|m| m.format_name == format_name)
+        .copied()
+        .ok_or_else(|| CorruptIndex::msg(0, format!("stored fields format {format_name} is not supported")))
+}
+
+/// The codec name of a file's index header (CodecUtil.writeIndexHeader:
+/// magic, then the name as a string).
+fn header_codec_name(file: &[u8]) -> Result<String> {
+    let mut input = ByteSliceInput::new(file);
+    input.read_be_i32()?;
+    input.read_string()
+}
 
 const TYPE_MASK: u64 = 0x07; // TYPE_BITS = 3
 const SECOND: i64 = 1000;
@@ -112,6 +187,8 @@ impl RawChunk {
 /// A segment's stored fields as a merge reads them.
 #[derive(Debug, Clone)]
 pub struct MergeView {
+    /// the data format the segment was written with
+    pub format_name: &'static str,
     pub chunk_size: u32,
     pub chunks: Vec<RawChunk>,
     /// per document: the serialized fields and their count
@@ -134,12 +211,23 @@ impl MergeView {
 pub fn read_merge_view(fdt: &[u8], seg_id: &[u8; ID_LENGTH], chunk_size: u32, max_doc: i32) -> Result<MergeView> {
     let mut chunks = Vec::new();
     let mut docs = Vec::with_capacity(max_doc.max(0) as usize);
-    walk_chunks(fdt, seg_id, chunk_size, max_doc, &mut |chunk, doc_bytes| {
+    let mode = walk_chunks(fdt, seg_id, chunk_size, max_doc, &mut |chunk, doc_bytes| {
         chunks.push(chunk);
         docs.extend(doc_bytes);
         Ok(())
     })?;
-    Ok(MergeView { chunk_size, chunks, docs })
+    Ok(MergeView { format_name: mode.format_name, chunk_size, chunks, docs })
+}
+
+impl MergeView {
+    /// Lucene90CompressingStoredFieldsWriter.getMergeStrategy's test of a
+    /// reader without deletions: written with the writer's compression
+    /// mode and chunk size, and not too dirty.
+    pub fn bulk_copyable_into(&self, mode: &StoredFieldsMode) -> bool {
+        self.format_name == mode.format_name
+            && self.chunk_size as usize == mode.chunk_size
+            && !self.too_dirty(mode.max_docs_per_chunk as u32)
+    }
 }
 
 /// Read ALL documents of a segment by walking .fdt chunks sequentially.
@@ -166,42 +254,19 @@ pub fn read_all_documents(
 }
 
 /// Walk the .fdt chunks in order, handing each one over raw together with
-/// its documents' serialized bytes and stored field counts.
+/// its documents' serialized bytes and stored field counts; the mode the
+/// file's header names.
 fn walk_chunks(
     fdt: &[u8],
     seg_id: &[u8; ID_LENGTH],
     chunk_size: u32,
     max_doc: i32,
     on_chunk: &mut dyn FnMut(RawChunk, Vec<(Vec<u8>, u32)>) -> Result<()>,
-) -> Result<()> {
+) -> Result<StoredFieldsMode> {
     codec_util::check_footer(fdt)?;
+    let mode = mode_for(&header_codec_name(fdt)?)?;
     let mut input = ByteSliceInput::new(fdt);
-    // ES mode LUCENE/BEST_SPEED writes FORMAT_FAST; accept HIGH as well.
-    let save = input.position();
-    if codec_util::check_index_header(
-        &mut input,
-        FORMAT_FAST,
-        VERSION_START,
-        VERSION_CURRENT,
-        Some(seg_id),
-        "",
-    )
-    .is_err()
-    {
-        input.seek(save)?;
-        codec_util::check_index_header(
-            &mut input,
-            FORMAT_HIGH,
-            VERSION_START,
-            VERSION_CURRENT,
-            Some(seg_id),
-            "",
-        )?;
-        return Err(CorruptIndex::msg(
-            0,
-            "BEST_COMPRESSION (deflate) stored fields not implemented yet",
-        ));
-    }
+    codec_util::check_index_header(&mut input, mode.format_name, VERSION_START, VERSION_CURRENT, Some(seg_id), "")?;
 
     let mut seen = 0i32;
     while seen < max_doc {
@@ -233,17 +298,17 @@ fn walk_chunks(
         let total_length = *offsets.last().expect("non-empty") as usize;
 
         // Decompress the whole chunk (merging path): sliced chunks decompress
-        // in chunkSize units, each its own LZ4-with-dict container.
+        // in chunkSize units, each its own compressed block.
         let mut bytes = Vec::with_capacity(total_length);
         if sliced {
             let mut decompressed = 0usize;
             while decompressed < total_length {
                 let to_decompress = (total_length - decompressed).min(chunk_size as usize);
-                lz4_with_preset_dict_decompress(&mut input, to_decompress, &mut bytes)?;
+                (mode.decompress)(&mut input, to_decompress, &mut bytes)?;
                 decompressed += to_decompress;
             }
         } else if total_length > 0 {
-            lz4_with_preset_dict_decompress(&mut input, total_length, &mut bytes)?;
+            (mode.decompress)(&mut input, total_length, &mut bytes)?;
         }
         if bytes.len() != total_length {
             return Err(CorruptIndex::msg(
@@ -259,7 +324,7 @@ fn walk_chunks(
         seen += chunk_docs as i32;
         on_chunk(RawChunk { docs: chunk_docs as u32, code: token as u32, payload }, doc_bytes)?;
     }
-    Ok(())
+    Ok(mode)
 }
 
 /// StoredFieldsInts.readInts: bpv byte 0 (all equal vint) / 8 / 16 / 32, with

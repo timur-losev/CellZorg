@@ -28,10 +28,10 @@
 // reverse index (core_codec_lucene::dv_writer), single-valued before the
 // ordinals, multi-valued after them.
 //
-// Not covered here (explicit errors at the caller): BINARY doc values
-// (ZSTD-compressed blocks), fields with a doc-values skip index, the merge
-// paths (optimized merge with offset accumulators) and the tsid prefix
-// partitions of time_series indices.
+// Binary fields take ZSTD-compressed blocks (tsdb_binary). Not covered here
+// (explicit errors at the caller): fields with a doc-values skip index and
+// the tsid prefix partitions of time_series indices. Merges write through
+// the flush path: the optimized merge's accumulators write the same bytes.
 // JVM artifact: the consumer's DocValuesProducer views, temp ByteBuffers
 // outputs and the terms-dict scratch buffer growth; the in-memory column is
 // read directly and the block index buffered in a local Output.
@@ -40,6 +40,7 @@ use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::dv_writer::{write_disi, write_terms_dict_pub, write_terms_index_pub, DvColumn};
 use core_codec_lucene::output::{direct_monotonic_write, Output};
 
+use crate::tsdb_binary::{self, CompressedBinaryBlockWriter};
 use crate::tsdb_encoder::TsdbDocValuesEncoder;
 
 /// ES819Version3TSDBDocValuesFormat.CODEC_NAME: the per-field format name.
@@ -58,6 +59,7 @@ const ORDINAL_RANGE_ENCODING_BLOCK_SHIFT: u32 = 12;
 const DENSE_RANK_POWER: i8 = 9;
 
 const NUMERIC: u8 = 0;
+const BINARY: u8 = 1;
 const SORTED: u8 = 2;
 const SORTED_SET: u8 = 3;
 const SORTED_NUMERIC: u8 = 4;
@@ -66,6 +68,17 @@ const INDEX_ORDINAL_RANGE: i32 = -2;
 /// AbstractTSDBDocValuesConsumer.NO_MAX_ORD
 const NO_MAX_ORD: i64 = -1;
 
+/// The ES819Version3TSDBDocValuesFormat options that change the bytes on
+/// disk (ES819TSDBDocValuesFormatFactory.createDocValuesFormat's choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TsdbFormat {
+    /// NUMERIC_BLOCK_SHIFT, or NUMERIC_LARGE_BLOCK_SHIFT
+    /// (index.use_time_series_doc_values_format_large_block_size)
+    pub numeric_block_shift: u32,
+    /// index.use_time_series_doc_values_format_large_binary_block_size
+    pub large_binary_block: bool,
+}
+
 /// The ES819 doc-values files of one segment being written.
 pub struct TsdbDvOutputs {
     meta: Output,
@@ -73,13 +86,15 @@ pub struct TsdbDvOutputs {
     skip: Output,
     max_doc: i32,
     encoder: TsdbDocValuesEncoder,
+    large_binary_block: bool,
     /// AbstractTSDBDocValuesProducer.primarySortFieldNumber: the field of the
     /// first, ascending index-sort key, else -1
     primary_sort_field: i32,
 }
 
 impl TsdbDvOutputs {
-    pub fn new(seg_id: &[u8; ID_LENGTH], suffix: &str, max_doc: i32, numeric_block_shift: u32, primary_sort_field: i32) -> Self {
+    pub fn new(seg_id: &[u8; ID_LENGTH], suffix: &str, max_doc: i32, format: TsdbFormat, primary_sort_field: i32) -> Self {
+        let numeric_block_shift = format.numeric_block_shift;
         let mut data = Output::new();
         data.write_index_header(DATA_CODEC, VERSION_CURRENT, seg_id, suffix);
         let mut meta = Output::new();
@@ -93,6 +108,7 @@ impl TsdbDvOutputs {
             skip,
             max_doc,
             encoder: TsdbDocValuesEncoder::new(1 << numeric_block_shift),
+            large_binary_block: format.large_binary_block,
             primary_sort_field,
         }
     }
@@ -111,6 +127,31 @@ impl TsdbDvOutputs {
         self.meta.write_u8(SORTED_NUMERIC);
         self.write_field_entry(field, col, NO_MAX_ORD);
         self.write_addresses(col);
+    }
+
+    /// addBinaryField with COMPRESSED_ZSTD_LEVEL_1: the blocks, the docs
+    /// with a value, the counts and lengths, then the block index
+    pub fn add_binary(&mut self, field: i32, values: &[(i32, Vec<u8>)]) {
+        self.meta.write_le_i32(field);
+        self.meta.write_u8(BINARY);
+        self.meta.write_u8(tsdb_binary::COMPRESSED_ZSTD_LEVEL_1);
+        let start = self.data.len();
+        self.meta.write_le_i64(start as i64); // dataOffset
+        let mut blocks = CompressedBinaryBlockWriter::new(self.large_binary_block, start, DIRECT_MONOTONIC_BLOCK_SHIFT);
+        let (mut min_length, mut max_length) = (i32::MAX, 0i32);
+        for (_, v) in values {
+            blocks.add_doc(&mut self.data, v);
+            min_length = min_length.min(v.len() as i32);
+            max_length = max_length.max(v.len() as i32);
+        }
+        blocks.flush_data(&mut self.data);
+        self.meta.write_le_i64((self.data.len() - start) as i64); // dataLength
+        let docs: Vec<i32> = values.iter().map(|(d, _)| *d).collect();
+        self.write_docs_with_field(&docs);
+        self.meta.write_le_i32(values.len() as i32);
+        self.meta.write_le_i32(min_length);
+        self.meta.write_le_i32(max_length);
+        blocks.write_address_metadata(&mut self.meta, &mut self.data);
     }
 
     /// addSortedField
@@ -229,6 +270,15 @@ impl TsdbDvOutputs {
 
     /// TSDBDocValuesBlockWriter.writeDISI
     fn write_disi(&mut self, col: &DvColumn, num_docs_with_value: i32) {
+        let docs: Vec<i32> = col.iter().map(|(d, _)| d).collect();
+        debug_assert_eq!(docs.len(), num_docs_with_value as usize);
+        self.write_docs_with_field(&docs);
+    }
+
+    /// The docs with a value: -2 (none) or -1 (all) markers, else an
+    /// IndexedDISI in the data file
+    fn write_docs_with_field(&mut self, docs: &[i32]) {
+        let num_docs_with_value = docs.len() as i32;
         if num_docs_with_value == 0 || num_docs_with_value == self.max_doc {
             self.meta.write_le_i64(if num_docs_with_value == 0 { -2 } else { -1 });
             self.meta.write_le_i64(0);
@@ -237,8 +287,7 @@ impl TsdbDvOutputs {
         } else {
             let offset = self.data.len();
             self.meta.write_le_i64(offset as i64);
-            let docs: Vec<i32> = col.iter().map(|(d, _)| d).collect();
-            let jump_table_entry_count = write_disi(&mut self.data, &docs, DENSE_RANK_POWER);
+            let jump_table_entry_count = write_disi(&mut self.data, docs, DENSE_RANK_POWER);
             self.meta.write_le_i64((self.data.len() - offset) as i64);
             self.meta.write_le_i16(jump_table_entry_count);
             self.meta.write_u8(DENSE_RANK_POWER as u8);
@@ -292,7 +341,7 @@ mod tests {
     #[test]
     fn dense_numeric_entry_layout() {
         let id = [7u8; ID_LENGTH];
-        let mut w = TsdbDvOutputs::new(&id, "ES8193TSDB_0", 3, NUMERIC_BLOCK_SHIFT, -1);
+        let mut w = TsdbDvOutputs::new(&id, "ES8193TSDB_0", 3, TsdbFormat { numeric_block_shift: NUMERIC_BLOCK_SHIFT, large_binary_block: true }, -1);
         let col = DvColumn::dense(&[5, 5, 5]);
         w.add_numeric(0, &col);
         let (dvm, dvd, dvs) = w.finish();
@@ -318,7 +367,7 @@ mod tests {
     #[test]
     fn single_ordinal_writes_no_blocks() {
         let id = [1u8; ID_LENGTH];
-        let mut w = TsdbDvOutputs::new(&id, "s", 4, NUMERIC_BLOCK_SHIFT, -1);
+        let mut w = TsdbDvOutputs::new(&id, "s", 4, TsdbFormat { numeric_block_shift: NUMERIC_BLOCK_SHIFT, large_binary_block: true }, -1);
         let ords = DvColumn::single(&[0, 2], &[0, 0]);
         let data_before = w.data.len();
         w.write_field_entry(3, &ords, 1);

@@ -3,6 +3,7 @@
 //   server/src/main/java/org/elasticsearch/index/codec/Elasticsearch96Codec.java
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesFormatSelector.java
+//   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (default, best_compression)
 //   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES87BloomFilterPostingsFormat.java
 //   (per-field format attributes observed from real 9.6.0 segments)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java
@@ -18,7 +19,8 @@
 // PerFieldFormatSupplier routes there when the index uses the time series
 // doc-values format; norms Lucene90, points Lucene90 (1D BKD), vectors the
 // formats of their dense_vector mappings (flat_vectors), stored fields
-// Lucene90 BEST_SPEED in ES's LUCENE stored-fields mode. Returns the segment
+// Lucene90 BEST_SPEED in ES's LUCENE stored-fields mode, or Zstd814
+// BEST_COMPRESSION for the best_compression codec. Returns the segment
 // files (compound .cfs/.cfe or loose) and the .si; the commit point
 // (segments_N) is written separately.
 //
@@ -45,12 +47,14 @@ use core_codec_lucene::segment_writer::{
     build_fnm, build_postings_group, build_stored_files, build_stored_files_from, seal_flushed_segment,
     sort_by_field_name, FieldPostingsIn, FieldSpec,
 };
+use core_codec_lucene::stored_fields::{StoredFieldsMode, LUCENE_BEST_SPEED};
 
 use crate::bloom_filter;
 use crate::flat_vectors;
 use crate::hnsw_vectors;
 use crate::quantized_vectors;
 use crate::tsdb_dv_writer;
+use crate::zstd_stored_fields;
 
 /// Lucene field that holds the document id (bloom-filtered postings).
 pub const ID_FIELD: &str = "_id";
@@ -59,6 +63,46 @@ const POSTINGS_SUFFIX: &str = "Lucene104_0";
 const ID_POSTINGS_SUFFIX: &str = "0";
 const DV_SUFFIX: &str = "Lucene90_0";
 const TSDB_DV_SUFFIX: &str = "ES8193TSDB_0";
+
+/// What an index's settings choose inside the Elasticsearch96 codec: the
+/// stored-fields mode of its index.codec (CodecService) and the doc-values
+/// format of PerFieldFormatSupplier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CodecOptions {
+    /// the time series doc-values format's options when the index uses it
+    /// (TSDBDocValuesFormatSelector), None: Lucene90 only
+    pub tsdb_doc_values: Option<tsdb_dv_writer::TsdbFormat>,
+    /// ElasticsearchStoredFieldsFormat.Mode ZSTD_BEST_COMPRESSION (the
+    /// best_compression codec), else LUCENE (default)
+    pub zstd_stored_fields: bool,
+}
+
+impl CodecOptions {
+    /// The stored-fields mode segments are written with.
+    pub fn stored_fields_mode(&self) -> StoredFieldsMode {
+        if self.zstd_stored_fields {
+            zstd_stored_fields::BEST_COMPRESSION
+        } else {
+            LUCENE_BEST_SPEED
+        }
+    }
+
+    /// The segment attributes the stored-fields formats put
+    /// (ElasticsearchStoredFieldsFormat's mode, then the delegate's).
+    fn stored_fields_attributes(&self) -> Vec<(String, String)> {
+        if self.zstd_stored_fields {
+            vec![
+                (zstd_stored_fields::ES_MODE_KEY.into(), "ZSTD_BEST_COMPRESSION".into()),
+                (zstd_stored_fields::MODE_KEY.into(), "BEST_COMPRESSION".into()),
+            ]
+        } else {
+            vec![
+                ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
+                (zstd_stored_fields::ES_MODE_KEY.into(), "LUCENE".into()),
+            ]
+        }
+    }
+}
 
 /// PerFieldFormatSupplier.useTSDBDocValuesFormat's test of the field (the
 /// index's conditions aside): the meta fields stay on Lucene90 except those
@@ -121,17 +165,16 @@ fn push_group(
 
 /// All files of one Elasticsearch96 segment named `seg` (e.g. "_0").
 /// `compound` mirrors index.use_compound_file (default true: flushed
-/// segments are packed into .cfs/.cfe). `tsdb_doc_values`: when the index
-/// uses the time series doc-values format, the numeric block shift
-/// TSDBDocValuesFormatSelector chose (None: every field on Lucene90).
+/// segments are packed into .cfs/.cfe). `options`: the formats the index's
+/// settings choose.
 pub fn write_es96_segment(
     seg_data: &InvertedSegment,
     seg: &str,
     seg_id: &[u8; ID_LENGTH],
     compound: bool,
-    tsdb_doc_values: Option<u32>,
+    options: CodecOptions,
 ) -> Vec<(String, Vec<u8>)> {
-    write_segment(seg_data, None, seg, seg_id, &|_| compound, tsdb_doc_values, flush_diagnostics())
+    write_segment(seg_data, None, seg, seg_id, &|_| compound, options, flush_diagnostics())
 }
 
 /// All files of a merged segment. `details`: the diagnostics of the merge
@@ -144,9 +187,9 @@ pub fn write_es96_merged_segment(
     seg_id: &[u8; ID_LENGTH],
     details: &[(String, String)],
     compound: &dyn Fn(i64) -> bool,
-    tsdb_doc_values: Option<u32>,
+    options: CodecOptions,
 ) -> Vec<(String, Vec<u8>)> {
-    write_segment(&merged.segment, Some(merged), seg, seg_id, compound, tsdb_doc_values, merge_diagnostics(details))
+    write_segment(&merged.segment, Some(merged), seg, seg_id, compound, options, merge_diagnostics(details))
 }
 
 /// The merged segments this codec does not write yet: vector fields that
@@ -177,9 +220,11 @@ fn write_segment(
     seg: &str,
     seg_id: &[u8; ID_LENGTH],
     compound: &dyn Fn(i64) -> bool,
-    tsdb_doc_values: Option<u32>,
+    options: CodecOptions,
     diagnostics: Vec<(String, String)>,
 ) -> Vec<(String, Vec<u8>)> {
+    let tsdb_doc_values = options.tsdb_doc_values;
+    let stored_mode = options.stored_fields_mode();
     let max_doc = seg_data.max_doc;
     // the fields the postings format receives: at a flush those with terms,
     // at a merge those any reader had postings for
@@ -228,11 +273,11 @@ fn write_segment(
 
     // ---- stored fields
     let (fdt, fdx, fdm) = match merge {
-        Some(m) => build_stored_files_from(seg_id, &m.stored_items()),
+        Some(m) => build_stored_files_from(seg_id, &m.stored_items(), &stored_mode),
         None => {
             let blobs: Vec<Vec<u8>> = seg_data.stored.iter().map(|(b, _)| b.clone()).collect();
             let counts: Vec<u32> = seg_data.stored.iter().map(|(_, n)| *n).collect();
-            build_stored_files(seg_id, &blobs, &counts)
+            build_stored_files(seg_id, &blobs, &counts, &stored_mode)
         }
     };
     files.push((format!("{seg}.fdt"), fdt));
@@ -270,9 +315,9 @@ fn write_segment(
         files.push((format!("{seg}_{DV_SUFFIX}.dvd"), dvd));
         files.push((format!("{seg}_{DV_SUFFIX}.dvs"), dvs));
     }
-    if let Some(shift) = tsdb_doc_values.filter(|_| dv_fields.iter().any(|f| tsdb_field(f))) {
+    if let Some(format) = tsdb_doc_values.filter(|_| dv_fields.iter().any(|f| tsdb_field(f))) {
         let primary_sort = primary_sort_field_number(seg_data);
-        let mut dv = tsdb_dv_writer::TsdbDvOutputs::new(seg_id, TSDB_DV_SUFFIX, max_doc, shift, primary_sort);
+        let mut dv = tsdb_dv_writer::TsdbDvOutputs::new(seg_id, TSDB_DV_SUFFIX, max_doc, format, primary_sort);
         for f in dv_fields.iter().filter(|f| tsdb_field(f)) {
             match f.dv_kind {
                 DocValuesKind::None => {}
@@ -286,9 +331,7 @@ fn write_segment(
                     let (ords, terms) = f.ordinals();
                     dv.add_sorted_set(f.number, &ords, &terms)
                 }
-                // the engine refuses such documents (check_doc_values_formats):
-                // the format's ZSTD-compressed binary blocks are not ported
-                DocValuesKind::Binary => panic!("binary doc values of field {} under the TSDB doc-values format", f.name),
+                DocValuesKind::Binary => dv.add_binary(f.number, &f.dv_binary),
             }
         }
         let (dvm, dvd, dvs) = dv.finish();
@@ -457,10 +500,7 @@ fn write_segment(
         compound,
         seg_data.has_blocks,
         &seg_data.index_sort,
-        vec![
-            ("Lucene90StoredFieldsFormat.mode".into(), "BEST_SPEED".into()),
-            ("es.stored_fields.mode".into(), "LUCENE".into()),
-        ],
+        options.stored_fields_attributes(),
         diagnostics,
     )
 }

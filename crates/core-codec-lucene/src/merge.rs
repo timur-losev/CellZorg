@@ -54,8 +54,8 @@ use crate::index_sort::{is_congruent_sort, merge_doc_maps, sort_to_string, Merge
 use crate::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment, VectorSchema};
 use crate::postings_writer::Posting;
 use crate::reader::{BoxErr, SegmentHandle};
-use crate::segment_writer::{StoredItem, STORED_CHUNK_SIZE, STORED_MAX_DOCS_PER_CHUNK};
-use crate::stored_fields::MergeView;
+use crate::segment_writer::StoredItem;
+use crate::stored_fields::{MergeView, StoredFieldsMode};
 
 /// A merge this port cannot write; callers answer it as an unsupported
 /// feature.
@@ -197,11 +197,13 @@ fn verify_same_schema(a: &FieldInfo, b: &FieldInfo) -> Result<(), BoxErr> {
 
 /// SegmentMerger.merge over `inputs` (in merge order). `vector_schema`
 /// gives the vectors format the codec writes a vector field with (the
-/// field's current mapping).
+/// field's current mapping); `stored_mode` the stored-fields mode it writes
+/// (which readers it may copy chunks from).
 pub fn merge(
     inputs: &mut [MergeInput],
     vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
     index_sort: &[SortField],
+    stored_mode: &StoredFieldsMode,
 ) -> Result<MergedSegment, BoxErr> {
     // MergeState.buildDeletionDocMaps
     let mut doc_maps = Vec::with_capacity(inputs.len());
@@ -292,12 +294,10 @@ pub fn merge(
 
     // Lucene90CompressingStoredFieldsWriter.merge: a strategy per reader
     let mut stored = Vec::with_capacity(inputs.len());
-    let sorted_stored = if sorted { Some(sorted_stored_fields(inputs, &doc_maps)?) } else { None };
+    let sorted_stored = if sorted { Some(sorted_stored_fields(inputs, &doc_maps, stored_mode)?) } else { None };
     for input in inputs.iter().filter(|_| !sorted) {
         let view = input.seg.stored_merge_view()?;
-        let bulk = input.live.is_none()
-            && view.chunk_size as usize == STORED_CHUNK_SIZE
-            && !view.too_dirty(STORED_MAX_DOCS_PER_CHUNK as u32);
+        let bulk = input.live.is_none() && view.bulk_copyable_into(stored_mode);
         stored.push(if bulk {
             StoredSource::Bulk(view)
         } else {
@@ -420,16 +420,13 @@ fn sort_doc_maps(inputs: &mut [MergeInput], sort: &[SortField]) -> Result<Option
 fn sorted_stored_fields(
     inputs: &mut [MergeInput],
     doc_maps: &[Vec<i32>],
+    stored_mode: &StoredFieldsMode,
 ) -> Result<(Vec<MergeView>, Vec<SortedStored>), BoxErr> {
     let mut views = Vec::with_capacity(inputs.len());
     let mut bulk = Vec::with_capacity(inputs.len());
     for input in inputs.iter() {
         let view = input.seg.stored_merge_view()?;
-        bulk.push(
-            input.live.is_none()
-                && view.chunk_size as usize == STORED_CHUNK_SIZE
-                && !view.too_dirty(STORED_MAX_DOCS_PER_CHUNK as u32),
-        );
+        bulk.push(input.live.is_none() && view.bulk_copyable_into(stored_mode));
         views.push(view);
     }
     // the merged order: (reader, doc) by new doc id

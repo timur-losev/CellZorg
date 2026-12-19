@@ -4,7 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/AbstractTSDBDocValuesProducer.java
-//     (constructor header checks, readFields, readNumeric, readSorted, readSortedSet,
+//     (constructor header checks, readFields, readNumeric, readBinary (tsdb_binary), readSorted, readSortedSet,
 //      readSortedNumeric, readSortedOrdinal, readTermDict, getValues, the range-encoded
 //      ordinals, primarySortFieldNumber)
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesBlockReader.java
@@ -17,8 +17,8 @@
 // blocks with its ordinal layouts, single-ordinal and ordinal-range
 // fields), its docs (IndexedDISI) and, for sorted fields, the terms.
 //
-// Not covered (explicit errors): BINARY entries, fields with a doc-values
-// skip index (their skipper metadata is parsed, the skip list is not
+// Binary entries are read by tsdb_binary. Not covered (explicit errors):
+// fields with a doc-values skip index (their skipper metadata is parsed, the skip list is not
 // needed for whole-column reads), tsid prefix partitions.
 // JVM artifact: the producer's lazily opened slices, block caches and
 // random-access iterators; a search here reads a column at once.
@@ -32,6 +32,7 @@ use core_codec_lucene::input::ByteSliceInput;
 use core_codec_lucene::reader::{BoxErr, ResolvedDocValues, SegmentHandle};
 use core_codec_lucene::{CorruptIndex, Result};
 
+use crate::tsdb_binary::{self, BinaryEntry};
 use crate::tsdb_dv_writer::{DATA_CODEC, META_CODEC, VERSION_CURRENT};
 use crate::tsdb_encoder::TsdbDocValuesEncoder;
 
@@ -89,6 +90,7 @@ enum Entry {
     SortedNumeric(NumericEntry, Addresses),
     Sorted(NumericEntry, TermsDictEntry),
     SortedSetMulti(NumericEntry, Addresses, TermsDictEntry),
+    Binary(BinaryEntry),
 }
 
 /// primarySortFieldNumber: the field of the first index-sort key when it
@@ -228,12 +230,7 @@ fn read_entries(
                 }
                 other => return Err(CorruptIndex::msg(meta.position(), format!("Invalid multiValued flag: {other}"))),
             },
-            BINARY => {
-                return Err(CorruptIndex::msg(
-                    meta.position(),
-                    "binary doc values of the TSDB doc-values format are not supported yet",
-                ))
-            }
+            BINARY => Entry::Binary(tsdb_binary::read_binary_entry(&mut meta, version)?),
             other => return Err(CorruptIndex::msg(meta.position(), format!("invalid type: {other}"))),
         };
         entries.insert(field_number, entry);
@@ -372,6 +369,7 @@ fn read_field_from(
             DocValuesType::Sorted | DocValuesType::SortedSet => {
                 ResolvedDocValues::Ordinals(vec![Vec::new(); max_doc as usize], Vec::new())
             }
+            DocValuesType::Binary => ResolvedDocValues::Binary(vec![None; max_doc as usize]),
             _ => ResolvedDocValues::Numeric(vec![Vec::new(); max_doc as usize]),
         });
     };
@@ -395,6 +393,10 @@ fn read_field_from(
             let values = decode_values(dvd, &e, Some(terms.len() as u64), max_doc)?;
             let ords = per_doc(dvd, &e, &addresses, values, max_doc)?;
             ResolvedDocValues::Ordinals(ords.into_iter().map(|vs| vs.into_iter().map(|o| o as u64).collect()).collect(), terms)
+        }
+        // ES819 version 2 ("ES819TSDB") writes GROUPED_VINT doc offsets
+        Entry::Binary(e) => {
+            ResolvedDocValues::Binary(tsdb_binary::read_binary_values(dvd, &e, max_doc, suffix.starts_with("ES819TSDB_"))?)
         }
     })
 }
@@ -424,7 +426,7 @@ pub fn dv_resolver(seg: &SegmentHandle, info: &FieldInfo) -> std::result::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tsdb_dv_writer::{TsdbDvOutputs, NUMERIC_BLOCK_SHIFT, NUMERIC_LARGE_BLOCK_SHIFT};
+    use crate::tsdb_dv_writer::{TsdbDvOutputs, TsdbFormat, NUMERIC_BLOCK_SHIFT, NUMERIC_LARGE_BLOCK_SHIFT};
     use core_codec_lucene::dv_writer::DvColumn;
     use core_codec_lucene::field_infos::IndexOptions;
 
@@ -508,7 +510,8 @@ mod tests {
             }
             let one = DvColumn::single(&[1, 2, 3], &[0, 0, 0]);
 
-            let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, shift, -1);
+            let format = TsdbFormat { numeric_block_shift: shift, large_binary_block: true };
+            let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, -1);
             w.add_numeric(0, &n);
             w.add_sorted_numeric(1, &sn);
             w.add_sorted(2, &s, &terms);
@@ -550,7 +553,8 @@ mod tests {
         let ords: Vec<i64> = (0..max_doc).map(|d| if d < 700 { 0 } else { 1 }).collect();
         let col = DvColumn::dense(&ords);
         let terms = vec![b"a".to_vec(), b"b".to_vec()];
-        let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, NUMERIC_BLOCK_SHIFT, 0);
+        let format = TsdbFormat { numeric_block_shift: NUMERIC_BLOCK_SHIFT, large_binary_block: true };
+        let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, 0);
         w.add_sorted(0, &col, &terms);
         let (dvm, dvd, _) = w.finish();
         let entries = read_entries(&dvm, &id, suffix, &fields, 0).unwrap();

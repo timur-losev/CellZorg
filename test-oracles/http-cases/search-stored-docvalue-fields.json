@@ -81,6 +81,10 @@
       "type": "binary",
       "store": true
      },
+     "bdv": {
+      "type": "binary",
+      "doc_values": true
+     },
      "k2": {
       "type": "keyword"
      },
@@ -151,6 +155,12 @@
    "b": true,
    "ip": "192.168.0.1",
    "bin": "aGVsbG8=",
+   "bdv": [
+    "Yg==",
+    "YQ==",
+    "Yg==",
+    ""
+   ],
    "k2": [
     "z",
     "y",
@@ -221,6 +231,7 @@
     "::1",
     "10.0.0.1"
    ],
+   "bdv": "AA==",
    "k2": "w",
    "obj": [
     {
@@ -1329,6 +1340,56 @@
    "docvalue_fields": [
     "nest.k"
    ],
+   "query": {
+    "match_all": {}
+   },
+   "sort": [
+    "_doc"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sdf/_search",
+  "body": {
+   "docvalue_fields": [
+    "bdv"
+   ],
+   "query": {
+    "match_all": {}
+   },
+   "sort": [
+    "_doc"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sdf/_search",
+  "body": {
+   "docvalue_fields": [
+    {
+     "field": "bdv",
+     "format": "x"
+    }
+   ],
+   "query": {
+    "match_all": {}
+   },
+   "sort": [
+    "_doc"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sdf/_search",
+  "body": {
+   "docvalue_fields": [
+    "bdv",
+    "k2"
+   ],
+   "_source": false,
    "query": {
     "match_all": {}
    },

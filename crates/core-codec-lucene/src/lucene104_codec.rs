@@ -96,7 +96,7 @@ pub fn write_segment(
     // ---- stored fields
     let blobs: Vec<Vec<u8>> = seg_data.stored.iter().map(|(b, _)| b.clone()).collect();
     let counts: Vec<u32> = seg_data.stored.iter().map(|(_, n)| *n).collect();
-    let (fdt, fdx, fdm) = build_stored_files(seg_id, &blobs, &counts);
+    let (fdt, fdx, fdm) = build_stored_files(seg_id, &blobs, &counts, &crate::stored_fields::LUCENE_BEST_SPEED);
     files.push((format!("{seg}.fdt"), fdt));
     files.push((format!("{seg}.fdx"), fdx));
     files.push((format!("{seg}.fdm"), fdm));

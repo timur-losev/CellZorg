@@ -150,7 +150,8 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
         })
         .collect();
     let num_fields: Vec<u32> = docs.iter().map(|_| 2u32).collect();
-    let (fdt, fdx, fdm) = build_stored_files(&seg_id, &doc_blobs, &num_fields);
+    let (fdt, fdx, fdm) =
+        build_stored_files(&seg_id, &doc_blobs, &num_fields, &core_codec_lucene::stored_fields::LUCENE_BEST_SPEED);
     files.push((format!("{seg}.fdt"), fdt));
     files.push((format!("{seg}.fdx"), fdx));
     files.push((format!("{seg}.fdm"), fdm));

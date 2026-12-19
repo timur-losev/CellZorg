@@ -26,7 +26,16 @@ pub mod smile_gen;
 pub mod state_format;
 pub mod translog;
 pub mod translog_ops;
+pub mod tsdb_binary;
 pub mod tsdb_dv_reader;
 pub mod tsdb_dv_writer;
 pub mod tsdb_encoder;
+pub mod zstd_stored_fields;
+
+/// Register the formats this codec family writes beside Lucene's with the
+/// segment reader (the format SPIs; once per process, idempotent).
+pub fn register_formats() {
+    tsdb_dv_reader::register();
+    zstd_stored_fields::register();
+}
 pub mod uid;

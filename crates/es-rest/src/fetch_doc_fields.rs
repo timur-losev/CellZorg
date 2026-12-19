@@ -10,7 +10,7 @@
 //   search/fetch/subphase/{StoredFieldsPhase,FetchDocValuesPhase,FetchDocValuesContext}.java
 //   search/builder/SearchSourceBuilder.java (stored_fields, docvalue_fields, validate)
 //   index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java
-//     (valueForDisplay, docValueFormat, fielddataBuilder)
+//     (valueForDisplay, docValueFormat, fielddataBuilder; CustomBinaryDocValuesField)
 //   index/mapper/{DocValueFetcher,FieldTypeLookup}.java, search/DocValueFormat.java
 //   search/SearchHit.java (setDocumentField, addDocumentFields), common/io/stream/StreamInput.java
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
@@ -22,7 +22,7 @@
 // hit's `fields`, before the `fields` option's values.
 //
 // Not served, each an explicit error: a custom numeric `format` (a
-// java.text.DecimalFormat pattern), doc values of binary, geo_point and
+// java.text.DecimalFormat pattern), doc values of geo_point and
 // dense_vector fields and of metadata fields other than _index, _seq_no,
 // _version and _ignored, stored geo_point values, and read-only indices
 // served from a directory (they have no mapping).
@@ -194,12 +194,16 @@ enum DocValue {
     Date { field: String, printer: DateFormatter },
     /// IndexFieldType: the index name
     Index(String),
+    /// BINARY values of a binary field (CustomBinaryDocValuesField: the
+    /// count, then each value's length and bytes), as base64
+    Binary(String),
 }
 
 /// One leaf's doc values of a field, by document.
 pub(crate) enum LeafColumn {
     Numeric(Option<Vec<Vec<i64>>>),
     Terms(Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>),
+    Binary(Option<Vec<Option<Vec<u8>>>>),
     Constant,
 }
 
@@ -276,6 +280,7 @@ impl DocFieldsPlan {
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
+                    DocValue::Binary(field) => LeafColumn::Binary(seg.binary_dv_by_doc(field).map_err(internal)?),
                     DocValue::Index(_) => LeafColumn::Constant,
                 })
             })
@@ -424,7 +429,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
-    if matches!(fm.kind, LeafKind::Binary | LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
+    if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
         return Err(unsupported());
     }
     // docValueFormat runs first: it checks the format
@@ -440,6 +445,8 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
                 "the [format] option of [docvalue_fields] on the numeric field [{name}] is not supported yet"
             )));
         }
+        // BinaryFieldType.docValueFormat: DocValueFormat.BINARY, whatever the format
+        (LeafKind::Binary, _) => None,
         (_, Some(_)) => return Err(no_custom_format(ty)),
         (_, None) => None,
     };
@@ -456,6 +463,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty),
         LeafKind::Boolean { .. } => DocValue::Boolean(field),
         LeafKind::Date { .. } => DocValue::Date { field, printer: date_printer.expect("a date printer") },
+        LeafKind::Binary => DocValue::Binary(field),
         _ => return Err(unsupported()),
     })
 }
@@ -498,10 +506,31 @@ impl DocValue {
                     _ => Vec::new(),
                 }
             }
+            (DocValue::Binary(_), LeafColumn::Binary(Some(values))) => match &values[doc] {
+                Some(bytes) => binary_values(bytes)?
+                    .into_iter()
+                    .map(|v| Fetched::Str(crate::fetch_fields::base64_encode(v)))
+                    .collect(),
+                None => Vec::new(),
+            },
             // a segment without the field's doc values
             _ => Vec::new(),
         })
     }
+}
+
+/// CustomBinaryDVLeafFieldData's reading of a document's value: a vint
+/// count, then each value as a vint length and its bytes.
+fn binary_values(bytes: &[u8]) -> Result<Vec<&[u8]>, EsException> {
+    let corrupt = |e: core_codec_lucene::CorruptIndex| EsException::internal(e.to_string());
+    let mut input = core_codec_lucene::input::ByteSliceInput::new(bytes);
+    let count = input.read_vint().map_err(corrupt)? as usize;
+    let mut out = Vec::with_capacity(count.min(bytes.len()));
+    for _ in 0..count {
+        let length = input.read_vint().map_err(corrupt)? as usize;
+        out.push(input.read_bytes(length).map_err(corrupt)?);
+    }
+    Ok(out)
 }
 
 /// The order of a hit's `fields` (SearchHit.documentFields, a HashMap):

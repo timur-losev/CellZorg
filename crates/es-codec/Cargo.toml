@@ -12,6 +12,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
 crc32fast = "1"
 sha2 = "0.10"
+# libzstd 1.5.7, the version Elasticsearch 9.6.0 bundles: ZSTD-compressed
+# stored fields and doc values are byte-identical only with the same library
+zstd-sys = { version = "=2.0.15", default-features = false }
 
 [[bin]]
 name = "lucene-dump"

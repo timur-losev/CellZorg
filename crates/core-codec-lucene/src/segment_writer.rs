@@ -21,6 +21,7 @@ use std::path::Path;
 use crate::codec_util::ID_LENGTH;
 use crate::java_hash::JavaHashSet;
 use crate::output::{self, Output};
+use crate::stored_fields::StoredFieldsMode;
 use crate::terms_writer;
 
 pub const LUCENE_VERSION: (u32, u32, u32) = (10, 5, 2);
@@ -363,7 +364,7 @@ pub fn encode_stored_doc(fields: &[(i32, StoredW)]) -> Vec<u8> {
 /// most 64 KiB) compressed on its own, then ~10 sub-blocks each compressed
 /// with that dictionary; vint lengths first, then the concatenated streams.
 /// `ht` is the writer's single FastCompressionHashTable, carried across
-/// calls exactly as Lucene carries it.
+/// calls exactly as Lucene carries it (its stale entries can still match).
 fn lz4_preset_dict_compress(input: &[u8], out: &mut Output, ht: &mut crate::lz4::FastHashTable) {
     const NUM_SUB_BLOCKS: usize = 10;
     const DICT_SIZE_FACTOR: usize = 2;
@@ -390,10 +391,12 @@ fn lz4_preset_dict_compress(input: &[u8], out: &mut Output, ht: &mut crate::lz4:
     out.write_bytes(&compressed.buf);
 }
 
-/// BEST_SPEED block length (Lucene90StoredFieldsFormat)
-pub const STORED_CHUNK_SIZE: usize = 80 * 1024;
-/// BEST_SPEED maxDocsPerChunk
-pub const STORED_MAX_DOCS_PER_CHUNK: usize = 1024;
+/// LZ4WithPresetDictCompressionMode.newCompressor: a compressor owning the
+/// writer's hash table.
+pub(crate) fn lz4_preset_dict_compressor() -> Box<dyn FnMut(&[u8], &mut Output)> {
+    let mut ht = crate::lz4::FastHashTable::new();
+    Box::new(move |input, out| lz4_preset_dict_compress(input, out, &mut ht))
+}
 
 /// What the stored-fields writer receives: a document to buffer (its
 /// serialized fields and their count), or, in a bulk merge, a chunk of
@@ -404,17 +407,19 @@ pub enum StoredItem<'a> {
 }
 
 /// Build .fdt/.fdx/.fdm. Documents are split into chunks like Lucene:
-/// flush at 1024 docs or at 80 KiB of buffered bytes; the final partial
-/// chunk is a forced (dirty) flush; chunks of >= 2x the chunk size are
-/// "sliced" and compressed in chunk-size pieces.
+/// flush at the mode's documents per chunk or chunk size of buffered bytes
+/// (BEST_SPEED: 1024 docs, 80 KiB); the final partial chunk is a forced
+/// (dirty) flush; chunks of >= 2x the chunk size are "sliced" and
+/// compressed in chunk-size pieces.
 pub fn build_stored_files(
     seg_id: &[u8; ID_LENGTH],
     doc_blobs: &[Vec<u8>],
     num_fields: &[u32],
+    mode: &StoredFieldsMode,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let items: Vec<StoredItem> =
         doc_blobs.iter().zip(num_fields).map(|(b, n)| StoredItem::Doc { blob: b, num_fields: *n }).collect();
-    build_stored_files_from(seg_id, &items)
+    build_stored_files_from(seg_id, &items, mode)
 }
 
 /// Lucene90CompressingStoredFieldsWriter fed item by item: documents are
@@ -423,7 +428,11 @@ pub fn build_stored_files(
 /// force-flushes the buffer (a dirty chunk), then gets a new index entry
 /// and its header rebased onto the documents written so far (copyChunks);
 /// finish force-flushes what is left.
-pub fn build_stored_files_from(seg_id: &[u8; ID_LENGTH], items: &[StoredItem]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+pub fn build_stored_files_from(
+    seg_id: &[u8; ID_LENGTH],
+    items: &[StoredItem],
+    mode: &StoredFieldsMode,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     assert!(!items.is_empty(), "a segment holds at least one document");
     let mut w = StoredWriter {
         fdt: Output::new(),
@@ -434,15 +443,16 @@ pub fn build_stored_files_from(seg_id: &[u8; ID_LENGTH], items: &[StoredItem]) -
         chunk_start_fps: Vec::new(),
         num_dirty_chunks: 0,
         num_dirty_docs: 0,
-        ht: crate::lz4::FastHashTable::new(),
+        chunk_size: mode.chunk_size,
+        compress: (mode.new_compressor)(),
     };
-    w.fdt.write_index_header("Lucene90StoredFieldsFastData", 1, seg_id, "");
+    w.fdt.write_index_header(mode.format_name, 1, seg_id, "");
     for item in items {
         match item {
             StoredItem::Doc { blob, num_fields } => {
                 w.buffered_bytes += blob.len();
                 w.buffered.push((blob, *num_fields));
-                if w.buffered.len() >= STORED_MAX_DOCS_PER_CHUNK || w.buffered_bytes >= STORED_CHUNK_SIZE {
+                if w.buffered.len() >= mode.max_docs_per_chunk || w.buffered_bytes >= mode.chunk_size {
                     w.flush(false);
                 }
             }
@@ -484,7 +494,7 @@ pub fn build_stored_files_from(seg_id: &[u8; ID_LENGTH], items: &[StoredItem]) -
     fdx.write_index_header("Lucene90FieldsIndexIdx", 0, seg_id, "");
     let mut fdm = Output::new();
     fdm.write_index_header("Lucene90FieldsIndexMeta", 1, seg_id, "");
-    fdm.write_vint(STORED_CHUNK_SIZE as u32);
+    fdm.write_vint(mode.chunk_size as u32);
     fdm.write_le_i32(num_docs as i32); // numDocs
     fdm.write_le_i32(10); // blockShift
     fdm.write_le_i32((num_chunks + 1) as i32);
@@ -515,7 +525,9 @@ struct StoredWriter<'a> {
     chunk_start_fps: Vec<i64>,
     num_dirty_chunks: u64,
     num_dirty_docs: u64,
-    ht: crate::lz4::FastHashTable,
+    chunk_size: usize,
+    /// the mode's compressor (Compressor.compress)
+    compress: Box<dyn FnMut(&[u8], &mut Output)>,
 }
 
 impl StoredWriter<'_> {
@@ -527,7 +539,7 @@ impl StoredWriter<'_> {
             self.num_dirty_docs += chunk_docs as u64;
         }
         let chunk_bytes: Vec<u8> = self.buffered.iter().flat_map(|(b, _)| b.iter().copied()).collect();
-        let sliced = chunk_bytes.len() >= 2 * STORED_CHUNK_SIZE;
+        let sliced = chunk_bytes.len() >= 2 * self.chunk_size;
         self.chunk_start_fps.push(self.fdt.len() as i64);
         self.chunk_doc_counts.push(chunk_docs as i64);
         let fdt = &mut self.fdt;
@@ -543,11 +555,11 @@ impl StoredWriter<'_> {
             write_stored_ints(fdt, &lengths);
         }
         if sliced {
-            for piece in chunk_bytes.chunks(STORED_CHUNK_SIZE) {
-                lz4_preset_dict_compress(piece, fdt, &mut self.ht);
+            for piece in chunk_bytes.chunks(self.chunk_size) {
+                (self.compress)(piece, fdt);
             }
         } else {
-            lz4_preset_dict_compress(&chunk_bytes, fdt, &mut self.ht);
+            (self.compress)(&chunk_bytes, fdt);
         }
         self.doc_base += chunk_docs as u32;
         self.buffered.clear();
@@ -1095,7 +1107,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
         })
         .collect();
     let num_fields: Vec<u32> = docs.iter().map(|d| d.stored.len() as u32).collect();
-    let (fdt, fdx, fdm) = build_stored_files(&seg_id, &doc_blobs, &num_fields);
+    let (fdt, fdx, fdm) = build_stored_files(&seg_id, &doc_blobs, &num_fields, &crate::stored_fields::LUCENE_BEST_SPEED);
     files.push((format!("{seg}.fdt"), fdt));
     files.push((format!("{seg}.fdx"), fdx));
     files.push((format!("{seg}.fdm"), fdm));
