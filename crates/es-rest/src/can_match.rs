@@ -258,7 +258,7 @@ fn rewrite_range(body: &Value, ctx: &Context) -> Rewrite {
     };
     let relation = match index.types.kind(field) {
         FieldKind::Unmapped => Relation::Disjoint,
-        FieldKind::Date(formatter) => date_relation(field, spec, formatter, index, reader)?,
+        FieldKind::Date(formatter, resolution) => date_relation(field, spec, formatter, resolution, index, reader)?,
         _ => Relation::Intersects,
     };
     Ok(if relation == Relation::Disjoint { MatchNone } else { Other })
@@ -274,6 +274,7 @@ fn date_relation(
     field: &str,
     spec: &Value,
     formatter: &es_data::date::DateFormatter,
+    resolution: es_data::date::Resolution,
     index: &IndexContext,
     reader: &IndexReader,
 ) -> Result<Relation, Failed> {
@@ -297,12 +298,13 @@ fn date_relation(
                 max = max.max(skipper.max_value);
             }
         }
-        return dsl::date_range_relation(spec, formatter, min, max).map_err(|_| Failed);
+        return dsl::date_range_relation(spec, formatter, resolution, min, max).map_err(|_| Failed);
     }
     let Some((min, max)) = reader.point_bounds(field).map_err(|_| Failed)? else {
         return Ok(Relation::Disjoint);
     };
-    dsl::date_range_relation(spec, formatter, sortable_bytes_to_long(&min), sortable_bytes_to_long(&max)).map_err(|_| Failed)
+    dsl::date_range_relation(spec, formatter, resolution, sortable_bytes_to_long(&min), sortable_bytes_to_long(&max))
+        .map_err(|_| Failed)
 }
 
 /// ExistsQueryBuilder.doIndexMetadataRewrite: no mapped field matches the

@@ -231,6 +231,24 @@ impl DvMatcher {
 }
 
 impl Query {
+    /// Whether IndexSearcher.rewrite turns this into a MatchAllDocsQuery:
+    /// match_all itself, a BoostQuery of 1 around one that does (its
+    /// rewrite drops a boost of 1), or a BooleanQuery of a single MUST or
+    /// SHOULD clause that does (BooleanQuery.rewrite returns that clause).
+    pub fn rewrites_to_match_all(&self) -> bool {
+        match self {
+            Query::MatchAll => true,
+            Query::Boost { query, boost } => *boost == 1.0 && query.rewrites_to_match_all(),
+            Query::Bool { must, should, must_not, filter } if must_not.is_empty() && filter.is_empty() => {
+                match (must.as_slice(), should.as_slice()) {
+                    ([only], []) | ([], [only]) => only.rewrites_to_match_all(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// `BoostQuery(query, boost)` after BoostQuery.rewrite, the query being
     /// rewritten already: boost 1 is the query itself; a boosted query
     /// takes the product of both boosts (outer times inner); a
@@ -863,4 +881,24 @@ pub fn count(reader: &mut IndexReader, q: &Query) -> Result<usize, BoxErr> {
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Query;
+
+    #[test]
+    fn match_all_rewrites() {
+        let bool_of = |must: Vec<Query>, should: Vec<Query>, filter: Vec<Query>| Query::Bool { must, should, must_not: vec![], filter };
+        assert!(Query::MatchAll.rewrites_to_match_all());
+        assert!(Query::Boost { query: Box::new(Query::MatchAll), boost: 1.0 }.rewrites_to_match_all());
+        assert!(!Query::Boost { query: Box::new(Query::MatchAll), boost: 2.0 }.rewrites_to_match_all());
+        assert!(!Query::ConstantScore(Box::new(Query::MatchAll)).rewrites_to_match_all());
+        assert!(bool_of(vec![Query::MatchAll], vec![], vec![]).rewrites_to_match_all());
+        assert!(bool_of(vec![], vec![bool_of(vec![Query::MatchAll], vec![], vec![])], vec![]).rewrites_to_match_all());
+        // a FILTER clause rewrites to a zero boost around a constant score
+        assert!(!bool_of(vec![], vec![], vec![Query::MatchAll]).rewrites_to_match_all());
+        assert!(!bool_of(vec![Query::MatchAll], vec![Query::MatchAll], vec![]).rewrites_to_match_all());
+        assert!(!Query::MatchNone.rewrites_to_match_all());
+    }
 }

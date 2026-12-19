@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
-//   server/src/main/java/org/elasticsearch/common/time/DateFormatter.java
-//   server/src/main/java/org/elasticsearch/common/time/JavaDateFormatter.java
-//   server/src/main/java/org/elasticsearch/common/time/FastDateTimeParser.java
-//   server/src/main/java/org/elasticsearch/common/time/DateTime.java
-//   server/src/main/java/org/elasticsearch/common/time/EpochTime.java
-//   server/src/main/java/org/elasticsearch/common/time/{JavaTimeDateTimeParser,JavaTimeDateTimePrinter}.java
-//   server/src/main/java/org/elasticsearch/common/time/{DecimalSeparator,TimezonePresence,ParseResult}.java
-//   server/src/main/java/org/elasticsearch/common/time/DateUtils.java (toLongMillis)
+//   server/src/main/java/org/elasticsearch/common/time/{DateFormatter,JavaDateFormatter,
+//     FastDateTimeParser,DateTime,EpochTime}.java
+//   server/src/main/java/org/elasticsearch/common/time/{JavaTimeDateTimeParser,JavaTimeDateTimePrinter,
+//     DecimalSeparator,TimezonePresence,ParseResult}.java
+//   server/src/main/java/org/elasticsearch/common/time/DateUtils.java (toLongMillis, toLong, toInstant,
+//     toMilliSeconds, toNanoSeconds), and index/mapper/DateFieldMapper.java (Resolution)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -56,6 +54,124 @@ use crate::java_time::{
 
 /// DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER's pattern.
 pub const DEFAULT_FORMAT: &str = "strict_date_optional_time||epoch_millis";
+
+/// DateFieldMapper.DEFAULT_DATE_TIME_NANOS_FORMATTER's pattern.
+pub const DEFAULT_NANOS_FORMAT: &str = "strict_date_optional_time_nanos||epoch_millis";
+
+/// DateFieldMapper.Resolution: what the long a date field stores counts,
+/// milliseconds (`date`) or nanoseconds (`date_nanos`) since the epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Resolution {
+    Milliseconds,
+    Nanoseconds,
+}
+
+/// DateUtils.MAX_NANOSECOND_INSTANT, 2262-04-11T23:47:16.854775807Z:
+/// its epoch second and nano-of-second.
+const MAX_NANOSECOND_INSTANT: (i64, i64) = (9_223_372_036, 854_775_807);
+
+impl Resolution {
+    /// Resolution.type(): the mapper's type name.
+    pub fn type_name(self) -> &'static str {
+        match self {
+            Resolution::Milliseconds => "date",
+            Resolution::Nanoseconds => "date_nanos",
+        }
+    }
+
+    /// The Builder's default `format`.
+    pub fn default_format(self) -> &'static str {
+        match self {
+            Resolution::Milliseconds => DEFAULT_FORMAT,
+            Resolution::Nanoseconds => DEFAULT_NANOS_FORMAT,
+        }
+    }
+
+    /// The default format with DEFAULT_LOCALE (ENGLISH).
+    pub fn default_formatter(self) -> &'static DateFormatter {
+        match self {
+            Resolution::Milliseconds => default_formatter(),
+            Resolution::Nanoseconds => {
+                static F: OnceLock<DateFormatter> = OnceLock::new();
+                F.get_or_init(|| {
+                    DateFormatter::for_pattern_locale(DEFAULT_NANOS_FORMAT, Locale::English).expect("the default nanos format")
+                })
+            }
+        }
+    }
+
+    /// convert(Instant): DateUtils.toLongMillis, or DateUtils.toLong,
+    /// which refuses instants outside 1970-01-01T00:00:00Z ..
+    /// 2262-04-11T23:47:16.854775807Z.
+    pub fn of_instant(self, seconds: i64, nano: i64) -> Result<i64, DateParseError> {
+        match self {
+            Resolution::Milliseconds => instant_to_millis(seconds, nano),
+            Resolution::Nanoseconds => {
+                if seconds < 0 {
+                    return Err(DateParseError::IllegalArgument(format!(
+                        "date[{}] is before the epoch in 1970 and cannot be stored in nanosecond resolution",
+                        instant_string(seconds, nano)
+                    )));
+                }
+                if (seconds, nano) > MAX_NANOSECOND_INSTANT {
+                    return Err(DateParseError::IllegalArgument(format!(
+                        "date[{}] is after 2262-04-11T23:47:16.854775807 and cannot be stored in nanosecond resolution",
+                        instant_string(seconds, nano)
+                    )));
+                }
+                Ok(seconds * 1_000_000_000 + nano)
+            }
+        }
+    }
+
+    /// convert(long epochMillis): TimeUnit.MILLISECONDS.toNanos, which
+    /// saturates at the long range instead of checking the instant.
+    pub fn of_epoch_millis(self, millis: i64) -> i64 {
+        match self {
+            Resolution::Milliseconds => millis,
+            Resolution::Nanoseconds => millis.saturating_mul(1_000_000),
+        }
+    }
+
+    /// toInstant(long): the epoch second and nano-of-second; a negative
+    /// nanosecond value is DateUtils.toInstant's IllegalArgumentException.
+    pub fn to_instant(self, value: i64) -> Result<(i64, i64), String> {
+        match self {
+            Resolution::Milliseconds => Ok((value.div_euclid(1_000), value.rem_euclid(1_000) * 1_000_000)),
+            Resolution::Nanoseconds if value < 0 => Err(format!(
+                "nanoseconds [{value}] are before the epoch in 1970 and cannot be processed in nanosecond resolution"
+            )),
+            Resolution::Nanoseconds => Ok((value / 1_000_000_000, value % 1_000_000_000)),
+        }
+    }
+}
+
+/// DateUtils.toMilliSeconds: a nanosecond value in milliseconds, a
+/// negative one an IllegalArgumentException.
+pub fn nanos_to_millis(nanos: i64) -> Result<i64, String> {
+    if nanos < 0 {
+        return Err(format!(
+            "nanoseconds are [{nanos}] are before the epoch in 1970 and cannot be converted to milliseconds"
+        ));
+    }
+    Ok(nanos / 1_000_000)
+}
+
+/// DateUtils.toNanoSeconds: a millisecond value in nanoseconds, one
+/// outside the nanosecond range an IllegalArgumentException.
+pub fn millis_to_nanos(millis: i64) -> Result<i64, String> {
+    // MAX_NANOSECOND_IN_MILLIS: the maximum instant's toEpochMilli
+    const MAX_NANOSECOND_IN_MILLIS: i64 = 9_223_372_036_854;
+    if millis < 0 {
+        return Err(format!("milliSeconds [{millis}] are before the epoch in 1970 and cannot be converted to nanoseconds"));
+    }
+    if millis > MAX_NANOSECOND_IN_MILLIS {
+        return Err(format!(
+            "milliSeconds [{millis}] are after 2262-04-11T23:47:16.854775807 and cannot be converted to nanoseconds"
+        ));
+    }
+    Ok(millis * 1_000_000)
+}
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -896,16 +1012,26 @@ impl Zoned {
     /// DateUtils.toLongMillis(toInstant()): milliseconds since the epoch,
     /// an error beyond a long.
     pub fn to_epoch_millis(&self) -> Result<i64, DateParseError> {
-        let seconds = self.epoch_second();
-        let millis = seconds as i128 * 1_000 + (self.time.nano / 1_000_000) as i128;
-        i64::try_from(millis).map_err(|_| {
-            let when = if millis > 0 { "future" } else { "past" };
-            DateParseError::TooFar(format!(
-                "date[{}] is too far in the {when} to be represented in a long milliseconds variable",
-                instant_string(seconds, self.time.nano as i64)
-            ))
-        })
+        instant_to_millis(self.epoch_second(), self.time.nano as i64)
     }
+
+    /// Resolution.convert(toInstant()).
+    pub fn to_value(&self, resolution: Resolution) -> Result<i64, DateParseError> {
+        resolution.of_instant(self.epoch_second(), self.time.nano as i64)
+    }
+}
+
+/// DateUtils.toLongMillis: Instant.toEpochMilli, its overflow an
+/// IllegalArgumentException.
+fn instant_to_millis(seconds: i64, nano: i64) -> Result<i64, DateParseError> {
+    let millis = seconds as i128 * 1_000 + (nano / 1_000_000) as i128;
+    i64::try_from(millis).map_err(|_| {
+        let when = if millis > 0 { "future" } else { "past" };
+        DateParseError::TooFar(format!(
+            "date[{}] is too far in the {when} to be represented in a long milliseconds variable",
+            instant_string(seconds, nano)
+        ))
+    })
 }
 
 /// Instant.toString (DateTimeFormatter.ISO_INSTANT).
@@ -1243,8 +1369,20 @@ impl DateFormatter {
     /// DateFieldType.parse: the field's formatter, DateFormatters.from with
     /// the formatter's locale, milliseconds since the epoch.
     pub fn parse_field_millis(&self, input: &str) -> Result<i64, DateParseError> {
+        self.parse_field(input, Resolution::Milliseconds)
+    }
+
+    /// DateFieldType.parse in the field's resolution.
+    pub fn parse_field(&self, input: &str, resolution: Resolution) -> Result<i64, DateParseError> {
         let accessor = self.parse(input)?;
-        date_formatters::from(&accessor, self.locale, &Zone::offset(0))?.to_epoch_millis()
+        date_formatters::from(&accessor, self.locale, &Zone::offset(0))?.to_value(resolution)
+    }
+
+    /// The printer's text of an instant at UTC (formatter.format of
+    /// Resolution.toInstant(value).atZone(UTC)); the error is the
+    /// DateTimeException's message.
+    pub fn format_instant(&self, seconds: i64, nanos: i64) -> Result<String, String> {
+        self.printer.format(seconds, nanos, 0)
     }
 
     /// DateFormatter.formatMillis: the instant at the formatter's zone,
@@ -1265,13 +1403,19 @@ impl DateFormatter {
     /// parse_exception reason: "failed to parse date field [...] with
     /// format [...]: [<the cause's message>]", with the cause.
     pub fn parse_date_math_millis(&self, text: &str, round_up: bool) -> Result<i64, DateMathError> {
+        self.parse_date_math(text, round_up, Resolution::Milliseconds)
+    }
+
+    /// parse_date_math_millis, then Resolution.convert of the instant (its
+    /// failure DateMathError::Convert).
+    pub fn parse_date_math(&self, text: &str, round_up: bool, resolution: Resolution) -> Result<i64, DateMathError> {
         if text.is_empty() {
             return Err(DateMathError::Parse("cannot parse empty datetime".into(), None));
         }
         let parsed = if round_up { self.round_up_parse(text) } else { self.parse(text) };
         let zoned = parsed.and_then(|a| date_formatters::from(&a, Locale::Root, &Zone::offset(0)));
         match zoned {
-            Ok(z) => z.to_epoch_millis().map_err(DateMathError::Convert),
+            Ok(z) => z.to_value(resolution).map_err(DateMathError::Convert),
             Err(DateParseError::Unsupported(m)) => Err(DateMathError::Unsupported(m)),
             Err(e) => Err(DateMathError::Parse(
                 format!(
@@ -1372,6 +1516,51 @@ mod tests {
 
     fn f(p: &str) -> DateFormatter {
         DateFormatter::for_pattern(p).unwrap()
+    }
+
+    #[test]
+    fn nanosecond_resolution_bounds_and_conversions() {
+        let n = Resolution::Nanoseconds;
+        let d = n.default_formatter();
+        assert_eq!(d.pattern(), DEFAULT_NANOS_FORMAT);
+        assert_eq!(d.parse_field("2018-10-29T12:12:12.123456789Z", n).unwrap(), 1_540_815_132_123_456_789);
+        assert_eq!(d.parse_field("1540815132123.456789", n).unwrap(), 1_540_815_132_123_456_789);
+        assert_eq!(d.parse_field("2262-04-11T23:47:16.854775807Z", n).unwrap(), i64::MAX);
+        let msg = |r: Result<i64, DateParseError>| match r {
+            Err(DateParseError::IllegalArgument(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            msg(d.parse_field("1969-12-31T23:59:59.999999999Z", n)),
+            "date[1969-12-31T23:59:59.999999999Z] is before the epoch in 1970 and cannot be stored in nanosecond resolution"
+        );
+        assert_eq!(
+            msg(d.parse_field("2262-04-11T23:47:16.854775808Z", n)),
+            "date[2262-04-11T23:47:16.854775808Z] is after 2262-04-11T23:47:16.854775807 and cannot be stored in nanosecond resolution"
+        );
+        // TimeUnit.toNanos saturates
+        assert_eq!(n.of_epoch_millis(-5_000_000_000), -5_000_000_000_000_000);
+        assert_eq!(n.of_epoch_millis(i64::MAX), i64::MAX);
+        assert_eq!(Resolution::Milliseconds.of_epoch_millis(-5), -5);
+        assert_eq!(n.to_instant(1_500_000_000).unwrap(), (1, 500_000_000));
+        assert_eq!(Resolution::Milliseconds.to_instant(-1).unwrap(), (-1, 999_000_000));
+        assert_eq!(
+            n.to_instant(-1).unwrap_err(),
+            "nanoseconds [-1] are before the epoch in 1970 and cannot be processed in nanosecond resolution"
+        );
+        assert_eq!(d.format_instant(1_540_815_132, 123_456_789).unwrap(), "2018-10-29T12:12:12.123456789Z");
+        assert_eq!(default_formatter().format_instant(1_540_815_132, 123_456_789).unwrap(), "2018-10-29T12:12:12.123Z");
+        assert_eq!(nanos_to_millis(1_540_815_132_123_456_789).unwrap(), 1_540_815_132_123);
+        assert_eq!(
+            nanos_to_millis(-1).unwrap_err(),
+            "nanoseconds are [-1] are before the epoch in 1970 and cannot be converted to milliseconds"
+        );
+        assert_eq!(millis_to_nanos(9_223_372_036_854).unwrap(), 9_223_372_036_854_000_000);
+        assert!(millis_to_nanos(9_223_372_036_855).unwrap_err().starts_with("milliSeconds [9223372036855] are after"));
+        assert!(millis_to_nanos(-1).unwrap_err().starts_with("milliSeconds [-1] are before the epoch"));
+        // date math bounds round up within the nanosecond
+        assert_eq!(d.parse_date_math("2018-10-29", true, n).unwrap(), 1_540_857_599_999_999_999);
+        assert!(matches!(d.parse_date_math("1960-01-01", false, n), Err(DateMathError::Convert(_))));
     }
 
     fn millis(p: &str, text: &str) -> Result<i64, DateParseError> {

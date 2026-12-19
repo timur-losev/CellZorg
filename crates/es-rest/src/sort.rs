@@ -11,7 +11,8 @@
 //   index/fielddata/fieldcomparator/{BytesRef,Long,Int,Float,HalfFloat,Double}*ComparatorSource.java
 //   index/mapper/{MappedFieldType,TextFieldMapper,BinaryFieldMapper,IdFieldMapper,
 //     TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java,
-//     index/fielddata/plain/{AbstractPointIndexFieldData,BytesBinaryIndexFieldData}.java,
+//     index/fielddata/plain/{AbstractPointIndexFieldData,BytesBinaryIndexFieldData,
+//     SortedNumericIndexFieldData}.java,
 //     index/mapper/vectors/VectorIndexFieldData.java (the fielddata and sort errors)
 //   index/query/SearchExecutionContext.java (buildAnonymousFieldType)
 //   action/search/SearchPhaseController.java (mergeTopDocs, getHits)
@@ -48,7 +49,7 @@ use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle};
 use core_codec_lucene::search::Hit;
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
-use es_data::date::DateFormatter;
+use es_data::date::{DateFormatter, Resolution};
 use es_data::java_time::Locale;
 use es_data::json::{JVal, Node as JNode};
 use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapping, NumberType};
@@ -649,6 +650,29 @@ impl NumData {
     }
 }
 
+/// SortedNumericIndexFieldData's conversion of a date field's values to
+/// the sort's resolution (each value of a doc, before the sort mode picks
+/// one; a value the conversion refuses fails the shard).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Convert {
+    None,
+    /// DateUtils.toMilliSeconds: a date_nanos field sorted as `date` (or
+    /// as `double`, through NanoSecondFieldData.getLongValues)
+    NanosToMillis,
+    /// DateUtils.toNanoSeconds: a date field sorted as `date_nanos`
+    MillisToNanos,
+}
+
+impl Convert {
+    fn apply(self, v: i64) -> Result<i64, EsException> {
+        match self {
+            Convert::None => Ok(v),
+            Convert::NanosToMillis => es_data::date::nanos_to_millis(v).map_err(EsException::illegal_argument),
+            Convert::MillisToNanos => es_data::date::millis_to_nanos(v).map_err(EsException::illegal_argument),
+        }
+    }
+}
+
 /// Where a sort field's values come from.
 #[derive(Clone, Debug)]
 enum Source {
@@ -660,6 +684,8 @@ enum Source {
         /// the doc-values field; None: a field type built for unmapped_type
         field: Option<String>,
         data: NumData,
+        /// a date's values in the target resolution (convertNumeric)
+        convert: Convert,
         mode: Mode,
         /// missingObject, failing at comparator creation
         missing: Result<SortValue, EsException>,
@@ -683,8 +709,9 @@ enum ValueFormat {
     Boolean,
     Ip,
     /// DateTime: the field's formatter, or the requested format's
-    /// (which also turns on formatSortValues)
-    Date { field: &'static DateFormatter, custom: Option<DateFormatter> },
+    /// (which also turns on formatSortValues), in milliseconds or
+    /// (withNanosecondResolution) nanoseconds
+    Date { field: &'static DateFormatter, custom: Option<DateFormatter>, resolution: Resolution },
     /// DocValueFormat.TIME_SERIES_ID
     Tsid,
     /// TimeSeriesRoutingHashFieldMapper's (Uid.decodeId)
@@ -729,7 +756,7 @@ enum Kind {
     Ip,
     Number(NumberType),
     Floating(FloatType),
-    Date { formatter: &'static DateFormatter, locale: Locale },
+    Date { formatter: &'static DateFormatter, locale: Locale, resolution: Resolution },
     Boolean,
     Binary,
     GeoPoint,
@@ -749,7 +776,9 @@ impl Kind {
             LeafKind::Keyword { .. } => Kind::Keyword,
             LeafKind::Number { ty, .. } => Kind::Number(*ty),
             LeafKind::FloatingPoint { ty, .. } => Kind::Floating(*ty),
-            LeafKind::Date { formatter, locale, .. } => Kind::Date { formatter, locale: *locale },
+            LeafKind::Date { formatter, locale, resolution, .. } => {
+                Kind::Date { formatter, locale: *locale, resolution: *resolution }
+            }
             LeafKind::Boolean { .. } => Kind::Boolean,
             LeafKind::Ip { .. } => Kind::Ip,
             LeafKind::Binary => Kind::Binary,
@@ -778,7 +807,7 @@ struct Resolved {
 /// Types of the default distribution's mapper registry that have no
 /// anonymous form here.
 const OTHER_FIELD_TYPES: &[&str] = &[
-    "scaled_float", "unsigned_long", "date_nanos", "match_only_text", "search_as_you_type", "token_count", "wildcard",
+    "scaled_float", "unsigned_long", "match_only_text", "search_as_you_type", "token_count", "wildcard",
     "constant_keyword", "version", "flattened", "completion", "rank_feature", "rank_features", "sparse_vector",
     "semantic_text", "geo_shape", "point", "shape", "histogram", "exponential_histogram", "aggregate_metric_double",
     "counted_keyword", "integer_range", "long_range", "float_range", "double_range", "date_range", "ip_range",
@@ -798,7 +827,10 @@ fn anonymous(ty: &str) -> Result<Resolved, EsException> {
         "double" => (Kind::Floating(FloatType::Double), true),
         "float" => (Kind::Floating(FloatType::Float), true),
         "half_float" => (Kind::Floating(FloatType::HalfFloat), true),
-        "date" => (Kind::Date { formatter: es_data::date::default_formatter(), locale: Locale::English }, true),
+        "date" | "date_nanos" => {
+            let resolution = if ty == "date" { Resolution::Milliseconds } else { Resolution::Nanoseconds };
+            (Kind::Date { formatter: resolution.default_formatter(), locale: Locale::English, resolution }, true)
+        }
         "boolean" => (Kind::Boolean, true),
         "ip" => (Kind::Ip, true),
         "binary" => (Kind::Binary, false),
@@ -956,6 +988,11 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     }
     // localSortMode
     let mode = f.mode.unwrap_or(if reverse { Mode::Max } else { Mode::Min });
+    // isNanosecond: the sort's target numeric type is DATE_NANOSECONDS
+    let nanosecond = match f.numeric_type.as_deref() {
+        Some(t) => t == "date_nanos",
+        None => matches!(resolved.kind, Kind::Date { resolution: Resolution::Nanoseconds, .. }),
+    };
     let field = resolved.stored.then(|| name.clone());
 
     // fieldData.sortField: the comparator source
@@ -986,14 +1023,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 _ => NumData::Long,
             };
             let ty = match f.numeric_type.as_deref() {
-                Some("long" | "date") => SortType::Long,
+                Some("long" | "date" | "date_nanos") => SortType::Long,
                 Some("double") => SortType::Double,
-                Some(_) => {
-                    return Err(EsException::not_supported(format!(
-                        "the [numeric_type] [date_nanos] of the sort on [{}] is not supported yet",
-                        f.field
-                    )))
-                }
+                Some(other) => unreachable!("numeric_type [{other}] is refused at parse time"),
                 None => match &resolved.kind {
                     Kind::Number(NumberType::Long) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => SortType::Long,
                     Kind::Number(_) => SortType::Int,
@@ -1001,8 +1033,26 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                     _ => SortType::Float,
                 },
             };
-            let missing = missing_object(f.missing.as_ref(), reverse, ty);
-            (ty, Source::Numeric { field, data, mode, missing })
+            // SortedNumericIndexFieldData.dateComparatorSource and
+            // dateNanosComparatorSource convert a date field's values
+            // between the resolutions
+            let field_resolution = match &resolved.kind {
+                Kind::Date { resolution, .. } => Some(*resolution),
+                _ => None,
+            };
+            let convert = match (field_resolution, f.numeric_type.as_deref()) {
+                (Some(Resolution::Nanoseconds), Some("date" | "double")) => Convert::NanosToMillis,
+                (Some(Resolution::Milliseconds), Some("date_nanos")) => Convert::MillisToNanos,
+                _ => Convert::None,
+            };
+            let mut missing = missing_object(f.missing.as_ref(), reverse, ty);
+            // LongValuesComparatorSource.missingObject: a DATE_NANOSECONDS
+            // sort keeps missing values in the nanosecond range
+            if nanosecond && (f.missing.as_ref().is_some_and(MissingParam::is_first) || sort_missing_last(f.missing.as_ref())) {
+                let min = f.missing.as_ref().is_some_and(MissingParam::is_first) ^ reverse;
+                missing = Ok(SortValue::Long(if min { 0 } else { i64::MAX }));
+            }
+            (ty, Source::Numeric { field, data, convert, mode, missing })
         }
     };
 
@@ -1010,14 +1060,18 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     let no_custom_format = || {
         EsException::illegal_argument(format!("Field [{name}] of type [{}] does not support custom formats", resolved.type_name))
     };
+    // (DateFieldType.docValueFormat is in milliseconds, whatever the
+    // field's resolution)
     let format = match (&resolved.kind, f.format.as_deref()) {
-        (Kind::Date { formatter, .. }, None) => ValueFormat::Date { field: formatter, custom: None },
-        (Kind::Date { formatter, locale }, Some(custom)) => {
+        (Kind::Date { formatter, .. }, None) => {
+            ValueFormat::Date { field: formatter, custom: None, resolution: Resolution::Milliseconds }
+        }
+        (Kind::Date { formatter, locale, .. }, Some(custom)) => {
             let custom = custom_date_formatter(custom, *locale).map_err(|e| match e {
                 BuildError::Invalid(m) => EsException::illegal_argument(m),
                 BuildError::NotSupported(m) => EsException::not_supported(m),
             })?;
-            ValueFormat::Date { field: formatter, custom: Some(custom) }
+            ValueFormat::Date { field: formatter, custom: Some(custom), resolution: Resolution::Milliseconds }
         }
         (Kind::Number(_) | Kind::Floating(_), Some(_)) => {
             // DocValueFormat.Decimal is not a date_time formatter
@@ -1038,6 +1092,18 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         (Kind::Boolean, None) => ValueFormat::Boolean,
         (Kind::Ip, None) => ValueFormat::Ip,
         (_, None) => ValueFormat::Raw,
+    };
+    // DocValueFormat.withNanosecondResolution
+    let format = match format {
+        ValueFormat::Date { field, custom, .. } if nanosecond => {
+            ValueFormat::Date { field, custom, resolution: Resolution::Nanoseconds }
+        }
+        _ if nanosecond => {
+            return Err(EsException::illegal_argument(
+                "trying to convert a known date time formatter to a nanosecond one, wrong field used?",
+            ))
+        }
+        other => other,
     };
 
     Ok(SortField {
@@ -1273,14 +1339,21 @@ impl SortField {
             Source::Doc => SortValue::Int(hit.doc),
             // ShardDocSortField.encodeShardAndDoc
             Source::ShardDoc => SortValue::Long(((shard_index as i64) << 32) | (hit.doc as u32 as i64)),
-            Source::Numeric { data: nd, mode, missing, .. } => {
-                let raw: &[i64] = match data {
+            Source::Numeric { data: nd, convert, mode, missing, .. } => {
+                let stored: &[i64] = match data {
                     LeafData::Numeric(v) => &v[local],
                     _ => &[],
                 };
-                if raw.is_empty() {
+                if stored.is_empty() {
                     return missing.clone();
                 }
+                let converted: Vec<i64>;
+                let raw: &[i64] = if *convert == Convert::None {
+                    stored
+                } else {
+                    converted = stored.iter().map(|&v| convert.apply(v)).collect::<Result<_, _>>()?;
+                    &converted
+                };
                 match self.ty {
                     SortType::Long | SortType::Int => {
                         let longs: Vec<i64> = raw.iter().map(|&v| nd.to_long(v)).collect();
@@ -1492,9 +1565,11 @@ fn parse_long_format(format: &ValueFormat, text: &str) -> Result<i64, EsExceptio
                 es_data::inet::truncate_for_error(text)
             ))),
         },
-        // DateTime.parseLong: its formatter's date math parser
-        ValueFormat::Date { field, custom } => {
-            crate::dsl::parse_date(custom.as_ref().unwrap_or(field), text, false).map_err(crate::action::dsl_exception)
+        // DateTime.parseLong: its formatter's date math parser, then
+        // Resolution.convert
+        ValueFormat::Date { field, custom, resolution } => {
+            crate::dsl::parse_date_in(custom.as_ref().unwrap_or(field), text, false, *resolution)
+                .map_err(crate::action::dsl_exception)
         }
         // the formats of bytes sorts (they never sort as longs)
         ValueFormat::Tsid | ValueFormat::RoutingHash => {
@@ -1618,11 +1693,11 @@ pub fn render(values: &[SortValue], formats: &ShardSort) -> Result<String, EsExc
             SortValue::Int(x) => x.to_string(),
             SortValue::Long(x) => match format {
                 // DateTime.format: the missing values' extremes print null
-                ValueFormat::Date { custom: Some(p), .. } => {
+                ValueFormat::Date { custom: Some(p), resolution, .. } => {
                     if *x == i64::MIN || *x == i64::MAX {
                         "null".to_string()
                     } else {
-                        string(&crate::aggs::date_value_string(p, *x).map_err(crate::action::dsl_exception)?)
+                        string(&crate::aggs::date_value_string_in(p, *x, *resolution).map_err(crate::action::dsl_exception)?)
                     }
                 }
                 _ => x.to_string(),
@@ -1801,7 +1876,13 @@ mod tests {
                 ty,
                 reverse: false,
                 missing_last: true,
-                source: Source::Numeric { field: None, data: NumData::Long, mode: Mode::Min, missing: Ok(SortValue::Long(0)) },
+                source: Source::Numeric {
+                    field: None,
+                    data: NumData::Long,
+                    convert: Convert::None,
+                    mode: Mode::Min,
+                    missing: Ok(SortValue::Long(0)),
+                },
                 format: ValueFormat::Raw,
             }],
         }

@@ -462,14 +462,16 @@ impl Ctx<'_> {
         let no_params = HashMap::new();
         let params = self.request.params.get(full).unwrap_or(&no_params);
         let mut mapping = template.mapping_for_name(name, dynamic_type, params);
-        if let Some(i) = date.filter(|&i| i > 0) {
-            if mapping_type == "date" {
+        if let Some(i) = date {
+            if mapping_type == "date" || mapping_type == "date_nanos" {
                 // DateFieldMapper.Builder: the formatter's pattern and
-                // locale, unless the mapping gives its own
+                // locale, unless the mapping gives its own (the first
+                // dynamic format is the date default, which a date_nanos
+                // field shows; its locale is the default one)
                 if !mapping.contains_key("format") {
                     mapping.insert("format".into(), crate::date::dynamic_formatters()[i].pattern().into());
                 }
-                if !mapping.contains_key("locale") {
+                if i > 0 && !mapping.contains_key("locale") {
                     mapping.insert("locale".into(), "".into());
                 }
             }
@@ -815,17 +817,30 @@ fn check_data_stream_timestamp(ctx: &Ctx, location: &str) -> Result<(), DocError
         return Err(fail(format!("data stream timestamp field [{TIMESTAMP_FIELD}] is missing")));
     };
     if let Some(bounds) = &ctx.mapping.time_series {
-        if ts < bounds.start_ms {
+        // validateTimestampValue: a date_nanos timestamp is compared in
+        // milliseconds and shown in its own resolution
+        let resolution = match ctx.mapping.lookup(TIMESTAMP_FIELD).map(|f| &f.kind) {
+            Some(LeafKind::Date { resolution, .. }) => *resolution,
+            _ => crate::date::Resolution::Milliseconds,
+        };
+        let value = match resolution {
+            crate::date::Resolution::Nanoseconds => ts / 1_000_000,
+            crate::date::Resolution::Milliseconds => ts,
+        };
+        let shown = || {
+            resolution.to_instant(ts).map(|(s, n)| crate::date::instant_string(s, n)).map_err(|m| failed_to_parse(location, DocError::iae(m)))
+        };
+        if value < bounds.start_ms {
             return Err(fail(format!(
                 "time series index @timestamp value [{}] must be larger than {}",
-                instant_text(ts),
+                shown()?,
                 instant_text(bounds.start_ms)
             )));
         }
-        if ts >= bounds.end_ms {
+        if value >= bounds.end_ms {
             return Err(fail(format!(
                 "time series index @timestamp value [{}] must be smaller than {}",
-                instant_text(ts),
+                shown()?,
                 instant_text(bounds.end_ms)
             )));
         }
@@ -2746,21 +2761,28 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.add_to_field_names(name);
             }
         }
-        LeafKind::Date { ignore_malformed, null_value, formatter, .. } => {
+        LeafKind::Date { resolution, ignore_malformed, null_value, formatter, .. } => {
+            // isEpochMillis: an integer token Jackson types as LONG
+            // (outside int range), for a field whose formatter equals
+            // DEFAULT_DATE_TIME_FORMATTER, DEFAULT_DATE_TIME_NANOS_FORMATTER
+            // or epoch_millis (the format and the locale)
+            let epoch_formatter = formatter.locale() == crate::java_time::Locale::English
+                && matches!(formatter.pattern(), crate::date::DEFAULT_FORMAT | crate::date::DEFAULT_NANOS_FORMAT | "epoch_millis");
             let parsed: Result<Option<i64>, DocError> = match &node.val {
                 JVal::Null => Ok(*null_value),
-                // isEpochMillis: an integer token Jackson types as LONG (outside int range)
+                // Resolution.convert(long): milliseconds as they are, or
+                // in nanoseconds (saturating)
                 JVal::Num { raw, is_int: true }
-                    if raw.parse::<i64>().is_ok_and(|v| v < i32::MIN as i64 || v > i32::MAX as i64) =>
+                    if epoch_formatter && raw.parse::<i64>().is_ok_and(|v| v < i32::MIN as i64 || v > i32::MAX as i64) =>
                 {
-                    Ok(raw.parse::<i64>().ok())
+                    Ok(raw.parse::<i64>().ok().map(|v| resolution.of_epoch_millis(v)))
                 }
                 JVal::Obj(_) | JVal::Arr(_) => Err(DocError::iae("Cannot parse object or array as a date value")),
                 _ => {
                     // DateFieldMapper.parseCreateField: the field's formatter,
-                    // without date math
+                    // without date math, in the field's resolution
                     let text = text_of(node)?;
-                    formatter.parse_field_millis(&text).map(Some).map_err(|e| date_error(&e))
+                    formatter.parse_field(&text, *resolution).map(Some).map_err(|e| date_error(&e))
                 }
             };
             let value = match parsed {

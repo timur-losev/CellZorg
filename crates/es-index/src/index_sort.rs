@@ -6,6 +6,7 @@
 //   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexNumericFieldData.java (indexSort)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexFieldData.java (missingObject)
+//   server/src/main/java/org/elasticsearch/index/fielddata/fieldcomparator/LongValuesComparatorSource.java (missingObject)
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedSetOrdinalsIndexFieldData.java
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedOrdinalsIndexFieldData.java (sortField)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (fielddataBuilder)
@@ -317,6 +318,18 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             // INDEX_INT_SORT_INT_TYPE
             LeafKind::Number { ty: NumberType::Long, .. } => numeric(NumericType::Long),
             LeafKind::Number { .. } => numeric(NumericType::Int),
+            // LongValuesComparatorSource.missingObject: a date_nanos sort
+            // puts missing values at 0 or DateUtils.MAX_NANOSECOND (which
+            // is Long.MAX_VALUE), never before the epoch
+            LeafKind::Date { resolution: es_data::date::Resolution::Nanoseconds, .. } => {
+                let mut f = numeric(NumericType::Long);
+                if let SortField::SortedNumeric { missing: Some(NumericMissing::Long(m)), .. } = &mut f {
+                    if *m == i64::MIN {
+                        *m = 0;
+                    }
+                }
+                f
+            }
             LeafKind::Date { .. } | LeafKind::Boolean { .. } => numeric(NumericType::Long),
             LeafKind::FloatingPoint { ty: FloatType::Float, .. } => numeric(NumericType::Float),
             LeafKind::FloatingPoint { ty: FloatType::Double, .. } => numeric(NumericType::Double),

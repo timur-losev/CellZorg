@@ -14,6 +14,7 @@
 //   index/mapper/{DocValueFetcher,FieldTypeLookup}.java, search/DocValueFormat.java
 //   search/SearchHit.java (setDocumentField, addDocumentFields), common/io/stream/StreamInput.java
 //   index/mapper/TsidExtractingIdFieldMapper.java (the _id field type's fielddataBuilder)
+//   index/fielddata/plain/SortedNumericIndexFieldData.java (NanoSecondFieldData.getFormattedValues)
 //   index/mapper/{TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java (docValueFormat,
 //     fielddataBuilder), search/DocValueFormat.java (TimeSeriesIdDocValueFormat)
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
@@ -39,7 +40,7 @@ use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use core_codec_lucene::stored_fields::StoredValue;
-use es_data::date::DateFormatter;
+use es_data::date::{DateFormatter, Resolution};
 use es_data::json::{JVal, Node as JNode};
 use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapping};
 use es_index::errors::EsException;
@@ -177,7 +178,7 @@ enum Display {
     /// half_float, float
     Float,
     Double,
-    Date(&'static DateFormatter),
+    Date(&'static DateFormatter, Resolution),
     /// "T" / "F"
     Boolean,
     Ip,
@@ -196,7 +197,9 @@ enum DocValue {
     /// SORTED_NUMERIC sortable floats and doubles (RAW, as a double)
     Floating(String, FloatType),
     Boolean(String),
-    Date { field: String, printer: DateFormatter },
+    /// a date: its values in the field's resolution
+    /// (NanoSecondFieldData.getFormattedValues: withNanosecondResolution)
+    Date { field: String, printer: DateFormatter, resolution: Resolution },
     /// IndexFieldType: the index name
     Index(String),
     /// BINARY values of a binary field (CustomBinaryDocValuesField: the
@@ -372,7 +375,7 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         LeafKind::Number { .. } => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
-        LeafKind::Date { formatter, .. } => Display::Date(formatter),
+        LeafKind::Date { formatter, resolution, .. } => Display::Date(formatter, *resolution),
         LeafKind::Boolean { .. } => Display::Boolean,
         LeafKind::Ip { .. } => Display::Ip,
         LeafKind::Binary => Display::Binary,
@@ -396,8 +399,10 @@ impl Display {
             (Display::Integer, StoredValue::Long(n)) => Fetched::Long(*n),
             (Display::Float, StoredValue::Float(f)) => Fetched::Float(*f),
             (Display::Double, StoredValue::Double(d)) => Fetched::Double(*d),
-            (Display::Date(f), StoredValue::Long(ms)) => {
-                Fetched::Str(crate::aggs::date_value_string(f, *ms).map_err(crate::action::dsl_exception)?)
+            // DateFieldType.valueForDisplay: Resolution.toInstant, then the
+            // field's formatter
+            (Display::Date(f, resolution), StoredValue::Long(v)) => {
+                Fetched::Str(crate::aggs::date_value_string_in(f, *v, *resolution).map_err(crate::action::dsl_exception)?)
             }
             (Display::Boolean, StoredValue::Str(s)) => match s.as_str() {
                 "T" => Fetched::Bool(true),
@@ -493,7 +498,9 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Number { .. } => DocValue::Long(field),
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty),
         LeafKind::Boolean { .. } => DocValue::Boolean(field),
-        LeafKind::Date { .. } => DocValue::Date { field, printer: date_printer.expect("a date printer") },
+        LeafKind::Date { resolution, .. } => {
+            DocValue::Date { field, printer: date_printer.expect("a date printer"), resolution: *resolution }
+        }
         LeafKind::Binary => DocValue::Binary(field),
         _ => return Err(unsupported()),
     })
@@ -542,10 +549,17 @@ impl DocValue {
                         })
                         .collect(),
                     DocValue::Boolean(_) => values.iter().map(|&v| Fetched::Bool(v != 0)).collect(),
-                    DocValue::Date { printer, .. } => values
+                    // DocValueFormat.DateTime.format: Long.MIN_VALUE and
+                    // Long.MAX_VALUE (the sort's missing values) print null
+                    DocValue::Date { printer, resolution, .. } => values
                         .iter()
                         .map(|&v| {
-                            crate::aggs::date_value_string(printer, v).map(Fetched::Str).map_err(crate::action::dsl_exception)
+                            if v == i64::MIN || v == i64::MAX {
+                                return Ok(Fetched::Source(crate::update::Value::Null));
+                            }
+                            crate::aggs::date_value_string_in(printer, v, *resolution)
+                                .map(Fetched::Str)
+                                .map_err(crate::action::dsl_exception)
                         })
                         .collect::<Result<_, _>>()?,
                     _ => Vec::new(),

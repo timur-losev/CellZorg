@@ -283,7 +283,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
             time_series(f, &mut put);
         }
-        LeafKind::Date { ignore_malformed, format, locale, .. } => {
+        LeafKind::Date { resolution, ignore_malformed, format, locale, .. } => {
             put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
@@ -291,7 +291,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
-            if format != crate::date::DEFAULT_FORMAT {
+            if format != resolution.default_format() {
                 put("format", format.clone().into());
             }
             // Locale.toString(), when not DEFAULT_LOCALE

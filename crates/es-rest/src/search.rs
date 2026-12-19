@@ -7,7 +7,7 @@
 //   action/search/TransportSearchAction.java (executeSearch, buildIndexAliasFilter,
 //     shouldPreFilterSearchShards, buildPerIndexOriginalIndices: READ blocks)
 //   action/ResolvedIndices.java (the HashMap<Index> of concrete local indices)
-//   action/search/AbstractSearchAsyncAction.java (shard order, empty response)
+//   action/search/AbstractSearchAsyncAction.java (shard order, empty response, shard failures)
 //   action/search/SearchShardIterator.java, index/shard/ShardId.java (compareTo)
 //   cluster/routing/OperationRouting.java (searchShards, computeTargetedShards)
 //   cluster/routing/IndexRouting.java (ExtractFromSource.collectSearchShards)
@@ -1015,8 +1015,7 @@ impl Node {
 
         // the query phase, shard by shard
         let up_to = track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO);
-        let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
-        for (s, (&(_, t), mut reader)) in shards.iter().zip(readers).enumerate() {
+        let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
             let translated = tr(t);
             let kinds = &translated.kinds;
             let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s)?;
@@ -1043,7 +1042,7 @@ impl Node {
                     let matching: Vec<Vec<i32>> =
                         collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
                     let types = dsl::FieldTypes::Mapping(kinds);
-                    Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
+                    Some(crate::aggs::collect(&reader, &matching, &specs, &types, query.rewrites_to_match_all()).map_err(dsl_exception)?)
                 };
                 if is_search && from + size > 0 {
                     let mut all: Vec<Hit> = Vec::with_capacity(total);
@@ -1070,7 +1069,7 @@ impl Node {
                 } else {
                     let matching = matching_docs(&mut reader, query).map_err(internal)?;
                     let types = dsl::FieldTypes::Mapping(kinds);
-                    Some(crate::aggs::collect(&reader, &matching, &specs, &types).map_err(dsl_exception)?)
+                    Some(crate::aggs::collect(&reader, &matching, &specs, &types, query.rewrites_to_match_all()).map_err(dsl_exception)?)
                 };
                 if is_search && from + size > 0 {
                     match &translated.sort {
@@ -1093,7 +1092,30 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(internal)?));
                 }
             }
-            results.push(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early });
+            Ok(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early })
+        };
+        // a shard whose query phase fails (a value its sort or aggregation
+        // cannot convert, say) is a shard failure beside the others
+        let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
+        let mut shard_failures: Vec<EsException> = Vec::new();
+        for (s, (&(_, t), reader)) in shards.iter().zip(readers).enumerate() {
+            match query_phase(s, t, reader) {
+                Ok(r) => results.push(r),
+                Err(e) => shard_failures.push(e),
+            }
+        }
+        if let Some(first) = shard_failures.first() {
+            // (a skipped shard counts as successful)
+            if shard_failures.len() == shards.len() && skipped == 0 {
+                // every shard failed: the innermost cause (DIVERGENCES D-0001)
+                return Err(first.clone());
+            }
+            return Err(EsException::not_supported(format!(
+                "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
+                shard_failures.len(),
+                total_shards,
+                first.reason
+            )));
         }
 
         // skipped shards count as successful; RestCountAction reports none

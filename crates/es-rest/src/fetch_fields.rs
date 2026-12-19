@@ -197,7 +197,7 @@ enum SourceParse {
     Floating(FloatType),
     /// DateFieldType: parsed with the field's formatter, printed by
     /// `printer` (the field's, or the requested format with its locale)
-    Date { field: &'static DateFormatter, printer: Cow<'static, DateFormatter> },
+    Date { field: &'static DateFormatter, printer: Cow<'static, DateFormatter>, resolution: es_data::date::Resolution },
     Boolean,
     Ip,
 }
@@ -462,13 +462,13 @@ fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> 
             let nv = null_value.map(|b| Value::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(&b))));
             source(nv, SourceParse::Ip)
         }
-        LeafKind::Date { formatter, locale, .. } => {
+        LeafKind::Date { formatter, locale, resolution, .. } => {
             let printer = match format {
                 None => Cow::Borrowed(*formatter),
                 Some(f) => Cow::Owned(custom_date_formatter(f, *locale)?),
             };
             let nv = fm.echo.null_value_text.clone().map(Value::Str);
-            source(nv, SourceParse::Date { field: formatter, printer })
+            source(nv, SourceParse::Date { field: formatter, printer, resolution: *resolution })
         }
         LeafKind::DenseVector(dv) => {
             let binary = match format {
@@ -664,7 +664,7 @@ impl SourceParse {
                     _ => Fetched::Float(parse_float(v, *ty)?),
                 }
             }
-            SourceParse::Date { field, printer } => {
+            SourceParse::Date { field, printer, resolution } => {
                 // a number is printed by NumberFormat (no grouping, at most
                 // six fraction digits) before the date parser reads it
                 let text = match v {
@@ -672,13 +672,15 @@ impl SourceParse {
                     Value::Double(d) => number_format(*d)?,
                     other => java_to_string(other),
                 };
-                // DateFieldType.parse, then format at UTC; SourceValueFetcher
+                // DateFieldType.parse (in the field's resolution), then
+                // format at UTC (Resolution.toInstant); SourceValueFetcher
                 // ignores a value that fails either
-                let millis = field.parse_field_millis(&text).map_err(|e| match e {
+                let value = field.parse_field(&text, *resolution).map_err(|e| match e {
                     DateParseError::Unsupported(m) => Bad::NotSupported(m),
                     _ => Bad::Ignore,
                 })?;
-                Fetched::Str(printer.format_millis(millis).map_err(|_| Bad::Ignore)?)
+                let (seconds, nanos) = resolution.to_instant(value).map_err(|_| Bad::Ignore)?;
+                Fetched::Str(printer.format_instant(seconds, nanos).map_err(|_| Bad::Ignore)?)
             }
             SourceParse::Boolean => match v {
                 Value::Bool(b) => Fetched::Bool(*b),
@@ -1284,7 +1286,11 @@ mod tests {
     #[test]
     fn date_values_print_with_the_requested_format() {
         let p = custom_date_formatter("yyyy/MM/dd||epoch_millis", Locale::English).ok().unwrap();
-        let parse = SourceParse::Date { field: es_data::date::default_formatter(), printer: Cow::Owned(p) };
+        let parse = SourceParse::Date {
+            field: es_data::date::default_formatter(),
+            printer: Cow::Owned(p),
+            resolution: es_data::date::Resolution::Milliseconds,
+        };
         assert_eq!(parse.parse(&source(r#""1990-12-29T22:30:00.000Z""#)).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));
         assert_eq!(parse.parse(&source("662509800000")).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));
         assert!(parse.parse(&source(r#""not a date""#)).is_err());

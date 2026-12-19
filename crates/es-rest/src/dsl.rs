@@ -161,9 +161,10 @@ pub enum FieldKind {
     /// a numeric field type indexed with points
     Number(NumberType),
     Boolean,
-    /// ES `date`: epoch millis in 1D long points, and the field's
-    /// formatter (its `format` with its `locale`)
-    Date(&'static es_data::date::DateFormatter),
+    /// ES `date` and `date_nanos`: epoch millis or nanos (the resolution)
+    /// in 1D long points, and the field's formatter (its `format` with its
+    /// `locale`)
+    Date(&'static es_data::date::DateFormatter, es_data::date::Resolution),
     /// ES `ip`: 16-byte InetAddressPoint points (ip_query.rs)
     Ip,
     Unmapped,
@@ -211,8 +212,8 @@ impl MappedField {
 
 /// The names of the field types a mapping served here holds.
 const TYPE_NAMES: &[&str] = &[
-    "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip",
-    "binary", "geo_point", "dense_vector",
+    "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
+    "boolean", "ip", "binary", "geo_point", "dense_vector",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -517,7 +518,7 @@ fn mapped_indexed(def: &Value) -> bool {
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
     for (path, f) in fields.iter_mut() {
-        if !matches!(f.kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(_) | FieldKind::Boolean | FieldKind::Ip) {
+        if !matches!(f.kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip) {
             continue;
         }
         if let Some(m) = mapping.lookup(path) {
@@ -537,7 +538,7 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
         "text" if indexed => FieldKind::Text,
         "keyword" => FieldKind::Keyword,
         "boolean" => FieldKind::Boolean,
-        "date" => date_kind(def),
+        "date" | "date_nanos" => date_kind(ty, def),
         "ip" => FieldKind::Ip,
         other => match NumberType::from_name(other) {
             Some(t) => FieldKind::Number(t),
@@ -546,16 +547,21 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     }
 }
 
-/// A date field's kind: its formatter, from the `format` and `locale` its
-/// mapping source shows (the defaults when absent).
-fn date_kind(def: &Value) -> FieldKind {
-    let format = def.get("format").and_then(Value::as_str).unwrap_or(es_data::date::DEFAULT_FORMAT);
+/// A date field's kind: its resolution (the type), its formatter, from
+/// the `format` and `locale` its mapping source shows (the defaults when
+/// absent).
+fn date_kind(ty: &str, def: &Value) -> FieldKind {
+    let resolution = match ty {
+        "date_nanos" => es_data::date::Resolution::Nanoseconds,
+        _ => es_data::date::Resolution::Milliseconds,
+    };
+    let format = def.get("format").and_then(Value::as_str).unwrap_or(resolution.default_format());
     let locale = match def.get("locale").and_then(Value::as_str) {
         None => Some(es_data::java_time::Locale::English),
         Some(l) => es_data::date::parse_locale(l),
     };
     match locale.map(|l| es_data::date::mapped_formatter(format, l)) {
-        Some(Ok(f)) => FieldKind::Date(f),
+        Some(Ok(f)) => FieldKind::Date(f, resolution),
         _ => FieldKind::Unsupported,
     }
 }
@@ -946,9 +952,9 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     Lookup::DocValues => crate::number_query::dv_terms_query(t, field, arr).map_err(to_query_failure)?,
                 },
                 // DateFieldType: MappedFieldType.termsQuery
-                FieldKind::Date(formatter) => {
+                FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
-                    default_terms_query(arr, |v| date_term(field, v, formatter, lookup))?
+                    default_terms_query(arr, |v| date_term(field, v, formatter, resolution, lookup))?
                 }
                 // BooleanFieldType.termsQuery: a TermInSetQuery over the
                 // indexed values, else the doc-values term query of each
@@ -1057,12 +1063,12 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                 // the shard's rewrite first (DateFieldType.isFieldWithinQuery):
                 // a field with neither points nor doc values is disjoint
                 // from every range
-                FieldKind::Date(_) if types.mapped(field).is_some_and(|m| !m.indexed && !m.doc_values) => {
+                FieldKind::Date(..) if types.mapped(field).is_some_and(|m| !m.indexed && !m.doc_values) => {
                     Query::MatchNone
                 }
-                FieldKind::Date(formatter) => {
+                FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
-                    date_range(field, o, formatter, forced.as_ref(), lookup)?
+                    date_range(field, o, formatter, resolution, forced.as_ref(), lookup)?
                 }
                 FieldKind::Number(t) => {
                     let points = field_lookup(field, types)? == Lookup::Terms;
@@ -1414,7 +1420,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             let points = field_lookup(field, types)? == Lookup::Terms;
             crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)
         }
-        FieldKind::Date(formatter) => date_term(field, value, formatter, field_lookup(field, types)?),
+        FieldKind::Date(formatter, resolution) => date_term(field, value, formatter, resolution, field_lookup(field, types)?),
         FieldKind::Boolean => {
             // BooleanFieldType.termQuery: the indexed value (T or F), else
             // the doc value (1 or 0)
@@ -1442,10 +1448,18 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
 /// DateFieldType.termQuery -> rangeQuery(v, v, true, true): [parse(v),
 /// parse_up(v)], a number through the epoch_millis parser; over the
 /// points, else the doc values.
-fn date_term(field: &str, value: &Value, formatter: &es_data::date::DateFormatter, lookup: Lookup) -> Result<Query, DslError> {
+fn date_term(
+    field: &str,
+    value: &Value,
+    formatter: &es_data::date::DateFormatter,
+    resolution: es_data::date::Resolution,
+    lookup: Lookup,
+) -> Result<Query, DslError> {
+    // (inside SearchExecutionContext.toQuery: an instant outside the
+    // resolution's range fails as "failed to create query")
     let parser = date_math_parser(formatter, None, value.is_number());
-    let lo = date_bound(value, false, parser)?;
-    let hi = date_bound(value, true, parser)?;
+    let lo = date_bound(value, false, parser, resolution).map_err(to_query_failure)?;
+    let hi = date_bound(value, true, parser, resolution).map_err(to_query_failure)?;
     Ok(match lookup {
         Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
         Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo, hi },
@@ -1599,8 +1613,14 @@ fn date_math_parser<'f>(
 }
 
 /// DateFieldType.parseToLong of a bound: its text (BytesRefs.toString, a
-/// number in Java's notation) through the date math parser.
-fn date_bound(v: &Value, round_up: bool, parser: &es_data::date::DateFormatter) -> Result<i64, DslError> {
+/// number in Java's notation) through the date math parser, in the
+/// field's resolution.
+fn date_bound(
+    v: &Value,
+    round_up: bool,
+    parser: &es_data::date::DateFormatter,
+    resolution: es_data::date::Resolution,
+) -> Result<i64, DslError> {
     let text = match v {
         Value::Number(n) => match (n.as_i64(), n.as_u64()) {
             (Some(i), _) => i.to_string(),
@@ -1609,19 +1629,24 @@ fn date_bound(v: &Value, round_up: bool, parser: &es_data::date::DateFormatter) 
         },
         other => value_to_string(other)?,
     };
-    parse_date(parser, &text, round_up)
+    parse_date_in(parser, &text, round_up, resolution)
 }
 
-/// JavaDateMathParser.parse, then Resolution.MILLISECONDS.convert: a date
-/// without math (date math, "now" or "||", is not ported yet), its
-/// failure a parse_exception that repeats the formatter's message, an
-/// instant beyond a long an illegal_argument_exception.
-pub(crate) fn parse_date(parser: &es_data::date::DateFormatter, text: &str, round_up: bool) -> Result<i64, DslError> {
+/// JavaDateMathParser.parse, then Resolution.convert: a date without math
+/// (date math, "now" or "||", is not ported yet), its failure a
+/// parse_exception that repeats the formatter's message, an instant beyond
+/// a long (or outside the nanosecond range) an illegal_argument_exception.
+pub(crate) fn parse_date_in(
+    parser: &es_data::date::DateFormatter,
+    text: &str,
+    round_up: bool,
+    resolution: es_data::date::Resolution,
+) -> Result<i64, DslError> {
     use es_data::date::DateMathError;
     if text.starts_with("now") || text.contains("||") {
         return Err(unsupported(format!("date math [{text}] is not supported yet")));
     }
-    parser.parse_date_math_millis(text, round_up).map_err(|e| match e {
+    parser.parse_date_math(text, round_up, resolution).map_err(|e| match e {
         DateMathError::Parse(reason, _) => err("parse_exception", reason),
         DateMathError::Convert(e) => err("illegal_argument_exception", e.message()),
         DateMathError::Unsupported(m) => unsupported(m),
@@ -1635,6 +1660,7 @@ fn date_range(
     field: &str,
     o: &serde_json::Map<String, Value>,
     formatter: &es_data::date::DateFormatter,
+    resolution: es_data::date::Resolution,
     forced: Option<&es_data::date::DateFormatter>,
     lookup: Lookup,
 ) -> Result<Query, DslError> {
@@ -1643,13 +1669,13 @@ fn date_range(
     let mut lo = i64::MIN;
     let mut hi = i64::MAX;
     if let Some((v, inclusive)) = bounds.from {
-        lo = date_bound(v, !inclusive, parser)?;
+        lo = date_bound(v, !inclusive, parser, resolution)?;
         if !inclusive {
             lo = lo.wrapping_add(1);
         }
     }
     if let Some((v, inclusive)) = bounds.to {
-        hi = date_bound(v, inclusive, parser)?;
+        hi = date_bound(v, inclusive, parser, resolution)?;
         if !inclusive {
             hi = hi.wrapping_sub(1);
         }
@@ -1678,6 +1704,7 @@ pub enum Relation {
 pub(crate) fn date_range_relation(
     spec: &Value,
     formatter: &es_data::date::DateFormatter,
+    resolution: es_data::date::Resolution,
     min: i64,
     max: i64,
 ) -> Result<Relation, DslError> {
@@ -1687,7 +1714,7 @@ pub(crate) fn date_range_relation(
     let parser = date_math_parser(formatter, forced.as_ref(), bounds.has_number());
     let mut from = i64::MIN;
     if let Some((v, inclusive)) = bounds.from {
-        from = date_bound(v, !inclusive, parser)?;
+        from = date_bound(v, !inclusive, parser, resolution)?;
         if !inclusive {
             if from == i64::MAX {
                 return Ok(Relation::Disjoint);
@@ -1697,7 +1724,7 @@ pub(crate) fn date_range_relation(
     }
     let mut to = i64::MAX;
     if let Some((v, inclusive)) = bounds.to {
-        to = date_bound(v, inclusive, parser)?;
+        to = date_bound(v, inclusive, parser, resolution)?;
         if !inclusive {
             if to == i64::MIN {
                 return Ok(Relation::Disjoint);

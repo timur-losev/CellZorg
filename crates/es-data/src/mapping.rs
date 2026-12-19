@@ -173,10 +173,12 @@ pub enum LeafKind {
     Keyword { ignore_above: Option<usize>, null_value: Option<String>, norms: bool, index_options: IndexOptionsParam },
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
     FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
-    /// `format` as given (DateFieldMapper's default unless set), `locale`
+    /// `date` and `date_nanos` (DateFieldMapper with its Resolution):
+    /// `format` as given (the resolution's default unless set), `locale`
     /// (DEFAULT_LOCALE, ENGLISH, unless set) and the formatter built from
     /// both
     Date {
+        resolution: crate::date::Resolution,
         ignore_malformed: bool,
         null_value: Option<i64>,
         format: String,
@@ -200,7 +202,7 @@ impl LeafKind {
             LeafKind::Keyword { .. } => "keyword",
             LeafKind::Number { ty, .. } => ty.name(),
             LeafKind::FloatingPoint { ty, .. } => ty.name(),
-            LeafKind::Date { .. } => "date",
+            LeafKind::Date { resolution, .. } => resolution.type_name(),
             LeafKind::Boolean { .. } => "boolean",
             LeafKind::Ip { .. } => "ip",
             LeafKind::Binary => "binary",
@@ -1566,8 +1568,8 @@ pub(crate) fn template_mapper(
 
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
-    "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip",
-    "binary", "geo_point", "dense_vector",
+    "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
+    "boolean", "ip", "binary", "geo_point", "dense_vector",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -1843,13 +1845,20 @@ fn parse_leaf(
                 coerce: true,
                 ignore_malformed: false,
             },
-            "date" => LeafKind::Date {
-                ignore_malformed: false,
-                null_value: None,
-                format: crate::date::DEFAULT_FORMAT.to_string(),
-                locale: Locale::English,
-                formatter: crate::date::default_formatter(),
-            },
+            "date" | "date_nanos" => {
+                let resolution = match ty {
+                    "date" => crate::date::Resolution::Milliseconds,
+                    _ => crate::date::Resolution::Nanoseconds,
+                };
+                LeafKind::Date {
+                    resolution,
+                    ignore_malformed: false,
+                    null_value: None,
+                    format: resolution.default_format().to_string(),
+                    locale: Locale::English,
+                    formatter: resolution.default_formatter(),
+                }
+            }
             "boolean" => LeafKind::Boolean { null_value: None },
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
@@ -1869,7 +1878,7 @@ fn parse_leaf(
     let params: &[&str] = match ty {
         "text" => TEXT_PARAMS,
         "keyword" => KEYWORD_PARAMS,
-        "date" => DATE_PARAMS,
+        "date" | "date_nanos" => DATE_PARAMS,
         "boolean" => BOOLEAN_PARAMS,
         "ip" => IP_PARAMS,
         "binary" => BINARY_PARAMS,
@@ -2144,7 +2153,7 @@ fn parse_leaf(
     // validate(): each parameter's validator, then its requires/precludes
     let script_precludes: &[&str] = match ty {
         "keyword" => &["null_value"],
-        "date" => &["null_value", "ignore_malformed"],
+        "date" | "date_nanos" => &["null_value", "ignore_malformed"],
         "boolean" => &["ignore_malformed", "null_value"],
         "ip" => &["null_value", "ignore_malformed"],
         "geo_point" => &["null_value", "ignore_malformed", "ignore_z_value"],
@@ -2229,7 +2238,7 @@ fn parse_leaf(
     }
     // build-time checks
     let null_text = f.echo.null_value_text.clone();
-    if let (LeafKind::Date { null_value, format, locale, formatter, .. }, true) = (&mut f.kind, format_supported) {
+    if let (LeafKind::Date { resolution, null_value, format, locale, formatter, .. }, true) = (&mut f.kind, format_supported) {
         // Builder.buildFormatter
         match crate::date::mapped_formatter(format, *locale) {
             Ok(built) => *formatter = built,
@@ -2249,10 +2258,11 @@ fn parse_leaf(
                 });
             }
         }
-        // parseNullValue: DateFieldType.parse with the built formatter
+        // parseNullValue: DateFieldType.parse with the built formatter, in
+        // the field's resolution
         if let (Some(t), true) = (null_text, format_supported) {
-            match formatter.parse_field_millis(&t) {
-                Ok(millis) => *null_value = Some(millis),
+            match formatter.parse_field(&t, *resolution) {
+                Ok(value) => *null_value = Some(value),
                 Err(crate::date::DateParseError::Unsupported(m)) => pending.unsupported(m),
                 Err(e) => pending.build(MappingError {
                     nested: e.chain(),

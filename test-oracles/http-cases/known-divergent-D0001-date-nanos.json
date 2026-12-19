@@ -1,0 +1,266 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-n1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-n3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-m",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-neg",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-bad",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-map",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-dt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-is",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-ts",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-st",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dnc-n1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "d": {
+      "type": "date_nanos"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-n1/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"a\"}}\n{\"d\": \"2018-10-29T12:12:12.123456789Z\", \"n\": 1}\n{\"index\": {\"_id\": \"b\"}}\n{\"d\": \"2018-10-29T12:12:12.987654321Z\", \"n\": 2}\n{\"index\": {\"_id\": \"c\"}}\n{\"d\": \"2018-10-29T12:12:12Z\", \"n\": 3}\n{\"index\": {\"_id\": \"d\"}}\n{\"d\": 1540815132123, \"n\": 4}\n{\"index\": {\"_id\": \"e\"}}\n{\"d\": \"1540815132123.456789\", \"n\": 5}\n{\"index\": {\"_id\": \"f\"}}\n{\"d\": 5000000000, \"n\": 6}\n{\"index\": {\"_id\": \"g\"}}\n{\"d\": \"2018-10-29\", \"n\": 7}\n{\"index\": {\"_id\": \"h\"}}\n{\"d\": \"1970-01-01T00:00:00Z\", \"n\": 8}\n{\"index\": {\"_id\": \"i\"}}\n{\"d\": \"2262-04-11T23:47:16.854775807Z\", \"n\": 9}\n{\"index\": {\"_id\": \"j\"}}\n{\"d\": [\"2018-10-29T12:12:12.5Z\", \"2018-10-28T00:00:00.000000001Z\"], \"n\": 10}\n{\"index\": {\"_id\": \"k\"}}\n{\"d\": 123, \"n\": 11}\n{\"index\": {\"_id\": \"l\"}}\n{\"d\": 12.5, \"n\": 12}\n{\"index\": {\"_id\": \"m\"}}\n{\"d\": \"2018-10-29T12:12:12.123456789+01:00\", \"n\": 13}\n{\"index\": {\"_id\": \"o\"}}\n{\"n\": 14}\n{\"index\": {\"_id\": \"p\"}}\n{\"d\": null, \"n\": 15}\n",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dnc-n3",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "d": {
+      "type": "date_nanos"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-n3/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"a\"}}\n{\"d\": \"2018-10-29T12:12:12.123456789Z\", \"n\": 1}\n{\"index\": {\"_id\": \"b\"}}\n{\"d\": \"2018-10-29T12:12:12.987654321Z\", \"n\": 2}\n{\"index\": {\"_id\": \"c\"}}\n{\"d\": \"2018-10-29T12:12:12Z\", \"n\": 3}\n{\"index\": {\"_id\": \"d\"}}\n{\"d\": 1540815132123, \"n\": 4}\n{\"index\": {\"_id\": \"e\"}}\n{\"d\": \"1540815132123.456789\", \"n\": 5}\n{\"index\": {\"_id\": \"f\"}}\n{\"d\": 5000000000, \"n\": 6}\n{\"index\": {\"_id\": \"g\"}}\n{\"d\": \"2018-10-29\", \"n\": 7}\n{\"index\": {\"_id\": \"h\"}}\n{\"d\": \"1970-01-01T00:00:00Z\", \"n\": 8}\n{\"index\": {\"_id\": \"i\"}}\n{\"d\": \"2262-04-11T23:47:16.854775807Z\", \"n\": 9}\n{\"index\": {\"_id\": \"j\"}}\n{\"d\": [\"2018-10-29T12:12:12.5Z\", \"2018-10-28T00:00:00.000000001Z\"], \"n\": 10}\n{\"index\": {\"_id\": \"k\"}}\n{\"d\": 123, \"n\": 11}\n{\"index\": {\"_id\": \"l\"}}\n{\"d\": 12.5, \"n\": 12}\n{\"index\": {\"_id\": \"m\"}}\n{\"d\": \"2018-10-29T12:12:12.123456789+01:00\", \"n\": 13}\n{\"index\": {\"_id\": \"o\"}}\n{\"n\": 14}\n{\"index\": {\"_id\": \"p\"}}\n{\"d\": null, \"n\": 15}\n",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dnc-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "d": {
+      "type": "date"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-m/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"m1\"}}\n{\"d\": \"2018-10-29T12:12:12.987Z\", \"n\": 1}\n{\"index\": {\"_id\": \"m2\"}}\n{\"d\": \"2018-10-29T12:12:12.123Z\", \"n\": 2}\n{\"index\": {\"_id\": \"m3\"}}\n{\"d\": \"1970-01-01T00:00:00.001Z\", \"n\": 3}\n{\"index\": {\"_id\": \"m4\"}}\n{\"n\": 4}\n",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dnc-neg",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "d": {
+      "type": "date_nanos"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-neg/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"x1\"}}\n{\"d\": -5000000000, \"n\": 1}\n{\"index\": {\"_id\": \"x2\"}}\n{\"d\": \"2018-10-29T12:12:12.123Z\", \"n\": 2}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-neg/_search",
+  "body": {
+   "sort": [
+    {
+     "d": {
+      "order": "asc",
+      "format": "strict_date_optional_time_nanos"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-neg/_search",
+  "body": {
+   "sort": [
+    {
+     "d": {
+      "order": "asc",
+      "format": "epoch_millis"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-neg/_search",
+  "body": {
+   "sort": [
+    {
+     "d": {
+      "order": "desc",
+      "format": "epoch_second"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dnc-n1,zz-dnc-m/_search",
+  "body": {
+   "sort": [
+    {
+     "d": {
+      "order": "asc",
+      "missing": "2018-10-29T12:12:12.5Z"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-n1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-n3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-m",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-neg",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-bad",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-map",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-dt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-is",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-ts",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dnc-st",
+  "compare": false
+ }
+]

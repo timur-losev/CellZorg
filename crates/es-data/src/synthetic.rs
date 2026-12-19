@@ -135,7 +135,7 @@ enum NumConv {
     Float,
     HalfFloat,
     Boolean,
-    Date(&'static DateFormatter),
+    Date(&'static DateFormatter, crate::date::Resolution),
 }
 
 /// How a sorted-set doc value prints.
@@ -242,7 +242,15 @@ fn num_text(conv: NumConv, v: i64) -> Result<String, SynthError> {
         NumConv::Float => float_text(sortable_int_to_float(v as i32)),
         NumConv::HalfFloat => float_text(core_codec_lucene::half_float::sortable_short_to_half_float(v as i16)),
         NumConv::Boolean => (v == 1).to_string(),
-        NumConv::Date(f) => json::string(&f.format_millis(v).map_err(SynthError::Unsupported)?),
+        // DateFieldType.format: Resolution.toInstant, then the formatter
+        NumConv::Date(f, resolution) => {
+            let (seconds, nanos) = resolution.to_instant(v).map_err(|_| {
+                SynthError::Unsupported(format!(
+                    "a [date_nanos] value before the epoch ([{v}] nanoseconds) in a synthetic _source is not supported yet"
+                ))
+            })?;
+            json::string(&f.format_instant(seconds, nanos).map_err(SynthError::Unsupported)?)
+        }
     })
 }
 
@@ -532,7 +540,9 @@ fn field_support(f: &FieldMapping) -> Result<Support, String> {
             },
             *ignore_malformed,
         ),
-        LeafKind::Date { ignore_malformed, formatter, .. } => numeric(NumConv::Date(formatter), *ignore_malformed),
+        LeafKind::Date { resolution, ignore_malformed, formatter, .. } => {
+            numeric(NumConv::Date(formatter, *resolution), *ignore_malformed)
+        }
         LeafKind::Boolean { .. } => numeric(NumConv::Boolean, false),
         LeafKind::Ip { ignore_malformed, .. } => {
             if !f.doc_values {

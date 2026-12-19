@@ -52,7 +52,8 @@ const ALL_FLAGS: i32 = regexp::ALL | regexp::DEPRECATED_COMPLEMENT;
 /// The mapped types whose query factories are MappedFieldType's defaults
 /// for prefix, wildcard and regexp queries.
 const NON_STRING_TYPES: &[&str] =
-    &["long", "integer", "short", "byte", "double", "float", "half_float", "date", "boolean", "ip", "binary", "geo_point", "dense_vector"];
+    &["long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "binary", "geo_point",
+      "dense_vector"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MultiTerm {

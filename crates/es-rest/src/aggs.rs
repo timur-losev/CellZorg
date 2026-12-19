@@ -17,6 +17,10 @@
 //   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder)
 //   aggregations/support/ValuesSourceRegistry.java (getAggregator: an unsupported source)
 //   aggregations/metrics/ValueCountAggregator.java (the values of a bytes source)
+//   aggregations/metrics/MaxAggregator.java (findLeafMaxValue), aggregations/AggregatorBase.java
+//     (pointReaderIfAvailable)
+//   (and server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedNumericIndexFieldData.java:
+//   NanoSecondFieldData.getLongValues)
 //   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues;
 //   index/mapper/{IdFieldMapper,TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,
 //   TimeSeriesRoutingHashFieldMapper}.java: fielddataBuilder, docValueFormat;
@@ -455,12 +459,21 @@ pub enum Format {
 /// DocValueFormat.DateTime.format(long): the formatter's text, a value it
 /// cannot print an IllegalArgumentException.
 pub(crate) fn date_value_string(f: &DateFormatter, millis: i64) -> Result<String, DslError> {
-    f.format_millis(millis).map_err(|_| DslError {
-        kind: "illegal_argument_exception",
-        reason: format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern()),
-        to_query_cause: None,
-        caused_by: Vec::new(),
-    })
+    date_value_string_in(f, millis, es_data::date::Resolution::Milliseconds)
+}
+
+/// date_value_string of a value in either resolution: Resolution.toInstant
+/// (a negative nanosecond value its IllegalArgumentException), then the
+/// formatter (its DateTimeException wrapped).
+pub(crate) fn date_value_string_in(
+    f: &DateFormatter,
+    value: i64,
+    resolution: es_data::date::Resolution,
+) -> Result<String, DslError> {
+    let iae = |reason: String| DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new() };
+    let (seconds, nanos) = resolution.to_instant(value).map_err(iae)?;
+    f.format_instant(seconds, nanos)
+        .map_err(|_| iae(format!("Failed formatting value [{value}] as date with pattern [{}]", f.pattern())))
 }
 
 /// One shard's terms buckets: its top shard_size buckets, by key (the
@@ -563,11 +576,15 @@ impl DocCounts {
 
 /// The shard-level aggregation: every aggregation of the request over one
 /// shard's matching docs, in request order.
+///
+/// `match_all`: the shard's top-level query rewrites to MatchAllDocsQuery
+/// (AggregatorBase.pointReaderIfAvailable).
 pub fn collect(
     reader: &IndexReader,
     matching: &[Vec<i32>],
     specs: &[AggSpec],
     types: &FieldTypes,
+    match_all: bool,
 ) -> Result<Vec<ShardAgg>, DslError> {
     let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string(), to_query_cause: None, caused_by: Vec::new() };
     let mut out = Vec::with_capacity(specs.len());
@@ -606,7 +623,7 @@ pub fn collect(
         // (MappedFieldType.failIfNoDocValues for keyword, numeric and date
         // fields)
         if let Some(m) = types.mapped(&spec.field) {
-            if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(_)) {
+            if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..)) {
                 return Err(DslError {
                     kind: "illegal_argument_exception",
                     reason: format!(
@@ -618,6 +635,23 @@ pub fn collect(
                 });
             }
         }
+        // SortedNumericIndexFieldData.NanoSecondFieldData.getLongValues: a
+        // date_nanos field aggregates in milliseconds (DateUtils
+        // .toMilliSeconds, which fails the shard on a value before the
+        // epoch); value_count only counts the values
+        let nanos = matches!(kind, FieldKind::Date(_, es_data::date::Resolution::Nanoseconds))
+            && !matches!(spec.kind, AggKind::ValueCount);
+        let agg_value = |v: i64| -> Result<i64, DslError> {
+            if !nanos {
+                return Ok(v);
+            }
+            es_data::date::nanos_to_millis(v).map_err(|m| DslError {
+                kind: "illegal_argument_exception",
+                reason: m,
+                to_query_cause: None,
+                caused_by: Vec::new(),
+            })
+        };
         let agg = match &spec.kind {
             AggKind::Terms { size, order } => {
                 // TermsAggregatorFactory.adjustBucketCountThresholds: the
@@ -642,7 +676,7 @@ pub fn collect(
                         let (buckets, other) = shard_top(counts, shard_size, order);
                         ShardAgg::Terms { buckets: TermBuckets::Bytes(format, buckets), other, shard_size }
                     }
-                    FieldKind::Date(_) | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
+                    FieldKind::Date(..) | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
                         let mut counts: HashMap<i64, u64> = HashMap::new();
                         for (leaf, docs) in reader.leaves.iter().zip(matching) {
                             let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
@@ -653,15 +687,18 @@ pub fn collect(
                                 // sorted per doc; a repeated value counts the doc once
                                 let mut prev = None;
                                 for v in &values[*d as usize] {
-                                    if prev != Some(*v) {
-                                        *counts.entry(*v).or_insert(0) += doc_counts.of(*d);
-                                        prev = Some(*v);
+                                    let v = agg_value(*v)?;
+                                    if prev != Some(v) {
+                                        *counts.entry(v).or_insert(0) += doc_counts.of(*d);
+                                        prev = Some(v);
                                     }
                                 }
                             }
                         }
+                        // DateFieldType.docValueFormat: milliseconds, whatever
+                        // the field's resolution
                         let format = match kind {
-                            FieldKind::Date(f) => Format::Date(f),
+                            FieldKind::Date(f, _) => Format::Date(f),
                             _ => Format::Raw,
                         };
                         let (buckets, other) = shard_top(counts, shard_size, order);
@@ -703,20 +740,40 @@ pub fn collect(
             }
             _ => {
                 let integral = matches!(kind, FieldKind::Number(t) if t.is_integral());
-                if !integral && !matches!(kind, FieldKind::Date(_) | FieldKind::Unmapped) {
+                if !integral && !matches!(kind, FieldKind::Date(..) | FieldKind::Unmapped) {
                     return Err(unsupported(format!(
                         "metric aggregation on [{}] ({kind:?}) is not supported yet",
                         spec.field
                     )));
                 }
+                // MinAggregator and MaxAggregator, top level over a match_all
+                // query on a field with points: a segment's extreme point,
+                // through the type's point reader (a date_nanos field's
+                // parsePointAsMillis), and no doc collected. Only a
+                // date_nanos field's conversion can tell this from
+                // collecting every value, so it is modeled there alone.
+                let point_shortcut = nanos
+                    && match_all
+                    && matches!(spec.kind, AggKind::Min | AggKind::Max)
+                    && types.mapped(&spec.field).is_some_and(|m| m.indexed);
                 let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
                 for (leaf, docs) in reader.leaves.iter().zip(matching) {
                     let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
                         continue;
                     };
+                    if point_shortcut {
+                        let want_max = matches!(spec.kind, AggKind::Max);
+                        if let Some(v) = leaf_extreme(&values, leaf.live.as_deref(), want_max) {
+                            let x = agg_value(v)? as f64;
+                            count += 1;
+                            min = min.min(x);
+                            max = max.max(x);
+                            continue;
+                        }
+                    }
                     for d in docs {
                         for v in &values[*d as usize] {
-                            let x = *v as f64;
+                            let x = agg_value(*v)? as f64;
                             count += 1;
                             min = min.min(x);
                             max = max.max(x);
@@ -726,7 +783,7 @@ pub fn collect(
                 }
                 ShardAgg::Metric {
                     format: match kind {
-                        FieldKind::Date(f) => Format::Date(f),
+                        FieldKind::Date(f, _) => Format::Date(f),
                         _ => Format::Raw,
                     },
                     mapped: kind != FieldKind::Unmapped,
@@ -740,6 +797,31 @@ pub fn collect(
         out.push(agg);
     }
     Ok(out)
+}
+
+/// MinAggregator.findLeafMinValue / MaxAggregator.findLeafMaxValue over
+/// a segment's values (its points hold every value of every doc): without
+/// deletions the segment's extreme; with them, the least live value (the
+/// first live doc in point order), or for the maximum the greatest value
+/// when a live doc holds it. None: no value to read, so the segment's docs
+/// are collected. (ES reads the maximum from the BKD leaves that hold the
+/// segment's greatest point: when every doc with that value is deleted it
+/// takes the last live value of those leaves, which this does not model;
+/// it collects instead.)
+fn leaf_extreme(values: &[Vec<i64>], live: Option<&[bool]>, want_max: bool) -> Option<i64> {
+    let deletions = live.is_some_and(|bits| bits.iter().any(|l| !l));
+    let all = values.iter().flatten().copied();
+    let extreme = if want_max { all.max() } else { all.min() }?;
+    if !deletions {
+        return Some(extreme);
+    }
+    let live = live.expect("deletions");
+    let live_values = values.iter().enumerate().filter(|(d, _)| live[*d]).flat_map(|(_, v)| v.iter().copied());
+    if want_max {
+        live_values.into_iter().any(|v| v == extreme).then_some(extreme)
+    } else {
+        live_values.min()
+    }
 }
 
 /// The final reduce of the shard results (in shard order, one entry per
@@ -954,6 +1036,22 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaf_extremes_follow_the_points_shortcut() {
+        use super::leaf_extreme;
+        let values = vec![vec![5, 9], vec![], vec![-3], vec![9]];
+        assert_eq!(leaf_extreme(&values, None, false), Some(-3));
+        assert_eq!(leaf_extreme(&values, None, true), Some(9));
+        // all live: as without deletions
+        assert_eq!(leaf_extreme(&values, Some(&[true, true, true, true]), false), Some(-3));
+        // the least live value; the greatest when a live doc holds it
+        assert_eq!(leaf_extreme(&values, Some(&[true, true, false, false]), false), Some(5));
+        assert_eq!(leaf_extreme(&values, Some(&[false, true, true, true]), true), Some(9));
+        assert_eq!(leaf_extreme(&values, Some(&[true, true, true, false]), true), Some(9));
+        assert_eq!(leaf_extreme(&values, Some(&[false, true, true, false]), true), None);
+        assert_eq!(leaf_extreme(&[vec![], vec![]], None, true), None);
+    }
+
     use super::*;
 
     #[test]
