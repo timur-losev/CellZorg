@@ -820,6 +820,43 @@ mod tests {
     }
 
     #[test]
+    fn fields_beyond_the_limit_are_kept_in_ignored_source() {
+        // index.mapping.total_fields.limit 1, ignore_dynamic_beyond_limit:
+        // the new fields are left out of the mapping and named in _ignored
+        let mut m = synthetic(serde_json::json!({"properties": {"name": {"type": "keyword"}}}));
+        m.field_limits = crate::mapping::FieldLimits { total: 1, ignore_dynamic_beyond_limit: true };
+        let doc = r#"{"name": "aaaa", "some_string": "AaAa", "some_int": 1000, "a.very.deeply.nested.field": "AAAA",
+            "object_array": [{"int_value": 10}, {"int_value": 20}], "value_array": [100, 200, 300], "o": {"p": true}}"#;
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", doc.as_bytes(), &seq).unwrap();
+        assert!(parsed.dynamic_update.is_none());
+        let ignored: Vec<String> = parsed
+            .fields
+            .iter()
+            .filter(|f| f.name == "_ignored")
+            .filter_map(|f| match &f.doc_value {
+                Some(core_codec_lucene::indexing_chain::DocValue::SortedSet(t)) => Some(String::from_utf8(t.clone()).unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ignored, ["some_string", "some_int", "a", "object_array", "value_array", "o"]);
+        assert_eq!(
+            round_trip(&m, doc),
+            r#"{"a":{"very.deeply.nested.field":"AAAA"},"name":"aaaa","o":{"p":true},"object_array":[{"int_value":10},{"int_value":20}],"some_int":1000,"some_string":"AaAa","value_array":[100,200,300]}"#
+        );
+        // a budget with room for some: the mapped field leaves 3, of which
+        // a string (text and its keyword multi-field) takes 2, a long 1
+        m.field_limits.total = 4;
+        let parsed = parse_document(&m, "1", br#"{"s": "x", "n": 1, "t": "y"}"#, &seq).unwrap();
+        let update = parsed.dynamic_update.expect("an update");
+        assert_eq!(update.mappers.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["s", "n"]);
+        // without ignore_dynamic_beyond_limit the document fails, naming the limit
+        m.field_limits.ignore_dynamic_beyond_limit = false;
+        let e = parse_document(&m, "1", br#"{"s": "x", "n": 1, "t": "y"}"#, &seq).unwrap_err();
+        assert!(e.reason.ends_with("failed to parse: Limit of total fields [4] has been exceeded"), "{}", e.reason);
+    }
+
+    #[test]
     fn rebuilds_from_doc_values() {
         let m = synthetic(serde_json::json!({"properties": {
             "k": {"type": "keyword"},

@@ -530,12 +530,7 @@ impl IndexService {
 
     /// IndexMetadata.getRoutingPaths: index.routing_path as a list.
     pub fn routing_paths(&self) -> Vec<String> {
-        let meta = self.metadata.lock().unwrap();
-        match meta.settings.get(crate::settings::INDEX_ROUTING_PATH) {
-            Some(SettingValue::List(l)) => l.clone(),
-            Some(SettingValue::Str(s)) => crate::index_sort::get_as_list(Some(crate::index_sort::RawSetting::Str(s))).unwrap_or_default(),
-            None => Vec::new(),
-        }
+        meta_routing_paths(&self.metadata.lock().unwrap())
     }
 
     /// IndexRouting.ExtractFromSource.updateShard: a time_series index
@@ -651,12 +646,16 @@ impl IndexService {
     /// way the interval moved) and restarts the refresh task.
     fn apply_settings(&self, metadata: IndexMetadata) -> Result<(), BoxErr> {
         let (interval, explicit) = refresh_schedule(&metadata)?;
-        // TimestampBounds.updateEndTime: documents take the new bounds
-        let bounds = time_series_settings(&metadata.name, &|k| metadata.setting(k).map(str::to_string)).map_err(|e| e.reason)?;
+        // TimestampBounds.updateEndTime: documents take the new bounds;
+        // the total fields settings' update consumers
+        let get = |k: &str| metadata.setting(k).map(str::to_string);
+        let bounds = time_series_settings(&metadata.name, &get, meta_routing_paths(&metadata)).map_err(|e| e.reason)?;
+        let limits = crate::settings::field_limits(&get).map_err(|e| e.reason)?;
         let current = self.mapping();
-        if current.time_series != bounds {
+        if current.time_series != bounds || current.field_limits != limits {
             let mut mapping = (*current).clone();
             mapping.time_series = bounds;
+            mapping.field_limits = limits;
             let mapping = Arc::new(mapping);
             self.mapping.write().unwrap().0 = mapping.clone();
             for id in 0..self.number_of_shards() {
@@ -1331,16 +1330,25 @@ impl IndicesService {
             if k == crate::settings::INDEX_MODE {
                 return settings.mode.clone();
             }
-            if let Some((_, v)) = settings.codec_settings.iter().find(|(n, _)| n == k) {
+            if let Some((_, v)) = settings.codec_settings.iter().chain(&settings.limit_settings).find(|(n, _)| n == k) {
                 return Some(v.clone());
             }
             settings.mode_settings.iter().find(|(n, _)| n == k).and_then(|(_, raw)| raw.as_text())
         };
         mapping.doc_values_skipper = crate::settings::doc_values_skipper(&given_setting)?;
         mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&given_setting)?;
-        mapping.time_series = time_series_settings(&req.name, &given_setting)?;
+        let routing_paths = crate::time_series::routing_paths(
+            settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_ROUTING_PATH).map(|(_, raw)| raw),
+        );
+        mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths)?;
+        mapping.field_limits = crate::settings::field_limits(&given_setting)?;
         mapping.apply_index_defaults();
         let mapping_bytes = mapping_bytes.map(|_| mapping_source_bytes(&mapping));
+        // MapperService.mergeBuilders (INDEX_TEMPLATE, no mapper yet): the
+        // mapping within the index's total fields limit
+        if mapping_bytes.is_some() {
+            Mapping::first_update(&mapping).map_err(merge_exception)?;
+        }
         // updateIndexMappingsAndBuildSortOrder: the merge validates the
         // mapping (DocumentMapper.validate), the index mode's timestamp
         // field is checked, then the sort is built
@@ -1780,6 +1788,7 @@ impl IndicesService {
             update.doc_values_skipper = svc.mapping().doc_values_skipper;
             update.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
             update.time_series = svc.mapping().time_series.clone();
+            update.field_limits = svc.mapping().field_limits;
             update.apply_index_defaults();
             let mut merged = match meta.mapping {
                 Some(_) => svc.mapping().merge_update(&update),
@@ -1790,6 +1799,7 @@ impl IndicesService {
             merged.doc_values_skipper = svc.mapping().doc_values_skipper;
             merged.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
             merged.time_series = svc.mapping().time_series.clone();
+            merged.field_limits = svc.mapping().field_limits;
             check_merged_mapping(&meta, &merged)?;
             check_metadata_supported(incoming, index_mode == crate::settings::IndexMode::TimeSeries)?;
             check_synthetic_mapping(&merged)?;
@@ -2157,12 +2167,16 @@ fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), E
         return Ok(());
     }
     crate::time_series::validate_mapping(mapping, get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD).as_deref())?;
-    let paths = match meta.settings.get(crate::settings::INDEX_ROUTING_PATH) {
+    crate::time_series::validate_routing_paths(mapping, &meta_routing_paths(meta))
+}
+
+/// IndexMetadata.getRoutingPaths: index.routing_path as a list.
+pub(crate) fn meta_routing_paths(meta: &IndexMetadata) -> Vec<String> {
+    match meta.settings.get(crate::settings::INDEX_ROUTING_PATH) {
         Some(SettingValue::List(l)) => l.clone(),
         Some(SettingValue::Str(s)) => crate::time_series::routing_paths(Some(&SettingRaw::Str(s.clone()))),
         None => Vec::new(),
-    };
-    crate::time_series::validate_routing_paths(mapping, &paths)
+    }
 }
 
 /// The index mode of an index's settings, with the settings its mapping
@@ -2333,16 +2347,22 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
-    mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string))
+    mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.field_limits = crate::settings::field_limits(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.apply_index_defaults();
     Ok(mapping)
 }
 
 /// The time_series settings documents of the index `name` are parsed with
-/// (TimestampBounds, IndexSettings.useTimeSeriesSyntheticId); None outside
-/// that mode.
-fn time_series_settings(name: &str, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<TimeSeriesSettings>, EsException> {
+/// (TimestampBounds, IndexSettings.useTimeSeriesSyntheticId, the routing
+/// paths); None outside that mode.
+fn time_series_settings(
+    name: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+    routing_paths: Vec<String>,
+) -> Result<Option<TimeSeriesSettings>, EsException> {
     if crate::settings::settings_index_mode(get) != crate::settings::IndexMode::TimeSeries {
         return Ok(None);
     }
@@ -2351,6 +2371,7 @@ fn time_series_settings(name: &str, get: &dyn Fn(&str) -> Option<String>) -> Res
         start_ms: crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_START_TIME, get)?,
         end_ms: crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, get)?,
         synthetic_id: crate::settings::synthetic_id(get)?.is_some(),
+        routing_paths,
     }))
 }
 

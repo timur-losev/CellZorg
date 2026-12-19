@@ -463,6 +463,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1,
             synthetic_id: false,
+            routing_paths: Vec::new(),
         });
         m.apply_index_defaults();
         let norms = |name: &str| match m.lookup(name).unwrap().kind {

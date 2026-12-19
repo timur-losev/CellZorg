@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParser.java
-//   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (TypeParser, dotted names)
+//   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (TypeParser, dotted names,
+//     the fields each property claims: MappingParserContext.tryAddFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parameter parsing, MultiFields order)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parameters, defaults)
@@ -457,6 +458,53 @@ pub struct Mapping {
     /// the index settings a time_series index parses its documents with
     /// (None: another index mode); not parsed from the mapping
     pub time_series: Option<TimeSeriesSettings>,
+    /// the index's total fields limit settings (not parsed from the mapping)
+    pub field_limits: FieldLimits,
+    /// the fields the parsed definition claims from the parse-time total
+    /// fields budget (MappingParserContext.tryAddFields)
+    pub declared_fields: usize,
+}
+
+/// MappingParserContext.tryAddFields over a definition's properties
+/// (ObjectMapper.TypeParser.parseProperties): each property claims itself
+/// and its multi-fields (an object, after its own properties); the
+/// objects a dotted name implies are not counted.
+fn declared_fields(properties: Option<&Value>) -> usize {
+    let Some(Value::Object(props)) = properties else {
+        return 0;
+    };
+    props
+        .values()
+        .map(|def| match def {
+            Value::Object(d) => {
+                1 + d.get("fields").and_then(Value::as_object).map_or(0, |f| f.len()) + declared_fields(d.get("properties"))
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+/// MapperService.INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING's default
+pub const DEFAULT_TOTAL_FIELDS_LIMIT: i64 = 1000;
+
+/// What the document parser and the mapping merges read of an index's
+/// total fields settings (IndexSettings.getMappingTotalFieldsLimit,
+/// isIgnoreDynamicFieldsBeyondLimit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldLimits {
+    /// index.mapping.total_fields.limit
+    pub total: i64,
+    /// index.mapping.total_fields.ignore_dynamic_beyond_limit: a dynamic
+    /// field beyond the limit is left out of the mapping (its value kept in
+    /// _ignored_source, its name in _ignored) instead of failing the
+    /// document
+    pub ignore_dynamic_beyond_limit: bool,
+}
+
+impl Default for FieldLimits {
+    fn default() -> FieldLimits {
+        FieldLimits { total: DEFAULT_TOTAL_FIELDS_LIMIT, ignore_dynamic_beyond_limit: false }
+    }
 }
 
 /// What the document mappers of a time_series index read from its
@@ -471,6 +519,8 @@ pub struct TimeSeriesSettings {
     pub end_ms: i64,
     /// IndexSettings.useTimeSeriesSyntheticId
     pub synthetic_id: bool,
+    /// IndexMetadata.getRoutingPaths: index.routing_path
+    pub routing_paths: Vec<String>,
 }
 
 /// The parameters a mapping gives the configurable metadata field mappers
@@ -1055,6 +1105,8 @@ impl Mapping {
             dynamic_templates: None,
             metadata: MetadataMappers::default(),
             time_series: None,
+            field_limits: FieldLimits::default(),
+            declared_fields: declared_fields(obj.get("properties")),
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first

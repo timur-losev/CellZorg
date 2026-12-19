@@ -1,0 +1,1142 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": "abc"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": -1
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": "9223372036854775808"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": "2"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 0
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": " 3"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": "maybe"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": "TRUE"
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+   }
+  },
+  "unordered_suppressed": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     },
+     "b": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1
+   },
+   "mappings": {
+    "properties": {
+     "a.b": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 2
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "fields": {
+       "k": {
+        "type": "keyword"
+       },
+       "l": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 2
+   },
+   "mappings": {
+    "properties": {
+     "a.b": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "keyword"
+    },
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "keyword"
+    },
+    "d": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fields": {
+      "k": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_settings",
+  "body": {
+   "index.mapping.total_fields.limit": 3
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "x.y.z": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "x": {
+     "properties": {
+      "y": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_mapping",
+  "body": {
+   "properties": {
+    "p": {
+     "properties": {
+      "q": {
+       "type": "keyword"
+      },
+      "r": {
+       "type": "keyword"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 2
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_doc/1?refresh=true",
+  "body": {
+   "a": 1,
+   "b": 2,
+   "c": 3
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_doc/1?refresh=true",
+  "body": {
+   "a": "x",
+   "b": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_doc/2?refresh=true",
+  "body": {
+   "a": 1,
+   "b": 2
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_settings",
+  "body": {
+   "index.mapping.total_fields.limit": 4
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_doc/3?refresh=true",
+  "body": {
+   "c": 1,
+   "d": 2,
+   "e": 3
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_settings",
+  "body": {
+   "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_doc/3?refresh=true",
+  "body": {
+   "c": 1,
+   "d": 2,
+   "e": 3
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_doc/3"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_settings",
+  "body": {
+   "index.mapping.total_fields.limit": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_settings",
+  "body": {
+   "index.mapping.total_fields.ignore_dynamic_beyond_limit": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf/_settings",
+  "body": {
+   "index.mapping.total_fields.limit": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_settings?flat_settings=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tf/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tf",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1,
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tf/_bulk?refresh=true",
+  "raw": "{\"create\":{\"_id\":\"1\"}}\n{\"name\": \"aaaa\", \"some_string\": \"AaAa\", \"some_int\": 1000, \"some_double\": 123.456789, \"some_bool\": true, \"a.very.deeply.nested.field\": \"AAAA\"}\n{\"create\":{\"_id\":\"2\"}}\n{\"name\": \"bbbb\", \"object_array\": [ { \"int_value\": 10 }, { \"int_value\": 20 } ], \"value_array\": [100, 200, 300], \"o\": {\"p\": {\"q\": 1}}}\n",
+  "headers": {
+   "Content-Type": "application/x-ndjson"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tf/_search",
+  "body": {
+   "sort": "name"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tf/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_ignored"
+    }
+   },
+   "sort": "name",
+   "_source": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tf/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tfs",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tfs",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1,
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_bulk?refresh=true",
+  "raw": "{\"create\":{\"_id\":\"1\"}}\n{\"name\": \"aaaa\", \"some_string\": \"AaAa\", \"some_int\": 1000, \"some_double\": 123.456789, \"some_bool\": true, \"a.very.deeply.nested.field\": \"AAAA\"}\n{\"create\":{\"_id\":\"2\"}}\n{\"name\": \"bbbb\", \"some_string\": \"BbBb\", \"some_int\": 2000, \"some_double\": 321.987654, \"some_bool\": false, \"a.very.deeply.nested.field\": \"BBBB\"}\n",
+  "headers": {
+   "Content-Type": "application/x-ndjson"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tfs",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tfs",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 1,
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_bulk?refresh=true",
+  "raw": "{\"create\":{\"_id\":\"1\"}}\n{\"name\": \"aaaa\", \"object_array\": [{\"int_value\": 10}, {\"int_value\": 20}]}\n{\"create\":{\"_id\":\"2\"}}\n{\"name\": \"bbbb\", \"value_array\": [100, 200, 300]}\n{\"create\":{\"_id\":\"3\"}}\n{\"name\": \"cccc\", \"mixed\": [1, \"two\", {\"three\": 3}, [4, 5], null]}\n",
+  "headers": {
+   "Content-Type": "application/x-ndjson"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tfs",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tfs",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 3,
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+   },
+   "mappings": {
+    "properties": {
+     "path": {
+      "properties": {
+       "to": {
+        "properties": {
+         "name": {
+          "type": "keyword"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_bulk?refresh=true",
+  "raw": "{\"create\":{\"_id\":\"1\"}}\n{\"path.to.name\": \"aaaa\", \"path.to.surname\": \"AaAa\", \"path.some.other.name\": \"AaAaAa\"}\n{\"create\":{\"_id\":\"2\"}}\n{\"path\": {\"to\": {\"name\": \"bbbb\", \"surname\": \"BbBb\"}, \"some\": {\"other\": {\"name\": \"BbBbBb\"}}}}\n",
+  "headers": {
+   "Content-Type": "application/x-ndjson"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tfs",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tfs",
+  "body": {
+   "settings": {
+    "index.mapping.total_fields.limit": 4,
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true
+   },
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_bulk?refresh=true",
+  "raw": "{\"create\":{\"_id\":\"1\"}}\n{\"name\": \"aaaa\", \"s\": \"x\", \"n\": 1, \"t\": \"y\", \"u\": 2}\n{\"create\":{\"_id\":\"2\"}}\n{\"name\": \"bbbb\", \"n\": 2, \"t\": \"z\", \"v\": [1, 2]}\n{\"create\":{\"_id\":\"3\"}}\n{\"name\": \"cccc\", \"w\": {\"x\": 1, \"y\": \"two\"}}\n",
+  "headers": {
+   "Content-Type": "application/x-ndjson"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tfs/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tfs/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tft",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tft",
+  "body": {
+   "settings": {
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "dim",
+     "extra",
+     "obj"
+    ],
+    "index.time_series.start_time": "2021-01-01T00:00:00Z",
+    "index.time_series.end_time": "2021-02-01T00:00:00Z",
+    "index.mapping.total_fields.limit": 2,
+    "index.mapping.total_fields.ignore_dynamic_beyond_limit": true,
+    "index.mapping.source.mode": "stored"
+   },
+   "mappings": {
+    "properties": {
+     "dim": {
+      "type": "keyword",
+      "time_series_dimension": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "other": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "extra": "v"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "obj": {
+    "x": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "obj.x": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "extra": [
+    1,
+    2
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tft",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tft",
+  "body": {
+   "settings": {
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "dim",
+     "extra",
+     "obj"
+    ],
+    "index.time_series.start_time": "2021-01-01T00:00:00Z",
+    "index.time_series.end_time": "2021-02-01T00:00:00Z",
+    "index.mapping.source.mode": "stored"
+   },
+   "mappings": {
+    "dynamic": false,
+    "properties": {
+     "dim": {
+      "type": "keyword",
+      "time_series_dimension": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "other": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "extra": "v"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "obj": {
+    "x": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "obj.x": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "extra": [
+    1,
+    2
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "extra": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tft",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tft",
+  "body": {
+   "settings": {
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "dim",
+     "o.*",
+     "*xtra"
+    ],
+    "index.time_series.start_time": "2021-01-01T00:00:00Z",
+    "index.time_series.end_time": "2021-02-01T00:00:00Z",
+    "index.mapping.source.mode": "stored"
+   },
+   "mappings": {
+    "dynamic": false,
+    "properties": {
+     "dim": {
+      "type": "keyword",
+      "time_series_dimension": true
+     },
+     "o": {
+      "type": "object",
+      "dynamic": false
+     },
+     "p": {
+      "type": "object",
+      "dynamic": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "o": {
+    "x": "v"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "a",
+   "o.x": "v"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "b",
+   "o": {
+    "x": {
+     "y": "v"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "c",
+   "o": {
+    "x": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "d",
+   "extra": "v"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_doc?refresh=true",
+  "body": {
+   "@timestamp": "2021-01-02T00:00:00Z",
+   "dim": "e",
+   "p": {
+    "extra": "v"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tft/_search",
+  "body": {
+   "sort": [
+    {
+     "_doc": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tf",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tfs",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tft",
+  "compare": false
+ }
+]

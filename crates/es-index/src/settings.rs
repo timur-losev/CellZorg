@@ -28,6 +28,9 @@
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (the search limits:
 //     MAX_RESULT_WINDOW_SETTING .. MAX_SLICES_PER_SCROLL)
 //   server/src/main/java/org/elasticsearch/index/engine/EngineConfig.java (INDEX_CODEC_SETTING)
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java
+//     (INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING, INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT_SETTING)
+//   server/src/main/java/org/elasticsearch/common/settings/Setting.java (parseLong)
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (the codec names)
 //
 // Setting values the way Elasticsearch reads them: request settings are
@@ -629,13 +632,65 @@ pub fn tsdb_doc_values(
     Ok(Some(TsdbFormat { variant, numeric_block_shift, large_binary_block, prefix_partitions: tsdb }))
 }
 
+/// MapperService.INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING (Property.Dynamic):
+/// a long of at least 0, 1000 by default.
+pub const INDEX_MAPPING_TOTAL_FIELDS_LIMIT: &str = "index.mapping.total_fields.limit";
+/// MapperService.INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT_SETTING
+/// (Property.Dynamic): a boolean whose default the index mode and version
+/// give.
+pub const INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT: &str = "index.mapping.total_fields.ignore_dynamic_beyond_limit";
+/// The total fields settings.
+pub const MAPPING_LIMIT_SETTINGS: [&str; 2] = [INDEX_MAPPING_TOTAL_FIELDS_LIMIT, INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT];
+
+/// IndexVersions.LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT_BACKPORT
+const LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT_BACKPORT: i32 = 8_519_000;
+/// IndexVersions.UPGRADE_TO_LUCENE_10_0_0
+const UPGRADE_TO_LUCENE_10_0_0: i32 = 9_000_000;
+/// IndexVersions.LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT
+const LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT: i32 = 9_001_000;
+
+/// The parser of a total fields setting: Setting.longSetting's (min 0) or
+/// Setting.boolSetting's.
+pub fn parse_mapping_limit(key: &str, text: &str) -> Result<(), EsException> {
+    if key == INDEX_MAPPING_TOTAL_FIELDS_LIMIT {
+        parse_int_setting(text, 0, i64::MAX, key).map(|_| ())
+    } else {
+        parse_bool_setting(text).map(|_| ())
+    }
+}
+
+/// IndexSettings.getMappingTotalFieldsLimit and
+/// isIgnoreDynamicFieldsBeyondLimit: the settings, else their defaults
+/// (1000; true for a logsdb or logsdb_columnar index created between
+/// LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT_BACKPORT and
+/// UPGRADE_TO_LUCENE_10_0_0 or on or after
+/// LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT).
+pub fn field_limits(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::mapping::FieldLimits, EsException> {
+    let total = match get(INDEX_MAPPING_TOTAL_FIELDS_LIMIT) {
+        Some(text) => parse_int_setting(&text, 0, i64::MAX, INDEX_MAPPING_TOTAL_FIELDS_LIMIT)?,
+        None => es_data::mapping::DEFAULT_TOTAL_FIELDS_LIMIT,
+    };
+    let ignore_dynamic_beyond_limit = match get(INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => {
+            let created =
+                get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
+            let logsdb_like = matches!(settings_index_mode(get), IndexMode::Logsdb | IndexMode::LogsdbColumnar);
+            let new_version = (LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT_BACKPORT..UPGRADE_TO_LUCENE_10_0_0).contains(&created)
+                || created >= LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT;
+            logsdb_like && new_version
+        }
+    };
+    Ok(es_data::mapping::FieldLimits { total, ignore_dynamic_beyond_limit })
+}
+
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 40] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 42] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -676,6 +731,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 40] = [
     crate::time_series::SETTINGS[2],
     crate::time_series::SETTINGS[3],
     crate::time_series::SETTINGS[4],
+    MAPPING_LIMIT_SETTINGS[0],
+    MAPPING_LIMIT_SETTINGS[1],
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -889,7 +946,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || is_search_limit(key)
             || CODEC_FORMAT_SETTINGS.contains(&key.as_str())
             || key == INDEX_CODEC
-            || crate::time_series::SETTINGS.contains(&key.as_str());
+            || crate::time_series::SETTINGS.contains(&key.as_str())
+            || MAPPING_LIMIT_SETTINGS.contains(&key.as_str());
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -1057,6 +1115,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if is_search_limit(k) => {
                     let text = raw.as_text().expect("not null");
                     parse_search_limit(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                k if MAPPING_LIMIT_SETTINGS.contains(&k) => {
+                    let text = raw.as_text().expect("not null");
+                    parse_mapping_limit(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if CODEC_FORMAT_SETTINGS.contains(&k) => {

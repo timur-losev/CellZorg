@@ -15,7 +15,8 @@
 //     DocValuesParameter, normsParam, the parameter factories' merge rules and conflict serializers)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperErrors.java
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (Builder.merge)
-//   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (checkNestedFieldCount)
+//   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (checkNestedFieldCount,
+//     parseFieldLimits: the parse-time total fields budget)
 //   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java (Throwing)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java, TextFieldMapper.java,
 //     TextParams.java, NumberFieldMapper.java, DateFieldMapper.java, BooleanFieldMapper.java,
@@ -43,7 +44,6 @@
 
 use core_codec_lucene::java_hash::hash_map_order;
 
-use crate::document::TOTAL_FIELDS_LIMIT;
 use crate::mapping::dense_vector::{self, Invalid};
 use crate::mapping::{
     FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping, NESTED_FIELDS_LIMIT,
@@ -237,16 +237,18 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     }
 }
 
-/// NewFieldsBudget.Throwing: what the merge may still add; and
-/// ParseFieldLimits.forMerge's count of the nested objects.
+/// NewFieldsBudget.Throwing: what the merge may still add, the limit its
+/// failure names; and ParseFieldLimits.forMerge's count of the nested
+/// objects.
 struct Budget {
     remaining: i64,
+    limit: i64,
     nested: u32,
 }
 
 impl Budget {
-    fn new(remaining: i64) -> Budget {
-        Budget { remaining, nested: 0 }
+    fn new(remaining: i64, limit: i64) -> Budget {
+        Budget { remaining, limit, nested: 0 }
     }
 
     /// ParseFieldLimits.checkNestedFieldCount for a nested object the merge
@@ -265,7 +267,7 @@ impl Budget {
             self.remaining -= fields;
             return Ok(());
         }
-        Err(MergeError::IllegalArgument(format!("Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded")))
+        Err(MergeError::IllegalArgument(format!("Limit of total fields [{}] has been exceeded", self.limit)))
     }
 }
 
@@ -307,7 +309,7 @@ fn nested_conflict(path: &str) -> MergeError {
 /// merged as Builder.mergeWith merges them. The update brings no new
 /// multi-fields, so the fields budget is not touched.
 pub(crate) fn merge_dynamic_field(existing: &FieldMapping, incoming: &FieldMapping) -> Result<FieldMapping, MergeError> {
-    merge_field(existing, incoming, &mut Budget::new(i64::MAX))
+    merge_field(existing, incoming, &mut Budget::new(i64::MAX, i64::MAX))
 }
 
 fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Budget) -> Result<FieldMapping, MergeError> {
@@ -458,8 +460,16 @@ impl Mapping {
     /// put-mapping body, Mapping::parse_put) merged into this mapping. The
     /// merge's own failures are thrown as they are, not wrapped.
     pub fn merge_update(&self, incoming: &Mapping) -> Result<Mapping, MergeError> {
+        let limit = self.field_limits.total;
+        // MapperService.doMerge: the update's own fields claim the
+        // parse-time budget (ParseFieldLimits), a parse failure
+        if incoming.declared_fields as i64 > limit {
+            return Err(MergeError::Parse(MappingError::parse_iae(format!(
+                "Failed to parse mapping: Limit of total fields [{limit}] has been exceeded"
+            ))));
+        }
         let mut merged = self.clone();
-        let mut budget = Budget::new(TOTAL_FIELDS_LIMIT - self.total_fields_count() as i64);
+        let mut budget = Budget::new(limit - self.total_fields_count() as i64, limit);
         budget.nested = self.nested_paths().len() as u32;
         // MappingBuilder.mergeWith: the root object (its fullPath is the
         // type), then the root parameters given (RootObjectMapper), then
@@ -488,12 +498,13 @@ impl Mapping {
     }
 
     /// MapperService.mergeBuilders for an index without a mapping yet: the
-    /// incoming mapping within the total fields budget, every failure
-    /// wrapped.
+    /// incoming mapping within the total fields budget (the limit of the
+    /// index, which `incoming` carries), every failure wrapped.
     pub fn first_update(incoming: &Mapping) -> Result<Mapping, MergeError> {
-        if incoming.total_fields_count() as i64 > TOTAL_FIELDS_LIMIT {
+        let limit = incoming.field_limits.total;
+        if incoming.total_fields_count() as i64 > limit {
             return Err(MergeError::Parse(MappingError::parse_iae(format!(
-                "Failed to parse mapping: Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded"
+                "Failed to parse mapping: Limit of total fields [{limit}] has been exceeded"
             ))));
         }
         let mut built = incoming.clone();

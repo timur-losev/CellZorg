@@ -72,6 +72,7 @@ fn kind(key: &str) -> Option<Kind> {
         | crate::time_series::INDEX_ROUTING_PARTITION_SIZE => Some(Kind::Final),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
         k if crate::settings::is_search_limit(k) => Some(Kind::Dynamic),
+        k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
         // IndexSortConfig, IndexSettings.MODE: Property.Final
@@ -140,6 +141,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
         crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => crate::settings::parse_rebalance_enable(&text),
         k if crate::settings::is_search_limit(k) => crate::settings::parse_search_limit(k, &text).map(|_| ()),
+        k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => crate::settings::parse_mapping_limit(k, &text),
         crate::time_series::INDEX_TIME_SERIES_END_TIME => crate::time_series::parse_date_setting(key, &text).map(|_| ()),
         _ => Ok(()),
     }
@@ -376,6 +378,7 @@ impl IndicesService {
                             || k == crate::settings::INDEX_AUTO_EXPAND_REPLICAS
                             || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
                             || crate::settings::is_search_limit(k)
+                            || crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k.as_str())
                             || k == crate::time_series::INDEX_TIME_SERIES_END_TIME
                             || BLOCK_SETTINGS.contains(&k.as_str())
                             || (k == INDEX_NUMBER_OF_REPLICAS && to_apply.contains_key(k));

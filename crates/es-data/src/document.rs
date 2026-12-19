@@ -20,9 +20,11 @@
 //   dynamic mappers: addDynamicMapper, getDynamicMapper; createNestedContext, addDoc's nested docs limit)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (field)
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
-//   (DocumentParserContext.java also: findDynamicTemplate, getDynamicTemplateParams;
-//   DocumentParser.java: parseArrayDynamic, parseObjectDynamic)
-//   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java
+//   (DocumentParserContext.java also: findDynamicTemplate, getDynamicTemplateParams,
+//   createDynamicFieldBudget, fieldBudgetExhausted;
+//   DocumentParser.java: parseArrayDynamic, parseObjectDynamic, parseDynamicValue, failIfMatchesRoutingPath)
+//   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java (Limited, Throwing)
+//   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (the root's full path)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (remainingFieldsUntilLimit)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse, multi-fields, error wrapping)
@@ -126,8 +128,6 @@ pub const TS_ROUTING_HASH_FIELD: &str = "_ts_routing_hash";
 const OFFSET_GAP: u32 = 1;
 /// AbstractXContentParser.MAX_NUMERIC_STRING_LENGTH
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
-/// MapperService.INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING default
-pub(crate) const TOTAL_FIELDS_LIMIT: i64 = 1000;
 /// MapperService.INDEX_MAPPING_DEPTH_LIMIT_SETTING default
 const DEPTH_LIMIT: usize = 20;
 /// DenseVectorFieldMapper.MIN_DIMS_FOR_DYNAMIC_FLOAT_MAPPING, MAX_DIMS_COUNT
@@ -275,8 +275,12 @@ struct DynamicMappers {
     /// in creation order, so parents precede their children
     created: Vec<(String, Rc<Mapper>)>,
     by_path: HashMap<String, usize>,
-    /// NewFieldsBudget.Throwing: fields the mapping can still take
+    /// NewFieldsBudget: fields the mapping can still take
+    /// (MappingLookup.remainingFieldsUntilLimit)
     budget: i64,
+    /// the index's limit settings: whether the budget drops the fields
+    /// beyond it (NewFieldsBudget.dropping) or throws (throwing)
+    limits: crate::mapping::FieldLimits,
     /// DocumentParserContext.fieldsAppliedFromTemplates
     from_template: HashSet<String>,
 }
@@ -288,8 +292,8 @@ impl DynamicMappers {
 
     /// DocumentParserContext.addDynamicMapper: the depth limit for an
     /// object, then the total fields budget (a leaf costs itself and its
-    /// multi-fields).
-    fn add(&mut self, path: &str, mapper: Mapper, location: &str) -> Result<Rc<Mapper>, DocError> {
+    /// multi-fields). None: the budget dropped the mapper.
+    fn add(&mut self, path: &str, mapper: Mapper, location: &str) -> Result<Option<Rc<Mapper>>, DocError> {
         let cost = match &mapper {
             Mapper::Object(o) => {
                 // MappingParserContext.checkObjectDepthLimit
@@ -309,16 +313,25 @@ impl DynamicMappers {
             Mapper::Leaf(f) => 1 + f.multi_fields.len() as i64,
         };
         if self.budget < cost {
+            if self.limits.ignore_dynamic_beyond_limit {
+                return Ok(None);
+            }
             return Err(failed_to_parse(
                 location,
-                DocError::iae(format!("Limit of total fields [{TOTAL_FIELDS_LIMIT}] has been exceeded")),
+                DocError::iae(format!("Limit of total fields [{}] has been exceeded", self.limits.total)),
             ));
         }
         self.budget -= cost;
         let mapper = Rc::new(mapper);
         self.by_path.insert(path.to_string(), self.created.len());
         self.created.push((path.to_string(), mapper.clone()));
-        Ok(mapper)
+        Ok(Some(mapper))
+    }
+
+    /// DocumentParserContext.fieldBudgetExhausted: not even one more field
+    /// fits.
+    fn budget_exhausted(&self) -> bool {
+        self.budget < 1
     }
 
     /// DocumentParserContext.addDynamicMapper for a field the mapping
@@ -427,10 +440,46 @@ fn template_failure(location: &str, e: crate::mapping::MappingError) -> DocError
 impl Ctx<'_> {
     /// DocumentParserContext.addDynamicMapper of a mapper built here: the
     /// builders read the index's mode while they build (the `index`
-    /// defaults of a time_series index), which this model applies now.
-    fn add_dynamic(&mut self, path: &str, mut mapper: Mapper, location: &str) -> Result<Rc<Mapper>, DocError> {
+    /// defaults of a time_series index), which this model applies now. A
+    /// mapper the fields budget drops (None) leaves the value being parsed
+    /// (`node`, or the made-up object of a dotted key's `rest`) in
+    /// _ignored_source (FallbackPostMapper.capture, Reason.FIELD_LIMIT_EXCEEDED,
+    /// below the object at `parent`) and its path in _ignored.
+    fn add_dynamic(
+        &mut self,
+        path: &str,
+        mut mapper: Mapper,
+        location: &str,
+        parent: &str,
+        node: &Node,
+        rest: &[&str],
+    ) -> Result<Option<Rc<Mapper>>, DocError> {
         self.mapping.apply_index_default_to(&mut mapper);
-        self.dynamic.add(path, mapper, location)
+        let added = self.dynamic.add(path, mapper, location)?;
+        if added.is_none() {
+            self.add_ignored_source(path, offset_in(parent), xcontent_data::encode_token(&collapsed(node, rest)));
+            self.add_ignored(path);
+        }
+        Ok(added)
+    }
+
+    /// DocumentParser.failIfMatchesRoutingPath: a field `full` of the
+    /// object at `parent` in a time_series document the mapping leaves out
+    /// (dynamic false, or beyond the fields limit) may not be one the
+    /// index routes on. The root object's full path is its name, `_doc`
+    /// (RootObjectMapper), so a root field is matched as `_doc.<name>`.
+    fn fail_if_matches_routing_path(&self, parent: &str, full: &str, location: &str) -> Result<(), DocError> {
+        let Some(ts) = &self.mapping.time_series else {
+            return Ok(());
+        };
+        let path = if parent.is_empty() { format!("_doc.{full}") } else { full.to_string() };
+        if !ts.routing_paths.is_empty() && crate::glob::simple_match_any(&ts.routing_paths, &path) {
+            return Err(DocError::parsing(
+                location,
+                format!("All fields matching [routing_path] must be mapped but [{path}] was declared as [dynamic: false]"),
+            ));
+        }
+        Ok(())
     }
 
     /// DocumentParserContext.findDynamicTemplate, then
@@ -661,7 +710,8 @@ pub fn parse_request_document(
         created: Vec::new(),
         by_path: HashMap::new(),
         // MappingLookup.remainingFieldsUntilLimit
-        budget: TOTAL_FIELDS_LIMIT - mapping.total_fields_count() as i64,
+        budget: mapping.field_limits.total - mapping.total_fields_count() as i64,
+        limits: mapping.field_limits,
         from_template: HashSet::new(),
     };
     let mut ctx = Ctx {
@@ -1472,10 +1522,15 @@ fn parse_unmapped(
             ))
         }
         Dynamic::False => {
+            let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
+            // parseObjectDynamic and parseDynamicValue (not parseArrayDynamic
+            // or parseNullValue) check the routing path
+            if !rest.is_empty() || !matches!(node.val, JVal::Null | JVal::Arr(_)) {
+                ctx.fail_if_matches_routing_path(&obj.full_path, &full, &location)?;
+            }
             // kept in _ignored_source (Reason.DYNAMIC_DISABLED); a null
             // (parseNullValue) is not
             if !rest.is_empty() || !matches!(node.val, JVal::Null) {
-                let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
                 let value = xcontent_data::encode_token(&collapsed(node, rest));
                 ctx.add_ignored_source(&full, offset_in(&obj.full_path), value);
             }
@@ -1485,7 +1540,9 @@ fn parse_unmapped(
     }
     let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
     if !rest.is_empty() {
-        let m = dynamic_object(ctx, &full, &location, dynamic)?;
+        let Some(m) = dynamic_object(ctx, &full, &location, dynamic, &obj.full_path, node, rest)? else {
+            return Ok(());
+        };
         return parse_mapped(ctx, &m, rest, node, dynamic, false);
     }
     match &node.val {
@@ -1500,11 +1557,22 @@ fn parse_unmapped(
                 return parse_mapped(ctx, &m, &[], node, dynamic, in_array);
             }
             if ctx.dynamic.get(&full).is_none() {
-                if let Some(m) = ctx.template_mapper(&full, name, XContentFieldType::Object, None, &location)? {
-                    if parses_array_value(&m) {
-                        let m = ctx.add_dynamic(&full, m, &location)?;
+                match ctx.template_mapper(&full, name, XContentFieldType::Object, None, &location)? {
+                    Some(m) if parses_array_value(&m) => {
+                        let Some(m) = ctx.add_dynamic(&full, m, &location, &obj.full_path, node, rest)? else {
+                            return Ok(());
+                        };
                         return parse_mapped(ctx, &m, &[], node, dynamic, in_array);
                     }
+                    Some(_) => {}
+                    // parseArrayDynamic without a template: once no field
+                    // fits the budget, the array is kept whole
+                    None if ctx.dynamic.limits.ignore_dynamic_beyond_limit && ctx.dynamic.budget_exhausted() => {
+                        ctx.add_ignored_source(&full, offset_in(&obj.full_path), xcontent_data::encode_token(node));
+                        ctx.add_ignored(&full);
+                        return Ok(());
+                    }
+                    None => {}
                 }
             }
             let mut values = 0;
@@ -1531,14 +1599,20 @@ fn parse_unmapped(
             Ok(())
         }
         JVal::Obj(_) => {
-            let m = dynamic_object(ctx, &full, &location, dynamic)?;
+            let Some(m) = dynamic_object(ctx, &full, &location, dynamic, &obj.full_path, node, rest)? else {
+                return Ok(());
+            };
             parse_mapped(ctx, &m, &[], node, dynamic, in_array)
         }
         _ => {
             let m = match ctx.dynamic.get(&full) {
                 Some(m) => m,
                 None => match ctx.dynamic_leaf(&full, name, node, &location, dynamic)? {
-                    Some(mapper) => ctx.add_dynamic(&full, mapper, &location)?,
+                    Some(mapper) => match ctx.add_dynamic(&full, mapper, &location, &obj.full_path, node, rest)? {
+                        Some(m) => m,
+                        // createDynamicFieldFromValue false
+                        None => return ctx.fail_if_matches_routing_path(&obj.full_path, &full, &location),
+                    },
                     None => {
                         return Err(DocError::new(
                             "feature_not_supported",
@@ -1558,20 +1632,34 @@ fn parse_unmapped(
 /// created for the path, or a new one (parseObjectDynamic): its template's
 /// (DynamicFieldsBuilder.createDynamicObjectMapperBuilder; any type, a
 /// leaf then parses the object as its value) or a plain object. Under
-/// dynamic runtime objects are not mapped (NoOpObjectMapper).
-fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -> Result<Rc<Mapper>, DocError> {
+/// dynamic runtime objects are not mapped (NoOpObjectMapper). None: the
+/// fields budget dropped it (its value, `node` or the made-up object of a
+/// dotted key's `rest`, is skipped).
+fn dynamic_object(
+    ctx: &mut Ctx,
+    full: &str,
+    location: &str,
+    dynamic: Dynamic,
+    parent: &str,
+    node: &Node,
+    rest: &[&str],
+) -> Result<Option<Rc<Mapper>>, DocError> {
     if let Some(m) = ctx.dynamic.get(full) {
-        return Ok(m);
+        return Ok(Some(m));
     }
     if dynamic == Dynamic::Runtime {
-        return Ok(Rc::new(Mapper::Object(ObjectMapping::new(full))));
+        return Ok(Some(Rc::new(Mapper::Object(ObjectMapping::new(full)))));
     }
     let name = full.rsplit('.').next().unwrap_or(full);
     let mapper = match ctx.template_mapper(full, name, XContentFieldType::Object, None, location)? {
         Some(m) => m,
         None => Mapper::Object(ObjectMapping::new(full)),
     };
-    ctx.add_dynamic(full, mapper, location)
+    let added = ctx.add_dynamic(full, mapper, location, parent, node, rest)?;
+    if added.is_none() {
+        ctx.fail_if_matches_routing_path(parent, full, location)?;
+    }
+    Ok(added)
 }
 
 /// FieldMapper.parsesArrayValue: the mappers that take an array as one
@@ -3001,6 +3089,7 @@ mod tests {
             start_ms: 1_619_568_000_000,
             end_ms: 1_619_654_400_000,
             synthetic_id,
+            routing_paths: vec!["metricset".into(), "k8s.pod.uid".into(), "k8s.pod.n".into()],
         });
         m.doc_values_skipper = skippers;
         m.apply_index_defaults();
