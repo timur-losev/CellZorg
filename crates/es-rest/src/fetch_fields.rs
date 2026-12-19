@@ -34,7 +34,7 @@
 // JVM artifacts not carried over: the per-segment setNextReader plumbing
 // and StoredFieldsSpec; the hit's doc values are read with its segment.
 
-use core_codec_lucene::java_hash::{hash_map_copy_order, hash_map_order};
+use core_codec_lucene::java_hash::hash_map_order;
 use std::borrow::Cow;
 
 use es_data::date::{DateFormatter, DateParseError, FormatError};
@@ -63,8 +63,14 @@ pub struct FieldAndFormat {
 /// entries are FieldAndFormat.fromXContent (a value is the field name,
 /// anything else goes through the object parser).
 pub(crate) fn parse_fields(v: &JNode) -> Result<Vec<FieldAndFormat>, EsException> {
+    parse_field_list("fields", v)
+}
+
+/// An array of FieldAndFormat entries under `key` (`fields`,
+/// `docvalue_fields`).
+pub(crate) fn parse_field_list(key: &str, v: &JNode) -> Result<Vec<FieldAndFormat>, EsException> {
     let JVal::Arr(items) = &v.val else {
-        return Err(EsException::parsing(v.line, v.column, format!("Unknown key for a {} in [fields].", v.val.token_name())));
+        return Err(EsException::parsing(v.line, v.column, format!("Unknown key for a {} in [{key}].", v.val.token_name())));
     };
     let expected = |loc: (usize, usize), token: &str| {
         xcp(loc, format!("[{PARSER_NAME}] Expected START_OBJECT but was: {token}"))
@@ -93,7 +99,7 @@ pub(crate) fn parse_fields(v: &JNode) -> Result<Vec<FieldAndFormat>, EsException
             },
             JVal::Arr(inner) => match inner.first() {
                 Some(first) if matches!(first.val, JVal::Obj(_)) => {
-                    return Err(EsException::not_supported("an array nested in the [fields] array is not supported yet"))
+                    return Err(EsException::not_supported(format!("an array nested in the [{key}] array is not supported yet")))
                 }
                 Some(first) => return Err(expected((first.line, first.column), first.val.token_name())),
                 None => return Err(expected(item.end, "END_ARRAY")),
@@ -226,7 +232,7 @@ fn fetch_error(field: &str, pattern: Option<&str>, message: impl std::fmt::Displ
 
 /// The mapped fields, with the source path each reads (a multi-field
 /// reads its parent's), in mapping order.
-fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
+pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
     fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<(&'m FieldMapping, &'m str)>) {
         for m in o.properties.values() {
             match m {
@@ -332,10 +338,10 @@ impl FieldFetcher {
         self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Version))
     }
 
-    /// FieldFetcher.fetch, then SearchHit.addDocumentFields: the fields
-    /// with values or ignored values, in the order of the hit's HashMap (a
-    /// pre-sized copy of the fetcher's HashMap, filled in field order, then
-    /// the unmapped fields). `source`: the hit's loaded source as a map.
+    /// FieldFetcher.fetch: the fields with values or ignored values, in
+    /// the order of the HashMap it fills (in field order, then the
+    /// unmapped fields); fetch_doc_fields::hit_fields orders them as the
+    /// hit holds them. `source`: the hit's loaded source as a map.
     pub(crate) fn fetch(&self, source: &Value, hit: &HitData) -> Result<Vec<DocumentField>, EsException> {
         let mut fields: Vec<DocumentField> = Vec::new();
         for (name, fetcher) in &self.contexts {
@@ -347,9 +353,7 @@ impl FieldFetcher {
         }
         self.unmapped.collect(&mut fields, source);
         let keys: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-        let first = hash_map_order(&keys);
-        let iterated: Vec<&str> = first.iter().map(|&i| keys[i]).collect();
-        let order: Vec<usize> = hash_map_copy_order(&iterated).into_iter().map(|i| first[i]).collect();
+        let order = hash_map_order(&keys);
         let mut slots: Vec<Option<DocumentField>> = fields.into_iter().map(Some).collect();
         Ok(order.into_iter().map(|i| slots[i].take().expect("each field once")).collect())
     }
@@ -568,7 +572,7 @@ fn vector_values(v: &Value, element: ElementType, binary: bool) -> Result<Vec<Fe
 }
 
 /// Base64.getEncoder().encodeToString
-fn base64_encode(b: &[u8]) -> String {
+pub(crate) fn base64_encode(b: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
     for chunk in b.chunks(3) {

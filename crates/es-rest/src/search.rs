@@ -27,6 +27,11 @@
 //     read per token, throwUnknownKey)
 //   search/SearchService.java (parseSource: sort, track_scores, search_after; sort.rs)
 //   action/search/SearchRequest.java (validate: search_after with from)
+//   search/SearchService.java (executeQueryPhase: a single shard fetches with its query;
+//     search.fetch_phase_chunked_enabled), action/search/SearchTransportService.java
+//     (sendExecuteFetch: chunked fetch), TransportSearchAction.adjustSearchType (knn: DFS)
+//   search/fetch/subphase/{StoredFieldsPhase,FetchDocValuesPhase}.java, search/fetch/FetchContext.java
+//     (stored_fields and docvalue_fields: fetch_doc_fields.rs)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -65,6 +70,7 @@ use core_codec_lucene::knn::merge_top_docs;
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
+use crate::fetch_doc_fields::{DocFieldsPlan, LeafColumn, SourceRequest, StoredFieldsContext};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
@@ -115,6 +121,8 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "track_scores",
     "search_after",
     "track_total_hits",
+    "stored_fields",
+    "docvalue_fields",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -248,10 +256,37 @@ impl Target<'_> {
     /// maybeExcludeVectorFields, then newSourceLoader; FetchSourcePhase and
     /// FetchFieldsPhase's processors). A read-only index has no mapping to
     /// put vectors back with or to fetch fields through.
-    fn fetch_plan(&self, fetch: Option<&FetchSourceContext>, fields: Option<&[FieldAndFormat]>) -> Result<FetchPlan, EsException> {
+    fn fetch_plan(
+        &self,
+        fetch: Option<&FetchSourceContext>,
+        fields: Option<&[FieldAndFormat]>,
+        stored_fields: Option<&StoredFieldsContext>,
+        docvalue_fields: Option<&[FieldAndFormat]>,
+    ) -> Result<FetchPlan, EsException> {
+        // FetchContext.buildFetchSourceContext: stored fields asked for
+        // leave the source out unless `_source` is one of them
+        let skip = FetchSourceContext::of(false, Vec::new(), Vec::new());
+        let forced;
+        let fetch = match crate::fetch_doc_fields::source_request(fetch, stored_fields) {
+            SourceRequest::AsGiven => fetch,
+            SourceRequest::Skip => Some(&skip),
+            SourceRequest::Forced(None) => None,
+            SourceRequest::Forced(Some(f)) => {
+                forced = FetchSourceContext { fetch: true, ..f.clone() };
+                Some(&forced)
+            }
+        };
+        let no_metadata = stored_fields.is_some_and(|s| !s.fetch_fields);
         let svc = match &self.source {
             Resolved::Managed(svc) => svc,
             Resolved::Static(e) => {
+                let names = stored_fields.and_then(|s| s.field_names.as_ref()).is_some_and(|n| !n.is_empty());
+                if names || docvalue_fields.is_some_and(|f| !f.is_empty()) {
+                    return Err(EsException::not_supported(format!(
+                        "the [stored_fields] and [docvalue_fields] options on read-only index [{}] are not supported yet",
+                        self.name
+                    )));
+                }
                 if fields.is_some_and(|f| !f.is_empty()) {
                     return Err(EsException::not_supported(format!(
                         "the [fields] option on read-only index [{}] is not supported yet",
@@ -271,7 +306,14 @@ impl Target<'_> {
                         self.name
                     )));
                 }
-                return Ok(FetchPlan { loader: VectorSource::none(), source_phase, fields: None, synthetic: None });
+                return Ok(FetchPlan {
+                    loader: VectorSource::none(),
+                    source_phase,
+                    fields: None,
+                    synthetic: None,
+                    doc_fields: None,
+                    no_metadata,
+                });
             }
         };
         let mapping = svc.mapping();
@@ -292,7 +334,8 @@ impl Target<'_> {
             es_data::mapping::SourceMode::Synthetic => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?),
             _ => None,
         };
-        Ok(FetchPlan { loader, source_phase, fields, synthetic })
+        let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
+        Ok(FetchPlan { loader, source_phase, fields, synthetic, doc_fields, no_metadata })
     }
 
     /// The field types the queries and aggregations over this index see.
@@ -305,6 +348,7 @@ impl Target<'_> {
                 kinds.limits = dsl::QueryLimits {
                     max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
                     max_terms_count: search_limit(&get, INDEX_MAX_TERMS_COUNT) as usize,
+                    max_docvalue_fields: search_limit(&get, "index.max_docvalue_fields_search") as usize,
                 };
                 Ok(kinds)
             }
@@ -515,6 +559,8 @@ struct ShardRequest {
     /// the `sort` and `track_scores` URL parameters
     url_sort: Option<String>,
     url_track_scores: Option<bool>,
+    /// docvalue_fields (FetchDocValuesContext is built with the query)
+    docvalue_fields: Option<Vec<FieldAndFormat>>,
 }
 
 impl ShardRequest {
@@ -535,13 +581,16 @@ impl ShardRequest {
     }
 
     /// SearchRequest.validate, which runs before any shard: `from` with
-    /// search_after (a body that does not parse fails in the REST layer
-    /// first).
-    fn validation_failure(&self, types: &dsl::FieldTypes) -> Option<EsException> {
+    /// search_after, then `extra` (the stored_fields checks); a body that
+    /// does not parse fails in the REST layer first.
+    fn validation_failure(&self, types: &dsl::FieldTypes, extra: &[String]) -> Option<EsException> {
         let parsed = self.parse(types).ok()?;
-        (parsed.from > 0 && parsed.search_after.is_some()).then(|| {
-            EsException::validation(&["[from] parameter must be set to 0 when [search_after] is used".to_string()])
-        })
+        let mut errors = Vec::new();
+        if parsed.from > 0 && parsed.search_after.is_some() {
+            errors.push("[from] parameter must be set to 0 when [search_after] is used".to_string());
+        }
+        errors.extend(extra.iter().cloned());
+        (!errors.is_empty()).then(|| EsException::validation(&errors))
     }
 
     /// What one index runs: the query and the knn searches built against
@@ -607,6 +656,11 @@ impl ShardRequest {
             Some(values) => Some(ShardSort::after_values(sort.as_ref(), values)?),
             None => None,
         };
+        // FetchDocValuesContext: the doc-value fields resolved and counted
+        if let (Some(fields), Some(mapping), true) = (&self.docvalue_fields, mapping.as_deref(), self.is_search) {
+            let count = crate::fetch_doc_fields::resolve_doc_values(mapping, fields).len();
+            crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
+        }
         // DefaultSearchContext.preProcess (a count asks for no hits)
         let max_result_window = kinds.limits.max_result_window;
         let result_window = parsed.from + parsed.size;
@@ -725,12 +779,20 @@ impl Node {
             body,
             fetch_source,
             fetch_fields,
+            stored_fields,
+            docvalue_fields,
             sort: url_sort,
             track_scores: url_track_scores,
             named_queries_score,
             ..
         } = params;
-        let request = ShardRequest { q, size, from, body, is_search, url_sort, url_track_scores };
+        let stored_errors = crate::fetch_doc_fields::validation_errors(
+            stored_fields.as_ref(),
+            fetch_source.as_ref().map(|f| f.fetch),
+            fetch_fields.is_some(),
+        );
+        let request =
+            ShardRequest { q, size, from, body, is_search, url_sort, url_track_scores, docvalue_fields: docvalue_fields.clone() };
         // RestSearchAction / RestCountAction parse the body
         // (SearchSourceBuilder), then ActionRequest.validate runs, before
         // any index is resolved: the failures that need no mapping come
@@ -742,7 +804,7 @@ impl Node {
             }
         }
         if is_search {
-            if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&no_mapping)) {
+            if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&no_mapping), &stored_errors) {
                 return Err(failure);
             }
         }
@@ -751,7 +813,7 @@ impl Node {
             // a body that only parses against a mapping (a nested path) is
             // validated here (the DSL translator builds queries as it parses)
             let kinds = targets.first().and_then(|t| t.kinds().ok()).unwrap_or_default();
-            if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&kinds)) {
+            if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&kinds), &stored_errors) {
                 return Err(failure);
             }
         }
@@ -993,17 +1055,25 @@ impl Node {
         let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
         let mut plans: HashMap<usize, FetchPlan> = HashMap::new();
         let mut hit_json = Vec::new();
+        // a search of one shard fetches with its query (SearchService:
+        // numberOfShards == 1, never with knn, which forces
+        // DFS_QUERY_THEN_FETCH); otherwise the fetch phase runs on its own
+        // and, chunked (search.fetch_phase_chunked_enabled, true by
+        // default), sends its hits to the coordinating code serialized
+        let serialized = total_shards > 1 || body_has_knn(&request.body);
         for w in &window {
             let (i, doc) = (w.shard, w.doc);
             let t = shards[i].1;
             let index = &targets[t].name;
             let plan = match plans.entry(t) {
                 Entry::Occupied(e) => Ok(&*e.into_mut()),
-                Entry::Vacant(v) => targets[t].fetch_plan(fetch_source.as_ref(), fetch_fields.as_deref()).map(|p| &*v.insert(p)),
+                Entry::Vacant(v) => targets[t]
+                    .fetch_plan(fetch_source.as_ref(), fetch_fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref())
+                    .map(|p| &*v.insert(p)),
             };
             let matched = matched_queries(&results[i], doc, named_queries_score);
             let hit = plan.and_then(|plan| {
-                let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref() };
+                let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref(), serialized };
                 fetch_hit(&results[i].reader, &mut stored, i, doc, w.score, extra, index, plan)
             });
             hit_json.push(hit.map_err(|e| {
@@ -1133,6 +1203,8 @@ struct LeafFetch {
     versions: Option<Vec<Vec<i64>>>,
     /// the doc values a synthetic source is rebuilt from
     columns: Option<SegmentColumns>,
+    /// the docvalue_fields' columns
+    doc_columns: Vec<LeafColumn>,
 }
 
 /// How the fetch phase reads one index's hits.
@@ -1144,6 +1216,10 @@ struct FetchPlan {
     /// the index's synthetic source loader (SourceLoader.Synthetic), when
     /// its source is synthetic
     synthetic: Option<SyntheticSource>,
+    /// the stored_fields and docvalue_fields options' fields
+    doc_fields: Option<DocFieldsPlan>,
+    /// stored_fields `_none_`: no _id and no metadata fields
+    no_metadata: bool,
 }
 
 impl FetchPlan {
@@ -1234,6 +1310,8 @@ impl SourcePhase {
 struct HitExtras<'a> {
     sort_values: Option<&'a str>,
     matched: Option<&'a str>,
+    /// the hit reaches the response serialized (a fetch phase of its own)
+    serialized: bool,
 }
 
 /// MatchedQueriesPhase.process, then SearchHit's `matched_queries`: the
@@ -1314,7 +1392,11 @@ fn fetch_hit(
             Some(synthetic) if plan.reads_source() => Some(SegmentColumns::load(synthetic, &leaf.seg).map_err(internal)?),
             _ => None,
         };
-        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions, columns });
+        let doc_columns = match &plan.doc_fields {
+            Some(p) => p.load_columns(&leaf.seg)?,
+            None => Vec::new(),
+        };
+        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions, columns, doc_columns });
     }
     let seg_fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
@@ -1352,7 +1434,14 @@ fn fetch_hit(
         None => Vec::new(),
     };
     let score = score.map(java_float).unwrap_or_else(|| "null".into());
-    let mut one = format!(r#"{{"_index":{},"_id":{},"_score":{score}"#, string(index), string(&id));
+    // stored_fields `_none_`: the id loader reads no _id, and no phase
+    // fetches the metadata fields
+    let (ignored, routing) = if plan.no_metadata { (Vec::new(), None) } else { (ignored, routing) };
+    let mut one = if plan.no_metadata {
+        format!(r#"{{"_index":{},"_score":{score}"#, string(index))
+    } else {
+        format!(r#"{{"_index":{},"_id":{},"_score":{score}"#, string(index), string(&id))
+    };
     if !ignored.is_empty() {
         let names: Vec<String> = ignored.iter().map(|s| string(s)).collect();
         one.push_str(&format!(r#","_ignored":[{}]"#, names.join(",")));
@@ -1364,18 +1453,35 @@ fn fetch_hit(
         one.push_str(r#","_source":"#);
         one.push_str(&src);
     }
-    if let Some(fetcher) = fields {
-        // the fields read the source as a map (an ordered parse)
-        let map = match &loaded {
-            Some(l) => {
-                let root = es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?;
-                from_node(&root, false)
-            }
-            None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
-        };
-        let version = fetch.versions.as_ref().and_then(|v| v[local].first().copied());
-        let hit = HitData { id: &id, ignored: &ignored, version };
-        crate::fetch_fields::render(&fetcher.fetch(&map, &hit)?, &mut one);
+    // StoredFieldsPhase and FetchDocValuesPhase, then FetchFieldsPhase
+    let early = match &plan.doc_fields {
+        Some(p) => {
+            let values: Vec<(&str, &StoredValue)> = doc
+                .iter()
+                .filter_map(|sf| seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| (f.name.as_str(), &sf.value)))
+                .collect();
+            p.fetch(&values, &fetch.doc_columns, local)?
+        }
+        None => Vec::new(),
+    };
+    let fetched = match fields {
+        Some(fetcher) => {
+            // the fields read the source as a map (an ordered parse)
+            let map = match &loaded {
+                Some(l) => {
+                    let root = es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?;
+                    from_node(&root, false)
+                }
+                None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
+            };
+            let version = fetch.versions.as_ref().and_then(|v| v[local].first().copied());
+            let hit = HitData { id: &id, ignored: &ignored, version };
+            fetcher.fetch(&map, &hit)?
+        }
+        None => Vec::new(),
+    };
+    if !early.is_empty() || !fetched.is_empty() {
+        crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, extra.serialized), &mut one);
     }
     if let Some(values) = extra.sort_values {
         one.push(',');
@@ -1669,6 +1775,7 @@ mod tests {
             is_search: true,
             url_sort: None,
             url_track_scores: None,
+            docvalue_fields: None,
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();

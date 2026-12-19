@@ -47,7 +47,7 @@ use crate::rest::RestRequest;
 /// IndicesModule.initBuiltInMetadataMappers, in registration order, for
 /// the index modes this node serves (standard, lookup): the time-series
 /// and slice mappers are absent there, _field_names comes last.
-const METADATA_FIELDS: &[&str] = &[
+pub(crate) const METADATA_FIELDS: &[&str] = &[
     "_ignored",
     "_id",
     "_routing",

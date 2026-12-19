@@ -26,7 +26,8 @@ use es_data::json::{JVal, Node};
 use es_index::errors::EsException;
 
 use crate::admin::body_parse_error;
-use crate::fetch_fields::{parse_fields, FieldAndFormat};
+use crate::fetch_doc_fields::StoredFieldsContext;
+use crate::fetch_fields::{parse_field_list, parse_fields, FieldAndFormat};
 use crate::media_type::XContentType;
 use crate::rest::RestRequest;
 use crate::source_filter::FetchSourceContext;
@@ -52,6 +53,10 @@ pub struct SearchParams {
     pub fetch_source: Option<FetchSourceContext>,
     /// the body's `fields` (SearchSourceBuilder.fetchFields)
     pub fetch_fields: Option<Vec<FieldAndFormat>>,
+    /// the body's `stored_fields`, replaced by the URL's
+    pub stored_fields: Option<StoredFieldsContext>,
+    /// the body's `docvalue_fields`, then the URL's
+    pub docvalue_fields: Option<Vec<FieldAndFormat>>,
     /// the `sort` URL parameter (appended to the body's sort entries)
     pub sort: Option<String>,
     /// the `track_scores` URL parameter (replaces the body's)
@@ -184,7 +189,9 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         return Err(EsException::parsing(1, 0, "Expected [START_OBJECT] but found [null]"));
     }
     // the body's track_total_hits, which the URL parameter replaces
-    (p.fetch_source, p.fetch_fields, p.track_total_hits_up_to) = body_source_and_fields(&p.body)?;
+    let keys = body_source_and_fields(&p.body)?;
+    (p.fetch_source, p.fetch_fields, p.track_total_hits_up_to) = (keys.source, keys.fields, keys.track_total_hits);
+    (p.stored_fields, p.docvalue_fields) = (keys.stored_fields, keys.docvalue_fields);
     let nv = &mut p.not_yet;
     req.param("index");
     mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
@@ -241,8 +248,17 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         req.param_as_int("terminate_after")?;
         nv.push("terminate_after");
     }
-    mark(nv, "stored_fields", req.param("stored_fields").is_some());
-    mark(nv, "docvalue_fields", req.param("docvalue_fields").is_some());
+    // RestSearchAction: the URL's stored_fields replace the body's, its
+    // docvalue_fields (comma-separated names) add to the body's
+    if let Some(sfc) = StoredFieldsContext::from_rest_request(req.param("stored_fields"))? {
+        p.stored_fields = Some(sfc);
+    }
+    if let Some(s) = req.param("docvalue_fields").filter(|s| !s.trim().is_empty()) {
+        let list = p.docvalue_fields.get_or_insert_with(Vec::new);
+        for field in crate::indices_options::split_string_by_comma(&s) {
+            list.push(FieldAndFormat { field, format: None, include_unmapped: None });
+        }
+    }
     // FetchSourceContext.parseFromRestRequest: replaces the body's
     if let Some(fetch) = FetchSourceContext::parse_from_rest_request(req)? {
         p.fetch_source = Some(fetch);
@@ -354,7 +370,14 @@ fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
 }
 
 /// The fetch keys of the body, and its track_total_hits.
-type FetchKeys = (Option<FetchSourceContext>, Option<Vec<FieldAndFormat>>, Option<i32>);
+#[derive(Default)]
+struct FetchKeys {
+    source: Option<FetchSourceContext>,
+    fields: Option<Vec<FieldAndFormat>>,
+    track_total_hits: Option<i32>,
+    stored_fields: Option<StoredFieldsContext>,
+    docvalue_fields: Option<Vec<FieldAndFormat>>,
+}
 
 /// SearchSourceBuilder.parseXContent's `_source`, `fields` and
 /// `track_total_hits` keys, in the body's order (the other keys are parsed
@@ -364,21 +387,24 @@ type FetchKeys = (Option<FetchSourceContext>, Option<Vec<FieldAndFormat>>, Optio
 /// (fetch_fields.rs).
 fn body_source_and_fields(body: &[u8]) -> Result<FetchKeys, EsException> {
     let Some(JVal::Obj(entries)) = body_root(body)?.map(|n| n.val) else {
-        return Ok((None, None, None));
+        return Ok(FetchKeys::default());
     };
-    let (mut source, mut fields, mut track_total_hits) = (None, None, None);
+    let mut keys = FetchKeys::default();
+    let FetchKeys { source, fields, track_total_hits, stored_fields, docvalue_fields } = &mut keys;
     for (k, v) in &entries {
         match k.as_str() {
             "_source" if v.val == JVal::Null => {
                 return Err(EsException::parsing(v.line, v.column, "Unknown key for a VALUE_NULL in [_source]."))
             }
-            "_source" => source = Some(FetchSourceContext::from_xcontent(v)?),
-            "fields" => fields = Some(parse_fields(v)?),
-            "track_total_hits" => track_total_hits = Some(body_track_total_hits(v)?),
+            "_source" => *source = Some(FetchSourceContext::from_xcontent(v)?),
+            "fields" => *fields = Some(parse_fields(v)?),
+            "track_total_hits" => *track_total_hits = Some(body_track_total_hits(v)?),
+            "stored_fields" => *stored_fields = Some(StoredFieldsContext::from_xcontent(v)?),
+            "docvalue_fields" => *docvalue_fields = Some(parse_field_list("docvalue_fields", v)?),
             _ => {}
         }
     }
-    Ok((source, fields, track_total_hits))
+    Ok(keys)
 }
 
 /// The body's `track_total_hits`: a boolean (or the string "true" /

@@ -178,6 +178,15 @@ impl JavaHashSet {
         }
     }
 
+    /// HashMap.putAll's growth into a table that exists: doubled while
+    /// the incoming map's size exceeds the threshold (the puts that follow
+    /// may grow it further).
+    pub fn grow_for_put_all(&mut self, incoming: usize) {
+        while incoming > self.capacity * 3 / 4 {
+            self.resize();
+        }
+    }
+
     fn resize(&mut self) {
         let items = self.iter_owned();
         self.capacity *= 2;

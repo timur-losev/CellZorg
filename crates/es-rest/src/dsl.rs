@@ -209,12 +209,14 @@ pub struct FieldMap {
 pub struct QueryLimits {
     pub max_result_window: usize,
     pub max_terms_count: usize,
+    /// index.max_docvalue_fields_search
+    pub max_docvalue_fields: usize,
 }
 
 impl Default for QueryLimits {
     /// IndexSettings' defaults
     fn default() -> Self {
-        QueryLimits { max_result_window: 10_000, max_terms_count: 65_536 }
+        QueryLimits { max_result_window: 10_000, max_terms_count: 65_536, max_docvalue_fields: 100 }
     }
 }
 
@@ -1485,7 +1487,7 @@ mod tests {
     fn index_limits_bound_terms_and_ids() {
         let mut m = FieldMap::new();
         m.insert("k".to_string(), MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists));
-        m.limits = QueryLimits { max_result_window: 2, max_terms_count: 2 };
+        m.limits = QueryLimits { max_result_window: 2, max_terms_count: 2, max_docvalue_fields: 100 };
         let types = FieldTypes::Mapping(&m);
         assert!(parse_query(&json!({"terms": {"k": ["a", "b"]}}), &types).is_ok());
         let e = parse_query(&json!({"terms": {"k": ["a", "b", "a"]}}), &types).unwrap_err();

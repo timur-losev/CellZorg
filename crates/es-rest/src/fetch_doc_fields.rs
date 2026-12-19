@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   search/fetch/StoredFieldsContext.java (fromList, fromXContent, fromRestRequest)
+//   search/fetch/FetchContext.java (buildFetchSourceContext)
+//   search/fetch/subphase/{StoredFieldsPhase,FetchDocValuesPhase,FetchDocValuesContext}.java
+//   search/builder/SearchSourceBuilder.java (stored_fields, docvalue_fields, validate)
+//   index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java
+//     (valueForDisplay, docValueFormat, fielddataBuilder)
+//   index/mapper/{DocValueFetcher,FieldTypeLookup}.java, search/DocValueFormat.java
+//   search/SearchHit.java (setDocumentField, addDocumentFields), common/io/stream/StreamInput.java
+//     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
+//
+// The `stored_fields` and `docvalue_fields` options of a search: stored
+// fields are read from the hit's stored document and shown through their
+// type's valueForDisplay; doc-value fields are read from the hit's
+// segment and formatted by their type's DocValueFormat. Both land in the
+// hit's `fields`, before the `fields` option's values.
+//
+// Not served, each an explicit error: a custom numeric `format` (a
+// java.text.DecimalFormat pattern), doc values of binary, geo_point and
+// dense_vector fields and of metadata fields other than _index, _seq_no,
+// _version and _ignored, stored geo_point values, and read-only indices
+// served from a directory (they have no mapping).
+//
+// JVM artifacts not carried over: the per-segment setNextReader plumbing
+// and StoredFieldsSpec; the hit's doc values are read with its segment.
+
+use core_codec_lucene::half_float::sortable_short_to_half_float;
+use core_codec_lucene::java_hash::JavaHashSet;
+use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
+use core_codec_lucene::stored_fields::StoredValue;
+use es_data::date::DateFormatter;
+use es_data::json::{JVal, Node as JNode};
+use es_data::mapping::{FieldMapping, FloatType, LeafKind, Mapping};
+use es_index::errors::EsException;
+use es_index::glob::{glob_match, is_match_all_pattern, is_simple_match_pattern};
+
+use crate::fetch_fields::{custom_date_formatter, mapped_fields, BuildError, DocumentField, FieldAndFormat, Fetched};
+use crate::source_filter::FetchSourceContext;
+
+/// StoredFieldsContext._NONE_
+const NONE: &str = "_none_";
+
+/// The `stored_fields` of a search: `_none_` fetches no stored field at
+/// all (not even the metadata), a list fetches those fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredFieldsContext {
+    pub fetch_fields: bool,
+    pub field_names: Option<Vec<String>>,
+}
+
+impl StoredFieldsContext {
+    /// StoredFieldsContext.fromList.
+    pub fn from_list(names: Vec<String>) -> Result<Self, EsException> {
+        if names.len() == 1 && names[0] == NONE {
+            return Ok(StoredFieldsContext { fetch_fields: false, field_names: None });
+        }
+        if names.iter().any(|n| n == NONE) {
+            return Err(EsException::illegal_argument("cannot combine _none_ with other fields"));
+        }
+        Ok(StoredFieldsContext { fetch_fields: true, field_names: Some(names) })
+    }
+
+    /// StoredFieldsContext.fromXContent: a string, or an array of values
+    /// (each entry's text). A null or an object is a key the builder does
+    /// not read for that token.
+    pub fn from_xcontent(node: &JNode) -> Result<Self, EsException> {
+        match &node.val {
+            JVal::Str(s) => Self::from_list(vec![s.clone()]),
+            JVal::Arr(items) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    match item.val.text() {
+                        Some(t) => names.push(t),
+                        None => {
+                            return Err(EsException::not_supported(format!(
+                                "a [{}] entry in the [stored_fields] array is not supported yet",
+                                item.val.token_name()
+                            )))
+                        }
+                    }
+                }
+                Self::from_list(names)
+            }
+            JVal::Null | JVal::Obj(_) => Err(EsException::parsing(
+                node.line,
+                node.column,
+                format!("Unknown key for a {} in [stored_fields].", node.val.token_name()),
+            )),
+            other => Err(EsException::parsing(
+                node.line,
+                node.column,
+                format!("Expected [VALUE_STRING] or [START_ARRAY] in [stored_fields] but found [{}]", other.token_name()),
+            )),
+        }
+    }
+
+    /// StoredFieldsContext.fromRestRequest: the comma-separated names.
+    pub fn from_rest_request(param: Option<String>) -> Result<Option<Self>, EsException> {
+        match param {
+            None => Ok(None),
+            Some(s) => Self::from_list(crate::indices_options::split_string_by_comma(&s)).map(Some),
+        }
+    }
+
+    /// SearchContext.hasStoredFields: names were given (an empty list too).
+    pub fn has_names(&self) -> bool {
+        self.field_names.is_some()
+    }
+
+    fn names_source(&self) -> bool {
+        self.field_names.as_ref().is_some_and(|n| n.iter().any(|f| f == "_source"))
+    }
+}
+
+/// SearchSourceBuilder.validate's stored_fields checks.
+pub fn validation_errors(stored: Option<&StoredFieldsContext>, fetch_source: Option<bool>, has_fields: bool) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Some(sfc) = stored {
+        if !sfc.fetch_fields {
+            if fetch_source == Some(true) {
+                errors.push("[stored_fields] cannot be disabled if [_source] is requested".to_string());
+            }
+            if has_fields {
+                errors.push("[stored_fields] cannot be disabled when using the [fields] option".to_string());
+            }
+        }
+    }
+    errors
+}
+
+/// FetchContext.buildFetchSourceContext: what the source phase is asked.
+pub enum SourceRequest<'a> {
+    /// the request's own context, or none (the default fetch)
+    AsGiven,
+    /// no source (stored fields asked without `_source`, or `_none_`)
+    Skip,
+    /// `_source` among the stored fields: fetched, with the request's
+    /// filters when it gave a context
+    Forced(Option<&'a FetchSourceContext>),
+}
+
+pub fn source_request<'a>(
+    fetch: Option<&'a FetchSourceContext>,
+    stored: Option<&StoredFieldsContext>,
+) -> SourceRequest<'a> {
+    let Some(sfc) = stored else { return SourceRequest::AsGiven };
+    if !sfc.fetch_fields {
+        return SourceRequest::Skip;
+    }
+    if sfc.names_source() {
+        return SourceRequest::Forced(fetch);
+    }
+    if fetch.is_none() && sfc.has_names() {
+        return SourceRequest::Skip;
+    }
+    SourceRequest::AsGiven
+}
+
+/// How a stored value is shown (MappedFieldType.valueForDisplay).
+#[derive(Debug)]
+enum Display {
+    /// keyword: the UTF-8 bytes; text: the string
+    Text,
+    /// byte, short, integer, long
+    Integer,
+    /// half_float, float
+    Float,
+    Double,
+    Date(&'static DateFormatter),
+    /// "T" / "F"
+    Boolean,
+    Ip,
+    /// base64, as XContent writes bytes
+    Binary,
+}
+
+/// How a doc value is read and formatted (DocValueFetcher with the
+/// type's DocValueFormat).
+#[derive(Debug)]
+enum DocValue {
+    /// SORTED_SET terms (keyword: RAW, ip: IP)
+    Terms { field: String, ip: bool },
+    /// SORTED_NUMERIC longs (RAW)
+    Long(String),
+    /// SORTED_NUMERIC sortable floats and doubles (RAW, as a double)
+    Floating(String, FloatType),
+    Boolean(String),
+    Date { field: String, printer: DateFormatter },
+    /// IndexFieldType: the index name
+    Index(String),
+}
+
+/// One leaf's doc values of a field, by document.
+pub(crate) enum LeafColumn {
+    Numeric(Option<Vec<Vec<i64>>>),
+    Terms(Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>),
+    Constant,
+}
+
+/// The stored and doc-value fields of one index's hits.
+#[derive(Debug)]
+pub(crate) struct DocFieldsPlan {
+    stored: Vec<(String, Display)>,
+    doc_values: Vec<(String, DocValue)>,
+}
+
+/// FieldTypeLookup.getMatchingFieldNames: every field for `*`, the fields
+/// a simple pattern matches, else the name if a field has it. Metadata
+/// fields are fields (the server's built-in ones, as get field mapping
+/// lists them: DIVERGENCES D-0030); multi-fields too. Patterns resolve in
+/// name order.
+fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String, Option<&'m FieldMapping>)> {
+    let mut all: Vec<(String, Option<&FieldMapping>)> = Vec::new();
+    for (fm, _) in mapped_fields(mapping) {
+        all.push((fm.full_path.clone(), Some(fm)));
+    }
+    for m in crate::get_field_mapping::METADATA_FIELDS {
+        all.push((m.to_string(), None));
+    }
+    if is_match_all_pattern(pattern) {
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        return all;
+    }
+    if is_simple_match_pattern(pattern) {
+        let mut out: Vec<_> = all.into_iter().filter(|(n, _)| glob_match(pattern, n)).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        return out;
+    }
+    all.into_iter().filter(|(n, _)| n == pattern).collect()
+}
+
+impl DocFieldsPlan {
+    /// StoredFieldsPhase and FetchDocValuesPhase getProcessor over the
+    /// index's mapping. The doc-value fields were resolved and counted by
+    /// `resolve_doc_values` already; the fielddata of each is built here.
+    pub(crate) fn create(
+        mapping: &Mapping,
+        index: &str,
+        stored: Option<&StoredFieldsContext>,
+        doc_values: &[FieldAndFormat],
+    ) -> Result<Option<DocFieldsPlan>, EsException> {
+        let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new() };
+        if let Some(names) = stored.filter(|s| s.fetch_fields).and_then(|s| s.field_names.as_ref()) {
+            for pattern in names {
+                // _id and _source are fetched anyway (the pattern itself)
+                if pattern == "_id" || pattern == "_source" {
+                    continue;
+                }
+                for (name, fm) in matching_field_names(mapping, pattern) {
+                    let Some(fm) = fm.filter(|f| f.store) else { continue };
+                    plan.stored.push((name, display(fm)?));
+                }
+            }
+        }
+        for f in resolve_doc_values(mapping, doc_values) {
+            let fetcher = doc_value_fetcher(mapping, index, &f.field, f.format.as_deref())?;
+            plan.doc_values.push((f.field.clone(), fetcher));
+        }
+        Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty()).then_some(plan))
+    }
+
+    /// The leaf columns the doc-value fields read.
+    pub(crate) fn load_columns(&self, seg: &core_codec_lucene::reader::SegmentHandle) -> Result<Vec<LeafColumn>, EsException> {
+        let internal = |e: core_codec_lucene::reader::BoxErr| EsException::internal(e.to_string());
+        self.doc_values
+            .iter()
+            .map(|(_, dv)| {
+                Ok(match dv {
+                    DocValue::Terms { field, .. } => LeafColumn::Terms(seg.ordinal_dv_by_doc(field).map_err(internal)?),
+                    DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
+                        LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
+                    }
+                    DocValue::Index(_) => LeafColumn::Constant,
+                })
+            })
+            .collect()
+    }
+
+    /// The stored fields, then the doc-value fields, of one hit, as
+    /// setDocumentField puts them (a doc-value field already there gets
+    /// its values appended). `stored`: the hit's stored values by field
+    /// name, in stored order.
+    pub(crate) fn fetch(
+        &self,
+        stored: &[(&str, &StoredValue)],
+        columns: &[LeafColumn],
+        doc: usize,
+    ) -> Result<Vec<DocumentField>, EsException> {
+        let mut out: Vec<DocumentField> = Vec::new();
+        for (name, display) in &self.stored {
+            let values: Vec<Fetched> =
+                stored.iter().filter(|(n, _)| n == name).map(|(_, v)| display.show(v)).collect::<Result<_, _>>()?;
+            if !values.is_empty() {
+                // setDocumentField replaces a field given twice
+                match out.iter_mut().find(|f| f.name == *name) {
+                    Some(f) => f.values = values,
+                    None => out.push(DocumentField { name: name.clone(), values, ignored: Vec::new() }),
+                }
+            }
+        }
+        for ((name, dv), column) in self.doc_values.iter().zip(columns) {
+            let values = dv.fetch(column, doc)?;
+            match out.iter_mut().find(|f| f.name == *name) {
+                Some(f) => f.values.extend(values),
+                None => out.push(DocumentField { name: name.clone(), values, ignored: Vec::new() }),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// FetchDocValuesContext: each pattern's matching fields (unmapped ones
+/// drop out), the last matching entry's format winning while the field
+/// keeps its first place.
+pub(crate) fn resolve_doc_values(mapping: &Mapping, fields: &[FieldAndFormat]) -> Vec<FieldAndFormat> {
+    let mut out: Vec<FieldAndFormat> = Vec::new();
+    for f in fields {
+        for (name, _) in matching_field_names(mapping, &f.field) {
+            let entry = FieldAndFormat { field: name.clone(), format: f.format.clone(), include_unmapped: f.include_unmapped };
+            match out.iter_mut().find(|e| e.field == name) {
+                Some(e) => *e = entry,
+                None => out.push(entry),
+            }
+        }
+    }
+    out
+}
+
+/// FetchDocValuesContext's limit (IndexSettings.MAX_DOCVALUE_FIELDS_SEARCH_SETTING).
+pub(crate) fn check_doc_value_limit(count: usize, max: usize) -> Result<(), EsException> {
+    if count > max {
+        return Err(EsException::illegal_argument(format!(
+            "Trying to retrieve too many docvalue_fields. Must be less than or equal to: [{max}] but was [{count}]. \
+             This limit can be set by changing the [index.max_docvalue_fields_search] index level setting."
+        )));
+    }
+    Ok(())
+}
+
+fn display(fm: &FieldMapping) -> Result<Display, EsException> {
+    Ok(match &fm.kind {
+        LeafKind::Text { .. } | LeafKind::Keyword { .. } => Display::Text,
+        LeafKind::Number { .. } => Display::Integer,
+        LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
+        LeafKind::FloatingPoint { .. } => Display::Float,
+        LeafKind::Date { formatter, .. } => Display::Date(formatter),
+        LeafKind::Boolean { .. } => Display::Boolean,
+        LeafKind::Ip { .. } => Display::Ip,
+        LeafKind::Binary => Display::Binary,
+        LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) => {
+            return Err(EsException::not_supported(format!(
+                "the stored values of the [{}] field [{}] are not supported yet",
+                fm.kind.type_name(),
+                fm.full_path
+            )))
+        }
+    })
+}
+
+impl Display {
+    fn show(&self, v: &StoredValue) -> Result<Fetched, EsException> {
+        let bad = || EsException::internal(format!("unexpected stored value {v:?} for a {self:?} field"));
+        Ok(match (self, v) {
+            (Display::Text, StoredValue::Str(s)) => Fetched::Str(s.clone()),
+            (Display::Text, StoredValue::Binary(b)) => Fetched::Str(String::from_utf8_lossy(b).into_owned()),
+            (Display::Integer, StoredValue::Int(n)) => Fetched::Long(*n as i64),
+            (Display::Integer, StoredValue::Long(n)) => Fetched::Long(*n),
+            (Display::Float, StoredValue::Float(f)) => Fetched::Float(*f),
+            (Display::Double, StoredValue::Double(d)) => Fetched::Double(*d),
+            (Display::Date(f), StoredValue::Long(ms)) => {
+                Fetched::Str(crate::aggs::date_value_string(f, *ms).map_err(crate::action::dsl_exception)?)
+            }
+            (Display::Boolean, StoredValue::Str(s)) => match s.as_str() {
+                "T" => Fetched::Bool(true),
+                "F" => Fetched::Bool(false),
+                _ => return Err(bad()),
+            },
+            (Display::Ip, StoredValue::Binary(b)) => {
+                let bytes: &[u8; 16] = b.as_slice().try_into().map_err(|_| bad())?;
+                Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes)))
+            }
+            (Display::Binary, StoredValue::Binary(b)) => Fetched::Str(crate::fetch_fields::base64_encode(b)),
+            _ => return Err(bad()),
+        })
+    }
+}
+
+/// MappedFieldType.docValueFormat(format, null) and getForField(SEARCH).
+fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<&str>) -> Result<DocValue, EsException> {
+    let no_custom_format = |ty: &str| {
+        EsException::illegal_argument(format!("Field [{name}] of type [{ty}] does not support custom formats"))
+    };
+    if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
+        return match name {
+            "_id" => Err(EsException::illegal_argument(
+                "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
+            )),
+            "_index" if format.is_some() => Err(no_custom_format("_index")),
+            "_index" => Ok(DocValue::Index(index.to_string())),
+            "_seq_no" | "_version" if format.is_some() => Err(EsException::not_supported(format!(
+                "the [format] option of [docvalue_fields] on the field [{name}] is not supported yet"
+            ))),
+            "_seq_no" | "_version" => Ok(DocValue::Long(name.to_string())),
+            "_ignored" if format.is_some() => Err(no_custom_format("_ignored")),
+            "_ignored" => Ok(DocValue::Terms { field: name.to_string(), ip: false }),
+            other => Err(EsException::not_supported(format!(
+                "the doc values of the metadata field [{other}] in [docvalue_fields] are not supported yet"
+            ))),
+        };
+    }
+    let fm = mapping.lookup(name).ok_or_else(|| EsException::internal(format!("no mapping for [{name}]")))?;
+    let ty = fm.kind.type_name();
+    if let LeafKind::Text { .. } = fm.kind {
+        return Err(EsException::illegal_argument(format!(
+            "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
+        )));
+    }
+    let unsupported = || {
+        EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
+    };
+    if matches!(fm.kind, LeafKind::Binary | LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
+        return Err(unsupported());
+    }
+    // docValueFormat runs first: it checks the format
+    let date_printer = match (&fm.kind, format) {
+        (LeafKind::Date { formatter, .. }, None) => Some((*formatter).clone()),
+        (LeafKind::Date { locale, .. }, Some(custom)) => Some(custom_date_formatter(custom, *locale).map_err(|e| match e {
+            BuildError::Invalid(m) => EsException::illegal_argument(m),
+            BuildError::NotSupported(m) => EsException::not_supported(m),
+        })?),
+        (LeafKind::Number { .. } | LeafKind::FloatingPoint { .. }, Some(_)) => {
+            // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
+            return Err(EsException::not_supported(format!(
+                "the [format] option of [docvalue_fields] on the numeric field [{name}] is not supported yet"
+            )));
+        }
+        (_, Some(_)) => return Err(no_custom_format(ty)),
+        (_, None) => None,
+    };
+    if !fm.doc_values {
+        return Err(EsException::illegal_argument(format!(
+            "Can't load fielddata on [{name}] because fielddata is unsupported on fields of type [{ty}]. Use doc values instead."
+        )));
+    }
+    let field = fm.full_path.clone();
+    Ok(match &fm.kind {
+        LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
+        LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
+        LeafKind::Number { .. } => DocValue::Long(field),
+        LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty),
+        LeafKind::Boolean { .. } => DocValue::Boolean(field),
+        LeafKind::Date { .. } => DocValue::Date { field, printer: date_printer.expect("a date printer") },
+        _ => return Err(unsupported()),
+    })
+}
+
+impl DocValue {
+    fn fetch(&self, column: &LeafColumn, doc: usize) -> Result<Vec<Fetched>, EsException> {
+        Ok(match (self, column) {
+            (DocValue::Index(name), _) => vec![Fetched::Str(name.clone())],
+            (DocValue::Terms { ip, .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
+                .iter()
+                .map(|&o| {
+                    let term = &terms[o as usize];
+                    match <&[u8; 16]>::try_from(term.as_slice()) {
+                        Ok(bytes) if *ip => Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                        _ => Fetched::Str(String::from_utf8_lossy(term).into_owned()),
+                    }
+                })
+                .collect(),
+            (_, LeafColumn::Numeric(Some(values))) => {
+                let values = &values[doc];
+                match self {
+                    DocValue::Long(_) => values.iter().map(|&v| Fetched::Long(v)).collect(),
+                    DocValue::Floating(_, ty) => values
+                        .iter()
+                        .map(|&v| {
+                            Fetched::Double(match ty {
+                                FloatType::Double => sortable_long_to_double(v),
+                                FloatType::Float => sortable_int_to_float(v as i32) as f64,
+                                FloatType::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
+                            })
+                        })
+                        .collect(),
+                    DocValue::Boolean(_) => values.iter().map(|&v| Fetched::Bool(v != 0)).collect(),
+                    DocValue::Date { printer, .. } => values
+                        .iter()
+                        .map(|&v| {
+                            crate::aggs::date_value_string(printer, v).map(Fetched::Str).map_err(crate::action::dsl_exception)
+                        })
+                        .collect::<Result<_, _>>()?,
+                    _ => Vec::new(),
+                }
+            }
+            // a segment without the field's doc values
+            _ => Vec::new(),
+        })
+    }
+}
+
+/// The order of a hit's `fields` (SearchHit.documentFields, a HashMap):
+/// the stored and doc-value fields put one at a time into a new map, then
+/// the `fields` option's map put all at once (`fetched`, in that map's
+/// iteration order; putAll pre-sizes a map that has no table yet). A
+/// name in both keeps its first place and the `fields` option's values.
+/// A `serialized` hit is read back into a map sized for its fields
+/// (StreamInput.readMapValues: Maps.newMapWithExpectedSize), filled in
+/// the first map's order.
+pub(crate) fn hit_fields(early: Vec<DocumentField>, fetched: Vec<DocumentField>, serialized: bool) -> Vec<DocumentField> {
+    let mut map = JavaHashSet::new();
+    let mut by_name: Vec<DocumentField> = Vec::with_capacity(early.len() + fetched.len());
+    for f in early {
+        map.insert(&f.name);
+        by_name.push(f);
+    }
+    if !fetched.is_empty() {
+        if by_name.is_empty() {
+            // putAll into a map without a table pre-sizes it
+            map = JavaHashSet::with_capacity((fetched.len() as f64 / 0.75).ceil() as usize);
+        } else {
+            map.grow_for_put_all(fetched.len());
+        }
+        for f in fetched {
+            map.insert(&f.name);
+            match by_name.iter_mut().find(|x| x.name == f.name) {
+                Some(x) => *x = f,
+                None => by_name.push(f),
+            }
+        }
+    }
+    if serialized && !map.is_empty() {
+        // Maps.capacity: n + 1 below two, else (int) (n / 0.75 + 1.0)
+        let n = map.len();
+        let capacity = if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize };
+        let mut copy = JavaHashSet::with_capacity(capacity);
+        for k in map.iter() {
+            copy.insert(k);
+        }
+        map = copy;
+    }
+    let mut slots: Vec<Option<DocumentField>> = by_name.into_iter().map(Some).collect();
+    map.iter()
+        .map(|name| {
+            let i = slots.iter().position(|s| s.as_ref().is_some_and(|f| f.name == name)).expect("each field once");
+            slots[i].take().expect("each field once")
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(json: &str) -> JNode {
+        es_data::json::parse(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn stored_fields_context_parses() {
+        let none = StoredFieldsContext::from_xcontent(&node(r#""_none_""#)).unwrap();
+        assert!(!none.fetch_fields && none.field_names.is_none());
+        let list = StoredFieldsContext::from_xcontent(&node(r#"["a", 5, true]"#)).unwrap();
+        assert_eq!(list.field_names, Some(vec!["a".to_string(), "5".to_string(), "true".to_string()]));
+        let e = StoredFieldsContext::from_xcontent(&node(r#"["a", "_none_"]"#)).unwrap_err();
+        assert_eq!(e.reason, "cannot combine _none_ with other fields");
+        let e = StoredFieldsContext::from_xcontent(&node("5")).unwrap_err();
+        assert_eq!(e.reason, "Expected [VALUE_STRING] or [START_ARRAY] in [stored_fields] but found [VALUE_NUMBER]");
+        assert!(StoredFieldsContext::from_xcontent(&node("[]")).unwrap().has_names());
+        assert_eq!(StoredFieldsContext::from_rest_request(Some("a,b".into())).unwrap().unwrap().field_names.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn validation() {
+        let none = StoredFieldsContext { fetch_fields: false, field_names: None };
+        assert_eq!(validation_errors(Some(&none), Some(true), true).len(), 2);
+        assert!(validation_errors(Some(&none), Some(false), false).is_empty());
+    }
+
+    #[test]
+    fn hit_field_order_is_the_hit_map() {
+        let f = |n: &str| DocumentField { name: n.into(), values: vec![Fetched::Long(1)], ignored: Vec::new() };
+        // without early fields: the fetched map put into a pre-sized table
+        let names: Vec<String> = hit_fields(Vec::new(), vec![f("b"), f("a")], false).into_iter().map(|d| d.name).collect();
+        assert_eq!(names, vec!["a", "b"]);
+        // put one at a time: 16 buckets ("k2" and "ip" share a hash; a
+        // table pre-sized for six would put "i" first)
+        let six = ["k2", "l", "i", "d", "b", "ip"].map(f).to_vec();
+        let names: Vec<String> = hit_fields(six, Vec::new(), false).into_iter().map(|d| d.name).collect();
+        assert_eq!(names, vec!["b", "d", "k2", "ip", "i", "l"]);
+        // serialized: two fields read back into 4 buckets, three into 8
+        let names: Vec<String> = hit_fields(vec![f("k"), f("l")], Vec::new(), true).into_iter().map(|d| d.name).collect();
+        assert_eq!(names, vec!["l", "k"]);
+        let three = vec![f("l"), f("k2"), f("k")];
+        let names: Vec<String> = hit_fields(three, Vec::new(), true).into_iter().map(|d| d.name).collect();
+        assert_eq!(names, vec!["k", "l", "k2"]);
+        // a name in both keeps one place and the later values
+        let mut late = f("a");
+        late.values = vec![Fetched::Long(2)];
+        let merged = hit_fields(vec![f("a"), f("c")], vec![late], false);
+        assert_eq!(merged.len(), 2);
+        assert!(matches!(merged.iter().find(|d| d.name == "a").unwrap().values[0], Fetched::Long(2)));
+    }
+}
