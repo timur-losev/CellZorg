@@ -1243,7 +1243,9 @@ impl IndicesService {
         if !index_sort.is_empty() {
             crate::index_sort::validate_sorted_vectors(&mapping)?;
         }
-        let engine_settings = sorted_engine_settings(index_sort);
+        let mut engine_settings = sorted_engine_settings(index_sort);
+        let given = |k: &str| settings.doc_values_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        engine_settings.tsdb_doc_values = crate::settings::tsdb_doc_values(&given)?;
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -1271,7 +1273,7 @@ impl IndicesService {
         for (k, v) in &settings.allocation_settings {
             index_settings.insert(k.clone(), SettingValue::Str(v.clone()));
         }
-        for (k, v) in &settings.limit_settings {
+        for (k, v) in settings.limit_settings.iter().chain(&settings.doc_values_settings) {
             index_settings.insert(k.clone(), SettingValue::Str(v.clone()));
         }
         if let Some(mode) = &settings.mode {
@@ -2037,7 +2039,9 @@ fn sorted_engine_settings(index_sort: Vec<core_codec_lucene::index_sort::SortFie
 /// The engine settings of an existing index's shards.
 fn index_engine_settings(meta: &IndexMetadata, mapping: &Mapping) -> Result<EngineSettings, EsException> {
     let specs = index_sort_specs(meta)?;
-    Ok(sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name)?))
+    let mut settings = sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name)?);
+    settings.tsdb_doc_values = crate::settings::tsdb_doc_values(&|k| meta.setting(k).map(str::to_string))?;
+    Ok(settings)
 }
 
 /// DocumentMapper.validate of a merged mapping against the index's sort

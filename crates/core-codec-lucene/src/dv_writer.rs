@@ -133,7 +133,7 @@ impl DvColumn {
 }
 
 /// MathUtil.gcd (binary GCD; Long.MIN_VALUE is treated as 2^64).
-fn gcd(a: i64, b: i64) -> i64 {
+pub fn gcd(a: i64, b: i64) -> i64 {
     let mut a = a.unsigned_abs();
     let mut b = b.unsigned_abs();
     if a == 0 {

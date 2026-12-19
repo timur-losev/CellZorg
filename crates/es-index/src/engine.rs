@@ -381,6 +381,9 @@ pub struct EngineSettings {
     pub index_sort: Vec<core_codec_lucene::index_sort::SortField>,
     /// the writer's parent field (InternalEngine: a sorted index's)
     pub parent_field: Option<String>,
+    /// index.use_time_series_doc_values_format: the numeric block shift of
+    /// the ES8193TSDB doc values the codec routes fields to (None: Lucene90)
+    pub tsdb_doc_values: Option<u32>,
 }
 
 impl Default for EngineSettings {
@@ -393,6 +396,7 @@ impl Default for EngineSettings {
             gc_deletes_ms: 60_000,
             index_sort: Vec::new(),
             parent_field: None,
+            tsdb_doc_values: None,
         }
     }
 }
@@ -400,6 +404,7 @@ impl Default for EngineSettings {
 /// The Elasticsearch96 codec as IndexWriter's codec.
 struct Es96Codec {
     compound: bool,
+    tsdb_doc_values: Option<u32>,
 }
 
 impl SegmentCodec for Es96Codec {
@@ -408,7 +413,7 @@ impl SegmentCodec for Es96Codec {
     }
 
     fn write_segment(&self, seg: &InvertedSegment, name: &str, id: &[u8; ID_LENGTH]) -> Vec<(String, Vec<u8>)> {
-        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound)
+        es_codec::es_writer::write_es96_segment(seg, name, id, self.compound, self.tsdb_doc_values)
     }
 
     fn postings_resolver(&self) -> Option<core_codec_lucene::reader::PostingsResolver> {
@@ -434,7 +439,7 @@ impl SegmentCodec for Es96Codec {
         details: &[(String, String)],
         compound: &dyn Fn(i64) -> bool,
     ) -> Vec<(String, Vec<u8>)> {
-        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound)
+        es_codec::es_writer::write_es96_merged_segment(merged, name, id, details, compound, self.tsdb_doc_values)
     }
 }
 
@@ -660,6 +665,8 @@ impl Engine {
         mapping: Arc<Mapping>,
         settings: EngineSettings,
     ) -> Result<Engine, BoxErr> {
+        // the doc-values formats the codec writes beside Lucene90 (SPI)
+        es_codec::tsdb_dv_reader::register();
         let index_dir = shard_path.join(INDEX_DIR);
         let lock = lock_index_dir(&index_dir)?;
         let config = WriterConfig {
@@ -668,7 +675,7 @@ impl Engine {
             index_sort: settings.index_sort.clone(),
             parent_field: settings.parent_field.clone(),
         };
-        let codec = Box::new(Es96Codec { compound: settings.compound });
+        let codec = Box::new(Es96Codec { compound: settings.compound, tsdb_doc_values: settings.tsdb_doc_values });
         let (mut writer, commit) = IndexWriter::open(&index_dir, codec, config)?;
         let ud = &commit.user_data;
         let get = |k: &str| ud.get(k).cloned().ok_or_else(|| format!("commit has no [{k}] user data"));
@@ -1000,6 +1007,7 @@ impl Engine {
         // canOptimizeAddDocument ? 1 : versionType.updateVersion
         let version = if auto_id { 1 } else { op.version_type.update_version(current_version, expected) };
 
+        self.check_doc_values_formats(&block).map_err(EngineError::Document)?;
         self.check_vector_graphs(&block).map_err(EngineError::Document)?;
         let seq_no = self.max_seq_no + 1;
         // ParsedDocument.updateSeqID and version.setLongValue: the nested
@@ -1650,6 +1658,31 @@ impl Engine {
     /// graph to pay off (the format's graph threshold). Graphs are not
     /// built here: the document whose vector would start one is refused
     /// before it takes a sequence number.
+    /// The documents this codec cannot write: binary doc values of a field
+    /// the time series doc-values format would take (its ZSTD-compressed
+    /// binary blocks are not ported).
+    fn check_doc_values_formats(&self, block: &[Vec<DocField>]) -> Result<(), DocError> {
+        if self.settings.tsdb_doc_values.is_none() {
+            return Ok(());
+        }
+        let binary = block.iter().flatten().find(|f| {
+            matches!(f.doc_value, Some(DocValue::Binary(_))) && es_codec::es_writer::uses_tsdb_doc_values(&f.name)
+        });
+        match binary {
+            None => Ok(()),
+            Some(f) => Err(DocError {
+                error_type: "feature_not_supported".into(),
+                reason: format!(
+                    "binary doc values of field [{}] under the time series doc-values format are not supported yet",
+                    f.name
+                ),
+                caused_by: None,
+                java: false,
+                parse_location: None,
+            }),
+        }
+    }
+
     fn check_vector_graphs(&self, block: &[Vec<DocField>]) -> Result<(), DocError> {
         let mut added: HashMap<&str, usize> = HashMap::new();
         for f in block.iter().flatten() {
@@ -2278,6 +2311,84 @@ mod tests {
         assert!(Engine::open(&shard, 1, mapping(), EngineSettings::default()).is_err());
         drop(e);
         assert!(Engine::open(&shard, 1, mapping(), EngineSettings::default()).is_ok());
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn time_series_doc_values_format_round_trips_through_flush_and_merge() {
+        let shard = temp_shard("tsdbdv");
+        let m = serde_json::json!({"properties": {
+            "t": {"type": "keyword"}, "n": {"type": "long"}, "b": {"type": "binary", "doc_values": true}
+        }});
+        let settings = EngineSettings {
+            compound: false,
+            tsdb_doc_values: Some(es_codec::tsdb_dv_writer::NUMERIC_BLOCK_SHIFT),
+            ..EngineSettings::default()
+        };
+        let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&m).unwrap()), settings).unwrap();
+        e.index(&op("1", br#"{"t": "b", "n": [3, 1]}"#)).unwrap();
+        e.index(&op("2", br#"{"t": "a"}"#)).unwrap();
+        e.flush(false).unwrap();
+        e.index(&op("3", br#"{"n": -7}"#)).unwrap();
+        e.flush(false).unwrap();
+        // binary doc values would need the format's ZSTD-compressed blocks
+        match e.index(&op("4", br#"{"b": "AQI="}"#)) {
+            Err(EngineError::Document(d)) => assert_eq!(
+                (d.error_type.as_str(), d.reason.as_str()),
+                (
+                    "feature_not_supported",
+                    "binary doc values of field [b] under the time series doc-values format are not supported yet"
+                )
+            ),
+            other => panic!("{other:?}"),
+        }
+        let on_disk = files(&shard.join("index"));
+        for name in ["_0_ES8193TSDB_0.dvd", "_0_ES8193TSDB_0.dvm", "_0_ES8193TSDB_0.dvs", "_0_Lucene90_0.dvm"] {
+            assert!(on_disk.iter().any(|f| f == name), "{name} in {on_disk:?}");
+        }
+        type Columns = (Vec<Vec<i64>>, Vec<Vec<i64>>, Vec<Vec<String>>);
+        let read = |e: &mut Engine| -> Vec<Columns> {
+            e.refresh(Scope::External).unwrap();
+            let reader = e.open_reader(Scope::External).unwrap();
+            let mut out = Vec::new();
+            for leaf in &reader.leaves {
+                let format = |name: &str| {
+                    let f = leaf.seg.fields.iter().find(|f| f.name == name).unwrap();
+                    f.attributes["PerFieldDocValuesFormat.format"].clone()
+                };
+                assert_eq!(format("n"), "ES8193TSDB");
+                assert_eq!(format("_seq_no"), "ES8193TSDB");
+                assert_eq!(format("_primary_term"), "Lucene90");
+                let n = leaf.seg.numeric_dv_by_doc("n").unwrap().unwrap();
+                let seq = leaf.seg.numeric_dv_by_doc("_seq_no").unwrap().unwrap();
+                let t = match leaf.seg.ordinal_dv_by_doc("t").unwrap() {
+                    Some((ords, terms)) => ords
+                        .iter()
+                        .map(|o| o.iter().map(|&i| String::from_utf8(terms[i as usize].clone()).unwrap()).collect())
+                        .collect(),
+                    None => vec![Vec::new(); leaf.seg.max_doc as usize],
+                };
+                out.push((n, seq, t));
+            }
+            out
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            read(&mut e),
+            [
+                (vec![vec![1, 3], vec![]], vec![vec![0], vec![1]], vec![s(&["b"]), s(&["a"])]),
+                (vec![vec![-7]], vec![vec![2]], vec![s(&[])]),
+            ]
+        );
+        // the default merge reads both formats and writes them again (the
+        // forced merge's shuffle puts the newer segment first)
+        e.force_merge(true, 1, false, "u").unwrap();
+        assert_eq!(
+            read(&mut e),
+            [(vec![vec![-7], vec![1, 3], vec![]], vec![vec![2], vec![0], vec![1]], vec![s(&[]), s(&["b"]), s(&["a"])])]
+        );
+        assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"t": "b", "n": [3, 1]}"#);
+        drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }
 }

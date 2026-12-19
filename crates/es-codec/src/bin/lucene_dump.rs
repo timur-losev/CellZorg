@@ -12,7 +12,7 @@ use core_codec_lucene::{
     compound, doc_values, field_infos, norms, points, positions, postings, segment_info,
     segment_infos, stored_fields, terms,
 };
-use es_codec::bloom_filter;
+use es_codec::{bloom_filter, tsdb_dv_reader};
 
 /// Bloom validation data attached to a delegate work item.
 struct BloomCheck {
@@ -213,6 +213,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         {
             let mut dv_groups: BTreeMap<(i64, String), Vec<&field_infos::FieldInfo>> =
                 BTreeMap::new();
+            let mut tsdb_fields: Vec<&field_infos::FieldInfo> = Vec::new();
             for f in &fields {
                 if f.doc_values == field_infos::DocValuesType::None {
                     continue;
@@ -225,6 +226,9 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                             .entry((f.dv_gen, format!("{fmt}_{sfx}")))
                             .or_default()
                             .push(f);
+                    }
+                    (Some(fmt), Some(_)) if tsdb_dv_reader::FORMAT_NAMES.contains(&fmt.as_str()) => {
+                        tsdb_fields.push(f)
                     }
                     (Some(fmt), _) => println!(
                         "  (skipping dv field {}: format {} not implemented)",
@@ -257,6 +261,34 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         format!("dv entry for field {} missing in _{suffix}", f.name)
                     })?;
                     dump_dv_field(&dvd, f, entry, si.max_doc)?;
+                }
+            }
+            // the TSDB doc-values formats, read through the segment reader
+            // (values per document, as the Lucene90 fields print)
+            if !tsdb_fields.is_empty() {
+                tsdb_dv_reader::register();
+                let seg = core_codec_lucene::reader::SegmentHandle::open(
+                    dir, &sci.name, &sci.id, sci.del_gen, sci.field_infos_gen,
+                ).map_err(|e| e.to_string())?;
+                for f in tsdb_fields {
+                    let emit = |doc: usize, vals: Vec<String>| {
+                        if !vals.is_empty() {
+                            println!("dv {} doc {}: {}", f.name, doc, vals.join(","));
+                        }
+                    };
+                    match f.doc_values {
+                        field_infos::DocValuesType::Sorted | field_infos::DocValuesType::SortedSet => {
+                            let (ords, terms) = seg.ordinal_dv_by_doc(&f.name).map_err(|e| e.to_string())?.unwrap_or_default();
+                            for (d, o) in ords.iter().enumerate() {
+                                emit(d, o.iter().map(|&o| printable(&terms[o as usize])).collect());
+                            }
+                        }
+                        _ => {
+                            for (d, v) in seg.numeric_dv_by_doc(&f.name).map_err(|e| e.to_string())?.unwrap_or_default().iter().enumerate() {
+                                emit(d, v.iter().map(|v| v.to_string()).collect());
+                            }
+                        }
+                    }
                 }
             }
         }

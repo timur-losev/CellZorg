@@ -79,7 +79,7 @@ A single node with one copy of each shard (primaries only).
 
 | Area | Status | Details |
 |---|---|---|
-| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; merges. Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
+| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, except binary doc values); merges. Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
 | Shard engine | Done for one node | translog, refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
@@ -97,11 +97,11 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The `format` parameter of date fields (custom date formats in
-   mappings, queries and sort values), which blocks many YAML tests.
-2. Synthetic `_source` (`index.mapping.source.mode`) and `index.mode`
-   (logsdb).
-3. Nested fields, then more aggregations.
+1. The time_series, logsdb and columnar index modes, built on the time
+   series doc-values format (about 280 YAML tests wait on them).
+2. ZSTD-compressed binary doc values and the doc-values skip index of that
+   format.
+3. Cluster state and nodes info APIs, then more aggregations.
 
 ## Repository layout
 
@@ -109,7 +109,7 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 |---|---|---|
 | `core-codec-lucene` | Lucene 10 codecs, segment reader and writer, search runtime | Apache-2.0 port of Lucene |
 | `core-analysis-lucene` | tokenizers and analyzers | Apache-2.0 port of Lucene |
-| `es-codec` | Elasticsearch codecs and file formats (bloom filter, vectors, Smile, translog, state files) | AGPL port of Elasticsearch |
+| `es-codec` | Elasticsearch codecs and file formats (bloom filter, vectors, TSDB doc values, Smile, translog, state files) | AGPL port of Elasticsearch |
 | `es-data` | mappings, document parsing, field values | AGPL port of Elasticsearch, plus original code |
 | `es-index` | index service, shard engine, cluster state, templates | AGPL port of Elasticsearch |
 | `es-rest` | REST layer and the `cz-node` binary | AGPL port of Elasticsearch |

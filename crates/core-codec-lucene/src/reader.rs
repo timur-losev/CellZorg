@@ -3,7 +3,7 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90LiveDocsFormat.java
 //   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
 //   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
-//   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerFieldPostingsFormat.java (FieldsReader)
+//   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerField{Postings,DocValues}Format.java (FieldsReader)
 //   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else vectors, else doc values)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary)
 //   lucene/core/src/java/org/apache/lucene/index/PointValues.java (getMin/MaxPackedValue of a reader)
@@ -66,6 +66,34 @@ pub type KnnResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<crate::ve
 /// the segment holds a vector of it.
 pub type CentroidResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<Vec<f32>>, BoxErr>;
 
+/// A field's doc values as read by a doc-values format other than Lucene90,
+/// one entry per document of the segment.
+pub enum ResolvedDocValues {
+    /// NUMERIC or SORTED_NUMERIC: each doc's values (empty: no value)
+    Numeric(Vec<Vec<i64>>),
+    /// SORTED or SORTED_SET: each doc's sorted, unique ordinals, and the
+    /// terms by ordinal
+    Ordinals(Vec<Vec<u64>>, Vec<Vec<u8>>),
+    /// BINARY: each doc's value
+    Binary(Vec<Option<Vec<u8>>>),
+}
+
+/// Reads the doc values of a field written by a doc-values format the codec
+/// layer above knows (PerFieldDocValuesFormat.FieldsReader dispatching to
+/// the field's format by name); None for a format it does not know.
+pub type DocValuesResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<ResolvedDocValues>, BoxErr>;
+
+static DV_RESOLVER: std::sync::OnceLock<DocValuesResolver> = std::sync::OnceLock::new();
+
+/// The DocValuesFormat SPI: the codec layer above registers, once per
+/// process, how the doc-values formats it writes beside Lucene90 are read
+/// (as Lucene finds formats on the class path by name); every segment
+/// opened afterwards reads its fields of those formats through it. A second
+/// registration keeps the first.
+pub fn register_dv_resolver(resolver: DocValuesResolver) {
+    let _ = DV_RESOLVER.set(resolver);
+}
+
 pub struct SegmentHandle {
     dir: PathBuf,
     pub seg_name: String,
@@ -84,6 +112,7 @@ pub struct SegmentHandle {
     postings_resolver: Option<PostingsResolver>,
     knn_resolver: Option<KnnResolver>,
     centroid_resolver: Option<CentroidResolver>,
+    dv_resolver: Option<DocValuesResolver>,
 }
 
 impl SegmentHandle {
@@ -137,6 +166,7 @@ impl SegmentHandle {
             postings_resolver: None,
             knn_resolver: None,
             centroid_resolver: None,
+            dv_resolver: DV_RESOLVER.get().copied(),
         })
     }
 
@@ -175,6 +205,12 @@ impl SegmentHandle {
         };
         if info.doc_values != DocValuesType::Numeric {
             return Err(format!("field {name} is not NUMERIC doc values").into());
+        }
+        if let Some(resolved) = self.resolved_dv(name)? {
+            let ResolvedDocValues::Numeric(per_doc) = resolved else {
+                return Err(format!("field {name} is not NUMERIC doc values").into());
+            };
+            return Ok(Some(docs_with_values(&per_doc)));
         }
         let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
         let sfx = info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no dv suffix")?;
@@ -237,6 +273,15 @@ impl SegmentHandle {
                 "FieldExistsQuery requires that the field indexes norms or doc values, but field '{name}' doesn't"
             )
             .into());
+        }
+        if let Some(resolved) = self.resolved_dv(name)? {
+            return Ok(Some(match &resolved {
+                ResolvedDocValues::Numeric(per_doc) => docs_with_values(per_doc),
+                ResolvedDocValues::Ordinals(per_doc, _) => docs_with_values(per_doc),
+                ResolvedDocValues::Binary(per_doc) => {
+                    per_doc.iter().enumerate().filter(|(_, v)| v.is_some()).map(|(d, _)| d as i32).collect()
+                }
+            }));
         }
         let Some((entry, dvd)) = self.dv_entry(name)? else {
             return Ok(Some(Vec::new()));
@@ -309,6 +354,30 @@ impl SegmentHandle {
 
     pub fn set_centroid_resolver(&mut self, resolver: CentroidResolver) {
         self.centroid_resolver = Some(resolver);
+    }
+
+    pub fn set_dv_resolver(&mut self, resolver: DocValuesResolver) {
+        self.dv_resolver = Some(resolver);
+    }
+
+    /// The doc values of a field whose per-field format is not Lucene90,
+    /// through the resolver; None for a Lucene90 field or a field without
+    /// doc values, an error for a format nobody reads.
+    fn resolved_dv(&self, name: &str) -> Result<Option<ResolvedDocValues>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.doc_values == DocValuesType::None {
+            return Ok(None);
+        }
+        let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
+        if fmt == "Lucene90" {
+            return Ok(None);
+        }
+        match self.dv_resolver.map(|r| r(self, info)).transpose()?.flatten() {
+            Some(values) => Ok(Some(values)),
+            None => Err(format!("dv format {fmt} unsupported").into()),
+        }
     }
 
     /// The centroid this segment's reader exposes for a vector field (see
@@ -550,6 +619,12 @@ impl SegmentHandle {
 
     /// Numeric doc values per doc (NUMERIC or SORTED_NUMERIC), dense by docID.
     pub fn numeric_dv_by_doc(&self, name: &str) -> Result<Option<Vec<Vec<i64>>>, BoxErr> {
+        if let Some(resolved) = self.resolved_dv(name)? {
+            return match resolved {
+                ResolvedDocValues::Numeric(per_doc) => Ok(Some(per_doc)),
+                _ => Err(format!("field {name} is not numeric doc values").into()),
+            };
+        }
         let Some((entry, dvd)) = self.dv_entry(name)? else {
             return Ok(None);
         };
@@ -599,6 +674,12 @@ impl SegmentHandle {
     /// back in the data file, fixed-length when the entry's minimum and
     /// maximum lengths agree, else delimited by the monotonic addresses.
     pub fn binary_dv_by_doc(&self, name: &str) -> Result<Option<Vec<Option<Vec<u8>>>>, BoxErr> {
+        if let Some(resolved) = self.resolved_dv(name)? {
+            return match resolved {
+                ResolvedDocValues::Binary(per_doc) => Ok(Some(per_doc)),
+                _ => Err(format!("field {name} is not binary doc values").into()),
+            };
+        }
         let Some((entry, dvd)) = self.dv_entry(name)? else {
             return Ok(None);
         };
@@ -640,6 +721,12 @@ impl SegmentHandle {
     /// Keyword-like doc values per doc (SORTED or SORTED_SET): sorted, unique
     /// ordinals per doc plus the ord -> term dictionary.
     pub fn ordinal_dv_by_doc(&self, name: &str) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, BoxErr> {
+        if let Some(resolved) = self.resolved_dv(name)? {
+            return match resolved {
+                ResolvedDocValues::Ordinals(per_doc, terms) => Ok(Some((per_doc, terms))),
+                _ => Err(format!("field {name} is not sorted doc values").into()),
+            };
+        }
         let Some((entry, dvd)) = self.dv_entry(name)? else {
             return Ok(None);
         };
@@ -863,4 +950,9 @@ fn load_virtual(
     let start = entry.offset as usize;
     let end = start + entry.length as usize;
     Ok(cfs.get(start..end).ok_or("cfs slice out of range")?.to_vec())
+}
+
+/// The docs of a per-doc table that hold at least one value.
+fn docs_with_values<T>(per_doc: &[Vec<T>]) -> Vec<i32> {
+    per_doc.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(d, _)| d as i32).collect()
 }

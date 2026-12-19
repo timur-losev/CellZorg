@@ -261,7 +261,7 @@ fn read_sorted_numeric(meta: &mut ByteSliceInput) -> Result<SortedNumericEntry> 
     Ok(SortedNumericEntry { numeric, num_docs_with_field, addresses })
 }
 
-fn read_term_dict(meta: &mut ByteSliceInput) -> Result<TermsDictEntry> {
+pub fn read_term_dict(meta: &mut ByteSliceInput) -> Result<TermsDictEntry> {
     let terms_dict_size = meta.read_vlong()? as u64;
     let block_shift = meta.read_le_i32()? as u32;
     let addresses_size =

@@ -733,6 +733,87 @@ SCENARIOS["sort_nested"] = [
     ("flush", "POST", "/_flush", None, None),
 ]
 SCENARIOS["close"] = CLOSE_STEPS
+# the time series doc-values format on a standard index
+# (index.use_time_series_doc_values_format): the fields
+# PerFieldFormatSupplier routes there (user fields and _seq_no) go to
+# ES8193TSDB_0, the other meta fields stay on Lucene90_0; numeric blocks of
+# 128 values (512 with the large block size), sparse and multi-valued
+# columns, constant and low-cardinality ones, then a merge of both formats
+MAPPINGS["tsdb_dv"] = {"properties": {
+    "n": {"type": "long"}, "t": {"type": "keyword"}, "d": {"type": "date"}, "f": {"type": "double"},
+    "b": {"type": "boolean"}, "ip": {"type": "ip"}, "c": {"type": "keyword"}, "s": {"type": "text"},
+    "g": {"type": "keyword"},
+}}
+SETTINGS["tsdb_dv"] = {"index.use_time_series_doc_values_format": True}
+
+
+def _tsdb_doc(i):
+    doc = {"d": 1700000000000 + i * 1000, "c": "const", "g": "g%d" % (i // 650)}
+    if i % 3:
+        doc["n"] = (i * 7919) % 1000 - 300
+    if i % 5 == 0:
+        doc["n"] = [i, -i, i * 1000003]
+    doc["t"] = ["alpha", "beta", "gamma", "delta"][i % 4] if i % 7 else ["x%d" % i, "alpha"]
+    if i % 2:
+        doc["f"] = i / 8.0
+    if i % 11 == 0:
+        doc["b"] = [True, False] if i % 22 else True
+    if i % 4 == 1:
+        doc["ip"] = "10.0.%d.%d" % (i // 256, i % 256)
+    if i % 9 == 0:
+        doc["s"] = "words %d" % i
+    return doc
+
+
+def _tsdb_bulk(start, n):
+    return "".join('{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(_tsdb_doc(i))) for i in range(start, start + n))
+
+
+SCENARIOS["tsdb_dv"] = [
+    ("index 0..299", "POST", "/_bulk", None, _tsdb_bulk(0, 300)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 300..309", "POST", "/_bulk", None, _tsdb_bulk(300, 10)),
+    ("overwrite 4", "PUT", "/_doc/4", {"n": 44, "t": "zeta"}, None),
+    ("delete 6", "DELETE", "/_doc/6", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 310 (one field)", "PUT", "/_doc/310", {"c": "const"}, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+# the same writes without the merge: the flushed segments (both formats,
+# a gen'd soft-deletes update beside them) are compared byte for byte
+MAPPINGS["tsdb_dv_flush"] = MAPPINGS["tsdb_dv"]
+SETTINGS["tsdb_dv_flush"] = SETTINGS["tsdb_dv"]
+SCENARIOS["tsdb_dv_flush"] = SCENARIOS["tsdb_dv"][:8]
+MAPPINGS["tsdb_dv_large"] = MAPPINGS["tsdb_dv"]
+SETTINGS["tsdb_dv_large"] = {"index.use_time_series_doc_values_format": True,
+                             "index.use_time_series_doc_values_format_large_block_size": True}
+# a sorted index: the primary sort field (ascending, single-valued) may
+# take the ordinal-range layout, and a merge of sorted segments without
+# deletions goes through the format's optimized merge
+MAPPINGS["tsdb_dv_sort"] = MAPPINGS["tsdb_dv"]
+SETTINGS["tsdb_dv_sort"] = {"index.use_time_series_doc_values_format": True, "index.sort.field": ["g", "d"]}
+SCENARIOS["tsdb_dv_sort"] = [
+    ("index 0..599", "POST", "/_bulk", None, _tsdb_bulk(0, 600)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 600..1299", "POST", "/_bulk", None, _tsdb_bulk(600, 700)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["tsdb_dv_sort_flush"] = MAPPINGS["tsdb_dv"]
+SETTINGS["tsdb_dv_sort_flush"] = SETTINGS["tsdb_dv_sort"]
+SCENARIOS["tsdb_dv_sort_flush"] = SCENARIOS["tsdb_dv_sort"][:5]
+SCENARIOS["tsdb_dv_large"] = [
+    ("index 0..1099", "POST", "/_bulk", None, _tsdb_bulk(0, 1100)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 1100..1109", "POST", "/_bulk", None, _tsdb_bulk(1100, 10)),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
 FULL_LAYOUT = {"close", "close2"}

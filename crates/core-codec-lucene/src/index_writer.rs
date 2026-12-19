@@ -101,8 +101,7 @@ pub trait SegmentCodec: Send + Sync {
     /// Which of this codec's vectors readers expose a centroid to a merge.
     fn centroid_resolver(&self) -> Option<CentroidResolver> {
         None
-    }
-    /// Refuse a merged segment this codec cannot write yet; asked before
+    }    /// Refuse a merged segment this codec cannot write yet; asked before
     /// the merge takes its name.
     fn check_merged(&self, merged: &MergedSegment) -> Result<(), BoxErr> {
         let _ = merged;

@@ -10,6 +10,7 @@
 pub mod bfloat16_vectors;
 pub mod bloom_filter;
 pub mod cluster_state;
+pub mod es_for_util;
 pub mod es_segment;
 pub mod es_writer;
 pub mod flat_vectors;
@@ -25,4 +26,7 @@ pub mod smile_gen;
 pub mod state_format;
 pub mod translog;
 pub mod translog_ops;
+pub mod tsdb_dv_reader;
+pub mod tsdb_dv_writer;
+pub mod tsdb_encoder;
 pub mod uid;
