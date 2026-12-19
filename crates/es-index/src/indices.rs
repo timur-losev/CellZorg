@@ -475,6 +475,14 @@ impl IndexService {
         self.mapping.read().unwrap().1.clone()
     }
 
+    /// An index setting's text as Settings.get gives it (None: unset).
+    pub fn setting_text(&self, key: &str) -> Option<String> {
+        match self.metadata.lock().unwrap().settings.get(key)? {
+            SettingValue::Str(s) => Some(s.clone()),
+            SettingValue::List(l) => Some(format!("[{}]", l.join(", "))),
+        }
+    }
+
     pub fn metadata(&self) -> IndexMetadata {
         self.metadata.lock().unwrap().clone()
     }
@@ -1257,6 +1265,9 @@ impl IndicesService {
         put("index.uuid", uuid.clone());
         put("index.version.created", INDEX_VERSION_CURRENT.to_string());
         for (k, v) in &settings.allocation_settings {
+            index_settings.insert(k.clone(), SettingValue::Str(v.clone()));
+        }
+        for (k, v) in &settings.limit_settings {
             index_settings.insert(k.clone(), SettingValue::Str(v.clone()));
         }
         if let Some(mode) = &settings.mode {

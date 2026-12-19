@@ -14,7 +14,7 @@
 //     TopDocsStats.getTotalHits, reducedQueryPhase, newSearchPhaseResults)
 //   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
 //   search/SearchService.java (canRewriteToMatchNone)
-//   search/internal/DefaultSearchContext.java (buildFilteredQuery)
+//   search/internal/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
@@ -66,6 +66,7 @@ use core_codec_lucene::stored_fields::{StoredField, StoredValue};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
+use es_index::settings::{search_limit, INDEX_MAX_RESULT_WINDOW, INDEX_MAX_TERMS_COUNT};
 use es_data::json::{JVal, Node as JNode};
 use es_data::synthetic::{SegmentColumns, SynthError, SyntheticSource};
 use serde_json::Value;
@@ -265,7 +266,15 @@ impl Target<'_> {
 
     fn kinds(&self) -> Result<Kinds, EsException> {
         match &self.source {
-            Resolved::Managed(svc) => Ok(svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default()),
+            Resolved::Managed(svc) => {
+                let mut kinds: Kinds = svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+                let get = |k: &str| svc.setting_text(k);
+                kinds.limits = dsl::QueryLimits {
+                    max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
+                    max_terms_count: search_limit(&get, INDEX_MAX_TERMS_COUNT) as usize,
+                };
+                Ok(kinds)
+            }
             Resolved::Static(e) => match &e.kinds {
                 Some(k) => Ok(k.clone()),
                 // an index given as name=dir: the field infos of its shard,
@@ -506,6 +515,16 @@ impl ShardRequest {
             Some(values) => Some(ShardSort::after_values(sort.as_ref(), values)?),
             None => None,
         };
+        // DefaultSearchContext.preProcess (a count asks for no hits)
+        let max_result_window = kinds.limits.max_result_window;
+        let result_window = parsed.from + parsed.size;
+        if self.is_search && result_window > max_result_window {
+            return Err(EsException::illegal_argument(format!(
+                "Result window is too large, from + size must be less than or equal to: [{max_result_window}] but was \
+                 [{result_window}]. See the scroll api for a more efficient way to request large data sets. This limit \
+                 can be set by changing the [{INDEX_MAX_RESULT_WINDOW}] index level setting."
+            )));
+        }
         Ok(Translated {
             main,
             alias_filter,

@@ -20,6 +20,8 @@
 //     (AbstractIdFieldType.termsQuery / termQuery)
 //   server/src/main/java/org/elasticsearch/indices/IndicesModule.java
 //     (initBuiltInMetadataMappers: the metadata field names)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (getMaxResultWindow,
+//     getMaxTermsCount: the limits a query reads as it is built)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -131,10 +133,6 @@ const REGISTERED_QUERIES: &[&str] = &[
     "wrapper",
 ];
 
-/// IndexSettings.MAX_RESULT_WINDOW_SETTING default (the only value an index
-/// served here can have)
-const MAX_RESULT_WINDOW: usize = 10_000;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldKind {
     /// the `_id` metadata field: terms are Uid.encodeId bytes
@@ -185,12 +183,29 @@ pub struct NestedInfo {
     pub include_in_root: bool,
 }
 
-/// Full field path -> mapped field (a map of them), and the nested objects
-/// by path (NestedLookup).
+/// Full field path -> mapped field (a map of them), the nested objects
+/// by path (NestedLookup), and the index settings a query reads as it is
+/// built (SearchExecutionContext.getIndexSettings).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FieldMap {
     fields: std::collections::BTreeMap<String, MappedField>,
     pub nested: std::collections::BTreeMap<String, NestedInfo>,
+    pub limits: QueryLimits,
+}
+
+/// The search limits of an index (index.max_result_window,
+/// index.max_terms_count).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QueryLimits {
+    pub max_result_window: usize,
+    pub max_terms_count: usize,
+}
+
+impl Default for QueryLimits {
+    /// IndexSettings' defaults
+    fn default() -> Self {
+        QueryLimits { max_result_window: 10_000, max_terms_count: 65_536 }
+    }
 }
 
 impl FieldMap {
@@ -229,6 +244,11 @@ impl FieldTypes<'_> {
         match self {
             FieldTypes::Mapping(m) => m.get(field).map(|f| f.kind).unwrap_or(FieldKind::Unmapped),
         }
+    }
+
+    pub fn limits(&self) -> QueryLimits {
+        let FieldTypes::Mapping(m) = self;
+        m.limits
     }
 
     fn mapped(&self, field: &str) -> Option<&MappedField> {
@@ -665,7 +685,21 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let arr = spec
                 .as_array()
                 .ok_or_else(|| unsupported("[terms] lookup form is not supported yet"))?;
-            match types.kind(field) {
+            let kind = types.kind(field);
+            // doToQuery, once doRewrite left a mapped field with values;
+            // wrapped by SearchExecutionContext.toQuery
+            let max = types.limits().max_terms_count;
+            if kind != FieldKind::Unmapped && arr.len() > max {
+                return Err(err(
+                    "query_shard_exception",
+                    format!(
+                        "failed to create query: The number of terms [{}] used in the Terms Query request has exceeded the allowed maximum of [{max}]. \
+                         This maximum can be set by changing the [index.max_terms_count] index level setting.",
+                        arr.len()
+                    ),
+                ));
+            }
+            match kind {
                 FieldKind::Keyword | FieldKind::Text => Ok(Query::TermSet {
                     field: field.into(),
                     terms: arr
@@ -777,10 +811,12 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             if ids.is_empty() {
                 return Ok(Query::MatchNone);
             }
-            if ids.len() > MAX_RESULT_WINDOW {
+            // doToQuery, wrapped by SearchExecutionContext.toQuery
+            let max = types.limits().max_result_window;
+            if ids.len() > max {
                 return Err(err(
-                    "illegal_argument_exception",
-                    format!("Too many ids specified, allowed max result window is [{MAX_RESULT_WINDOW}]"),
+                    "query_shard_exception",
+                    format!("failed to create query: Too many ids specified, allowed max result window is [{max}]"),
                 ));
             }
             encoded_ids(&ids)
@@ -981,6 +1017,14 @@ pub fn parse_uri_query(q: &str, types: &FieldTypes) -> Result<Query, DslError> {
         .ok_or_else(|| unsupported(format!("query_string [{q}]: only field:value is supported yet")))?;
     if value.contains(' ') || field.contains(' ') {
         return Err(unsupported(format!("query_string [{q}]: only a single field:value clause is supported yet")));
+    }
+    // the classic query parser's syntax (operators, groups, ranges, boosts,
+    // fuzziness, wildcards, regular expressions, escapes, _exists_), which
+    // a single term or match query does not model
+    const SYNTAX: &[char] = &['!', '(', ')', ':', '^', '[', ']', '"', '{', '}', '~', '*', '?', '\\', '/'];
+    let syntax = |s: &str| s.is_empty() || s.contains(SYNTAX) || s.starts_with(['+', '-']);
+    if syntax(field) || syntax(value) || field == "_exists_" || matches!(value, "AND" | "OR" | "NOT" | "&&" | "||") {
+        return Err(unsupported(format!("query_string [{q}]: only a plain field:value term is supported yet")));
     }
     let body = serde_json::json!({ field: value });
     match types.kind(field) {
@@ -1197,6 +1241,30 @@ mod tests {
     }
 
     #[test]
+    fn index_limits_bound_terms_and_ids() {
+        let mut m = FieldMap::new();
+        m.insert("k".to_string(), MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists));
+        m.limits = QueryLimits { max_result_window: 2, max_terms_count: 2 };
+        let types = FieldTypes::Mapping(&m);
+        assert!(parse_query(&json!({"terms": {"k": ["a", "b"]}}), &types).is_ok());
+        let e = parse_query(&json!({"terms": {"k": ["a", "b", "a"]}}), &types).unwrap_err();
+        assert_eq!(
+            e.reason,
+            "failed to create query: The number of terms [3] used in the Terms Query request has exceeded the allowed \
+             maximum of [2]. This maximum can be set by changing the [index.max_terms_count] index level setting."
+        );
+        // an unmapped field rewrites to match_none first
+        assert!(matches!(parse_query(&json!({"terms": {"u": ["a", "b", "c"]}}), &types), Ok(Query::MatchNone)));
+        let e = parse_query(&json!({"ids": {"values": ["1", "2", "3"]}}), &types).unwrap_err();
+        assert_eq!(e.reason, "failed to create query: Too many ids specified, allowed max result window is [2]");
+        // query string syntax beyond a plain term
+        for q in ["k:a*", "k:/a.*/", "k:a~", "k:-a", "_exists_:k", "k:", "k:(a)", "k:a^2"] {
+            assert_eq!(parse_uri_query(q, &types).unwrap_err().kind, "unsupported_query_exception", "{q}");
+        }
+        assert!(parse_uri_query("k:a-b", &types).is_ok());
+    }
+
+    #[test]
     fn knn_queries_of_a_search_are_numbered() {
         let types = FieldTypes::Mapping(&FieldMap::new());
         let knn = json!({"knn": {"field": "v", "query_vector": [1]}});
@@ -1229,9 +1297,10 @@ mod tests {
         let e = failure(json!({"ids": {"values": ["1", ""]}}));
         assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", "Ids can't be empty"));
         assert_eq!(failure(json!({"term": {"_id": ""}})).reason, "Ids can't be empty");
-        let many: Vec<String> = (0..=MAX_RESULT_WINDOW).map(|i| i.to_string()).collect();
+        let many: Vec<String> = (0..=QueryLimits::default().max_result_window).map(|i| i.to_string()).collect();
         let e = failure(json!({"ids": {"values": many}}));
-        assert_eq!(e.reason, "Too many ids specified, allowed max result window is [10000]");
+        assert_eq!(e.kind, "query_shard_exception");
+        assert_eq!(e.reason, "failed to create query: Too many ids specified, allowed max result window is [10000]");
     }
 
     #[test]

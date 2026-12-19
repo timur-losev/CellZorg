@@ -35,6 +35,11 @@ A case is an object:
                          and its suppressed exceptions are compared as a
                          multiset, each exception still member for member
                          (root_cause, which follows the first, is left out)
+  root_cause_only        true for a search whose every shard fails: ES
+                         answers search_phase_execution_exception ("all
+                         shards failed"), this node the shards' failure
+                         itself (DIVERGENCES D-0001); the status and the
+                         root_cause member are compared, byte for byte
   delay                  seconds to wait before sending the case to either
                          node: for effects ES applies asynchronously after
                          acknowledging the previous request (the refresh
@@ -221,6 +226,16 @@ def label(c):
     return f"{c['method']} {c['path']} {body.replace(chr(10), '|')[:90]}"
 
 
+def root_causes(body):
+    """The root_cause member of an error response, re-serialized (the body
+    unchanged when it is no error)."""
+    try:
+        error = json.loads(body)["error"]
+        return json.dumps(error["root_cause"], separators=(",", ":"))
+    except (ValueError, KeyError, TypeError):
+        return body
+
+
 def run(path):
     expect_diff = os.path.basename(path).startswith("known-divergent-")
     cases = json.load(open(path, encoding="utf-8"))
@@ -245,6 +260,8 @@ def run(path):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         if c.get("unordered_elements"):
             es_body, cz_body = sort_elements(es_body, c["unordered_elements"]), sort_elements(cz_body, c["unordered_elements"])
+        if c.get("root_cause_only"):
+            es_body, cz_body = root_causes(es_body), root_causes(cz_body)
         # text Elasticsearch prints differently from one JVM to the next
         # (DIVERGENCES): each regex match is compared as "<masked>"
         for pattern in c.get("mask", []):

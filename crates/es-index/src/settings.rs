@@ -24,6 +24,8 @@
 //     (index.routing.rebalance.enable)
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (the index.mode values, LOOKUP's
 //     validateWithOtherSettings and IndexModeSettingsProvider)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (the search limits:
+//     MAX_RESULT_WINDOW_SETTING .. MAX_SLICES_PER_SCROLL)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -270,6 +272,8 @@ pub struct CreateIndexSettings {
     pub auto_expand: Option<AutoExpandReplicas>,
     /// index.mode as given (standard or lookup here)
     pub mode: Option<String>,
+    /// the search limits given (SEARCH_LIMIT_SETTINGS), as given
+    pub limit_settings: Vec<(String, String)>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -301,6 +305,44 @@ pub const INDEX_MODE: &str = "index.mode";
 
 /// IndexMetadata.INDEX_ROUTING_PATH (final, a string list)
 pub const INDEX_ROUTING_PATH: &str = "index.routing_path";
+
+/// IndexSettings: the int settings that bound what a search request may
+/// ask of an index (dynamic), as (key, default, minimum). The rescore
+/// window falls back to the result window.
+pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 8] = [
+    (INDEX_MAX_RESULT_WINDOW, 10_000, 1),
+    ("index.max_inner_result_window", 100, 1),
+    (INDEX_MAX_RESCORE_WINDOW, 10_000, 1),
+    ("index.max_docvalue_fields_search", 100, 0),
+    ("index.max_script_fields", 32, 0),
+    ("index.max_regex_length", 1_000, 1),
+    (INDEX_MAX_TERMS_COUNT, 65_536, 1),
+    ("index.max_slices_per_scroll", 1_024, 1),
+];
+pub const INDEX_MAX_RESULT_WINDOW: &str = "index.max_result_window";
+pub const INDEX_MAX_RESCORE_WINDOW: &str = "index.max_rescore_window";
+pub const INDEX_MAX_TERMS_COUNT: &str = "index.max_terms_count";
+
+pub fn is_search_limit(key: &str) -> bool {
+    SEARCH_LIMIT_SETTINGS.iter().any(|(k, ..)| *k == key)
+}
+
+/// Setting.intSetting's parser for a search limit.
+pub fn parse_search_limit(key: &str, text: &str) -> Result<i64, EsException> {
+    let (_, _, min) = SEARCH_LIMIT_SETTINGS.iter().find(|(k, ..)| *k == key).expect("a search limit");
+    parse_int_setting(text, *min, i32::MAX as i64, key)
+}
+
+/// A search limit of an index (Setting.get over its settings, whose
+/// values were validated as they were set).
+pub fn search_limit(get: &dyn Fn(&str) -> Option<String>, key: &str) -> i64 {
+    let (_, default, _) = SEARCH_LIMIT_SETTINGS.iter().find(|(k, ..)| *k == key).expect("a search limit");
+    match get(key) {
+        Some(text) => parse_search_limit(key, &text).unwrap_or(*default),
+        None if key == INDEX_MAX_RESCORE_WINDOW => search_limit(get, INDEX_MAX_RESULT_WINDOW),
+        None => *default,
+    }
+}
 
 /// IndexMode, in declaration order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,7 +418,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 20] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 28] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -397,6 +439,14 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 20] = [
     INDEX_ROUTING_REBALANCE_ENABLE,
     INDEX_MODE,
     INDEX_ROUTING_PATH,
+    SEARCH_LIMIT_SETTINGS[0].0,
+    SEARCH_LIMIT_SETTINGS[1].0,
+    SEARCH_LIMIT_SETTINGS[2].0,
+    SEARCH_LIMIT_SETTINGS[3].0,
+    SEARCH_LIMIT_SETTINGS[4].0,
+    SEARCH_LIMIT_SETTINGS[5].0,
+    SEARCH_LIMIT_SETTINGS[6].0,
+    SEARCH_LIMIT_SETTINGS[7].0,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -574,6 +624,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         allocation_settings: Vec::new(),
         auto_expand: None,
         mode: None,
+        limit_settings: Vec::new(),
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
@@ -581,7 +632,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_AUTO_EXPAND_REPLICAS
             || key == INDEX_ROUTING_REBALANCE_ENABLE
             || key == INDEX_MODE
-            || key == INDEX_ROUTING_PATH;
+            || key == INDEX_ROUTING_PATH
+            || is_search_limit(key);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -704,6 +756,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 }
                 // Setting.stringListSetting: no parse failure
                 INDEX_ROUTING_PATH => {}
+                k if is_search_limit(k) => {
+                    let text = raw.as_text().expect("not null");
+                    parse_search_limit(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
                 k if crate::index_sort::SORT_SETTINGS.contains(&k) => {
                     crate::index_sort::validate_sort_setting(k, raw_setting(raw).expect("not null"))?;
                     out.sort_settings.push((key.clone(), raw.clone()));
@@ -861,6 +918,25 @@ mod tests {
         assert_eq!(e.error_type, "illegal_argument_exception");
         let e = validate_create_settings(&flat(&[("number_of_shards", None)])).unwrap_err();
         assert_eq!(e.status, 500);
+    }
+
+    #[test]
+    fn search_limits_read_as_elasticsearch_does() {
+        let settings: BTreeMap<String, String> =
+            [("index.max_result_window".to_string(), "50".to_string())].into_iter().collect();
+        let get = |k: &str| settings.get(k).cloned();
+        assert_eq!(search_limit(&get, INDEX_MAX_RESULT_WINDOW), 50);
+        // the rescore window falls back to the result window
+        assert_eq!(search_limit(&get, INDEX_MAX_RESCORE_WINDOW), 50);
+        assert_eq!(search_limit(&get, INDEX_MAX_TERMS_COUNT), 65_536);
+        assert_eq!(
+            parse_search_limit(INDEX_MAX_RESULT_WINDOW, "0").unwrap_err().reason,
+            "Failed to parse value [0] for setting [index.max_result_window] must be >= 1"
+        );
+        assert!(parse_search_limit("index.max_script_fields", "0").is_ok());
+        // Setting.parseInt reads a long, then checks the int bounds
+        let e = parse_search_limit(INDEX_MAX_TERMS_COUNT, "2147483648").unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [2147483648] for setting [index.max_terms_count] must be <= 2147483647");
     }
 
     #[test]
