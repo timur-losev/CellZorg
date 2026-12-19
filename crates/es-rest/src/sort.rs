@@ -10,7 +10,7 @@
 //   index/fielddata/{IndexFieldData,IndexNumericFieldData}.java (missing values, reduced types)
 //   index/fielddata/fieldcomparator/{BytesRef,Long,Int,Float,HalfFloat,Double}*ComparatorSource.java
 //   index/mapper/{MappedFieldType,TextFieldMapper,BinaryFieldMapper,IdFieldMapper,
-//     TsidExtractingIdFieldMapper}.java,
+//     TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java,
 //     index/fielddata/plain/{AbstractPointIndexFieldData,BytesBinaryIndexFieldData}.java,
 //     index/mapper/vectors/VectorIndexFieldData.java (the fielddata and sort errors)
 //   index/query/SearchExecutionContext.java (buildAnonymousFieldType)
@@ -685,6 +685,10 @@ enum ValueFormat {
     /// DateTime: the field's formatter, or the requested format's
     /// (which also turns on formatSortValues)
     Date { field: &'static DateFormatter, custom: Option<DateFormatter> },
+    /// DocValueFormat.TIME_SERIES_ID
+    Tsid,
+    /// TimeSeriesRoutingHashFieldMapper's (Uid.decodeId)
+    RoutingHash,
 }
 
 /// One entry of a shard's sort (SortField and its DocValueFormat).
@@ -732,6 +736,10 @@ enum Kind {
     DenseVector,
     SeqNo,
     Index,
+    /// TimeSeriesIdFieldType (sorted doc values)
+    Tsid,
+    /// TimeSeriesRoutingHashFieldType (sorted doc values)
+    RoutingHash,
 }
 
 impl Kind {
@@ -858,8 +866,11 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     };
     let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
 
-    // context.getFieldType, else resolveUnmappedType
-    let resolved = if METADATA_FIELDS.contains(&f.field.as_str()) {
+    // context.getFieldType, else resolveUnmappedType (_tsid and
+    // _ts_routing_hash are field types of time_series indices only)
+    let time_series_field =
+        f.field == es_data::document::TSID_FIELD || f.field == es_data::document::TS_ROUTING_HASH_FIELD;
+    let resolved = if METADATA_FIELDS.contains(&f.field.as_str()) && (mapping.time_series.is_some() || !time_series_field) {
         match f.field.as_str() {
             // TsidExtractingIdFieldMapper's field type in a time_series
             // index, else IdFieldMapper's (indices.id_field_data.enabled)
@@ -873,6 +884,14 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             }
             "_seq_no" => Resolved { name: f.field.clone(), type_name: "_seq_no".into(), kind: Kind::SeqNo, doc_values: true, stored: true },
             "_index" => Resolved { name: f.field.clone(), type_name: "_index".into(), kind: Kind::Index, doc_values: true, stored: true },
+            "_tsid" => Resolved { name: f.field.clone(), type_name: "_tsid".into(), kind: Kind::Tsid, doc_values: true, stored: true },
+            "_ts_routing_hash" => Resolved {
+                name: f.field.clone(),
+                type_name: "_ts_routing_hash".into(),
+                kind: Kind::RoutingHash,
+                doc_values: true,
+                stored: true,
+            },
             other => return Err(EsException::not_supported(format!("sorting on the metadata field [{other}] is not supported yet"))),
         }
     } else {
@@ -951,7 +970,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
         Kind::Text { .. } => unreachable!("refused above"),
-        Kind::Keyword | Kind::Ip | Kind::Index => {
+        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
                 _ => None,
@@ -1004,7 +1023,18 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             // DocValueFormat.Decimal is not a date_time formatter
             return Err(EsException::illegal_argument("require a date_time formatter; got [decimal]"));
         }
+        // TimeSeriesIdFieldType.docValueFormat refuses a format;
+        // TimeSeriesRoutingHashFieldType's ignores it, and a format turns
+        // on formatSortValues, which wants a DateTime
+        (Kind::Tsid, Some(_)) => {
+            return Err(EsException::illegal_argument("Field [_tsid] of type [_tsid] doesn't support formats."))
+        }
+        (Kind::RoutingHash, Some(_)) => {
+            return Err(EsException::illegal_argument("require a date_time formatter; got [_ts_routing_hash]"))
+        }
         (_, Some(_)) => return Err(no_custom_format()),
+        (Kind::Tsid, None) => ValueFormat::Tsid,
+        (Kind::RoutingHash, None) => ValueFormat::RoutingHash,
         (Kind::Boolean, None) => ValueFormat::Boolean,
         (Kind::Ip, None) => ValueFormat::Ip,
         (_, None) => ValueFormat::Raw,
@@ -1430,6 +1460,15 @@ fn convert_after(f: &SortField, v: &AfterValue) -> Result<SortValue, EsException
             ValueFormat::Ip => {
                 es_data::inet::encode_as_ipv6(&text).map_err(EsException::illegal_argument)?.to_vec()
             }
+            // TimeSeriesIdDocValueFormat.parseBytesRef: Base64.getUrlDecoder
+            ValueFormat::Tsid => es_codec::uid::url_base64_decode(&text).ok_or_else(|| {
+                EsException::not_supported(format!(
+                    "a [search_after] value [{text}] of the sort on [_tsid] that is not URL-safe base64 with no bits past its last byte is not supported yet"
+                ))
+            })?,
+            // its parseBytesRef: Uid.encodeId
+            ValueFormat::RoutingHash if text.is_empty() => return Err(EsException::illegal_argument("Ids can't be empty")),
+            ValueFormat::RoutingHash => es_codec::uid::encode_id(&text),
             _ => text.into_bytes(),
         })),
     })
@@ -1456,6 +1495,10 @@ fn parse_long_format(format: &ValueFormat, text: &str) -> Result<i64, EsExceptio
         // DateTime.parseLong: its formatter's date math parser
         ValueFormat::Date { field, custom } => {
             crate::dsl::parse_date(custom.as_ref().unwrap_or(field), text, false).map_err(crate::action::dsl_exception)
+        }
+        // the formats of bytes sorts (they never sort as longs)
+        ValueFormat::Tsid | ValueFormat::RoutingHash => {
+            Err(EsException::not_supported(format!("a numeric [search_after] value [{text}] of a bytes sort is not supported yet")))
         }
     }
 }
@@ -1589,6 +1632,13 @@ pub fn render(values: &[SortValue], formats: &ShardSort) -> Result<String, EsExc
             SortValue::Bytes(None) => "null".to_string(),
             SortValue::Bytes(Some(b)) => match (format, <&[u8; 16]>::try_from(b.as_slice())) {
                 (ValueFormat::Ip, Ok(bytes)) => string(&es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                (ValueFormat::Tsid, _) => string(&es_data::time_series::format_tsid(b).ok_or_else(|| {
+                    EsException::not_supported(
+                        "a [_tsid] value that reads as a dimension map (as written before 8.13) is not supported yet",
+                    )
+                })?),
+                (ValueFormat::RoutingHash, _) if b.is_empty() => string(""),
+                (ValueFormat::RoutingHash, _) => string(&es_codec::uid::decode_id(b)),
                 _ => string(&String::from_utf8_lossy(b)),
             },
         });

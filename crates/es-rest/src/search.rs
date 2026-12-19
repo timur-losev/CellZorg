@@ -1321,6 +1321,9 @@ struct LeafFetch {
     vectors: Vec<(String, Vec<Option<Vec<u8>>>)>,
     /// the _version doc values, when a requested field reads them
     versions: Option<Vec<Vec<i64>>>,
+    /// the _tsid and _ts_routing_hash doc values (ordinals per doc and the
+    /// sorted terms), when a requested field reads them
+    time_series: Option<[Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>; 2]>,
     /// the doc values a synthetic source is rebuilt from
     columns: Option<SegmentColumns>,
     /// the docvalue_fields' columns
@@ -1500,6 +1503,13 @@ fn fetch_hit(
             Some(f) if f.needs_version() => leaf.seg.numeric_dv_by_doc("_version").map_err(internal)?,
             _ => None,
         };
+        let time_series = match fields {
+            Some(f) if f.needs_time_series() => Some([
+                leaf.seg.ordinal_dv_by_doc(es_data::document::TSID_FIELD).map_err(internal)?,
+                leaf.seg.ordinal_dv_by_doc(es_data::document::TS_ROUTING_HASH_FIELD).map_err(internal)?,
+            ]),
+            _ => None,
+        };
         let mut vectors = Vec::new();
         if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
             for (name, dv) in loader.patch_fields() {
@@ -1525,7 +1535,10 @@ fn fetch_hit(
             true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
             false => None,
         };
-        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions, columns, doc_columns, synthetic_ids });
+        stored.insert(
+            (shard, leaf_idx),
+            LeafFetch { docs, ignored, vectors, versions, time_series, columns, doc_columns, synthetic_ids },
+        );
     }
     let seg_fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
@@ -1604,7 +1617,13 @@ fn fetch_hit(
                 None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
             };
             let version = fetch.versions.as_ref().and_then(|v| v[local].first().copied());
-            let hit = HitData { id: &id, ignored: &ignored, version };
+            // a sorted doc value: one ordinal at most
+            let ts_value = |i: usize| {
+                fetch.time_series.as_ref().and_then(|c| c[i].as_ref()).and_then(|(ords, terms)| {
+                    ords[local].first().map(|&o| terms[o as usize].as_slice())
+                })
+            };
+            let hit = HitData { id: &id, ignored: &ignored, version, tsid: ts_value(0), routing_hash: ts_value(1) };
             fetcher.fetch(&map, &hit)?
         }
         None => Vec::new(),

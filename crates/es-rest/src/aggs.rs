@@ -13,7 +13,11 @@
 //   DocValueFormat.java
 //   aggregations/bucket/DocCountProvider.java
 //   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder)
-//   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues)
+//   aggregations/support/ValuesSourceRegistry.java (getAggregator: an unsupported source)
+//   aggregations/metrics/ValueCountAggregator.java (the values of a bytes source)
+//   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues;
+//   index/mapper/{IdFieldMapper,TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,
+//   TimeSeriesRoutingHashFieldMapper}.java: fielddataBuilder, docValueFormat)
 //
 // Top-level aggregations over the query's live matching docs, from doc
 // values: `terms` on keyword and long/integer/date fields (order _count desc
@@ -55,6 +59,21 @@ pub enum AggKind {
     Avg,
     ValueCount,
     Stats,
+}
+
+impl AggKind {
+    /// The aggregation's type name (ValuesSourceRegistry's key)
+    fn name(&self) -> &'static str {
+        match self {
+            AggKind::Terms { .. } => "terms",
+            AggKind::Min => "min",
+            AggKind::Max => "max",
+            AggKind::Sum => "sum",
+            AggKind::Avg => "avg",
+            AggKind::ValueCount => "value_count",
+            AggKind::Stats => "stats",
+        }
+    }
 }
 
 pub struct AggSpec {
@@ -212,10 +231,34 @@ pub(crate) fn date_value_string(f: &DateFormatter, millis: i64) -> Result<String
 pub enum TermBuckets {
     /// UnmappedTerms: cannot lead the reduction
     Unmapped,
-    /// StringTerms
-    Bytes(Vec<(Vec<u8>, u64)>),
+    /// StringTerms, the keys in the field's DocValueFormat
+    Bytes(KeyFormat, Vec<(Vec<u8>, u64)>),
     /// LongTerms (long, integer and date fields)
     Long(Format, Vec<(i64, u64)>),
+}
+
+/// The DocValueFormat of a StringTerms key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFormat {
+    /// DocValueFormat.RAW: the UTF-8 term
+    Raw,
+    /// DocValueFormat.TIME_SERIES_ID
+    Tsid,
+    /// TimeSeriesRoutingHashFieldMapper's: Uid.decodeId of the term
+    RoutingHash,
+}
+
+impl KeyFormat {
+    fn format(self, term: &[u8]) -> Result<String, DslError> {
+        Ok(match self {
+            KeyFormat::Raw => String::from_utf8_lossy(term).into_owned(),
+            KeyFormat::Tsid => es_data::time_series::format_tsid(term).ok_or_else(|| {
+                unsupported("a [_tsid] value that reads as a dimension map (as written before 8.13) is not supported yet")
+            })?,
+            KeyFormat::RoutingHash if term.is_empty() => String::new(),
+            KeyFormat::RoutingHash => es_codec::uid::decode_id(term),
+        })
+    }
 }
 
 /// One shard's result of one aggregation: the InternalAggregation it
@@ -293,6 +336,34 @@ pub fn collect(
     for spec in specs {
         let kind = types.kind(&spec.field);
         // ValuesSourceConfig.resolve: the field type's fielddataBuilder
+        // (TsidExtractingIdFieldMapper's in a time_series index, else
+        // IdFieldMapper's, behind indices.id_field_data.enabled, which
+        // is off)
+        if kind == FieldKind::Id {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: if types.time_series() {
+                    "Fielddata is not supported on [_id] field in [time_series] indices"
+                } else {
+                    "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled"
+                }
+                .into(),
+                to_query_cause: None,
+            });
+        }
+        // the ordinal doc values of a keyword field, _tsid and
+        // _ts_routing_hash (CoreValuesSourceType.KEYWORD), with the type
+        // name and the format of their keys
+        let bytes_source = match kind {
+            FieldKind::Keyword => {
+                Some((types.mapped(&spec.field).map_or("keyword", |m| m.type_name), KeyFormat::Raw))
+            }
+            FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
+            FieldKind::Unsupported if spec.field == es_data::document::TS_ROUTING_HASH_FIELD => {
+                Some(("_ts_routing_hash", KeyFormat::RoutingHash))
+            }
+            _ => None,
+        };
         // (MappedFieldType.failIfNoDocValues for keyword, numeric and date
         // fields)
         if let Some(m) = types.mapped(&spec.field) {
@@ -312,7 +383,8 @@ pub fn collect(
                 let shard_size = suggest_shard_side_queue_size(*size);
                 match kind {
                     FieldKind::Unmapped => ShardAgg::Terms { buckets: TermBuckets::Unmapped, other: 0, shard_size },
-                    FieldKind::Keyword => {
+                    _ if bytes_source.is_some() => {
+                        let format = bytes_source.expect("a bytes source").1;
                         let mut counts: HashMap<Vec<u8>, u64> = HashMap::new();
                         for (leaf, docs) in reader.leaves.iter().zip(matching) {
                             let Some((ords, terms)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
@@ -326,7 +398,7 @@ pub fn collect(
                             }
                         }
                         let (buckets, other) = shard_top(counts, shard_size);
-                        ShardAgg::Terms { buckets: TermBuckets::Bytes(buckets), other, shard_size }
+                        ShardAgg::Terms { buckets: TermBuckets::Bytes(format, buckets), other, shard_size }
                     }
                     FieldKind::Date(_) | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
                         let mut counts: HashMap<i64, u64> = HashMap::new();
@@ -360,6 +432,31 @@ pub fn collect(
                         )))
                     }
                 }
+            }
+            // ValueCountAggregator counts the values of any source; the
+            // numeric metrics are not registered for KEYWORD
+            // (ValuesSourceRegistry.getAggregator)
+            _ if bytes_source.is_some() => {
+                let (type_name, _) = bytes_source.expect("a bytes source");
+                if !matches!(spec.kind, AggKind::ValueCount) {
+                    return Err(DslError {
+                        kind: "illegal_argument_exception",
+                        reason: format!(
+                            "Field [{}] of type [{type_name}] is not supported for aggregation [{}]",
+                            spec.field,
+                            spec.kind.name()
+                        ),
+                        to_query_cause: None,
+                    });
+                }
+                let mut count = 0u64;
+                for (leaf, docs) in reader.leaves.iter().zip(matching) {
+                    let Some((ords, _)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
+                        continue;
+                    };
+                    count += docs.iter().map(|d| ords[*d as usize].len() as u64).sum::<u64>();
+                }
+                ShardAgg::Metric { format: Format::Raw, mapped: true, count, min: f64::INFINITY, max: f64::NEG_INFINITY, sum: 0.0 }
             }
             _ => {
                 let integral = matches!(kind, FieldKind::Number(t) if t.is_integral());
@@ -459,13 +556,22 @@ fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result
         TermBuckets::Long(f, _) => Some(*f),
         _ => None,
     };
+    let key_format = match terms(aggs[leader]).0 {
+        TermBuckets::Bytes(f, _) => *f,
+        _ => KeyFormat::Raw,
+    };
     let mut merged: BTreeMap<Key, u64> = BTreeMap::new();
     let (mut other, mut sum_error) = (0u64, 0u64);
     for agg in &aggs[leader..] {
         let (buckets, shard_other, shard_size) = terms(agg);
         let counts: Vec<(Key, u64)> = match (buckets, format) {
             (TermBuckets::Unmapped, _) => continue,
-            (TermBuckets::Bytes(b), None) => b.iter().map(|(k, c)| (Key::Bytes(k.clone()), *c)).collect(),
+            (TermBuckets::Bytes(f, b), None) if *f == key_format => b.iter().map(|(k, c)| (Key::Bytes(k.clone()), *c)).collect(),
+            (TermBuckets::Bytes(..), None) => {
+                return Err(unsupported(format!(
+                    "terms aggregation [{name}] over fields with different formats in different indices is not supported yet"
+                )))
+            }
             (TermBuckets::Long(_, b), Some(_)) => b.iter().map(|(k, c)| (Key::Long(*k), *c)).collect(),
             // AggregationErrors.reduceTypeMismatch
             _ => {
@@ -495,7 +601,7 @@ fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result
         .iter()
         .map(|(k, c)| {
             Ok(match (k, format) {
-                (Key::Bytes(b), _) => format!(r#"{{"key":{},"doc_count":{c}}}"#, string(&String::from_utf8_lossy(b))),
+                (Key::Bytes(b), _) => format!(r#"{{"key":{},"doc_count":{c}}}"#, string(&key_format.format(b)?)),
                 (Key::Long(v), Some(Format::Date(f))) => {
                     format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}}}"#, string(&date_value_string(f, *v)?))
                 }
@@ -674,6 +780,22 @@ mod tests {
     }
 
     #[test]
+    fn formatted_keys_keep_the_order_of_their_bytes() {
+        // _ts_routing_hash keys show as Uid.decodeId (base64 here): 0x10...
+        // sorts before 0xF0... though "8AAAAA" < "EAAAAA" as text
+        let specs = [spec("t", AggKind::Terms { size: 10 })];
+        let buckets = vec![(vec![0xF0, 0, 0, 0], 2), (vec![0x10, 0, 0, 0], 2)];
+        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, buckets), other: 0, shard_size: 25 }];
+        assert_eq!(
+            reduce(&specs, &[shard]).unwrap(),
+            r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"EAAAAA","doc_count":2},{"key":"8AAAAA","doc_count":2}]}}"#
+        );
+        // a _tsid whose first byte is 0 reads as an empty dimension map
+        assert!(KeyFormat::Tsid.format(&[0, 1, 2]).is_err());
+        assert_eq!(KeyFormat::Tsid.format(&[0x24, 0x7b]).unwrap(), "JHs");
+    }
+
+    #[test]
     fn terms_reduce_sums_by_key_and_bounds_the_error() {
         // size 1: shard_size 11; a shard with more than 11 terms fills its queue
         let specs = [spec("t", AggKind::Terms { size: 1 })];
@@ -695,7 +817,7 @@ mod tests {
             reduce(&specs, &shards).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":5,"doc_count":4}]}}"#
         );
-        let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(vec![(b"a".to_vec(), 1)]), other: 0, shard_size: 11 };
+        let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, vec![(b"a".to_vec(), 1)]), other: 0, shard_size: 11 };
         let shards = vec![vec![bytes], vec![long_terms(&[(5, 4)], 1)]];
         assert_eq!(reduce(&specs, &shards).unwrap_err().kind, "unsupported_query_exception");
     }

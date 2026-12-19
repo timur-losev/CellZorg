@@ -505,8 +505,14 @@ impl DocValue {
             (DocValue::Index(name), _) => vec![Fetched::Str(name.clone())],
             (DocValue::Tsid(_), LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()
-                .map(|&o| Fetched::Str(es_data::time_series::encode_tsid(&terms[o as usize])))
-                .collect(),
+                .map(|&o| {
+                    es_data::time_series::format_tsid(&terms[o as usize]).map(Fetched::Str).ok_or_else(|| {
+                        EsException::not_supported(
+                            "a [_tsid] value that reads as a dimension map (as written before 8.13) is not supported yet",
+                        )
+                    })
+                })
+                .collect::<Result<_, _>>()?,
             (DocValue::RoutingHash(_), LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()
                 .map(|&o| Fetched::Str(es_codec::uid::decode_id(&terms[o as usize])))

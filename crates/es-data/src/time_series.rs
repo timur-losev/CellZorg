@@ -17,6 +17,10 @@
 //     extractRoutingHashFromSyntheticId, tsidDescription)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesRoutingHashFieldMapper.java (encode, decode)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (encodeTsid)
+//   server/src/main/java/org/elasticsearch/index/mapper/RoutingPathFields.java (decodeAsMap)
+//   server/src/main/java/org/elasticsearch/search/DocValueFormat.java (TimeSeriesIdDocValueFormat.format)
+//   server/src/main/java/org/elasticsearch/common/io/stream/ByteBufferStreamInput.java (readVInt, read,
+//     readSlicedBytesReference, skip)
 //
 // The identity of a time series document. Its dimension values, encoded per
 // type, hash into the _tsid (RoutingPathFields.buildHash). The coordinating
@@ -318,6 +322,129 @@ pub fn encode_tsid(tsid: &[u8]) -> String {
     es_codec::uid::base64_url_nopad(tsid)
 }
 
+/// DocValueFormat.TIME_SERIES_ID.format: how a _tsid doc value shows in
+/// a response. A _tsid written before 8.13 was the dimension map itself,
+/// so RoutingPathFields.decodeAsMap reads it first, and only when that
+/// throws does the value show as encodeTsid. A hashed _tsid usually throws
+/// there, but not always (one whose first byte is 0 reads as an empty
+/// map). None: the bytes read as a map, or whether they do depends on
+/// bytes past their end (see `decode_as_map`).
+pub fn format_tsid(tsid: &[u8]) -> Option<String> {
+    match decode_as_map(tsid) {
+        MapDecode::Throws => Some(encode_tsid(tsid)),
+        MapDecode::Map | MapDecode::Unknown => None,
+    }
+}
+
+/// What RoutingPathFields.decodeAsMap makes of some bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MapDecode {
+    /// it throws (an IOException, an IllegalArgumentException or a
+    /// runtime exception from decoding a string)
+    Throws,
+    /// it returns a map
+    Map,
+    /// it returns a map or throws, depending on bytes past the end: the
+    /// stream (a ByteBufferStreamInput) bounds its own reads, but a string
+    /// it slices may run past the end, and BytesRef.utf8ToString reads
+    /// the slice's backing array as far as the bytes say
+    Unknown,
+}
+
+/// RoutingPathFields.decodeAsMap over a ByteBufferStreamInput of the
+/// bytes (BytesArray.streamInput): a vInt entry count, then per entry a
+/// name (a vInt length and UTF-8 bytes), a type byte and its value.
+fn decode_as_map(bytes: &[u8]) -> MapDecode {
+    struct In<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+        past_end: bool,
+    }
+    impl In<'_> {
+        /// ByteBuffer.get: None at the end (BufferUnderflowException, an
+        /// EOFException)
+        fn get(&mut self) -> Option<u8> {
+            let b = *self.bytes.get(self.pos)?;
+            self.pos += 1;
+            Some(b)
+        }
+
+        /// ByteBufferStreamInput.readVInt(ByteBuffer): None when it throws
+        fn read_vint(&mut self) -> Option<i32> {
+            let mut i = 0i32;
+            for shift in [0, 7, 14, 21] {
+                let b = self.get()? as i8;
+                i |= ((b as i32) & 0x7F) << shift;
+                if b >= 0 {
+                    return Some(i);
+                }
+            }
+            let b = self.get()?;
+            i |= ((b as i32) & 0x0F) << 28;
+            (b & 0xF0 == 0).then_some(i)
+        }
+
+        /// readSlicedBytesReference().utf8ToString(): false when it
+        /// throws. The slice starts at the position and is skipped (to
+        /// the end at most); a negative length throws (the skip moves
+        /// backwards or fails, then new char[length] fails)
+        fn read_string(&mut self) -> bool {
+            let Some(len) = self.read_vint() else { return false };
+            let Ok(len) = usize::try_from(len) else { return false };
+            let start = self.pos;
+            self.pos = start + len.min(self.bytes.len() - start);
+            match core_codec_lucene::unicode_util::utf8_to_utf16(self.bytes, start, len) {
+                Ok(_) => true,
+                Err(core_codec_lucene::unicode_util::Utf8Failure::OutputOverflow) => false,
+                // the bytes past the end decide it: an exception where the
+                // backing array ends, garbage where it goes on
+                Err(core_codec_lucene::unicode_util::Utf8Failure::ReadPastArray) => {
+                    self.past_end = true;
+                    true
+                }
+            }
+        }
+
+        /// readLong (ByteBuffer.getLong): false at the end
+        fn skip_long(&mut self) -> bool {
+            if self.bytes.len() - self.pos < 8 {
+                return false;
+            }
+            self.pos += 8;
+            true
+        }
+    }
+
+    let mut input = In { bytes, pos: 0, past_end: false };
+    // new LinkedHashMap<>(size) throws on a negative size
+    let Some(size) = input.read_vint().filter(|s| *s >= 0) else {
+        return MapDecode::Throws;
+    };
+    for _ in 0..size {
+        if !input.read_string() {
+            return MapDecode::Throws;
+        }
+        // read(): -1 at the end, an unknown type
+        let ok = match input.get() {
+            Some(b's') => input.read_string(),
+            Some(b'l' | b'u' | b'd') => input.skip_long(),
+            Some(b'b') => {
+                input.get();
+                true
+            }
+            _ => false,
+        };
+        if !ok {
+            return MapDecode::Throws;
+        }
+    }
+    if input.past_end {
+        MapDecode::Unknown
+    } else {
+        MapDecode::Map
+    }
+}
+
 /// TsidExtractingIdFieldMapper.tsidDescription: the encoded _tsid, cut
 /// after 1000 characters.
 pub fn tsid_description(tsid: &[u8]) -> String {
@@ -331,6 +458,37 @@ pub fn tsid_description(tsid: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tsid_shows_as_base64_unless_it_reads_as_a_dimension_map() {
+        let mut fields = RoutingPathFields::default();
+        fields.add_string("metricset", b"pod").unwrap();
+        let hashed = fields.build_hash();
+        assert_eq!(decode_as_map(&hashed), MapDecode::Throws);
+        assert_eq!(format_tsid(&hashed).as_deref(), Some("JNu4XCk2JFwjn2IrkVkU1sr76qjIYKkNCY7xjLbhVO-UYxEalg"));
+        // a first byte of 0: an empty map, whatever follows
+        let mut zero = hashed.clone();
+        zero[0] = 0;
+        assert_eq!(decode_as_map(&zero), MapDecode::Map);
+        assert_eq!(format_tsid(&zero), None);
+        // a map as written before 8.13: {"a": "b", "n": 7, "t": true}
+        let mut map = vec![3, 1, b'a', b's', 1, b'b', 1, b'n', b'l'];
+        map.extend_from_slice(&7i64.to_be_bytes());
+        map.extend_from_slice(&[1, b't', b'b', b't']);
+        assert_eq!(decode_as_map(&map), MapDecode::Map);
+        // cut short: the long has no 8 bytes left
+        assert_eq!(decode_as_map(&map[..12]), MapDecode::Throws);
+        // an unknown type byte, a broken 5-byte vInt, a negative size
+        assert_eq!(decode_as_map(&[1, 1, b'a', b'x']), MapDecode::Throws);
+        assert_eq!(decode_as_map(&[0xff, 0xff, 0xff, 0xff, 0x1f]), MapDecode::Throws);
+        assert_eq!(decode_as_map(&[0xff, 0xff, 0xff, 0xff, 0x0f]), MapDecode::Throws);
+        // the last string runs past the end: its bytes decide
+        assert_eq!(decode_as_map(&[1, 1, b'a', b's', 5, b'b']), MapDecode::Unknown);
+        // a name running past the end leaves no type byte: it throws
+        assert_eq!(decode_as_map(&[1, 9, b'a']), MapDecode::Throws);
+        // a 4-byte sequence ending a 1-byte string overflows its char[]
+        assert_eq!(decode_as_map(&[1, 1, 0xf0, 0x9f, 0x98, 0x80, b'b', 0]), MapDecode::Throws);
+    }
 
     /// {"metricset": "pod"} at 2021-04-28T18:50:04.467Z, as a 9.6.0 node
     /// indexed it (_tsid and _ts_routing_hash docvalue_fields, _id).

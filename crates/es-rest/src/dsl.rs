@@ -231,6 +231,9 @@ pub struct FieldMap {
     fields: std::collections::BTreeMap<String, MappedField>,
     pub nested: std::collections::BTreeMap<String, NestedInfo>,
     pub limits: QueryLimits,
+    /// a time_series index: only its mappings hold the _tsid and
+    /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
+    pub time_series: bool,
 }
 
 /// The search limits of an index (index.max_result_window,
@@ -282,7 +285,7 @@ impl FieldTypes<'_> {
         if field == "_id" {
             return FieldKind::Id;
         }
-        if METADATA_FIELDS.contains(&field) {
+        if self.is_metadata(field) {
             return FieldKind::Unsupported;
         }
         match self {
@@ -293,6 +296,20 @@ impl FieldTypes<'_> {
     pub fn limits(&self) -> QueryLimits {
         let FieldTypes::Mapping(m) = self;
         m.limits
+    }
+
+    /// The index is in the time_series mode.
+    pub fn time_series(&self) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        m.time_series
+    }
+
+    /// A metadata field type of this index: _tsid and _ts_routing_hash
+    /// exist only in time_series indices (elsewhere they are unmapped).
+    pub(crate) fn is_metadata(&self, field: &str) -> bool {
+        METADATA_FIELDS.contains(&field)
+            && (self.time_series()
+                || (field != es_data::document::TSID_FIELD && field != es_data::document::TS_ROUTING_HASH_FIELD))
     }
 
     pub(crate) fn mapped(&self, field: &str) -> Option<&MappedField> {
@@ -335,10 +352,10 @@ impl FieldTypes<'_> {
     pub(crate) fn matching_field_names(&self, pattern: &str) -> Result<Vec<String>, DslError> {
         let FieldTypes::Mapping(m) = self;
         if !crate::glob::is_simple_match_pattern(pattern) {
-            let known = METADATA_FIELDS.contains(&pattern) || m.contains_key(pattern);
+            let known = self.is_metadata(pattern) || m.contains_key(pattern);
             return Ok(if known { vec![pattern.to_string()] } else { Vec::new() });
         }
-        if let Some(meta) = METADATA_FIELDS.iter().find(|f| crate::glob::glob_match(pattern, f)) {
+        if let Some(meta) = METADATA_FIELDS.iter().find(|f| self.is_metadata(f) && crate::glob::glob_match(pattern, f)) {
             return Err(unsupported(format!(
                 "a field pattern [{pattern}] that matches the metadata field [{meta}] is not supported yet"
             )));
@@ -498,6 +515,7 @@ fn mapped_indexed(def: &Value) -> bool {
 /// metrics and, with doc values skippers, its keywords, numbers, booleans
 /// and ips index nothing), and a skipper leaves a date without points.
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
+    fields.time_series = mapping.time_series.is_some();
     for (path, f) in fields.iter_mut() {
         if !matches!(f.kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(_) | FieldKind::Boolean | FieldKind::Ip) {
             continue;
@@ -949,6 +967,13 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     crate::ip_query::terms_query(field, arr, points).map_err(to_query_failure)?
                 }
                 FieldKind::Unmapped => Query::MatchNone,
+                // MappedFieldType.termsQuery: the termQuery of each value,
+                // which these two refuse
+                FieldKind::Unsupported
+                    if field == es_data::document::TSID_FIELD || field == es_data::document::TS_ROUTING_HASH_FIELD =>
+                {
+                    return Err(err("query_shard_exception", format!("failed to create query: [{field}] is not searchable")))
+                }
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
             named(cx, "terms", name, Query::boosted(q, boost))

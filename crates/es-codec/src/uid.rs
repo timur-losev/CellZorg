@@ -95,6 +95,25 @@ fn base64_url_decode(s: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Base64.getUrlDecoder().decode where its bytes are certain: URL-safe
+/// symbols, unpadded or padded with `=` to a multiple of 4 (the decoder
+/// takes padding as the end of the data without requiring it), and no
+/// bits set past the last byte. None for anything else, which the decoder
+/// rejects or reads leniently; callers refuse those. (Plumbing over
+/// isURLBase64WithoutPadding, no further port.)
+pub fn url_base64_decode(text: &str) -> Option<Vec<u8>> {
+    let unpadded = match text.len() % 4 {
+        0 if text.ends_with("==") => &text[..text.len() - 2],
+        0 if text.ends_with('=') => &text[..text.len() - 1],
+        _ => text,
+    };
+    let padded = unpadded.len() != text.len();
+    if (padded && unpadded.len() % 4 == 0) || !is_url_base64_without_padding(unpadded) {
+        return None;
+    }
+    Some(base64_url_decode(unpadded.as_bytes()))
+}
+
 /// Uid.decodeId: 0xFE numeric BCD (0xF terminator), 0xFF UTF-8, otherwise
 /// URL-safe unpadded base64 of the bytes (0xFD escape byte stripped).
 pub fn decode_id(b: &[u8]) -> String {
@@ -141,6 +160,19 @@ pub fn base64_url_nopad(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_base64_decodes_only_certain_input() {
+        assert_eq!(url_base64_decode(""), Some(vec![]));
+        assert_eq!(url_base64_decode("QUJD"), Some(b"ABC".to_vec()));
+        assert_eq!(url_base64_decode("QQ"), Some(b"A".to_vec()));
+        assert_eq!(url_base64_decode("QQ=="), Some(b"A".to_vec()));
+        assert_eq!(url_base64_decode("QUI="), Some(b"AB".to_vec()));
+        assert_eq!(url_base64_decode("_-8"), Some(vec![0xff, 0xef]));
+        for bad in ["A", "QR", "QQ=", "Q===", "QUJD====", "!!", "QU+D", "QU/D", "QQ==QQ"] {
+            assert_eq!(url_base64_decode(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn numeric_ids_round_trip() {

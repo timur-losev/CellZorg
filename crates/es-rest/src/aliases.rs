@@ -392,13 +392,14 @@ fn alias_from_xcontent(c: &mut Cursor) -> Result<(String, AliasMetadata), EsExce
 /// AliasValidator.validateAliasFilter: the filter must parse as a query
 /// against the index's mappings.
 pub fn validate_alias_filter(meta: &IndexMetadata, alias: &str, filter: &[u8]) -> Result<(), EsException> {
-    let kinds = match &meta.mapping {
+    let mut kinds = match &meta.mapping {
         Some(bytes) => {
             let mapping: Value = serde_json::from_slice(bytes).map_err(|e| EsException::internal(e.to_string()))?;
             dsl::kinds_from_mapping(&mapping)
         }
-        None => Default::default(),
+        None => dsl::FieldMap::default(),
     };
+    kinds.time_series = meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series"));
     let failed = |cause: EsException| {
         EsException::illegal_argument(format!("failed to parse filter for alias [{alias}]")).with_cause(cause)
     };

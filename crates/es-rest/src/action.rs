@@ -150,7 +150,8 @@ impl Node {
         let mut statics = BTreeMap::new();
         for (name, f) in indices.foreign() {
             let setting = |k: &str| f.metadata.pointer(&format!("/settings/{k}")).and_then(Value::as_str).map(str::to_string);
-            let kinds = f.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+            let mut kinds = f.mapping.as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+            kinds.time_series = setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series"));
             let closed = f.metadata.get("state").and_then(Value::as_str) == Some("close");
             statics.insert(
                 name.clone(),

@@ -52,6 +52,7 @@ pub mod segment_writer;
 mod sorter;
 pub mod terms;
 pub mod terms_writer;
+pub mod unicode_util;
 pub mod vectors;
 pub mod hnsw;
 pub mod java_math;

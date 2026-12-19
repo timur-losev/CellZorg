@@ -10,6 +10,8 @@
 //   index/mapper/Mapper.java (IgnoreAbove), common/Numbers.java (toLong), core/Booleans.java
 //   index/mapper/vectors/{DenseVectorFieldMapper,DenseVectorSourceValueFetcher}.java
 //   index/mapper/{Id,Index,Ignored,Version,Source,SeqNo,FieldNames,NestedPath}FieldMapper.java
+//   index/mapper/{TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java (valueFetcher,
+//     docValueFormat)
 //   index/mapper/FieldTypeLookup.java (getMatchingFieldNames, sourcePaths)
 //   common/xcontent/support/XContentMapValues.java (extractValue, extractRawValues)
 //   common/document/DocumentField.java, search/SearchHit.java (fields, ignored_field_values)
@@ -175,6 +177,9 @@ pub(crate) struct HitData<'a> {
     pub(crate) ignored: &'a [String],
     /// the _version doc value
     pub(crate) version: Option<i64>,
+    /// the _tsid and _ts_routing_hash doc values (sorted doc values)
+    pub(crate) tsid: Option<&'a [u8]>,
+    pub(crate) routing_hash: Option<&'a [u8]>,
 }
 
 /// How a source value of one field type is parsed.
@@ -212,6 +217,10 @@ enum ValueFetcher {
     Ignored,
     /// DocValueFetcher(_version)
     Version,
+    /// DocValueFetcher(_tsid), DocValueFormat.TIME_SERIES_ID
+    Tsid,
+    /// DocValueFetcher(_ts_routing_hash), Uid.decodeId
+    RoutingHash,
 }
 
 /// FieldFetcher: the requested fields of one index, with their fetchers.
@@ -259,12 +268,17 @@ impl FieldFetcher {
     /// name), sorted by name, each with its type's fetcher.
     pub(crate) fn create(mapping: &Mapping, index: &str, fields: &[FieldAndFormat]) -> Result<FieldFetcher, EsException> {
         let mapped = mapped_fields(mapping);
+        // _tsid and _ts_routing_hash are field types of time_series
+        // indices only (elsewhere unmapped names)
+        let time_series = mapping.time_series.is_some();
         let mut unmapped_patterns: Vec<String> = Vec::new();
         // (field, matching pattern, format, fetcher source)
         let mut resolved: Vec<(String, Option<String>, Option<String>, Resolved)> = Vec::new();
         for f in fields {
             let pattern = f.field.as_str();
-            let is_metadata = METADATA_FIELDS.contains(&pattern);
+            let is_metadata = METADATA_FIELDS.contains(&pattern)
+                && (time_series
+                    || (pattern != es_data::document::TSID_FIELD && pattern != es_data::document::TS_ROUTING_HASH_FIELD));
             // FetchFieldsPhase: stored metadata fields (_routing,
             // _ignored_source) go to the metadata fetcher
             if matches!(pattern, "_routing" | "_ignored_source") {
@@ -338,6 +352,11 @@ impl FieldFetcher {
         self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Version))
     }
 
+    /// The hit reads its _tsid and _ts_routing_hash doc values.
+    pub(crate) fn needs_time_series(&self) -> bool {
+        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Tsid | ValueFetcher::RoutingHash))
+    }
+
     /// FieldFetcher.fetch: the fields with values or ignored values, in
     /// the order of the HashMap it fills (in field order, then the
     /// unmapped fields); fetch_doc_fields::hit_fields orders them as the
@@ -383,6 +402,13 @@ fn metadata_fetcher(field: &str, format: Option<&str>, index: &str) -> Result<Va
         "_index" => Ok(ValueFetcher::Index(index.to_string())),
         "_ignored" => no_custom_format("_ignored").map(|_| ValueFetcher::Ignored),
         "_version" => no_custom_format("_version").map(|_| ValueFetcher::Version),
+        // TimeSeriesIdFieldType.docValueFormat refuses any format;
+        // TimeSeriesRoutingHashFieldType's ignores it
+        "_tsid" => match format {
+            Some(_) => Err(fetch_error(field, None, "Field [_tsid] of type [_tsid] doesn't support formats.")),
+            None => Ok(ValueFetcher::Tsid),
+        },
+        "_ts_routing_hash" => Ok(ValueFetcher::RoutingHash),
         "_source" | "_seq_no" | "_field_names" | "_nested_path" => {
             Err(fetch_error(field, None, format!("Cannot fetch values for internal field [{field}].")))
         }
@@ -534,6 +560,20 @@ impl ValueFetcher {
             ValueFetcher::Index(name) => Ok(vec![Fetched::Str(name.clone())]),
             ValueFetcher::Ignored => Ok(hit.ignored.iter().map(|s| Fetched::Str(s.clone())).collect()),
             ValueFetcher::Version => Ok(hit.version.map(Fetched::Long).into_iter().collect()),
+            ValueFetcher::Tsid => hit
+                .tsid
+                .map(|t| {
+                    es_data::time_series::format_tsid(t).map(Fetched::Str).ok_or_else(|| {
+                        EsException::not_supported(
+                            "a [_tsid] value that reads as a dimension map (as written before 8.13) is not supported yet",
+                        )
+                    })
+                })
+                .into_iter()
+                .collect(),
+            ValueFetcher::RoutingHash => {
+                Ok(hit.routing_hash.filter(|h| !h.is_empty()).map(|h| Fetched::Str(es_codec::uid::decode_id(h))).into_iter().collect())
+            }
         }
     }
 }
