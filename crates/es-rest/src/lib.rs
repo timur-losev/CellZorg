@@ -18,6 +18,7 @@ pub mod close_open;
 pub mod documents;
 pub mod dsl;
 pub mod fetch_fields;
+pub mod get_field_mapping;
 pub mod get_index;
 pub use es_index::glob;
 pub mod health;

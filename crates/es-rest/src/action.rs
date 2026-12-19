@@ -224,7 +224,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
-    "indices.put_settings", "indices.add_block", "indices.remove_block",
+    "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -564,6 +564,15 @@ impl Node {
             ("GET", [index, "_mapping" | "_mappings"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.get_mapping", Box::new(|r| crate::get_index::get_mapping(self, r)))
+            }
+            // RestGetFieldMappingAction
+            ("GET", ["_mapping", "field", fields]) => {
+                bind(r, &[("fields", fields)]);
+                ("indices.get_field_mapping", Box::new(|r| crate::get_field_mapping::get_field_mapping(self, r)))
+            }
+            ("GET", [index, "_mapping", "field", fields]) => {
+                bind(r, &[("index", index), ("fields", fields)]);
+                ("indices.get_field_mapping", Box::new(|r| crate::get_field_mapping::get_field_mapping(self, r)))
             }
             // RestPutMappingAction
             ("PUT" | "POST", [index, "_mapping" | "_mappings"]) => {

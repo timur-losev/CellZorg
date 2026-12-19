@@ -1,0 +1,458 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-fm",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t1": {
+      "type": "text",
+      "fields": {
+       "raw": {
+        "type": "keyword",
+        "ignore_above": 10
+       }
+      }
+     },
+     "t2": {
+      "type": "text",
+      "analyzer": "whitespace"
+     },
+     "obj": {
+      "properties": {
+       "t1": {
+        "type": "text"
+       },
+       "i_t1": {
+        "type": "text"
+       },
+       "i_t3": {
+        "type": "text"
+       },
+       "sub": {
+        "properties": {
+         "n": {
+          "type": "long",
+          "coerce": false
+         }
+        }
+       }
+      }
+     },
+     "nest": {
+      "type": "nested",
+      "properties": {
+       "d": {
+        "type": "date",
+        "format": "yyyy"
+       }
+      }
+     },
+     "e": {
+      "type": "object"
+     },
+     "b": {
+      "type": "boolean"
+     },
+     "ip": {
+      "type": "ip"
+     },
+     "g": {
+      "type": "geo_point"
+     },
+     "v": {
+      "type": "dense_vector",
+      "dims": 3,
+      "index": false
+     },
+     "f": {
+      "type": "float",
+      "coerce": false
+     },
+     "kw": {
+      "type": "keyword",
+      "doc_values": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm2",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t1": {
+      "type": "text"
+     },
+     "t2": {
+      "type": "keyword"
+     },
+     "obj": {
+      "properties": {
+       "t1": {
+        "type": "text"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm3",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1.raw"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/obj.t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/obj.sub.n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/nest.d"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/obj"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/nest"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/e"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/nope"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1,nope"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/*t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/obj.i_*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/obj.*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/*.raw"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/_routing"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/_source"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/_id"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/_routing,_source,_id"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/b,ip,g,v,f,kw"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1,t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1,t*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/,"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/T1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/obj.sub"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/*.n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm2/_mapping/field/t*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm,/zz-fm2/_mapping/field/t*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm,/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3/_mapping/field/t*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3,/zz-fm2/_mapping/field/t*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3,/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3/_mapping/field/nope"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm4",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm4",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {}
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm4/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm4/_mapping/field/_id,_source"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm6",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm6",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {}
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm6/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm6/_mapping/field/_id,_source"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm6",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3/_mapping/field/_id"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm-missing/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm-missing*/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm-missing*/_mapping/field/t1?allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm-missing,/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm-missing,/zz-fm2/_mapping/field/t1?ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1?include_defaults=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1?local=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1?pretty"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1?master_timeout=1s"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm/_mapping/field/t1?expand_wildcards=foo"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-fm2/_close"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm,/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm,/zz-fm2/_mapping/field/t1?expand_wildcards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm*/_mapping/field/t1?expand_wildcards=all"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-fm2/_open?wait_for_active_shards=1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm2/_settings",
+  "body": {
+   "index.blocks.metadata": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm2/_mapping/field/t1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm,/zz-fm2/_mapping/field/t2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm2/_settings",
+  "body": {
+   "index.blocks.metadata": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm,/zz-fm2/_mapping/field/t2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-fm3/_doc/1?refresh=true",
+  "body": {
+   "dyn": "x",
+   "o": {
+    "l": 1
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-fm3/_mapping/field/dyn*,o.l"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-fm3",
+  "compare": false
+ }
+]
