@@ -2163,6 +2163,8 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
             templates: None,
+            version: crate::version_type::MATCH_ANY,
+            version_type: crate::version_type::VersionType::Internal,
         };
         let r = svc.write(&idx, 0, &[WriteOp::Index(op)]).unwrap();
         assert_eq!(r[0].as_ref().unwrap().seq_no, 0);
@@ -2181,6 +2183,8 @@ mod tests {
                 if_seq_no: None,
                 auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
                 templates: None,
+                version: crate::version_type::MATCH_ANY,
+                version_type: crate::version_type::VersionType::Internal,
             })
         };
         let r = svc.write(&idx, 0, &[dynamic("2", br#"{"k":"v","n":5}"#), dynamic("3", br#"{"n":6}"#)]).unwrap();
@@ -2395,6 +2399,8 @@ mod tests {
                 if_seq_no: None,
                 auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
                 templates: None,
+                version: crate::version_type::MATCH_ANY,
+                version_type: crate::version_type::VersionType::Internal,
             })
         };
         // each shard numbers its own operations
@@ -2513,6 +2519,8 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
             templates: None,
+            version: crate::version_type::MATCH_ANY,
+            version_type: crate::version_type::VersionType::Internal,
         });
         let shard = idx.shard_for("1", None);
         svc.write(&idx, shard, &[op]).unwrap();
@@ -2608,6 +2616,8 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
             templates: None,
+            version: crate::version_type::MATCH_ANY,
+            version_type: crate::version_type::VersionType::Internal,
         });
         svc.write(&idx, 0, &[op]).unwrap();
         let commit = data.join("indices").join(idx.uuid()).join("0").join("index");

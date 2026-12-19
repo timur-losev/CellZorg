@@ -83,61 +83,10 @@ use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolea
 use crate::source_filter::{detected_as_json, not_x_content, FetchSourceContext};
 use crate::update::{get_result, prepare, Prepared, UpdateRequest};
 
-/// Versions.MATCH_ANY / MATCH_DELETED
-pub const MATCH_ANY: i64 = -3;
-pub const MATCH_DELETED: i64 = -4;
+pub use es_index::version_type::{VersionType, MATCH_ANY, MATCH_DELETED};
 pub(crate) const UNASSIGNED_PRIMARY_TERM: i64 = 0;
 /// DocWriteRequest.MAX_DOCUMENT_ID_LENGTH_IN_BYTES
 const MAX_DOCUMENT_ID_LENGTH_IN_BYTES: usize = 512;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VersionType {
-    Internal,
-    External,
-    ExternalGte,
-}
-
-impl VersionType {
-    /// VersionType.fromString
-    pub fn from_string(s: &str) -> Result<VersionType, EsException> {
-        match s {
-            "internal" => Ok(VersionType::Internal),
-            "external" | "external_gt" => Ok(VersionType::External),
-            "external_gte" => Ok(VersionType::ExternalGte),
-            _ => Err(EsException::illegal_argument(format!("No version type match [{s}]"))),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            VersionType::Internal => "INTERNAL",
-            VersionType::External => "EXTERNAL",
-            VersionType::ExternalGte => "EXTERNAL_GTE",
-        }
-    }
-
-    fn validate_version_for_writes(self, v: i64) -> bool {
-        match self {
-            VersionType::Internal => v > 0 || v == MATCH_ANY || v == MATCH_DELETED,
-            _ => v >= 0,
-        }
-    }
-
-    /// VersionType.validateVersionForReads (NOT_FOUND is no valid input)
-    fn validate_version_for_reads(self, v: i64) -> bool {
-        match self {
-            VersionType::Internal => v > 0 || v == MATCH_ANY,
-            _ => v >= 0 || v == MATCH_ANY,
-        }
-    }
-
-    /// VersionType.isVersionConflictForReads for a document that exists:
-    /// the engine checks found documents only, so `current` is never
-    /// NOT_FOUND, and the three types then agree.
-    fn is_version_conflict_for_reads(self, current: i64, expected: i64) -> bool {
-        expected != MATCH_ANY && current != expected
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshPolicy {
@@ -432,9 +381,7 @@ fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
             None
         };
     }
-    if item.version_type != VersionType::Internal {
-        Some("external versioning is not supported yet")
-    } else if item.delete {
+    if item.delete {
         None
     } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
         Some("ingest pipelines are not supported yet")
@@ -794,8 +741,9 @@ pub fn execute_writes(
 fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
     let id = item.id.as_deref().expect("assigned");
     let if_seq_no = (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term));
+    let (version, version_type) = (item.version, item.version_type);
     if item.delete {
-        WriteOp::Delete(DeleteOp { id, if_seq_no })
+        WriteOp::Delete(DeleteOp { id, if_seq_no, version, version_type })
     } else {
         WriteOp::Index(IndexOp {
             id,
@@ -805,6 +753,8 @@ fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
             if_seq_no,
             auto_generated_id_timestamp,
             templates: (!item.templates.is_empty()).then_some(&item.templates),
+            version,
+            version_type,
         })
     }
 }
@@ -1125,9 +1075,10 @@ pub(crate) fn shard_get(
         let r = if realtime { shard.engine.get(id) } else { shard.engine.get_from_searcher(id) };
         r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id))?
     };
+    // the engine checks a document it found
     if let Some(g) = &found {
         if version_type.is_version_conflict_for_reads(g.version, version) {
-            let reason = format!("[{id}]: version conflict, current version [{}] is different than the one provided [{version}]", g.version);
+            let reason = format!("[{id}]: version conflict, {}", version_type.explain_conflict_for_reads(g.version, version));
             return Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard_id));
         }
     }

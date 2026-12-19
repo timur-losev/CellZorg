@@ -576,6 +576,8 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
             templates: None,
+            version: crate::version_type::MATCH_ANY,
+            version_type: crate::version_type::VersionType::Internal,
         };
         s.index(&op).unwrap();
         s.engine.sync_translog().unwrap(); // durability=request: synced before the response

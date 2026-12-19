@@ -1,0 +1,306 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-xv",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=0",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=5",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=5",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=0",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=6",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external_gt&version=7",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external_gte&version=7",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external_gte&version=6",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/1?version=8&version_type=external"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/1?version=7&version_type=external_gte"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/1?version=8"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/missing?version=8&version_type=external"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-xv/_doc/1?version_type=external&version=20",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-xv/_doc?version_type=external&version=20",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_create/9?version_type=external&version=20",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/9?op_type=create&version_type=external_gte&version=20",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=-2",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=x",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=foo&version=21",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=21&if_seq_no=1&if_primary_term=1",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/1?version_type=external&version=9223372036854775807",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/2?version_type=external_gte&version=5",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/2?version_type=external_gte&version=4"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/2?version_type=external_gte&version=6"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/2?version_type=external_gte&version=6",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/2?version_type=external_gte&version=6"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/2?version_type=external&version=6"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/2?version_type=external&version=6",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/2?version_type=external&version=7",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/3?version_type=external&version=9"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/3?version_type=external&version=8",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/3",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/3?version_type=external"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv/_doc/3?version_type=external&version=-1"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 3, \"version_type\": \"external\"}}\n{\"foo\": \"bar\"}\n{\"index\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 3, \"version_type\": \"external\"}}\n{\"foo\": \"bar\"}\n{\"index\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 3, \"version_type\": \"external_gte\"}}\n{\"foo\": \"bar\"}\n{\"delete\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 2, \"version_type\": \"external\"}}\n{\"delete\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 10, \"version_type\": \"external\"}}\n{\"index\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 10, \"version_type\": \"external_gte\"}}\n{\"foo\": \"bar\"}\n{\"create\": {\"_index\": \"zz-xv\", \"_id\": \"5\", \"version\": 1, \"version_type\": \"external\"}}\n{\"foo\": \"bar\"}\n{\"index\": {\"_index\": \"zz-xv\", \"version\": 1, \"version_type\": \"external\"}}\n{\"foo\": \"bar\"}\n{\"update\": {\"_index\": \"zz-xv\", \"_id\": \"4\", \"version\": 11, \"version_type\": \"external\"}}\n{\"doc\": {\"foo\": \"bar\"}}\n{\"index\": {\"_index\": \"zz-xv\", \"_id\": \"6\", \"version\": 0, \"version_type\": \"external_gt\"}}\n{\"foo\": \"bar\"}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/4"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-xv/_mget",
+  "body": {
+   "docs": [
+    {
+     "_id": "4",
+     "version": 10,
+     "version_type": "external"
+    },
+    {
+     "_id": "4",
+     "version": 9,
+     "version_type": "external"
+    },
+    {
+     "_id": "6",
+     "version": 0,
+     "version_type": "external_gte"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-xv/_flush"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/7?version_type=external&version=40",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-xv/_close"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-xv/_open?wait_for_active_shards=1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-xv/_doc/7"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-xv/_doc/7?version_type=external&version=40",
+  "body": {
+   "foo": "bar"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-xv",
+  "compare": false
+ }
+]

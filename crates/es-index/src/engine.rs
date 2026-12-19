@@ -112,8 +112,7 @@ fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64,
 }
 pub const ES_VERSION_KEY: &str = "es_version";
 
-/// Versions.NOT_FOUND
-const NOT_FOUND: i64 = -1;
+use crate::version_type::{VersionType, MATCH_DELETED, NOT_FOUND};
 
 pub(crate) const INDEX_DIR: &str = "index";
 pub(crate) const TRANSLOG_DIR: &str = "translog";
@@ -183,6 +182,10 @@ pub struct IndexOp<'a> {
     /// the dynamic templates the request names (IndexRequest
     /// .getDynamicTemplates, getDynamicTemplateParams), if any
     pub templates: Option<&'a RequestTemplates>,
+    /// the version the request expects or gives, and how it compares
+    /// (a create is INTERNAL with MATCH_DELETED)
+    pub version: i64,
+    pub version_type: VersionType,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +202,8 @@ pub struct DeleteOp<'a> {
     pub id: &'a str,
     /// if_seq_no / if_primary_term (both or neither)
     pub if_seq_no: Option<(i64, i64)>,
+    pub version: i64,
+    pub version_type: VersionType,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -971,17 +976,15 @@ impl Engine {
         let current_version = current.map_or(NOT_FOUND, |v| v.version);
         let not_found_or_deleted = current.is_none_or(|v| v.is_delete());
         check_if_seq_no(op.id, op.if_seq_no, current)?;
-        // VersionType.INTERNAL: a create expects MATCH_DELETED
-        if op.op_type == OpType::Create && !not_found_or_deleted {
-            return Err(EngineError::VersionConflict {
-                reason: format!(
-                    "[{}]: version conflict, document already exists (current version [{current_version}])",
-                    op.id
-                ),
-            });
+        // IndexRequest.opType(CREATE): an INTERNAL write expecting
+        // MATCH_DELETED
+        let expected = if op.op_type == OpType::Create { MATCH_DELETED } else { op.version };
+        if op.version_type.is_version_conflict_for_writes(current_version, expected, not_found_or_deleted) {
+            let explanation = op.version_type.explain_conflict_for_writes(current_version, expected);
+            return Err(EngineError::VersionConflict { reason: format!("[{}]: version conflict, {explanation}", op.id) });
         }
-        // canOptimizeAddDocument ? 1 : VersionType.INTERNAL.updateVersion
-        let version = if auto_id || current_version == NOT_FOUND { 1 } else { current_version + 1 };
+        // canOptimizeAddDocument ? 1 : versionType.updateVersion
+        let version = if auto_id { 1 } else { op.version_type.update_version(current_version, expected) };
 
         self.check_vector_graphs(&block).map_err(EngineError::Document)?;
         let seq_no = self.max_seq_no + 1;
@@ -1049,7 +1052,11 @@ impl Engine {
         let current_version = current.map_or(NOT_FOUND, |v| v.version);
         let currently_deleted = current.is_none_or(|v| v.is_delete());
         check_if_seq_no(op.id, op.if_seq_no, current)?;
-        let version = if current_version == NOT_FOUND { 1 } else { current_version + 1 };
+        if op.version_type.is_version_conflict_for_writes(current_version, op.version, currently_deleted) {
+            let explanation = op.version_type.explain_conflict_for_writes(current_version, op.version);
+            return Err(EngineError::VersionConflict { reason: format!("[{}]: version conflict, {explanation}", op.id) });
+        }
+        let version = op.version_type.update_version(current_version, op.version);
         let seq_no = self.max_seq_no + 1;
 
         // deleteInLucene: the tombstone, soft-updating a live document
@@ -1697,11 +1704,13 @@ mod tests {
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
             templates: None,
+            version: crate::version_type::MATCH_ANY,
+            version_type: crate::version_type::VersionType::Internal,
         }
     }
 
     fn del(id: &str) -> DeleteOp<'_> {
-        DeleteOp { id, if_seq_no: None }
+        DeleteOp { id, if_seq_no: None, version: crate::version_type::MATCH_ANY, version_type: VersionType::Internal }
     }
 
     fn commit_of(shard: &Path, generation: u64) -> segment_infos::SegmentInfos {
@@ -1807,7 +1816,7 @@ mod tests {
         let d = e.delete(&del("3")).unwrap();
         assert_eq!(d, DeleteResult { version: 1, seq_no: 4, primary_term: 1, found: false });
         assert!(e.get("2").unwrap().is_none());
-        match e.delete(&DeleteOp { id: "2", if_seq_no: Some((3, 1)) }) {
+        match e.delete(&DeleteOp { if_seq_no: Some((3, 1)), ..del("2") }) {
             Err(EngineError::VersionConflict { reason }) => assert_eq!(
                 reason,
                 "[2]: version conflict, required seqNo [3], primary term [1]. but no document was found"
@@ -1873,6 +1882,54 @@ mod tests {
     /// Elasticsearch 9.6.0 step by step).
     fn segments_on_disk(shard: &Path) -> Vec<String> {
         files(&shard.join("index")).into_iter().filter_map(|f| f.strip_suffix(".si").map(str::to_string)).collect()
+    }
+
+    #[test]
+    fn external_versions_come_from_the_request() {
+        let shard = temp_shard("extver");
+        let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        let ext = |v: i64| IndexOp { version: v, version_type: VersionType::External, ..op("1", br#"{"t":"a"}"#) };
+        assert_eq!(e.index(&ext(0)).unwrap().version, 0);
+        assert_eq!(e.index(&ext(5)).unwrap().version, 5);
+        for stale in [5, 0] {
+            match e.index(&ext(stale)) {
+                Err(EngineError::VersionConflict { reason }) => assert_eq!(
+                    reason,
+                    format!("[1]: version conflict, current version [5] is higher or equal to the one provided [{stale}]")
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(e.index(&ext(6)).unwrap().version, 6);
+        // an internal write after them bumps the external version
+        assert_eq!(e.index(&op("1", br#"{"t":"a"}"#)).unwrap().version, 7);
+
+        // external_gte: equal versions pass, a deleted document's version
+        // still guards
+        let gte = |v: i64| IndexOp { version: v, version_type: VersionType::ExternalGte, ..op("2", br#"{"t":"b"}"#) };
+        let gte_del = |v: i64| DeleteOp { version: v, version_type: VersionType::ExternalGte, ..del("2") };
+        assert_eq!(e.index(&gte(5)).unwrap().version, 5);
+        match e.delete(&gte_del(4)) {
+            Err(EngineError::VersionConflict { reason }) => {
+                assert_eq!(reason, "[2]: version conflict, current version [5] is higher than the one provided [4]")
+            }
+            other => panic!("{other:?}"),
+        }
+        let d = e.delete(&gte_del(6)).unwrap();
+        assert_eq!((d.version, d.found), (6, true));
+        let r = e.index(&gte(6)).unwrap();
+        assert_eq!((r.version, r.created), (6, true));
+        let d = e.delete(&gte_del(6)).unwrap();
+        assert_eq!((d.version, d.found), (6, true));
+        // a delete of a missing document takes the version it gives
+        let d = e.delete(&DeleteOp { version: 9, version_type: VersionType::External, ..del("3") }).unwrap();
+        assert_eq!((d.version, d.found), (9, false));
+        match e.index(&IndexOp { version: 8, version_type: VersionType::External, ..op("3", b"{}") }) {
+            Err(EngineError::VersionConflict { reason }) => {
+                assert_eq!(reason, "[3]: version conflict, current version [9] is higher or equal to the one provided [8]")
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
