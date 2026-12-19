@@ -219,6 +219,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "illegal_state_exception"
             | "number_format_exception"
             | "array_index_out_of_bounds_exception"
+            | "index_out_of_bounds_exception"
             | "arithmetic_exception"
             | "unsupported_operation_exception"
             | "null_pointer_exception"
@@ -230,6 +231,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "x_content_e_o_f_exception"
             | "json_parse_exception"
             | "json_e_o_f_exception"
+            | "input_coercion_exception"
             | "exception"
     )
 }

@@ -241,9 +241,14 @@ fn route_not_supported(route: &SpecRoute) -> EsException {
 
 
 pub(crate) fn dsl_exception(e: DslError) -> EsException {
-    let mut out = EsException::new(e.kind, e.reason, 400);
-    out.is_elasticsearch = !es_index::errors::is_java_exception(e.kind);
-    out
+    let exception = |kind: &str, reason: String, cause: Option<EsException>| {
+        let mut out = EsException::new(kind, reason, 400);
+        out.is_elasticsearch = !es_index::errors::is_java_exception(kind);
+        out.caused_by = cause.map(Box::new);
+        out
+    };
+    let cause = e.caused_by.into_iter().rev().fold(None, |inner, (kind, reason)| Some(exception(kind, reason, inner)));
+    exception(e.kind, e.reason, cause)
 }
 
 impl Node {

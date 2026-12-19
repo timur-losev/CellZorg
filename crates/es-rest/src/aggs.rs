@@ -6,6 +6,8 @@
 //   aggregations/bucket/terms/{TermsAggregationBuilder,TermsAggregatorFactory,
 //     InternalTerms,StringTerms,LongTerms,UnmappedTerms,AbstractInternalTerms}.java
 //   aggregations/bucket/BucketUtils.java
+//   aggregations/{InternalOrder,BucketOrder}.java (Parser.parseOrderParam, isKeyOrder, isCountDesc)
+//   aggregations/bucket/terms/TermsAggregator.java (BucketCountThresholds)
 //   aggregations/{InternalAggregation,InternalAggregations,AggregatorsReducer,
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
@@ -17,11 +19,15 @@
 //   aggregations/metrics/ValueCountAggregator.java (the values of a bytes source)
 //   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues;
 //   index/mapper/{IdFieldMapper,TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,
-//   TimeSeriesRoutingHashFieldMapper}.java: fielddataBuilder, docValueFormat)
+//   TimeSeriesRoutingHashFieldMapper}.java: fielddataBuilder, docValueFormat;
+//   libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
+//   support/AbstractXContentParser}.java: field failures, intValue)
 //
 // Top-level aggregations over the query's live matching docs, from doc
-// values: `terms` on keyword and long/integer/date fields (order _count desc
-// then _key asc, size default 10; a doc counts once per distinct value) and
+// values: `terms` on keyword and long/integer/date fields (order by _key or
+// _count, default _count desc then _key asc, size default 10; a doc counts
+// once per distinct value; ordering by a sub-aggregation is an explicit
+// error) and
 // the numeric metrics min/max/sum/avg/value_count/stats on long/integer/date
 // fields (Kahan-compensated sums in collection order; date metrics add
 // *_as_string). Unmapped fields give the empty result with the raw format,
@@ -47,18 +53,246 @@ use core_codec_lucene::reader::{IndexReader, Leaf};
 use serde_json::Value;
 
 use es_data::date::DateFormatter;
+use es_data::java_fmt::{java_parse_double, JavaNumberError};
 
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
 pub enum AggKind {
-    Terms { size: usize },
+    Terms { size: usize, order: TermsOrder },
     Min,
     Max,
     Sum,
     Avg,
     ValueCount,
     Stats,
+}
+
+/// What one element of a bucket order compares (InternalOrder): the
+/// bucket key or the doc count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderBy {
+    Key,
+    Count,
+}
+
+/// TermsAggregationBuilder.order: a key order alone, else a compound order
+/// whose last element is a key order (KEY_ASC appended as the tie-breaker
+/// when the user's last element is not one). Each element: what it
+/// compares and whether ascending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermsOrder(Vec<(OrderBy, bool)>);
+
+impl Default for TermsOrder {
+    /// the builder's default: BucketOrder.compound(count desc), key asc
+    fn default() -> Self {
+        TermsOrder(vec![(OrderBy::Count, false), (OrderBy::Key, true)])
+    }
+}
+
+impl TermsOrder {
+    /// TermsAggregationBuilder.order(List): one element as itself (a
+    /// non-key order compounded with the tie-breaker), several as
+    /// BucketOrder.compound with absolute ordering.
+    fn of(elements: Vec<(OrderBy, bool)>) -> TermsOrder {
+        let mut v = elements;
+        if v.len() == 1 && v[0].0 == OrderBy::Key {
+            return TermsOrder(v);
+        }
+        if v.last().is_none_or(|e| e.0 != OrderBy::Key) {
+            v.push((OrderBy::Key, true));
+        }
+        TermsOrder(v)
+    }
+
+    /// InternalOrder.isKeyOrder: the order, or a compound order's first
+    /// element, sorts on the key
+    fn is_key_order(&self) -> bool {
+        self.0[0].0 == OrderBy::Key
+    }
+
+    /// InternalOrder.isCountDesc
+    fn is_count_desc(&self) -> bool {
+        self.0[0] == (OrderBy::Count, false)
+    }
+
+    /// The comparator over (key, doc count) pairs.
+    fn compare<K: Ord>(&self, a: (&K, u64), b: (&K, u64)) -> std::cmp::Ordering {
+        for &(by, asc) in &self.0 {
+            let o = match by {
+                OrderBy::Key => a.0.cmp(b.0),
+                OrderBy::Count => a.1.cmp(&b.1),
+            };
+            let o = if asc { o } else { o.reverse() };
+            if o != std::cmp::Ordering::Equal {
+                return o;
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+}
+
+/// The JSON token a value starts with, as XContentParser names it.
+fn token_name(v: &Value) -> &'static str {
+    match v {
+        Value::Object(_) => "START_OBJECT",
+        Value::Array(_) => "START_ARRAY",
+        Value::String(_) => "VALUE_STRING",
+        Value::Number(_) => "VALUE_NUMBER",
+        Value::Bool(_) => "VALUE_BOOLEAN",
+        Value::Null => "VALUE_NULL",
+    }
+}
+
+/// A failure of a terms aggregation field's parser, which ObjectParser
+/// wraps as "[terms] failed to parse field [name]" (DIVERGENCES D-0001:
+/// no [line:col] prefix, no line and col of a parsing_exception).
+fn field_failure(field: &str, causes: Vec<(&'static str, String)>) -> DslError {
+    DslError {
+        kind: "x_content_parse_exception",
+        reason: format!("[terms] failed to parse field [{field}]"),
+        to_query_cause: None,
+        caused_by: causes,
+    }
+}
+
+/// InternalOrder.Parser's ParsingException under the field failure.
+fn order_failure(reason: impl Into<String>) -> DslError {
+    field_failure("order", vec![("parsing_exception", reason.into())])
+}
+
+/// An int field of an aggregation's ObjectParser (ValueType.INT: a number
+/// or a string) read by AbstractXContentParser.intValue with coercion: a
+/// string through parseInt (Double.parseDouble, then the int range), a
+/// number as Jackson's getIntValue gives it (a fraction truncated, a value
+/// past the int range refused). DIVERGENCES D-0001: Jackson's message
+/// lacks its source location.
+fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
+    match v {
+        Value::String(text) => {
+            let len = text.encode_utf16().count();
+            if len > 1000 {
+                return Err(field_failure(
+                    field,
+                    vec![("illegal_argument_exception", format!("Numeric value length [{len}] exceeds the maximum of [1000]"))],
+                ));
+            }
+            let d = java_parse_double(text).map_err(|e| match e {
+                JavaNumberError::Format(m) => field_failure(field, vec![("number_format_exception", m)]),
+                JavaNumberError::Unsupported(m) => unsupported(format!("[{agg}] [{field}] given as a {m} is not supported yet")),
+            })?;
+            if d < i32::MIN as f64 || d > i32::MAX as f64 {
+                return Err(field_failure(
+                    field,
+                    vec![("illegal_argument_exception", format!("Value [{text}] is out of range for an integer"))],
+                ));
+            }
+            // (int) of a double: NaN is 0
+            Ok(d as i32)
+        }
+        Value::Number(n) => {
+            let in_range = match n.as_i64() {
+                Some(i) => i32::try_from(i).ok(),
+                None => n.as_f64().filter(|f| *f >= i32::MIN as f64 && *f <= i32::MAX as f64).map(|f| f as i32),
+            };
+            // Jackson's InputCoercionException, which the content parser
+            // rethrows as an XContentParseException (D-0001: without the
+            // `at [Source: ...]` suffix)
+            in_range.ok_or_else(|| {
+                let m = format!("Numeric value ({n}) out of range of int (-2147483648 - 2147483647)");
+                field_failure(field, vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
+            })
+        }
+        other => Err(DslError {
+            kind: "x_content_parse_exception",
+            reason: format!("[{agg}] {field} doesn't support values of type: {}", token_name(other)),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+        }),
+    }
+}
+
+/// The `order` of a terms aggregation: declareObjectArray over
+/// InternalOrder.Parser.parseOrderParam. An object is one order element,
+/// an array several. In an object the last field names what is compared
+/// and the last direction string sets the direction; a field other than
+/// _key and _count is a sub-aggregation path. A scalar in an array starts
+/// parseOrderParam on the token after it, where only direction strings
+/// can follow before it fails.
+fn parse_order(v: &Value) -> Result<TermsOrder, DslError> {
+    fn param(o: &serde_json::Map<String, Value>) -> Result<Result<(OrderBy, bool), String>, DslError> {
+        let (mut key, mut asc) = (None, false);
+        for (k, v) in o {
+            key = Some(k.as_str());
+            match v {
+                Value::String(dir) if dir.eq_ignore_ascii_case("asc") => asc = true,
+                Value::String(dir) if dir.eq_ignore_ascii_case("desc") => asc = false,
+                Value::String(dir) => return Err(order_failure(format!("Unknown order direction [{dir}]"))),
+                other => return Err(order_failure(format!("Unexpected token [{}] for [order]", token_name(other)))),
+            }
+        }
+        Ok(match key {
+            None => return Err(order_failure("Must specify at least one field for [order]")),
+            Some("_key") => Ok((OrderBy::Key, asc)),
+            Some("_count") => Ok((OrderBy::Count, asc)),
+            Some(path) => Err(path.to_string()),
+        })
+    }
+    let mut elements = Vec::new();
+    let mut paths = Vec::new();
+    let mut push = |e: Result<(OrderBy, bool), String>| match e {
+        Ok(e) => elements.push(e),
+        Err(path) => paths.push(path),
+    };
+    match v {
+        Value::Object(o) => push(param(o)?),
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                match item {
+                    Value::Object(o) => push(param(o)?),
+                    // ObjectParser.parseArray's own check
+                    Value::Array(_) => {
+                        return Err(field_failure(
+                            "order",
+                            vec![("illegal_state_exception", "expected value but got [START_ARRAY]".into())],
+                        ))
+                    }
+                    _ => {
+                        // parseOrderParam reads on from the next token
+                        for next in &items[i + 1..] {
+                            match next {
+                                Value::String(dir) if dir.eq_ignore_ascii_case("asc") || dir.eq_ignore_ascii_case("desc") => {}
+                                Value::String(dir) => return Err(order_failure(format!("Unknown order direction [{dir}]"))),
+                                other => {
+                                    return Err(order_failure(format!("Unexpected token [{}] for [order]", token_name(other))))
+                                }
+                            }
+                        }
+                        return Err(order_failure("Unexpected token [END_ARRAY] for [order]"));
+                    }
+                }
+            }
+            if items.is_empty() {
+                // order(List) reads orders.get(0)
+                return Err(field_failure(
+                    "order",
+                    vec![("index_out_of_bounds_exception", "Index 0 out of bounds for length 0".into())],
+                ));
+            }
+        }
+        other => {
+            return Err(DslError {
+                kind: "x_content_parse_exception",
+                reason: format!("[terms] order doesn't support values of type: {}", token_name(other)),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+            })
+        }
+    }
+    if let Some(path) = paths.first() {
+        return Err(unsupported(format!("[terms] order on the sub-aggregation path [{path}] is not supported yet")));
+    }
+    Ok(TermsOrder::of(elements))
 }
 
 impl AggKind {
@@ -83,7 +317,7 @@ pub struct AggSpec {
 }
 
 fn unsupported(reason: impl Into<String>) -> DslError {
-    DslError { kind: "unsupported_query_exception", reason: reason.into(), to_query_cause: None }
+    DslError { kind: "unsupported_query_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
 }
 
 /// XContentParser.intValue() with coerce: integers, floats (truncated) and
@@ -113,7 +347,7 @@ pub fn parse_aggs(v: &Value) -> Result<Vec<AggSpec>, DslError> {
         }
         let (ty, body) = d.iter().next().expect("one entry");
         let b = body.as_object().ok_or_else(|| unsupported(format!("[{ty}] body malformed")))?;
-        let allowed: &[&str] = if ty == "terms" { &["field", "size"] } else { &["field"] };
+        let allowed: &[&str] = if ty == "terms" { &["field", "size", "order"] } else { &["field"] };
         for k in b.keys() {
             if !allowed.contains(&k.as_str()) {
                 return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")));
@@ -126,22 +360,25 @@ pub fn parse_aggs(v: &Value) -> Result<Vec<AggSpec>, DslError> {
             .to_string();
         let kind = match ty.as_str() {
             "terms" => {
-                let size = match b.get("size") {
-                    None => 10,
-                    Some(v) => coerce_int(v).ok_or_else(|| DslError {
-                        kind: "x_content_parse_exception",
-                        reason: format!("[terms] failed to parse field [size]: {v}"),
-                        to_query_cause: None,
-                    })?,
-                };
-                if size <= 0 {
-                    return Err(DslError {
-                        kind: "illegal_argument_exception",
-                        reason: format!("[size] must be greater than 0. Found [{size}] in [{name}]"),
-                        to_query_cause: None,
-                    });
+                // ObjectParser: the fields in the body's order, each setter
+                // failing as it is called
+                let (mut size, mut order) = (10, TermsOrder::default());
+                for (k, v) in b {
+                    match k.as_str() {
+                        "size" => {
+                            size = int_value("terms", "size", v)?;
+                            if size <= 0 {
+                                return Err(field_failure(
+                                    "size",
+                                    vec![("illegal_argument_exception", format!("[size] must be greater than 0. Found [{size}] in [{name}]"))],
+                                ));
+                            }
+                        }
+                        "order" => order = parse_order(v)?,
+                        _ => {}
+                    }
                 }
-                AggKind::Terms { size: size as usize }
+                AggKind::Terms { size: size as usize, order }
             }
             "min" => AggKind::Min,
             "max" => AggKind::Max,
@@ -222,6 +459,7 @@ pub(crate) fn date_value_string(f: &DateFormatter, millis: i64) -> Result<String
         kind: "illegal_argument_exception",
         reason: format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern()),
         to_query_cause: None,
+        caused_by: Vec::new(),
     })
 }
 
@@ -292,9 +530,9 @@ pub fn suggest_shard_side_queue_size(size: usize) -> usize {
 
 /// A shard's top buckets by (count desc, key asc) and the doc counts of the
 /// rest; the kept ones in key order.
-fn shard_top<K: Ord>(counts: HashMap<K, u64>, shard_size: usize) -> (Vec<(K, u64)>, u64) {
+fn shard_top<K: Ord>(counts: HashMap<K, u64>, shard_size: usize, order: &TermsOrder) -> (Vec<(K, u64)>, u64) {
     let mut buckets: Vec<(K, u64)> = counts.into_iter().collect();
-    buckets.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    buckets.sort_by(|a, b| order.compare((&a.0, a.1), (&b.0, b.1)));
     let other = buckets.iter().skip(shard_size).map(|b| b.1).sum();
     buckets.truncate(shard_size);
     buckets.sort_by(|a, b| a.0.cmp(&b.0));
@@ -331,7 +569,7 @@ pub fn collect(
     specs: &[AggSpec],
     types: &FieldTypes,
 ) -> Result<Vec<ShardAgg>, DslError> {
-    let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string(), to_query_cause: None };
+    let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string(), to_query_cause: None, caused_by: Vec::new() };
     let mut out = Vec::with_capacity(specs.len());
     for spec in specs {
         let kind = types.kind(&spec.field);
@@ -349,6 +587,7 @@ pub fn collect(
                 }
                 .into(),
                 to_query_cause: None,
+                caused_by: Vec::new(),
             });
         }
         // the ordinal doc values of a keyword field, _tsid and
@@ -375,12 +614,15 @@ pub fn collect(
                         spec.field, m.type_name
                     ),
                     to_query_cause: None,
+                    caused_by: Vec::new(),
                 });
             }
         }
         let agg = match &spec.kind {
-            AggKind::Terms { size } => {
-                let shard_size = suggest_shard_side_queue_size(*size);
+            AggKind::Terms { size, order } => {
+                // TermsAggregatorFactory.adjustBucketCountThresholds: the
+                // heuristic unless the order is by key, then at least size
+                let shard_size = if order.is_key_order() { *size } else { suggest_shard_side_queue_size(*size) };
                 match kind {
                     FieldKind::Unmapped => ShardAgg::Terms { buckets: TermBuckets::Unmapped, other: 0, shard_size },
                     _ if bytes_source.is_some() => {
@@ -397,7 +639,7 @@ pub fn collect(
                                 }
                             }
                         }
-                        let (buckets, other) = shard_top(counts, shard_size);
+                        let (buckets, other) = shard_top(counts, shard_size, order);
                         ShardAgg::Terms { buckets: TermBuckets::Bytes(format, buckets), other, shard_size }
                     }
                     FieldKind::Date(_) | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
@@ -422,7 +664,7 @@ pub fn collect(
                             FieldKind::Date(f) => Format::Date(f),
                             _ => Format::Raw,
                         };
-                        let (buckets, other) = shard_top(counts, shard_size);
+                        let (buckets, other) = shard_top(counts, shard_size, order);
                         ShardAgg::Terms { buckets: TermBuckets::Long(format, buckets), other, shard_size }
                     }
                     _ => {
@@ -447,6 +689,7 @@ pub fn collect(
                             spec.kind.name()
                         ),
                         to_query_cause: None,
+                        caused_by: Vec::new(),
                     });
                 }
                 let mut count = 0u64;
@@ -523,7 +766,7 @@ pub fn reduce(specs: &[AggSpec], shards: &[Vec<ShardAgg>]) -> Result<String, Dsl
         let spec = &specs[i];
         let aggs: Vec<&ShardAgg> = shards.iter().map(|s| &s[i]).collect();
         let body = match &spec.kind {
-            AggKind::Terms { size } => reduce_terms(&spec.name, *size, &aggs, n)?,
+            AggKind::Terms { size, order } => reduce_terms(&spec.name, *size, order, &aggs, n)?,
             metric => reduce_metric(metric, &aggs)?,
         };
         parts.push(format!("{}:{}", string(&spec.name), body));
@@ -538,10 +781,10 @@ enum Key {
     Long(i64),
 }
 
-/// AbstractInternalTerms.TermsAggregationReducer (final reduce, order
-/// _count desc then _key asc, min_doc_count 1) behind
+/// AbstractInternalTerms.TermsAggregationReducer (final reduce by the
+/// aggregation's key or count order, min_doc_count 1) behind
 /// InternalAggregation.getReducer's search for a leader.
-fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result<String, DslError> {
+fn reduce_terms(name: &str, size: usize, order: &TermsOrder, aggs: &[&ShardAgg], n: usize) -> Result<String, DslError> {
     fn terms(a: &ShardAgg) -> (&TermBuckets, u64, usize) {
         match a {
             ShardAgg::Terms { buckets, other, shard_size } => (buckets, *other, *shard_size),
@@ -561,7 +804,8 @@ fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result
         _ => KeyFormat::Raw,
     };
     let mut merged: BTreeMap<Key, u64> = BTreeMap::new();
-    let (mut other, mut sum_error) = (0u64, 0u64);
+    // sumDocCountError: -1 once a shard's error is unbounded
+    let (mut other, mut sum_error) = (0u64, 0i64);
     for agg in &aggs[leader..] {
         let (buckets, shard_other, shard_size) = terms(agg);
         let counts: Vec<(Key, u64)> = match (buckets, format) {
@@ -581,22 +825,38 @@ fn reduce_terms(name: &str, size: usize, aggs: &[&ShardAgg], n: usize) -> Result
             }
         };
         other += shard_other;
-        // getDocCountError: a shard that filled its queue may have missed
-        // up to its smallest count of any term it did not return
-        if !counts.is_empty() && counts.len() >= shard_size {
-            sum_error += counts.iter().map(|(_, c)| *c).min().expect("not empty");
+        // getDocCountError: none from a shard that did not fill its queue
+        // or that orders by key; a shard ordering by count desc may have
+        // missed up to its smallest count; any other order is unbounded
+        let shard_error = if counts.is_empty() || counts.len() < shard_size || order.is_key_order() {
+            0
+        } else if order.is_count_desc() {
+            counts.iter().map(|(_, c)| *c).min().expect("not empty") as i64
+        } else {
+            -1
+        };
+        if sum_error != -1 {
+            sum_error = if shard_error == -1 { -1 } else { sum_error + shard_error };
         }
         for (k, c) in counts {
             *merged.entry(k).or_insert(0) += c;
         }
     }
-    // TopBucketBuilder: the top `size` stay, the others add to other
+    // by key: the merged keys in key order, the first `size` kept (the
+    // primary element of a compound key order); else TopBucketBuilder by
+    // the order. The others add to other.
     let mut buckets: Vec<(Key, u64)> = merged.into_iter().collect();
-    buckets.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    if order.is_key_order() {
+        if !order.0[0].1 {
+            buckets.reverse();
+        }
+    } else {
+        buckets.sort_by(|a, b| order.compare((&a.0, a.1), (&b.0, b.1)));
+    }
     other += buckets.iter().skip(size).map(|b| b.1).sum::<u64>();
     buckets.truncate(size);
-    // reducing a single aggregation has no error
-    let error = if n == 1 { 0 } else { sum_error };
+    // reducing a single aggregation has no error, unless it is unbounded
+    let error = if sum_error == -1 { -1 } else if n == 1 { 0 } else { sum_error };
     let shown: Vec<String> = buckets
         .iter()
         .map(|(k, c)| {
@@ -720,6 +980,25 @@ mod tests {
         assert_eq!(coerce_int(&json!(2_147_483_648i64)), None);
         assert_eq!(coerce_int(&json!(true)), None);
         assert_eq!(coerce_int(&json!("x")), None);
+        // the terms size as AbstractXContentParser.intValue reads it
+        let size = |v: Value| {
+            int_value("terms", "size", &v).map_err(|e| match e.caused_by.last() {
+                Some((_, cause)) => format!("{}: {cause}", e.reason),
+                None => e.reason,
+            })
+        };
+        assert_eq!(size(json!(1.9)), Ok(1));
+        assert_eq!(size(json!(" 7 ")), Ok(7));
+        assert_eq!(size(json!("NaN")), Ok(0));
+        assert_eq!(size(json!("x")), Err("[terms] failed to parse field [size]: For input string: \"x\"".into()));
+        assert_eq!(size(json!("")), Err("[terms] failed to parse field [size]: empty String".into()));
+        assert_eq!(size(json!(" 2147483648")), Err("[terms] failed to parse field [size]: Value [ 2147483648] is out of range for an integer".into()));
+        assert_eq!(
+            size(json!(99_999_999_999i64)),
+            Err("[terms] failed to parse field [size]: Numeric value (99999999999) out of range of int (-2147483648 - 2147483647)".into())
+        );
+        assert_eq!(size(json!(null)), Err("[terms] size doesn't support values of type: VALUE_NULL".into()));
+        assert_eq!(size(json!([1])), Err("[terms] size doesn't support values of type: START_ARRAY".into()));
     }
 
     #[test]
@@ -753,7 +1032,7 @@ mod tests {
     fn long_terms(buckets: &[(i64, u64)], size: usize) -> ShardAgg {
         let counts: HashMap<i64, u64> = buckets.iter().copied().collect();
         let shard_size = suggest_shard_side_queue_size(size);
-        let (b, other) = shard_top(counts, shard_size);
+        let (b, other) = shard_top(counts, shard_size, &TermsOrder::default());
         ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other, shard_size }
     }
 
@@ -771,7 +1050,7 @@ mod tests {
 
     #[test]
     fn single_shard_terms_order_and_other() {
-        let specs = [spec("t", AggKind::Terms { size: 2 })];
+        let specs = [spec("t", AggKind::Terms { size: 2, order: TermsOrder::default() })];
         let shard = vec![long_terms(&[(7, 2), (3, 5), (9, 5), (1, 1)], 2)];
         assert_eq!(
             reduce(&specs, &[shard]).unwrap(),
@@ -780,10 +1059,71 @@ mod tests {
     }
 
     #[test]
+    fn order_parses_as_parse_order_param_does() {
+        use serde_json::json;
+        let order = |v: Value| parse_order(&v);
+        let (k, c) = (OrderBy::Key, OrderBy::Count);
+        assert_eq!(order(json!({"_key": "asc"})).unwrap(), TermsOrder(vec![(k, true)]));
+        assert_eq!(order(json!({"_key": "DESC"})).unwrap(), TermsOrder(vec![(k, false)]));
+        assert_eq!(order(json!({"_count": "asc"})).unwrap(), TermsOrder(vec![(c, true), (k, true)]));
+        // in one object the last field and the last direction win
+        assert_eq!(order(json!({"_key": "asc", "_count": "desc"})).unwrap(), TermsOrder(vec![(c, false), (k, true)]));
+        assert_eq!(order(json!([{"_count": "asc"}, {"_key": "desc"}])).unwrap(), TermsOrder(vec![(c, true), (k, false)]));
+        assert_eq!(order(json!([{"_key": "desc"}, {"_count": "asc"}])).unwrap(), TermsOrder(vec![(k, false), (c, true), (k, true)]));
+        let reason = |v: Value| {
+            let e = order(v).unwrap_err();
+            match e.caused_by.last() {
+                Some((_, cause)) => format!("{}: {cause}", e.reason),
+                None => e.reason,
+            }
+        };
+        let e = order(json!({"_key": "up"})).unwrap_err();
+        assert_eq!((e.kind, e.caused_by), ("x_content_parse_exception", vec![("parsing_exception", "Unknown order direction [up]".into())]));
+        assert_eq!(reason(json!({})), "[terms] failed to parse field [order]: Must specify at least one field for [order]");
+        assert_eq!(reason(json!([])), "[terms] failed to parse field [order]: Index 0 out of bounds for length 0");
+        assert_eq!(reason(json!({"_key": "up"})), "[terms] failed to parse field [order]: Unknown order direction [up]");
+        assert_eq!(reason(json!({"_key": null})), "[terms] failed to parse field [order]: Unexpected token [VALUE_NULL] for [order]");
+        assert_eq!(reason(json!("asc")), "[terms] order doesn't support values of type: VALUE_STRING");
+        assert_eq!(reason(json!([{"_key": "asc"}, "desc"])), "[terms] failed to parse field [order]: Unexpected token [END_ARRAY] for [order]");
+        assert_eq!(reason(json!([5, {"_key": "asc"}])), "[terms] failed to parse field [order]: Unexpected token [START_OBJECT] for [order]");
+        assert_eq!(reason(json!([[1]])), "[terms] failed to parse field [order]: expected value but got [START_ARRAY]");
+        // a sub-aggregation path fails after the whole order parsed
+        assert_eq!(reason(json!([{"x": "asc"}, {}])), "[terms] failed to parse field [order]: Must specify at least one field for [order]");
+        assert_eq!(order(json!({"x": "asc"})).unwrap_err().kind, "unsupported_query_exception");
+    }
+
+    #[test]
+    fn key_and_count_orders_reduce_as_elasticsearch_does() {
+        let terms = |buckets: &[(i64, u64)], order: &TermsOrder, size: usize| {
+            let counts: HashMap<i64, u64> = buckets.iter().copied().collect();
+            let shard_size = if order.is_key_order() { size } else { suggest_shard_side_queue_size(size) };
+            let (b, other) = shard_top(counts, shard_size, order);
+            ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other, shard_size }
+        };
+        // shard 1 keeps 9 and 5 (other 4), shard 2 9 and 7; the merge
+        // drops 5 (other 4 + 1)
+        let data = [(5, 1), (1, 3), (9, 2), (3, 1)];
+        let key_desc = TermsOrder(vec![(OrderBy::Key, false)]);
+        let specs = [spec("t", AggKind::Terms { size: 2, order: key_desc.clone() })];
+        assert_eq!(
+            reduce(&specs, &[vec![terms(&data, &key_desc, 2)], vec![terms(&[(9, 1), (7, 4)], &key_desc, 2)]]).unwrap(),
+            r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":5,"buckets":[{"key":9,"doc_count":3},{"key":7,"doc_count":4}]}}"#
+        );
+        // by count ascending a full shard queue leaves the error unbounded
+        let count_asc = TermsOrder::of(vec![(OrderBy::Count, true)]);
+        let specs = [spec("t", AggKind::Terms { size: 1, order: count_asc.clone() })];
+        let many: Vec<(i64, u64)> = (0..12).map(|i| (i, 1 + i as u64 % 3)).collect();
+        assert_eq!(
+            reduce(&specs, &[vec![terms(&many, &count_asc, 1)]]).unwrap(),
+            r#"{"t":{"doc_count_error_upper_bound":-1,"sum_other_doc_count":23,"buckets":[{"key":0,"doc_count":1}]}}"#
+        );
+    }
+
+    #[test]
     fn formatted_keys_keep_the_order_of_their_bytes() {
         // _ts_routing_hash keys show as Uid.decodeId (base64 here): 0x10...
         // sorts before 0xF0... though "8AAAAA" < "EAAAAA" as text
-        let specs = [spec("t", AggKind::Terms { size: 10 })];
+        let specs = [spec("t", AggKind::Terms { size: 10, order: TermsOrder::default() })];
         let buckets = vec![(vec![0xF0, 0, 0, 0], 2), (vec![0x10, 0, 0, 0], 2)];
         let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, buckets), other: 0, shard_size: 25 }];
         assert_eq!(
@@ -798,7 +1138,7 @@ mod tests {
     #[test]
     fn terms_reduce_sums_by_key_and_bounds_the_error() {
         // size 1: shard_size 11; a shard with more than 11 terms fills its queue
-        let specs = [spec("t", AggKind::Terms { size: 1 })];
+        let specs = [spec("t", AggKind::Terms { size: 1, order: TermsOrder::default() })];
         let many: Vec<(i64, u64)> = (0..12).map(|k| (k, if k == 0 { 9 } else { 2 })).collect();
         let shards = vec![vec![long_terms(&many, 1)], vec![long_terms(&[(5, 4), (6, 1)], 1)]];
         // shard 0 keeps key 0 (9) and keys 1..=10 (2 each), key 11 goes to

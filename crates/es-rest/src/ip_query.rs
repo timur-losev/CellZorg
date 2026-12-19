@@ -36,7 +36,7 @@ use crate::number_query::object_string;
 pub type Bound<'a> = Option<(&'a Value, bool)>;
 
 fn illegal_argument(reason: String) -> DslError {
-    DslError { kind: "illegal_argument_exception", reason, to_query_cause: None }
+    DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new() }
 }
 
 /// IpFieldType.parse: the 16-byte encoding of a value's address.
@@ -61,7 +61,7 @@ pub fn term_query(field: &str, value: &Value, points: bool) -> Result<Query, Dsl
     let term = object_string(value)?;
     let (lower, upper) = if term.contains('/') {
         let (first, last) =
-            inet::ip_range_from_cidr(&term).map_err(|(kind, reason)| DslError { kind, reason, to_query_cause: None })?;
+            inet::ip_range_from_cidr(&term).map_err(|(kind, reason)| DslError { kind, reason, to_query_cause: None, caused_by: Vec::new() })?;
         (first.encode(), last.encode())
     } else {
         let address = inet::for_string(&term).map_err(illegal_argument)?.encode();

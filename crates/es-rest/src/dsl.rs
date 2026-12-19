@@ -672,6 +672,10 @@ pub struct DslError {
     /// wrapping (an alias filter's validation) reports it bare
     /// (`without_to_query_wrapping`).
     pub to_query_cause: Option<&'static str>,
+    /// The exceptions this one wraps, outermost first, as (type, reason):
+    /// e.g. ObjectParser's "[terms] failed to parse field [order]" over
+    /// the parser's own failure. DIVERGENCES D-0001: no positions.
+    pub caused_by: Vec<(&'static str, String)>,
 }
 
 impl DslError {
@@ -683,6 +687,7 @@ impl DslError {
                 kind,
                 reason: self.reason.strip_prefix("failed to create query: ").unwrap_or(&self.reason).to_string(),
                 to_query_cause: None,
+                caused_by: self.caused_by,
             },
             None => self,
         }
@@ -690,7 +695,7 @@ impl DslError {
 }
 
 pub(crate) fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
-    DslError { kind, reason: reason.into(), to_query_cause: None }
+    DslError { kind, reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
 }
 
 pub(crate) fn unsupported(reason: impl Into<String>) -> DslError {

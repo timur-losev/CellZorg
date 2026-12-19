@@ -93,11 +93,11 @@ enum JavaObject<'a> {
 use JavaObject::*;
 
 fn illegal_argument(reason: impl Into<String>) -> DslError {
-    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None }
+    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
 }
 
 fn number_format(reason: impl Into<String>) -> DslError {
-    DslError { kind: "number_format_exception", reason: reason.into(), to_query_cause: None }
+    DslError { kind: "number_format_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
 }
 
 pub(crate) fn java_number_error(e: JavaNumberError) -> DslError {
