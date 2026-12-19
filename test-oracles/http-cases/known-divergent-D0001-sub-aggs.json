@@ -1,0 +1,195 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-sa1",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sa1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "x": {
+      "type": "double"
+     },
+     "f": {
+      "type": "float"
+     },
+     "h": {
+      "type": "half_float"
+     },
+     "ip": {
+      "type": "ip"
+     },
+     "d": {
+      "type": "date"
+     },
+     "dn": {
+      "type": "date_nanos"
+     },
+     "kn": {
+      "type": "keyword",
+      "doc_values": false
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "k"
+     },
+     "aggs": {},
+     "aggregations": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "min": {
+      "field": "n"
+     },
+     "max": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "aggs": {
+      "x": {
+       "min": {
+        "field": "n"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "min": 5
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "k"
+     },
+     "aggs": null
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": []
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "k"
+     },
+     "aggs": {
+      "a[0]": {
+       "min": {
+        "field": "n"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "": {
+     "min": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sa1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "m": {
+     "min": {
+      "field": "n"
+     },
+     "aggs": {
+      "x": {}
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sa1",
+  "compare": false
+ }
+]

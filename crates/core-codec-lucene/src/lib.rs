@@ -38,6 +38,7 @@ pub mod norms;
 pub mod numeric_points;
 pub mod points;
 pub mod points_writer;
+pub mod priority_queue;
 mod points_writer_nd;
 pub mod output;
 pub mod positions;

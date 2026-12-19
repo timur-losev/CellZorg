@@ -4,7 +4,10 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/search/:
 //   aggregations/bucket/terms/{TermsAggregationBuilder,TermsAggregatorFactory,
-//     InternalTerms,StringTerms,LongTerms,UnmappedTerms,AbstractInternalTerms}.java
+//     InternalTerms,StringTerms,LongTerms,DoubleTerms,UnmappedTerms,AbstractInternalTerms,
+//     NumericTermsAggregator}.java (reduceBucket, reduceMergeSort)
+//   aggregations/AggregatorFactories.java (parseAggregators, Builder.build)
+//   aggregations/support/ValuesSourceAggregationBuilder.java (LeafOnly.subAggregations)
 //   aggregations/bucket/BucketUtils.java
 //   aggregations/{InternalOrder,BucketOrder}.java (Parser.parseOrderParam, isKeyOrder, isCountDesc)
 //   aggregations/bucket/terms/TermsAggregator.java (BucketCountThresholds)
@@ -26,17 +29,20 @@
 //   TimeSeriesRoutingHashFieldMapper}.java: fielddataBuilder, docValueFormat;
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
 //   support/AbstractXContentParser}.java: field failures, intValue)
+//   (the bucket merge's queue: core_codec_lucene::priority_queue, Lucene's
+//   PriorityQueue, ported in that crate)
 //
-// Top-level aggregations over the query's live matching docs, from doc
-// values: `terms` on keyword and long/integer/date fields (order by _key or
+// Aggregations over the query's live matching docs, from doc values:
+// `terms` on keyword, ip, numeric and date fields (order by _key or
 // _count, default _count desc then _key asc, size default 10; a doc counts
 // once per distinct value; ordering by a sub-aggregation is an explicit
-// error) and
-// the numeric metrics min/max/sum/avg/value_count/stats on long/integer/date
-// fields (Kahan-compensated sums in collection order; date metrics add
+// error), with sub-aggregations collected per kept bucket, and the numeric
+// metrics min/max/sum/avg/value_count/stats on numeric and date fields
+// (Kahan-compensated sums in collection order; date metrics add
 // *_as_string). Unmapped fields give the empty result with the raw format,
-// as ES's unmapped values source does. Sub-aggregations and other types are
-// explicit errors.
+// as ES's unmapped values source does. Every level's values source is
+// resolved before a doc is collected, as ES builds the factories. Other
+// types are explicit errors.
 //
 // Each shard collects its partial result (`collect`); the coordinating
 // node reduces the shard results in shard order (`reduce`) as
@@ -44,18 +50,23 @@
 // in request order, several are merged by name through a java.util.HashMap
 // (filled by computeIfAbsent, which puts a new key at the head of its
 // bucket) and so come out in its iteration order. A terms shard result holds its
-// top shard_size buckets (size * 1.5 + 10); the reduce sums them by key,
-// keeps the top `size`, and bounds the error with each full shard queue's
-// smallest count. The first shard result that can lead the reduction (a
+// top shard_size buckets (size * 1.5 + 10); the reduce merges the shards'
+// lists through Lucene's PriorityQueue, sums each key's doc counts and
+// reduces its buckets' sub-aggregations the same way (in the queue's pop
+// order), keeps the top `size`, and bounds the error with each full shard
+// queue's smallest count. The first shard result that can lead the reduction (a
 // mapped one for terms, min and max; the first for the other metrics)
 // gives the result its format.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use core_codec_lucene::java_hash::JavaHashSet;
+use core_codec_lucene::priority_queue::PriorityQueue;
 use core_codec_lucene::reader::{IndexReader, Leaf};
 use serde_json::Value;
 
+use core_codec_lucene::half_float::sortable_short_to_half_float;
+use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use es_data::date::DateFormatter;
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
 
@@ -318,6 +329,17 @@ pub struct AggSpec {
     pub name: String,
     pub field: String,
     pub kind: AggKind,
+    /// the sub-aggregations (of a bucket aggregation), in request order
+    pub subs: Vec<AggSpec>,
+}
+
+/// search.aggs.max_nested_depth's default (AggregatorFactories)
+const MAX_NESTED_DEPTH: usize = 100;
+
+/// A ParsingException of AggregatorFactories.parseAggregators
+/// (DIVERGENCES D-0001: without its line and col).
+fn parsing(reason: impl Into<String>) -> DslError {
+    DslError { kind: "parsing_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
 }
 
 fn unsupported(reason: impl Into<String>) -> DslError {
@@ -338,63 +360,127 @@ pub fn coerce_int(v: &Value) -> Option<i32> {
     (f.is_finite() && f >= i32::MIN as f64 && f <= i32::MAX as f64).then_some(f as i32)
 }
 
+/// The `aggs` of a search body: AggregatorFactories.parseAggregators.
 pub fn parse_aggs(v: &Value) -> Result<Vec<AggSpec>, DslError> {
     let obj = v.as_object().ok_or_else(|| unsupported("aggregations must be an object"))?;
+    parse_level(obj, 0)
+}
+
+/// parseAggregators at one nesting level: each aggregation's definition
+/// holds one type, optionally `aggs` (or `aggregations`) and `meta`, each
+/// an object, checked in the definition's order. The sub-aggregations are
+/// handed to the builder after its definition: a metric (LeafOnly) one
+/// refuses them.
+fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec<AggSpec>, DslError> {
     let mut out = Vec::new();
     for (name, def) in obj {
-        let d = def.as_object().ok_or_else(|| unsupported(format!("aggregation [{name}] malformed")))?;
-        if d.contains_key("aggs") || d.contains_key("aggregations") {
-            return Err(unsupported(format!("sub-aggregations of [{name}] are not supported yet")));
+        // VALID_AGG_NAME: [^\[\]>]+
+        if name.is_empty() || name.contains(['[', ']', '>']) {
+            return Err(parsing(format!(
+                "Invalid aggregation name [{name}]. Aggregation names can contain any character except '[', ']', and '>'"
+            )));
         }
-        if d.len() != 1 {
-            return Err(unsupported(format!("aggregation [{name}] must have exactly one type")));
+        if level >= MAX_NESTED_DEPTH {
+            return Err(parsing(format!(
+                "The nested depth of the aggregations exceeds the maximum nested depth for aggregations of [{MAX_NESTED_DEPTH}] set in [search.aggs.max_nested_depth]"
+            )));
         }
-        let (ty, body) = d.iter().next().expect("one entry");
-        let b = body.as_object().ok_or_else(|| unsupported(format!("[{ty}] body malformed")))?;
-        let allowed: &[&str] = if ty == "terms" { &["field", "size", "order"] } else { &["field"] };
-        for k in b.keys() {
-            if !allowed.contains(&k.as_str()) {
-                return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")));
-            }
-        }
-        let field = b
-            .get("field")
-            .and_then(Value::as_str)
-            .ok_or_else(|| unsupported(format!("[{ty}] without field is not supported yet")))?
-            .to_string();
-        let kind = match ty.as_str() {
-            "terms" => {
-                // ObjectParser: the fields in the body's order, each setter
-                // failing as it is called
-                let (mut size, mut order) = (10, TermsOrder::default());
-                for (k, v) in b {
-                    match k.as_str() {
-                        "size" => {
-                            size = int_value("terms", "size", v)?;
-                            if size <= 0 {
-                                return Err(field_failure(
-                                    "size",
-                                    vec![("illegal_argument_exception", format!("[size] must be greater than 0. Found [{size}] in [{name}]"))],
-                                ));
-                            }
-                        }
-                        "order" => order = parse_order(v)?,
-                        _ => {}
-                    }
-                }
-                AggKind::Terms { size: size as usize, order }
-            }
-            "min" => AggKind::Min,
-            "max" => AggKind::Max,
-            "sum" => AggKind::Sum,
-            "avg" => AggKind::Avg,
-            "value_count" => AggKind::ValueCount,
-            "stats" => AggKind::Stats,
-            other => return Err(unsupported(format!("aggregation type [{other}] is not supported yet"))),
+        let Value::Object(d) = def else {
+            // (the bracket after the name is missing in ES's message too)
+            return Err(parsing(format!(
+                "Aggregation definition for [{name} starts with a [{}], expected a [START_OBJECT].",
+                token_name(def)
+            )));
         };
-        out.push(AggSpec { name: name.clone(), field, kind });
+        let mut typed: Option<(&str, AggKind, String)> = None;
+        let mut subs: Option<Vec<AggSpec>> = None;
+        for (key, body) in d {
+            let Value::Object(b) = body else {
+                return Err(parsing(format!(
+                    "Expected [START_OBJECT] under [{key}], but got a [{}] in [{name}]",
+                    token_name(body)
+                )));
+            };
+            match key.as_str() {
+                "meta" => return Err(unsupported(format!("the [meta] of aggregation [{name}] is not supported yet"))),
+                "aggregations" | "aggs" => {
+                    if subs.is_some() {
+                        return Err(parsing(format!("Found two sub aggregation definitions under [{name}]")));
+                    }
+                    subs = Some(parse_level(b, level + 1)?);
+                }
+                ty => {
+                    if let Some((first, ..)) = &typed {
+                        return Err(parsing(format!("Found two aggregation type definitions in [{name}]: [{first}] and [{ty}]")));
+                    }
+                    let (kind, field) = parse_typed(name, ty, b)?;
+                    typed = Some((ty, kind, field));
+                }
+            }
+        }
+        let Some((ty, kind, field)) = typed else {
+            return Err(parsing(format!("Missing definition for aggregation [{name}]")));
+        };
+        // ValuesSourceAggregationBuilder.LeafOnly.subAggregations
+        if subs.is_some() && !matches!(kind, AggKind::Terms { .. }) {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: format!("Aggregator [{name}] of type [{ty}] cannot accept sub-aggregations"),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+            });
+        }
+        out.push(AggSpec { name: name.clone(), field, kind, subs: subs.unwrap_or_default() });
     }
     Ok(out)
+}
+
+/// The builder of aggregation type `ty` from its body: its kind and field.
+fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Result<(AggKind, String), DslError> {
+    if !matches!(ty, "terms" | "min" | "max" | "sum" | "avg" | "value_count" | "stats") {
+        return Err(unsupported(format!("aggregation type [{ty}] is not supported yet")));
+    }
+    let allowed: &[&str] = if ty == "terms" { &["field", "size", "order"] } else { &["field"] };
+    for k in b.keys() {
+        if !allowed.contains(&k.as_str()) {
+            return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")));
+        }
+    }
+    let field = b
+        .get("field")
+        .and_then(Value::as_str)
+        .ok_or_else(|| unsupported(format!("[{ty}] without field is not supported yet")))?
+        .to_string();
+    let kind = match ty {
+        "terms" => {
+            // ObjectParser: the fields in the body's order, each setter
+            // failing as it is called
+            let (mut size, mut order) = (10, TermsOrder::default());
+            for (k, v) in b {
+                match k.as_str() {
+                    "size" => {
+                        size = int_value("terms", "size", v)?;
+                        if size <= 0 {
+                            return Err(field_failure(
+                                "size",
+                                vec![("illegal_argument_exception", format!("[size] must be greater than 0. Found [{size}] in [{name}]"))],
+                            ));
+                        }
+                    }
+                    "order" => order = parse_order(v)?,
+                    _ => {}
+                }
+            }
+            AggKind::Terms { size: size as usize, order }
+        }
+        "min" => AggKind::Min,
+        "max" => AggKind::Max,
+        "sum" => AggKind::Sum,
+        "avg" => AggKind::Avg,
+        "value_count" => AggKind::ValueCount,
+        _ => AggKind::Stats,
+    };
+    Ok((kind, field))
 }
 
 /// CompensatedSum (Kahan summation), as ES metrics aggregators use.
@@ -476,6 +562,16 @@ pub(crate) fn date_value_string_in(
         .map_err(|_| iae(format!("Failed formatting value [{value}] as date with pattern [{}]", f.pattern())))
 }
 
+/// One bucket of a shard's terms result: its key, doc count and the
+/// results of its sub-aggregations (its InternalAggregations, in request
+/// order).
+#[derive(Debug)]
+pub struct Bucket<K> {
+    pub key: K,
+    pub count: u64,
+    pub subs: Vec<ShardAgg>,
+}
+
 /// One shard's terms buckets: its top shard_size buckets, by key (the
 /// reduce order shard results travel in).
 #[derive(Debug)]
@@ -483,9 +579,12 @@ pub enum TermBuckets {
     /// UnmappedTerms: cannot lead the reduction
     Unmapped,
     /// StringTerms, the keys in the field's DocValueFormat
-    Bytes(KeyFormat, Vec<(Vec<u8>, u64)>),
+    Bytes(KeyFormat, Vec<Bucket<Vec<u8>>>),
     /// LongTerms (long, integer and date fields)
-    Long(Format, Vec<(i64, u64)>),
+    Long(Format, Vec<Bucket<i64>>),
+    /// DoubleTerms (double, float and half_float fields), each key as
+    /// NumericUtils.doubleToSortableLong, which orders as Double.compare
+    Double(Vec<Bucket<i64>>),
 }
 
 /// The DocValueFormat of a StringTerms key.
@@ -497,6 +596,9 @@ pub enum KeyFormat {
     Tsid,
     /// TimeSeriesRoutingHashFieldMapper's: Uid.decodeId of the term
     RoutingHash,
+    /// DocValueFormat.IP: the 16-byte InetAddressPoint encoding, printed
+    /// by NetworkAddress.format
+    Ip,
 }
 
 impl KeyFormat {
@@ -508,6 +610,10 @@ impl KeyFormat {
             })?,
             KeyFormat::RoutingHash if term.is_empty() => String::new(),
             KeyFormat::RoutingHash => es_codec::uid::decode_id(term),
+            KeyFormat::Ip => {
+                let bytes: &[u8; 16] = term.try_into().map_err(|_| unsupported("an [ip] doc value that is not 16 bytes"))?;
+                es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))
+            }
         })
     }
 }
@@ -574,6 +680,157 @@ impl DocCounts {
     }
 }
 
+/// What an aggregation's values source reads, resolved when its
+/// aggregator factory is built (ValuesSourceConfig.resolve and the
+/// registry's aggregator for the source's type): every check that fails a
+/// request before a document is collected.
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Unmapped,
+    /// ordinal doc values (CoreValuesSourceType.KEYWORD and IP), with the
+    /// format of their keys
+    Bytes(KeyFormat),
+    /// integral numbers and dates; a date_nanos field's values converted to
+    /// milliseconds (NanoSecondFieldData.getLongValues) unless only counted
+    Long { format: Format, nanos: bool },
+    /// double, float and half_float fields (NumericDoubleValues)
+    Double(NumberType),
+}
+
+/// An aggregation's resolved source and its sub-aggregations'.
+struct Resolved {
+    source: Source,
+    subs: Vec<Resolved>,
+}
+
+/// AggregatorFactories.Builder.build: each aggregation's factory resolves
+/// its source, then builds its sub-aggregations' factories (depth first,
+/// in request order).
+fn resolve_all(specs: &[AggSpec], types: &FieldTypes) -> Result<Vec<Resolved>, DslError> {
+    specs
+        .iter()
+        .map(|spec| Ok(Resolved { source: resolve(spec, types)?, subs: resolve_all(&spec.subs, types)? }))
+        .collect()
+}
+
+fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
+    let kind = types.kind(&spec.field);
+    // ValuesSourceConfig.resolve: the field type's fielddataBuilder
+    // (TsidExtractingIdFieldMapper's in a time_series index, else
+    // IdFieldMapper's, behind indices.id_field_data.enabled, which is off)
+    if kind == FieldKind::Id {
+        return Err(DslError {
+            kind: "illegal_argument_exception",
+            reason: if types.time_series() {
+                "Fielddata is not supported on [_id] field in [time_series] indices"
+            } else {
+                "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled"
+            }
+            .into(),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+        });
+    }
+    // the ordinal doc values of a keyword or ip field, _tsid and
+    // _ts_routing_hash (CoreValuesSourceType.KEYWORD and IP), with the type
+    // name and the format of their keys
+    let bytes_source = match kind {
+        FieldKind::Keyword => Some((types.mapped(&spec.field).map_or("keyword", |m| m.type_name), KeyFormat::Raw)),
+        FieldKind::Ip => Some(("ip", KeyFormat::Ip)),
+        FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
+        FieldKind::Unsupported if spec.field == es_data::document::TS_ROUTING_HASH_FIELD => {
+            Some(("_ts_routing_hash", KeyFormat::RoutingHash))
+        }
+        _ => None,
+    };
+    // (MappedFieldType.failIfNoDocValues for keyword, ip, numeric and date
+    // fields)
+    if let Some(m) = types.mapped(&spec.field) {
+        if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Ip | FieldKind::Number(_) | FieldKind::Date(..)) {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: format!(
+                    "Can't load fielddata on [{}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+                    spec.field, m.type_name
+                ),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+            });
+        }
+    }
+    let counting = matches!(spec.kind, AggKind::ValueCount);
+    let numeric = |kind: FieldKind| match kind {
+        FieldKind::Unmapped => Some(Source::Unmapped),
+        // DateFieldType.docValueFormat: milliseconds, whatever the
+        // field's resolution
+        FieldKind::Date(f, resolution) => Some(Source::Long {
+            format: Format::Date(f),
+            nanos: resolution == es_data::date::Resolution::Nanoseconds && !counting,
+        }),
+        FieldKind::Number(t) if t.is_integral() => Some(Source::Long { format: Format::Raw, nanos: false }),
+        FieldKind::Number(t) => Some(Source::Double(t)),
+        _ => None,
+    };
+    match (&spec.kind, bytes_source) {
+        (AggKind::Terms { .. }, Some((_, format))) => Ok(Source::Bytes(format)),
+        (AggKind::Terms { .. }, None) => numeric(kind).ok_or_else(|| {
+            unsupported(format!("terms aggregation on [{}] ({kind:?}) is not supported yet", spec.field))
+        }),
+        // ValueCountAggregator counts the values of any source; the numeric
+        // metrics are not registered for KEYWORD and IP
+        // (ValuesSourceRegistry.getAggregator)
+        (_, Some((type_name, format))) => {
+            if !counting {
+                return Err(DslError {
+                    kind: "illegal_argument_exception",
+                    reason: format!(
+                        "Field [{}] of type [{type_name}] is not supported for aggregation [{}]",
+                        spec.field,
+                        spec.kind.name()
+                    ),
+                    to_query_cause: None,
+                    caused_by: Vec::new(),
+                });
+            }
+            Ok(Source::Bytes(format))
+        }
+        (_, None) => numeric(kind).ok_or_else(|| {
+            unsupported(format!("metric aggregation on [{}] ({kind:?}) is not supported yet", spec.field))
+        }),
+    }
+}
+
+fn internal(e: Box<dyn std::error::Error + Send + Sync>) -> DslError {
+    DslError { kind: "exception", reason: e.to_string(), to_query_cause: None, caused_by: Vec::new() }
+}
+
+/// NanoSecondFieldData.getLongValues: DateUtils.toMilliSeconds, which
+/// fails the shard on a value before the epoch.
+fn nanos_to_millis(v: i64) -> Result<i64, DslError> {
+    es_data::date::nanos_to_millis(v).map_err(|m| DslError {
+        kind: "illegal_argument_exception",
+        reason: m,
+        to_query_cause: None,
+        caused_by: Vec::new(),
+    })
+}
+
+/// A double, float or half_float doc value as the double it aggregates as.
+fn decode_floating(t: NumberType, v: i64) -> f64 {
+    match t {
+        NumberType::Double => sortable_long_to_double(v),
+        NumberType::Float => sortable_int_to_float(v as i32) as f64,
+        NumberType::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
+        _ => v as f64,
+    }
+}
+
+/// NumericUtils.doubleToSortableLong
+fn double_to_sortable_long(d: f64) -> i64 {
+    let bits = d.to_bits() as i64;
+    bits ^ ((bits >> 63) & 0x7fff_ffff_ffff_ffff)
+}
+
 /// The shard-level aggregation: every aggregation of the request over one
 /// shard's matching docs, in request order.
 ///
@@ -586,217 +843,230 @@ pub fn collect(
     types: &FieldTypes,
     match_all: bool,
 ) -> Result<Vec<ShardAgg>, DslError> {
-    let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string(), to_query_cause: None, caused_by: Vec::new() };
+    let resolved = resolve_all(specs, types)?;
+    collect_level(reader, matching, specs, &resolved, types, Some(match_all))
+}
+
+/// The aggregations of one level over `matching` (per leaf, in doc order):
+/// the top level (`top`: whether its query rewrites to match_all) or a
+/// bucket's sub-aggregations (`None`).
+fn collect_level(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    specs: &[AggSpec],
+    resolved: &[Resolved],
+    types: &FieldTypes,
+    top: Option<bool>,
+) -> Result<Vec<ShardAgg>, DslError> {
     let mut out = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let kind = types.kind(&spec.field);
-        // ValuesSourceConfig.resolve: the field type's fielddataBuilder
-        // (TsidExtractingIdFieldMapper's in a time_series index, else
-        // IdFieldMapper's, behind indices.id_field_data.enabled, which
-        // is off)
-        if kind == FieldKind::Id {
-            return Err(DslError {
-                kind: "illegal_argument_exception",
-                reason: if types.time_series() {
-                    "Fielddata is not supported on [_id] field in [time_series] indices"
-                } else {
-                    "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled"
-                }
-                .into(),
-                to_query_cause: None,
-                caused_by: Vec::new(),
-            });
-        }
-        // the ordinal doc values of a keyword field, _tsid and
-        // _ts_routing_hash (CoreValuesSourceType.KEYWORD), with the type
-        // name and the format of their keys
-        let bytes_source = match kind {
-            FieldKind::Keyword => {
-                Some((types.mapped(&spec.field).map_or("keyword", |m| m.type_name), KeyFormat::Raw))
-            }
-            FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
-            FieldKind::Unsupported if spec.field == es_data::document::TS_ROUTING_HASH_FIELD => {
-                Some(("_ts_routing_hash", KeyFormat::RoutingHash))
-            }
-            _ => None,
-        };
-        // (MappedFieldType.failIfNoDocValues for keyword, numeric and date
-        // fields)
-        if let Some(m) = types.mapped(&spec.field) {
-            if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..)) {
-                return Err(DslError {
-                    kind: "illegal_argument_exception",
-                    reason: format!(
-                        "Can't load fielddata on [{}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
-                        spec.field, m.type_name
-                    ),
-                    to_query_cause: None,
-                    caused_by: Vec::new(),
-                });
-            }
-        }
-        // SortedNumericIndexFieldData.NanoSecondFieldData.getLongValues: a
-        // date_nanos field aggregates in milliseconds (DateUtils
-        // .toMilliSeconds, which fails the shard on a value before the
-        // epoch); value_count only counts the values
-        let nanos = matches!(kind, FieldKind::Date(_, es_data::date::Resolution::Nanoseconds))
-            && !matches!(spec.kind, AggKind::ValueCount);
-        let agg_value = |v: i64| -> Result<i64, DslError> {
-            if !nanos {
-                return Ok(v);
-            }
-            es_data::date::nanos_to_millis(v).map_err(|m| DslError {
-                kind: "illegal_argument_exception",
-                reason: m,
-                to_query_cause: None,
-                caused_by: Vec::new(),
-            })
-        };
-        let agg = match &spec.kind {
-            AggKind::Terms { size, order } => {
-                // TermsAggregatorFactory.adjustBucketCountThresholds: the
-                // heuristic unless the order is by key, then at least size
-                let shard_size = if order.is_key_order() { *size } else { suggest_shard_side_queue_size(*size) };
-                match kind {
-                    FieldKind::Unmapped => ShardAgg::Terms { buckets: TermBuckets::Unmapped, other: 0, shard_size },
-                    _ if bytes_source.is_some() => {
-                        let format = bytes_source.expect("a bytes source").1;
-                        let mut counts: HashMap<Vec<u8>, u64> = HashMap::new();
-                        for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                            let Some((ords, terms)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
-                                continue;
-                            };
-                            let doc_counts = DocCounts::load(leaf).map_err(internal)?;
-                            for d in docs {
-                                for o in &ords[*d as usize] {
-                                    *counts.entry(terms[*o as usize].clone()).or_insert(0) += doc_counts.of(*d);
-                                }
-                            }
-                        }
-                        let (buckets, other) = shard_top(counts, shard_size, order);
-                        ShardAgg::Terms { buckets: TermBuckets::Bytes(format, buckets), other, shard_size }
-                    }
-                    FieldKind::Date(..) | FieldKind::Number(NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long) => {
-                        let mut counts: HashMap<i64, u64> = HashMap::new();
-                        for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                            let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
-                                continue;
-                            };
-                            let doc_counts = DocCounts::load(leaf).map_err(internal)?;
-                            for d in docs {
-                                // sorted per doc; a repeated value counts the doc once
-                                let mut prev = None;
-                                for v in &values[*d as usize] {
-                                    let v = agg_value(*v)?;
-                                    if prev != Some(v) {
-                                        *counts.entry(v).or_insert(0) += doc_counts.of(*d);
-                                        prev = Some(v);
-                                    }
-                                }
-                            }
-                        }
-                        // DateFieldType.docValueFormat: milliseconds, whatever
-                        // the field's resolution
-                        let format = match kind {
-                            FieldKind::Date(f, _) => Format::Date(f),
-                            _ => Format::Raw,
-                        };
-                        let (buckets, other) = shard_top(counts, shard_size, order);
-                        ShardAgg::Terms { buckets: TermBuckets::Long(format, buckets), other, shard_size }
-                    }
-                    _ => {
-                        return Err(unsupported(format!(
-                            "terms aggregation on [{}] ({kind:?}) is not supported yet",
-                            spec.field
-                        )))
-                    }
-                }
-            }
-            // ValueCountAggregator counts the values of any source; the
-            // numeric metrics are not registered for KEYWORD
-            // (ValuesSourceRegistry.getAggregator)
-            _ if bytes_source.is_some() => {
-                let (type_name, _) = bytes_source.expect("a bytes source");
-                if !matches!(spec.kind, AggKind::ValueCount) {
-                    return Err(DslError {
-                        kind: "illegal_argument_exception",
-                        reason: format!(
-                            "Field [{}] of type [{type_name}] is not supported for aggregation [{}]",
-                            spec.field,
-                            spec.kind.name()
-                        ),
-                        to_query_cause: None,
-                        caused_by: Vec::new(),
-                    });
-                }
-                let mut count = 0u64;
-                for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                    let Some((ords, _)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
-                        continue;
-                    };
-                    count += docs.iter().map(|d| ords[*d as usize].len() as u64).sum::<u64>();
-                }
-                ShardAgg::Metric { format: Format::Raw, mapped: true, count, min: f64::INFINITY, max: f64::NEG_INFINITY, sum: 0.0 }
-            }
-            _ => {
-                let integral = matches!(kind, FieldKind::Number(t) if t.is_integral());
-                if !integral && !matches!(kind, FieldKind::Date(..) | FieldKind::Unmapped) {
-                    return Err(unsupported(format!(
-                        "metric aggregation on [{}] ({kind:?}) is not supported yet",
-                        spec.field
-                    )));
-                }
-                // MinAggregator and MaxAggregator, top level over a match_all
-                // query on a field with points: a segment's extreme point,
-                // through the type's point reader (a date_nanos field's
-                // parsePointAsMillis), and no doc collected. Only a
-                // date_nanos field's conversion can tell this from
-                // collecting every value, so it is modeled there alone.
-                let point_shortcut = nanos
-                    && match_all
-                    && matches!(spec.kind, AggKind::Min | AggKind::Max)
-                    && types.mapped(&spec.field).is_some_and(|m| m.indexed);
-                let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
-                for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                    let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
-                        continue;
-                    };
-                    if point_shortcut {
-                        let want_max = matches!(spec.kind, AggKind::Max);
-                        if let Some(v) = leaf_extreme(&values, leaf.live.as_deref(), want_max) {
-                            let x = agg_value(v)? as f64;
-                            count += 1;
-                            min = min.min(x);
-                            max = max.max(x);
-                            continue;
-                        }
-                    }
-                    for d in docs {
-                        for v in &values[*d as usize] {
-                            let x = agg_value(*v)? as f64;
-                            count += 1;
-                            min = min.min(x);
-                            max = max.max(x);
-                            sum.add(x);
-                        }
-                    }
-                }
-                ShardAgg::Metric {
-                    format: match kind {
-                        FieldKind::Date(f, _) => Format::Date(f),
-                        _ => Format::Raw,
-                    },
-                    mapped: kind != FieldKind::Unmapped,
-                    count,
-                    min,
-                    max,
-                    sum: sum.value,
-                }
-            }
-        };
-        out.push(agg);
+    for (spec, r) in specs.iter().zip(resolved) {
+        out.push(match &spec.kind {
+            AggKind::Terms { size, order } => collect_terms(reader, matching, spec, r, types, *size, order)?,
+            _ => collect_metric(reader, matching, spec, r.source, types, top == Some(true))?,
+        });
     }
     Ok(out)
+}
+
+/// Per leaf, the (doc, key, doc count) of each distinct value of each
+/// matching doc of a numeric field: a doc's values come sorted, and a
+/// repeat of the previous key counts once (NumericTermsAggregator).
+fn numeric_keys(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    field: &str,
+    key: impl Fn(i64) -> Result<i64, DslError>,
+) -> Result<Vec<Vec<(i32, i64, u64)>>, DslError> {
+    let mut keyed = Vec::with_capacity(matching.len());
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        let mut pairs = Vec::new();
+        if let Some(values) = leaf.seg.numeric_dv_by_doc(field).map_err(internal)? {
+            let doc_counts = DocCounts::load(leaf).map_err(internal)?;
+            for &d in docs {
+                let mut prev = None;
+                for v in &values[d as usize] {
+                    let k = key(*v)?;
+                    if prev != Some(k) {
+                        pairs.push((d, k, doc_counts.of(d)));
+                        prev = Some(k);
+                    }
+                }
+            }
+        }
+        keyed.push(pairs);
+    }
+    Ok(keyed)
+}
+
+/// A terms aggregation's shard result (TermsAggregatorFactory and its
+/// MapStringTermsAggregator, GlobalOrdinalsStringTermsAggregator and
+/// NumericTermsAggregator, which agree on the result).
+fn collect_terms(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+    size: usize,
+    order: &TermsOrder,
+) -> Result<ShardAgg, DslError> {
+    // TermsAggregatorFactory.adjustBucketCountThresholds: the heuristic
+    // unless the order is by key, then at least size
+    let shard_size = if order.is_key_order() { size } else { suggest_shard_side_queue_size(size) };
+    let (buckets, other) = match r.source {
+        Source::Unmapped => (TermBuckets::Unmapped, 0),
+        Source::Bytes(format) => {
+            let mut keyed = Vec::with_capacity(matching.len());
+            for (leaf, docs) in reader.leaves.iter().zip(matching) {
+                let mut pairs = Vec::new();
+                if let Some((ords, terms)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? {
+                    let doc_counts = DocCounts::load(leaf).map_err(internal)?;
+                    for &d in docs {
+                        for o in &ords[d as usize] {
+                            pairs.push((d, terms[*o as usize].clone(), doc_counts.of(d)));
+                        }
+                    }
+                }
+                keyed.push(pairs);
+            }
+            let (b, other) = terms_buckets(reader, keyed, spec, r, types, shard_size, order)?;
+            (TermBuckets::Bytes(format, b), other)
+        }
+        Source::Long { format, nanos } => {
+            let keyed = numeric_keys(reader, matching, &spec.field, |v| if nanos { nanos_to_millis(v) } else { Ok(v) })?;
+            let (b, other) = terms_buckets(reader, keyed, spec, r, types, shard_size, order)?;
+            (TermBuckets::Long(format, b), other)
+        }
+        Source::Double(t) => {
+            // the double values as sortable longs (FieldData.toSortableLongBits)
+            let keyed = numeric_keys(reader, matching, &spec.field, |v| Ok(double_to_sortable_long(decode_floating(t, v))))?;
+            let (b, other) = terms_buckets(reader, keyed, spec, r, types, shard_size, order)?;
+            (TermBuckets::Double(b), other)
+        }
+    };
+    Ok(ShardAgg::Terms { buckets, other, shard_size })
+}
+
+/// The shard's top buckets from the (doc, key, doc count) entries of each
+/// leaf, each kept bucket with its sub-aggregations collected over the
+/// docs it holds; and the doc counts of the other buckets.
+fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
+    reader: &IndexReader,
+    keyed: Vec<Vec<(i32, K, u64)>>,
+    spec: &AggSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+    shard_size: usize,
+    order: &TermsOrder,
+) -> Result<(Vec<Bucket<K>>, u64), DslError> {
+    let leaves = keyed.len();
+    let with_subs = !spec.subs.is_empty();
+    let mut counts: HashMap<K, u64> = HashMap::new();
+    let mut docs: HashMap<K, Vec<Vec<i32>>> = HashMap::new();
+    for (i, pairs) in keyed.into_iter().enumerate() {
+        for (doc, key, n) in pairs {
+            if with_subs {
+                docs.entry(key.clone()).or_insert_with(|| vec![Vec::new(); leaves])[i].push(doc);
+            }
+            *counts.entry(key).or_insert(0) += n;
+        }
+    }
+    let (top, other) = shard_top(counts, shard_size, order);
+    let mut buckets = Vec::with_capacity(top.len());
+    for (key, count) in top {
+        let subs = match docs.remove(&key) {
+            Some(in_bucket) => collect_level(reader, &in_bucket, &spec.subs, &r.subs, types, None)?,
+            None => Vec::new(),
+        };
+        buckets.push(Bucket { key, count, subs });
+    }
+    Ok((buckets, other))
+}
+
+/// A metric aggregation's shard result: the count, extremes and
+/// compensated sum of the matching docs' values.
+fn collect_metric(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    source: Source,
+    types: &FieldTypes,
+    top_match_all: bool,
+) -> Result<ShardAgg, DslError> {
+    let (format, nanos, floating) = match source {
+        Source::Unmapped => {
+            return Ok(ShardAgg::Metric {
+                format: Format::Raw,
+                mapped: false,
+                count: 0,
+                min: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+                sum: 0.0,
+            })
+        }
+        // value_count over ordinals (resolve refuses the other metrics)
+        Source::Bytes(_) => {
+            let mut count = 0u64;
+            for (leaf, docs) in reader.leaves.iter().zip(matching) {
+                let Some((ords, _)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
+                    continue;
+                };
+                count += docs.iter().map(|d| ords[*d as usize].len() as u64).sum::<u64>();
+            }
+            return Ok(ShardAgg::Metric {
+                format: Format::Raw,
+                mapped: true,
+                count,
+                min: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+                sum: 0.0,
+            });
+        }
+        Source::Long { format, nanos } => (format, nanos, None),
+        Source::Double(t) => (Format::Raw, false, Some(t)),
+    };
+    let value = |v: i64| -> Result<f64, DslError> {
+        Ok(match floating {
+            Some(t) => decode_floating(t, v),
+            None if nanos => nanos_to_millis(v)? as f64,
+            None => v as f64,
+        })
+    };
+    // MinAggregator and MaxAggregator, top level over a match_all query on
+    // a field with points: a segment's extreme point, through the type's
+    // point reader (a date_nanos field's parsePointAsMillis), and no doc
+    // collected. Only a date_nanos field's conversion can tell this from
+    // collecting every value, so it is modeled there alone.
+    let point_shortcut = nanos
+        && top_match_all
+        && matches!(spec.kind, AggKind::Min | AggKind::Max)
+        && types.mapped(&spec.field).is_some_and(|m| m.indexed);
+    let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+            continue;
+        };
+        if point_shortcut {
+            let want_max = matches!(spec.kind, AggKind::Max);
+            if let Some(v) = leaf_extreme(&values, leaf.live.as_deref(), want_max) {
+                let x = value(v)?;
+                count += 1;
+                min = java_min(min, x);
+                max = java_max(max, x);
+                continue;
+            }
+        }
+        for d in docs {
+            for v in &values[*d as usize] {
+                let x = value(*v)?;
+                count += 1;
+                min = java_min(min, x);
+                max = java_max(max, x);
+                sum.add(x);
+            }
+        }
+    }
+    Ok(ShardAgg::Metric { format, mapped: true, count, min, max, sum: sum.value })
 }
 
 /// MinAggregator.findLeafMinValue / MaxAggregator.findLeafMaxValue over
@@ -824,19 +1094,51 @@ fn leaf_extreme(values: &[Vec<i64>], live: Option<&[bool]>, want_max: bool) -> O
     }
 }
 
+/// Math.min: -0.0 below 0.0
+fn java_min(a: f64, b: f64) -> f64 {
+    if a == b && a == 0.0 {
+        if b.is_sign_negative() { b } else { a }
+    } else if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Math.max: 0.0 above -0.0
+fn java_max(a: f64, b: f64) -> f64 {
+    if a == b && a == 0.0 {
+        if a.is_sign_negative() { b } else { a }
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
 /// The final reduce of the shard results (in shard order, one entry per
 /// shard, each in request order): the JSON object of "aggregations".
 pub fn reduce(specs: &[AggSpec], shards: &[Vec<ShardAgg>]) -> Result<String, DslError> {
-    let n = shards.len();
-    // InternalAggregations.reduce: one result keeps its list; several go
-    // through AggregatorsReducer's HashMap, sized by the first result's
-    // aggregation count and filled by computeIfAbsent for every
-    // aggregation of every result (each lists them in request order)
-    let order: Vec<usize> = if n == 1 {
+    let lists: Vec<&[ShardAgg]> = shards.iter().map(Vec::as_slice).collect();
+    Ok(format!("{{{}}}", reduce_aggs(specs, &lists)?.join(",")))
+}
+
+/// InternalAggregations.reduce(List) over results that each hold the
+/// aggregations of `specs` in request order (the shard results at the top
+/// level; below, the buckets of one key): one result keeps its list;
+/// several go through AggregatorsReducer's HashMap, sized by the first
+/// result's aggregation count and filled by computeIfAbsent for every
+/// aggregation of every result, and so come out in its iteration order.
+/// Each reduced aggregation rendered as `"name":{...}`.
+fn reduce_aggs(specs: &[AggSpec], lists: &[&[ShardAgg]]) -> Result<Vec<String>, DslError> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let order: Vec<usize> = if lists.len() == 1 {
         (0..specs.len()).collect()
     } else {
         let mut names = JavaHashSet::with_capacity(specs.len());
-        for _ in shards {
+        for _ in lists {
             for spec in specs {
                 names.compute_if_absent(&spec.name);
             }
@@ -846,115 +1148,191 @@ pub fn reduce(specs: &[AggSpec], shards: &[Vec<ShardAgg>]) -> Result<String, Dsl
     let mut parts = Vec::with_capacity(specs.len());
     for i in order {
         let spec = &specs[i];
-        let aggs: Vec<&ShardAgg> = shards.iter().map(|s| &s[i]).collect();
+        let aggs: Vec<&ShardAgg> = lists.iter().map(|l| &l[i]).collect();
         let body = match &spec.kind {
-            AggKind::Terms { size, order } => reduce_terms(&spec.name, *size, order, &aggs, n)?,
+            AggKind::Terms { size, order } => reduce_terms(spec, *size, order, &aggs)?,
             metric => reduce_metric(metric, &aggs)?,
         };
         parts.push(format!("{}:{}", string(&spec.name), body));
     }
-    Ok(format!("{{{}}}", parts.join(",")))
+    Ok(parts)
 }
 
-/// A merged terms key.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+/// A merged terms key: the bytes of a StringTerms key, the long of a
+/// LongTerms key or the sortable long of a DoubleTerms key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Bytes(Vec<u8>),
     Long(i64),
 }
 
+/// Which InternalTerms a shard result is, and how its keys print.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyType {
+    Bytes(KeyFormat),
+    Long(Format),
+    Double,
+}
+
 /// AbstractInternalTerms.TermsAggregationReducer (final reduce by the
 /// aggregation's key or count order, min_doc_count 1) behind
-/// InternalAggregation.getReducer's search for a leader.
-fn reduce_terms(name: &str, size: usize, order: &TermsOrder, aggs: &[&ShardAgg], n: usize) -> Result<String, DslError> {
+/// InternalAggregation.getReducer's search for a leader. The buckets of a
+/// key are merged by reduceBucket: their doc counts summed, their
+/// sub-aggregations reduced as one InternalAggregations list per bucket,
+/// in shard order.
+fn reduce_terms(spec: &AggSpec, size: usize, order: &TermsOrder, aggs: &[&ShardAgg]) -> Result<String, DslError> {
     fn terms(a: &ShardAgg) -> (&TermBuckets, u64, usize) {
         match a {
             ShardAgg::Terms { buckets, other, shard_size } => (buckets, *other, *shard_size),
             ShardAgg::Metric { .. } => unreachable!("a terms aggregation's shard results are terms"),
         }
     }
-    let Some(leader) = aggs.iter().position(|a| !matches!(terms(a).0, TermBuckets::Unmapped)) else {
+    fn key_type(b: &TermBuckets) -> Option<KeyType> {
+        match b {
+            TermBuckets::Unmapped => None,
+            TermBuckets::Bytes(f, _) => Some(KeyType::Bytes(*f)),
+            TermBuckets::Long(f, _) => Some(KeyType::Long(*f)),
+            TermBuckets::Double(_) => Some(KeyType::Double),
+        }
+    }
+    let name = &spec.name;
+    let n = aggs.len();
+    let Some(leader) = aggs.iter().position(|a| key_type(terms(a).0).is_some()) else {
         // UnmappedTerms everywhere: the first one is the result
         return Ok(r#"{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]}"#.into());
     };
-    let format = match terms(aggs[leader]).0 {
-        TermBuckets::Long(f, _) => Some(*f),
-        _ => None,
-    };
-    let key_format = match terms(aggs[leader]).0 {
-        TermBuckets::Bytes(f, _) => *f,
-        _ => KeyFormat::Raw,
-    };
-    let mut merged: BTreeMap<Key, u64> = BTreeMap::new();
+    let lead = key_type(terms(aggs[leader]).0).expect("mapped");
+    // the bucket lists of the shard results that lead or follow the
+    // leader, each in key order: (key, doc count, sub-aggregations)
+    let mut lists: Vec<Vec<(Key, (u64, &[ShardAgg]))>> = Vec::new();
     // sumDocCountError: -1 once a shard's error is unbounded
     let (mut other, mut sum_error) = (0u64, 0i64);
     for agg in &aggs[leader..] {
         let (buckets, shard_other, shard_size) = terms(agg);
-        let counts: Vec<(Key, u64)> = match (buckets, format) {
-            (TermBuckets::Unmapped, _) => continue,
-            (TermBuckets::Bytes(f, b), None) if *f == key_format => b.iter().map(|(k, c)| (Key::Bytes(k.clone()), *c)).collect(),
-            (TermBuckets::Bytes(..), None) => {
+        match (lead, key_type(buckets)) {
+            (_, None) => continue,
+            (KeyType::Bytes(a), Some(KeyType::Bytes(b))) if a != b => {
                 return Err(unsupported(format!(
                     "terms aggregation [{name}] over fields with different formats in different indices is not supported yet"
                 )))
             }
-            (TermBuckets::Long(_, b), Some(_)) => b.iter().map(|(k, c)| (Key::Long(*k), *c)).collect(),
-            // AggregationErrors.reduceTypeMismatch
+            (KeyType::Bytes(_), Some(KeyType::Bytes(_)))
+            | (KeyType::Long(_), Some(KeyType::Long(_)))
+            | (KeyType::Double, Some(KeyType::Double)) => {}
+            // AggregationErrors.reduceTypeMismatch, or LongTerms reduced
+            // into DoubleTerms
             _ => {
                 return Err(unsupported(format!(
                     "terms aggregation [{name}] over a field of different types in different indices is not supported yet"
                 )))
             }
+        }
+        let keyed: Vec<(Key, (u64, &[ShardAgg]))> = match buckets {
+            TermBuckets::Bytes(_, b) => b.iter().map(|x| (Key::Bytes(x.key.clone()), (x.count, x.subs.as_slice()))).collect(),
+            TermBuckets::Long(_, b) | TermBuckets::Double(b) => {
+                b.iter().map(|x| (Key::Long(x.key), (x.count, x.subs.as_slice()))).collect()
+            }
+            TermBuckets::Unmapped => unreachable!("skipped"),
         };
         other += shard_other;
         // getDocCountError: none from a shard that did not fill its queue
         // or that orders by key; a shard ordering by count desc may have
         // missed up to its smallest count; any other order is unbounded
-        let shard_error = if counts.is_empty() || counts.len() < shard_size || order.is_key_order() {
+        let shard_error = if keyed.is_empty() || keyed.len() < shard_size || order.is_key_order() {
             0
         } else if order.is_count_desc() {
-            counts.iter().map(|(_, c)| *c).min().expect("not empty") as i64
+            keyed.iter().map(|(_, (c, _))| *c).min().expect("not empty") as i64
         } else {
             -1
         };
         if sum_error != -1 {
             sum_error = if shard_error == -1 { -1 } else { sum_error + shard_error };
         }
-        for (k, c) in counts {
-            *merged.entry(k).or_insert(0) += c;
-        }
+        lists.push(keyed);
     }
-    // by key: the merged keys in key order, the first `size` kept (the
-    // primary element of a compound key order); else TopBucketBuilder by
-    // the order. The others add to other.
-    let mut buckets: Vec<(Key, u64)> = merged.into_iter().collect();
-    if order.is_key_order() {
-        if !order.0[0].1 {
-            buckets.reverse();
-        }
-    } else {
-        buckets.sort_by(|a, b| order.compare((&a.0, a.1), (&b.0, b.1)));
+    // reduceBuckets: the shard results' reduce order is their key order
+    // when the aggregation orders by key (the primary element of a
+    // compound order), else key ascending; each shard sorts its buckets
+    // by it. Their merge gives each key its buckets, whose doc counts sum.
+    let desc = order.is_key_order() && !order.0[0].1;
+    if desc {
+        lists.iter_mut().for_each(|l| l.reverse());
     }
-    other += buckets.iter().skip(size).map(|b| b.1).sum::<u64>();
+    let mut buckets: Vec<(Key, (u64, Vec<&[ShardAgg]>))> = merge_sorted(&lists, desc)
+        .into_iter()
+        .map(|(k, held)| {
+            let count = held.iter().map(|(c, _)| c).sum();
+            (k, (count, held.into_iter().map(|(_, subs)| subs).collect()))
+        })
+        .collect();
+    // by key: the merged keys in that order, the first `size` kept; else
+    // TopBucketBuilder by the order. The others add to other.
+    if !order.is_key_order() {
+        buckets.sort_by(|a, b| order.compare((&a.0, a.1 .0), (&b.0, b.1 .0)));
+    }
+    other += buckets.iter().skip(size).map(|b| b.1 .0).sum::<u64>();
     buckets.truncate(size);
     // reducing a single aggregation has no error, unless it is unbounded
     let error = if sum_error == -1 { -1 } else if n == 1 { 0 } else { sum_error };
-    let shown: Vec<String> = buckets
-        .iter()
-        .map(|(k, c)| {
-            Ok(match (k, format) {
-                (Key::Bytes(b), _) => format!(r#"{{"key":{},"doc_count":{c}}}"#, string(&key_format.format(b)?)),
-                (Key::Long(v), Some(Format::Date(f))) => {
-                    format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}}}"#, string(&date_value_string(f, *v)?))
-                }
-                (Key::Long(v), _) => format!(r#"{{"key":{v},"doc_count":{c}}}"#),
-            })
-        })
-        .collect::<Result<_, DslError>>()?;
+    let mut shown = Vec::with_capacity(buckets.len());
+    for (k, (c, lists)) in &buckets {
+        // the bucket's key, doc_count, then its aggregations
+        let mut s = match (k, lead) {
+            (Key::Bytes(b), KeyType::Bytes(f)) => format!(r#"{{"key":{},"doc_count":{c}"#, string(&f.format(b)?)),
+            (Key::Long(v), KeyType::Long(Format::Date(f))) => {
+                format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}"#, string(&date_value_string(f, *v)?))
+            }
+            (Key::Long(v), KeyType::Long(Format::Raw)) => format!(r#"{{"key":{v},"doc_count":{c}"#),
+            (Key::Long(bits), KeyType::Double) => {
+                format!(r#"{{"key":{},"doc_count":{c}"#, java_double(sortable_long_to_double(*bits)))
+            }
+            _ => unreachable!("keys of the leader's type"),
+        };
+        for part in reduce_aggs(&spec.subs, lists)? {
+            s.push(',');
+            s.push_str(&part);
+        }
+        s.push('}');
+        shown.push(s);
+    }
     Ok(format!(
         r#"{{"doc_count_error_upper_bound":{error},"sum_other_doc_count":{other},"buckets":[{}]}}"#,
         shown.join(",")
     ))
+}
+
+/// AbstractInternalTerms.reduceMergeSort: the non-empty bucket lists, each
+/// sorted by the reduce order (ascending keys, or descending with `desc`),
+/// merged through Lucene's PriorityQueue of the lists by their current
+/// keys. Each key comes with the values of the buckets that hold it in the
+/// order the queue gives them up: buckets of equal keys leave it in heap
+/// order, not list order.
+fn merge_sorted<T: Copy>(lists: &[Vec<(Key, T)>], desc: bool) -> Vec<(Key, Vec<T>)> {
+    let lists: Vec<&Vec<(Key, T)>> = lists.iter().filter(|l| !l.is_empty()).collect();
+    // a list and its current position
+    let key = |at: &(usize, usize)| &lists[at.0][at.1].0;
+    let mut pq = PriorityQueue::new(|a: &(usize, usize), b: &(usize, usize)| {
+        let o = key(a).cmp(key(b));
+        (if desc { o.reverse() } else { o }) == std::cmp::Ordering::Less
+    });
+    for l in 0..lists.len() {
+        pq.add((l, 0));
+    }
+    let mut out: Vec<(Key, Vec<T>)> = Vec::new();
+    while let Some(&(l, at)) = pq.top() {
+        let (k, value) = &lists[l][at];
+        match out.last_mut() {
+            Some((last, values)) if last == k => values.push(*value),
+            _ => out.push((k.clone(), vec![*value])),
+        }
+        if at + 1 < lists[l].len() {
+            pq.top_mut().expect("a top").1 += 1;
+            pq.update_top();
+        } else {
+            pq.pop();
+        }
+    }
+    out
 }
 
 /// The metric reducers (Min, Max, Sum, InternalAvg, InternalValueCount,
@@ -978,8 +1356,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
     for a in &aggs[from..] {
         let (_, _, c, lo, hi, s) = metric(a);
         count += c;
-        min = min.min(lo);
-        max = max.max(hi);
+        min = java_min(min, lo);
+        max = java_max(max, hi);
         sum.add(s);
     }
     let date = match format {
@@ -1127,15 +1505,20 @@ mod tests {
         }
     }
 
+    /// buckets without sub-aggregations
+    fn plain<K>(b: Vec<(K, u64)>) -> Vec<Bucket<K>> {
+        b.into_iter().map(|(key, count)| Bucket { key, count, subs: Vec::new() }).collect()
+    }
+
     fn long_terms(buckets: &[(i64, u64)], size: usize) -> ShardAgg {
         let counts: HashMap<i64, u64> = buckets.iter().copied().collect();
         let shard_size = suggest_shard_side_queue_size(size);
         let (b, other) = shard_top(counts, shard_size, &TermsOrder::default());
-        ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other, shard_size }
+        ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size }
     }
 
     fn spec(name: &str, kind: AggKind) -> AggSpec {
-        AggSpec { name: name.into(), field: "f".into(), kind }
+        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new() }
     }
 
     #[test]
@@ -1196,7 +1579,7 @@ mod tests {
             let counts: HashMap<i64, u64> = buckets.iter().copied().collect();
             let shard_size = if order.is_key_order() { size } else { suggest_shard_side_queue_size(size) };
             let (b, other) = shard_top(counts, shard_size, order);
-            ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other, shard_size }
+            ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size }
         };
         // shard 1 keeps 9 and 5 (other 4), shard 2 9 and 7; the merge
         // drops 5 (other 4 + 1)
@@ -1223,7 +1606,7 @@ mod tests {
         // sorts before 0xF0... though "8AAAAA" < "EAAAAA" as text
         let specs = [spec("t", AggKind::Terms { size: 10, order: TermsOrder::default() })];
         let buckets = vec![(vec![0xF0, 0, 0, 0], 2), (vec![0x10, 0, 0, 0], 2)];
-        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, buckets), other: 0, shard_size: 25 }];
+        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, plain(buckets)), other: 0, shard_size: 25 }];
         assert_eq!(
             reduce(&specs, &[shard]).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"EAAAAA","doc_count":2},{"key":"8AAAAA","doc_count":2}]}}"#
@@ -1255,7 +1638,7 @@ mod tests {
             reduce(&specs, &shards).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":5,"doc_count":4}]}}"#
         );
-        let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, vec![(b"a".to_vec(), 1)]), other: 0, shard_size: 11 };
+        let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, plain(vec![(b"a".to_vec(), 1)])), other: 0, shard_size: 11 };
         let shards = vec![vec![bytes], vec![long_terms(&[(5, 4)], 1)]];
         assert_eq!(reduce(&specs, &shards).unwrap_err().kind, "unsupported_query_exception");
     }
@@ -1302,5 +1685,84 @@ mod tests {
         // HashMap(2): 2 buckets, grown to 4 by the second result's first
         // call (size 2 exceeds the threshold 1): "m" (109) in 1, "b" (98) in 2
         assert_eq!(reduce(&specs, &[two(), two()]).unwrap(), r#"{"m":{"value":2},"b":{"value":2}}"#);
+    }
+
+    #[test]
+    fn sub_aggregations_parse_as_parse_aggregators_does() {
+        use serde_json::json;
+        let reason = |v: Value| {
+            let e = parse_aggs(&v).err().expect("an error");
+            (e.kind, e.reason)
+        };
+        let specs = parse_aggs(&json!({"t": {"terms": {"field": "k"}, "aggs": {"m": {"max": {"field": "n"}}}}})).unwrap();
+        assert_eq!((specs[0].subs.len(), specs[0].subs[0].name.as_str()), (1, "m"));
+        let p = "parsing_exception";
+        assert_eq!(reason(json!({"t": {"terms": {"field": "k"}, "aggs": {}, "aggregations": {}}})), (p, "Found two sub aggregation definitions under [t]".into()));
+        assert_eq!(reason(json!({"t": {"min": {"field": "k"}, "max": {"field": "k"}}})), (p, "Found two aggregation type definitions in [t]: [min] and [max]".into()));
+        assert_eq!(reason(json!({"t": {"aggs": {}}})), (p, "Missing definition for aggregation [t]".into()));
+        assert_eq!(reason(json!({"t": {"min": 5}})), (p, "Expected [START_OBJECT] under [min], but got a [VALUE_NUMBER] in [t]".into()));
+        assert_eq!(reason(json!({"t": []})), (p, "Aggregation definition for [t starts with a [START_ARRAY], expected a [START_OBJECT].".into()));
+        assert_eq!(
+            reason(json!({"a>b": {"min": {"field": "k"}}})),
+            (p, "Invalid aggregation name [a>b]. Aggregation names can contain any character except '[', ']', and '>'".into())
+        );
+        // a metric refuses sub-aggregations after its definition is read,
+        // even an empty set; errors inside them come first
+        assert_eq!(
+            reason(json!({"m": {"aggs": {}, "min": {"field": "k"}}})),
+            ("illegal_argument_exception", "Aggregator [m] of type [min] cannot accept sub-aggregations".into())
+        );
+        assert_eq!(reason(json!({"m": {"min": {"field": "k"}, "aggs": {"x": {}}}})), (p, "Missing definition for aggregation [x]".into()));
+        // the nesting limit: 100 levels
+        let mut deep = json!({"m": {"max": {"field": "k"}}});
+        for i in 0..100 {
+            deep = json!({format!("t{i}"): {"terms": {"field": "k"}, "aggs": deep}});
+        }
+        assert_eq!(reason(deep).1, "The nested depth of the aggregations exceeds the maximum nested depth for aggregations of [100] set in [search.aggs.max_nested_depth]");
+    }
+
+    #[test]
+    fn buckets_reduce_their_sub_aggregations_per_key() {
+        let mut terms = spec("t", AggKind::Terms { size: 10, order: TermsOrder(vec![(OrderBy::Key, true)]) });
+        terms.subs = vec![spec("zz", AggKind::Max), spec("a", AggKind::Sum)];
+        let bucket = |key: i64, count: u64, values: &[f64]| Bucket {
+            key,
+            count,
+            subs: vec![metric(Format::Raw, true, values), metric(Format::Raw, true, values)],
+        };
+        let shard = |b: Vec<Bucket<i64>>| vec![ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other: 0, shard_size: 10 }];
+        // key 1 on both shards: its two lists reduce through the HashMap
+        // (zz in bucket 0 of 2, then a); key 2 on one shard keeps its order
+        let shards = [shard(vec![bucket(1, 1, &[3.0]), bucket(2, 1, &[-0.0])]), shard(vec![bucket(1, 2, &[5.0, 1.0])])];
+        assert_eq!(
+            reduce(std::slice::from_ref(&terms), &shards).unwrap(),
+            concat!(
+                r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":["#,
+                r#"{"key":1,"doc_count":3,"zz":{"value":5.0},"a":{"value":9.0}},"#,
+                r#"{"key":2,"doc_count":1,"zz":{"value":-0.0},"a":{"value":0.0}}]}}"#
+            )
+        );
+        // double keys print as doubles, in Double.compare order
+        let mut t2 = spec("d", AggKind::Terms { size: 10, order: TermsOrder(vec![(OrderBy::Key, true)]) });
+        t2.subs = Vec::new();
+        let keys = plain(vec![(double_to_sortable_long(-1.5), 1), (double_to_sortable_long(0.25), 2)]);
+        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Double(keys), other: 0, shard_size: 10 }];
+        assert_eq!(
+            reduce(&[t2], &[shard]).unwrap(),
+            r#"{"d":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":-1.5,"doc_count":1},{"key":0.25,"doc_count":2}]}}"#
+        );
+        assert!(double_to_sortable_long(-0.0) < double_to_sortable_long(0.0));
+        assert_eq!((java_min(0.0, -0.0).to_bits(), java_max(-0.0, 0.0).to_bits()), ((-0.0f64).to_bits(), 0.0f64.to_bits()));
+    }
+
+    #[test]
+    fn equal_keys_leave_the_merge_in_heap_order() {
+        let l = |k: &[i64], v: usize| k.iter().map(|k| (Key::Long(*k), v)).collect::<Vec<_>>();
+        // three lists holding key 1: the first pops, the last slot moves to
+        // the top, so the third list's bucket comes before the second's
+        let merged = merge_sorted(&[l(&[1], 0), l(&[1], 1), l(&[1, 2], 2)], false);
+        assert_eq!(merged, vec![(Key::Long(1), vec![0, 2, 1]), (Key::Long(2), vec![2])]);
+        let merged = merge_sorted(&[l(&[3, 1], 0), vec![], l(&[2], 1)], true);
+        assert_eq!(merged, vec![(Key::Long(3), vec![0]), (Key::Long(2), vec![1]), (Key::Long(1), vec![0])]);
     }
 }
