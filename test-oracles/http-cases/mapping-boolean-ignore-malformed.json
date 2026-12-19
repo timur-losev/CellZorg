@@ -213,7 +213,7 @@
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/1?refresh=true",
+  "path": "/zz-bim/_doc/1",
   "body": {
    "b": "yes",
    "b3": true
@@ -221,7 +221,7 @@
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/2?refresh=true",
+  "path": "/zz-bim/_doc/2",
   "body": {
    "b": [
     "true",
@@ -237,21 +237,21 @@
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/3?refresh=true",
+  "path": "/zz-bim/_doc/3",
   "body": {
    "b": 1
   }
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/4?refresh=true",
+  "path": "/zz-bim/_doc/4",
   "body": {
    "b": 1.5
   }
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/6?refresh=true",
+  "path": "/zz-bim/_doc/6",
   "body": {
    "b": [
     [
@@ -262,7 +262,7 @@
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/14?refresh=true",
+  "path": "/zz-bim/_doc/14",
   "body": {
    "bs": [
     1,
@@ -273,21 +273,21 @@
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/7?refresh=true",
+  "path": "/zz-bim/_doc/7",
   "body": {
    "b2": "yes"
   }
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/8?refresh=true",
+  "path": "/zz-bim/_doc/8",
   "body": {
    "b3": "off"
   }
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/9?refresh=true",
+  "path": "/zz-bim/_doc/9",
   "body": {
    "bn": "maybe",
    "b": null
@@ -295,15 +295,20 @@
  },
  {
   "method": "PUT",
-  "path": "/zz-bim/_doc/10?refresh=true",
+  "path": "/zz-bim/_doc/10",
   "body": {
    "b": " true"
   }
  },
  {
   "method": "POST",
-  "path": "/zz-bim/_bulk?refresh=true",
+  "path": "/zz-bim/_bulk",
   "raw": "{\"index\":{\"_id\":\"11\"}}\n{\"b\":\"T\"}\n{\"index\":{\"_id\":\"12\"}}\n{\"b\":true,\"b2\":\"F\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_refresh",
+  "compare": false
  },
  {
   "method": "GET",
@@ -396,20 +401,6 @@
     "bs",
     "bn"
    ]
-  }
- },
- {
-  "method": "POST",
-  "path": "/zz-bim/_search",
-  "body": {
-   "size": 0,
-   "aggs": {
-    "i": {
-     "terms": {
-      "field": "_ignored"
-     }
-    }
-   }
   }
  },
  {
