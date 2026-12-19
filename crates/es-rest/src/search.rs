@@ -22,7 +22,8 @@
 //   search/fetch/FetchPhase.java (maybeExcludeVectorFields, the `fields` option: fetch_fields.rs)
 //   action/search/DfsQueryPhase.java (mergeKnnResults)
 //   action/search/SearchDfsQueryThenFetchAsyncAction.java (rewriteShardSearchRequest)
-//   search/builder/SearchSourceBuilder.java (query(): the sub-searches)
+//   search/builder/SearchSourceBuilder.java (query(): the sub-searches; parseXContent: the keys
+//     read per token, throwUnknownKey)
 //   search/SearchService.java (parseSource: sort, track_scores, search_after; sort.rs)
 //   action/search/SearchRequest.java (validate: search_after with from)
 //
@@ -115,6 +116,37 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "track_total_hits",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
+
+/// SearchSourceBuilder.parseXContent: the keys it reads from a value token
+/// (project_routing only for a search request)...
+const SOURCE_VALUE_KEYS: &[&str] = &[
+    "project_routing", "from", "size", "timeout", "terminate_after", "min_score", "version", "seq_no_primary_term",
+    "explain", "track_scores", "track_total_hits", "_source", "stored_fields", "sort", "profile",
+];
+/// ... from an object (rank: es.search.rank_supported defaults to true) ...
+const SOURCE_OBJECT_KEYS: &[&str] = &[
+    "retriever", "query", "post_filter", "knn", "rank", "_source", "script_fields", "aggregations", "aggs", "highlight",
+    "suggest", "sort", "rescore", "ext", "slice", "collapse", "pit", "runtime_mappings",
+];
+/// ... and from an array; any other key, or a null, is unknown.
+const SOURCE_ARRAY_KEYS: &[&str] = &[
+    "stored_fields", "docvalue_fields", "fields", "indices_boost", "sort", "rescore", "stats", "_source", "search_after",
+    "knn", "sub_searches",
+];
+
+/// SearchSourceBuilder.throwUnknownKey for a key the builder does not read
+/// from its token.
+fn unknown_source_key(k: &str, node: &JNode) -> Option<EsException> {
+    let known = match &node.val {
+        JVal::Obj(_) => SOURCE_OBJECT_KEYS,
+        JVal::Arr(_) => SOURCE_ARRAY_KEYS,
+        JVal::Null => &[],
+        _ => SOURCE_VALUE_KEYS,
+    };
+    (!known.contains(&k)).then(|| {
+        EsException::parsing(node.line, node.column, format!("Unknown key for a {} in [{k}].", node.val.token_name()))
+    })
+}
 
 fn internal(e: impl std::fmt::Display) -> EsException {
     EsException::internal(e.to_string())
@@ -450,7 +482,7 @@ impl ShardRequest {
     fn parse(&self, types: &dsl::FieldTypes) -> Result<Parsed, EsException> {
         let (size, from) = if self.is_search { (self.size, self.from) } else { (None, None) };
         let url = UrlSort { sort: self.url_sort.as_deref(), track_scores: self.url_track_scores };
-        parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys())
+        parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search)
     }
 
     /// SearchRequest.validate, which runs before any shard: `from` with
@@ -635,8 +667,25 @@ impl Node {
             ..
         } = params;
         let request = ShardRequest { q, size, from, body, is_search, url_sort, url_track_scores };
+        // RestSearchAction / RestCountAction parse the body
+        // (SearchSourceBuilder), then ActionRequest.validate runs, before
+        // any index is resolved: the failures that need no mapping come
+        // first (a query_shard_exception is a shard's, raised later)
+        let no_mapping = Kinds::new();
+        if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&no_mapping)) {
+            if e.error_type != "query_shard_exception" {
+                return Err(e);
+            }
+        }
+        if is_search {
+            if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&no_mapping)) {
+                return Err(failure);
+            }
+        }
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
         if is_search {
+            // a body that only parses against a mapping (a nested path) is
+            // validated here (the DSL translator builds queries as it parses)
             let kinds = targets.first().and_then(|t| t.kinds().ok()).unwrap_or_default();
             if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&kinds)) {
                 return Err(failure);
@@ -1288,6 +1337,7 @@ fn parse_request(
     body: &[u8],
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
+    search_source: bool,
 ) -> Result<Parsed, EsException> {
     let mut sort_specs: Vec<SortSpec> = Vec::new();
     let mut track_scores = false;
@@ -1302,6 +1352,11 @@ fn parse_request(
             return Err(dsl_exception(DslError { kind: "parsing_exception", reason: "request body must be an object".into() }));
         };
         for (k, node) in fields {
+            // a search body is a SearchSourceBuilder (a count body's keys
+            // were checked by RestActions.getQueryContent)
+            if let Some(e) = search_source.then(|| unknown_source_key(k, node)).flatten() {
+                return Err(e);
+            }
             if !allowed_body.contains(&k.as_str()) {
                 return Err(dsl_exception(DslError {
                     kind: "unsupported_query_exception",
@@ -1324,11 +1379,10 @@ fn parse_request(
                     })
                 }
                 "size" | "from" => {
-                    // XContentParser.intValue of a value token; any other
-                    // token is a key the builder does not know for it
-                    if matches!(node.val, JVal::Null | JVal::Obj(_) | JVal::Arr(_)) {
-                        let reason = format!("Unknown key for a {} in [{k}].", node.val.token_name());
-                        return Err(EsException::parsing(node.line, node.column, reason));
+                    // XContentParser.intValue of a value token (any other
+                    // token is a key the builder does not know for it)
+                    if let Some(e) = unknown_source_key(k, node) {
+                        return Err(e);
                     }
                     let n = crate::documents::int_value(node)?;
                     if n < 0 {

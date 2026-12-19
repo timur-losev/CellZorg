@@ -6,7 +6,9 @@
 //   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
-//   IdsQueryBuilder,ExistsQueryBuilder,NestedQueryBuilder}.java
+//   IdsQueryBuilder,ExistsQueryBuilder,NestedQueryBuilder,Operator}.java
+//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java
+//     (toQuery: "failed to create query")
 //   server/src/main/java/org/elasticsearch/index/query/support/NestedScope.java (nearestAncestorOf)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery)
@@ -723,7 +725,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                         check_keys("match_phrase", o, &["query"])?;
                     }
                     let q = o.get("query").ok_or_else(|| err("parsing_exception", "[match] requires query"))?;
-                    let op = o.get("operator").and_then(|v| v.as_str()).unwrap_or("or").to_ascii_lowercase();
+                    let op = match o.get("operator") {
+                        None => "or".to_string(),
+                        Some(v) => operator_from_string(v)?,
+                    };
                     (q, op)
                 }
                 other => (other, "or".to_string()),
@@ -765,8 +770,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     }
                     match operator.as_str() {
                         "or" => Ok(Query::Bool { must: vec![], should: terms, must_not: vec![], filter: vec![] }),
-                        "and" => Ok(Query::Bool { must: terms, should: vec![], must_not: vec![], filter: vec![] }),
-                        o => Err(err("illegal_argument_exception", format!("No enum constant for operator [{o}]"))),
+                        _ => Ok(Query::Bool { must: terms, should: vec![], must_not: vec![], filter: vec![] }),
                     }
                 }
                 _ => term_query(field, text, types),
@@ -959,17 +963,34 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
     Ok(Query::ToParentBlockJoin { child: Box::new(child), parents: Box::new(parents), score_mode })
 }
 
+/// Operator.fromString on the parser's text: valueOf of the upper-cased
+/// name ("or" or "and" here).
+fn operator_from_string(v: &Value) -> Result<String, DslError> {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => return Err(unsupported("a [match] [operator] that is not a value is not supported yet")),
+    };
+    let upper = text.to_uppercase();
+    match upper.as_str() {
+        "OR" | "AND" => Ok(upper.to_lowercase()),
+        _ => Err(err("illegal_argument_exception", format!("No enum constant org.elasticsearch.index.query.Operator.{upper}"))),
+    }
+}
+
 /// AbstractIdFieldType.termsQuery: a TermInSetQuery over the encoded ids.
 fn id_terms(values: &[Value]) -> Result<Query, DslError> {
     let ids: Vec<String> = values.iter().map(value_to_string).collect::<Result<_, _>>()?;
     encoded_ids(&ids)
 }
 
-/// Uid.encodeId of each id. An empty one fails query creation (ES reports
-/// it as a shard failure; the bare cause here, DIVERGENCES D-0001).
+/// Uid.encodeId of each id. An empty one fails query creation, which
+/// SearchExecutionContext.toQuery wraps (ES reports it as a shard failure;
+/// the bare cause here, DIVERGENCES D-0001).
 fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
     if ids.iter().any(String::is_empty) {
-        return Err(err("illegal_argument_exception", "Ids can't be empty"));
+        return Err(err("query_shard_exception", "failed to create query: Ids can't be empty"));
     }
     Ok(Query::TermSet { field: "_id".into(), terms: ids.iter().map(|i| es_codec::uid::encode_id(i)).collect() })
 }
@@ -1295,8 +1316,8 @@ mod tests {
         assert!(matches_none(json!({"ids": {"values": []}})));
         assert!(matches_none(json!({"ids": {}})));
         let e = failure(json!({"ids": {"values": ["1", ""]}}));
-        assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", "Ids can't be empty"));
-        assert_eq!(failure(json!({"term": {"_id": ""}})).reason, "Ids can't be empty");
+        assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", "failed to create query: Ids can't be empty"));
+        assert_eq!(failure(json!({"term": {"_id": ""}})).reason, "failed to create query: Ids can't be empty");
         let many: Vec<String> = (0..=QueryLimits::default().max_result_window).map(|i| i.to_string()).collect();
         let e = failure(json!({"ids": {"values": many}}));
         assert_eq!(e.kind, "query_shard_exception");
