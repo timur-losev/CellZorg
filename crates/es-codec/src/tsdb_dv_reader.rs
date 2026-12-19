@@ -174,13 +174,15 @@ fn read_sorted(meta: &mut ByteSliceInput, version: i32, numeric_block_shift: u32
     Ok(Entry::Sorted(ords, terms))
 }
 
-/// readFields over the metadata file.
+/// readFields over the metadata file (the skipper entries into
+/// `skippers` when given).
 fn read_entries(
     dvm: &[u8],
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
     fields: &[FieldInfo],
     primary_sort: i32,
+    mut skippers: Option<&mut BTreeMap<i32, doc_values::SkipperEntry>>,
 ) -> Result<BTreeMap<i32, Entry>> {
     codec_util::check_footer(dvm)?;
     let mut meta = ByteSliceInput::new(dvm);
@@ -201,15 +203,10 @@ fn read_entries(
             .ok_or_else(|| CorruptIndex::msg(meta.position(), format!("Invalid field number: {field_number}")))?;
         let kind = meta.read_u8()?;
         if info.doc_values_skip_index != 0 {
-            // readDocValueSkipperMeta: offset, length, max, min, docCount,
-            // maxDocID (and the max value count from version 7)
-            for _ in 0..4 {
-                meta.read_le_i64()?;
-            }
-            meta.read_le_i32()?;
-            meta.read_le_i32()?;
-            if version >= VERSION_SKIPPER_MAX_VALUE_COUNT {
-                meta.read_le_i32()?;
+            // readDocValueSkipperMeta (the max value count from version 7)
+            let skipper = doc_values::read_skipper_entry(&mut meta, version >= VERSION_SKIPPER_MAX_VALUE_COUNT)?;
+            if let Some(out) = skippers.as_deref_mut() {
+                out.insert(field_number, skipper);
             }
         }
         let entry = match kind {
@@ -362,7 +359,7 @@ fn read_field_from(
 ) -> Result<ResolvedDocValues> {
     codec_util::check_footer(dvd)?;
     codec_util::check_index_header(&mut ByteSliceInput::new(dvd), DATA_CODEC, VERSION_START, VERSION_CURRENT, Some(seg_id), suffix)?;
-    let mut entries = read_entries(dvm, seg_id, suffix, fields, primary_sort)?;
+    let mut entries = read_entries(dvm, seg_id, suffix, fields, primary_sort, None)?;
     let Some(entry) = entries.remove(&info.number) else {
         // a field without an entry holds no values in this segment
         return Ok(match info.doc_values {
@@ -405,6 +402,30 @@ fn read_field_from(
 /// process; see core_codec_lucene::reader::register_dv_resolver).
 pub fn register() {
     core_codec_lucene::reader::register_dv_resolver(dv_resolver);
+    core_codec_lucene::reader::register_skipper_resolver(skipper_resolver);
+}
+
+/// The SkipperResolver for the TSDB doc-values formats
+/// (AbstractTSDBDocValuesProducer.getSkipper): the field's skipper entry.
+pub fn skipper_resolver(
+    seg: &SegmentHandle,
+    info: &FieldInfo,
+) -> std::result::Result<Option<doc_values::SkipperEntry>, BoxErr> {
+    let Some(format) = info.attributes.get("PerFieldDocValuesFormat.format") else {
+        return Ok(None);
+    };
+    if !FORMAT_NAMES.contains(&format.as_str()) {
+        return Ok(None);
+    }
+    let sfx = info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no dv suffix")?;
+    if info.dv_gen != -1 {
+        return Err("doc-values updates of the TSDB doc-values format are not supported yet".into());
+    }
+    let suffix = format!("{format}_{sfx}");
+    let dvm = seg.load(&format!("_{suffix}.dvm"))?;
+    let mut skippers = BTreeMap::new();
+    read_entries(&dvm, &seg.seg_id, &suffix, &seg.fields, primary_sort_field_number(seg), Some(&mut skippers))?;
+    Ok(skippers.remove(&info.number))
 }
 
 /// The DocValuesResolver for the TSDB doc-values formats: Some for a field
@@ -557,7 +578,7 @@ mod tests {
         let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, 0);
         w.add_sorted(0, &col, &terms);
         let (dvm, dvd, _) = w.finish();
-        let entries = read_entries(&dvm, &id, suffix, &fields, 0).unwrap();
+        let entries = read_entries(&dvm, &id, suffix, &fields, 0, None).unwrap();
         let Some(Entry::Sorted(e, _)) = entries.get(&0) else { panic!("sorted entry") };
         assert!(matches!(e.layout, Some(Layout::OrdinalRange(_))));
         let (got, _) = ordinals(read_field_from(&dvm, &dvd, &id, suffix, &fields, 0, max_doc, &fields[0]).unwrap());

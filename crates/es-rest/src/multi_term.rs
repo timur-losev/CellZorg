@@ -223,7 +223,7 @@ fn resolve_flags(flags: Option<&str>) -> Result<i32, DslError> {
 
 /// A failure while the query is built, which SearchExecutionContext
 /// .toQuery wraps (the cause's own type is not kept: DIVERGENCES D-0001).
-fn failed(message: impl std::fmt::Display) -> DslError {
+pub(crate) fn failed(message: impl std::fmt::Display) -> DslError {
     err("query_shard_exception", format!("failed to create query: {message}"))
 }
 
@@ -297,9 +297,10 @@ pub(crate) enum Lookup {
     DocValues,
 }
 
-/// MappedFieldType.failIfNotIndexedNorDocValuesFallback for a keyword or
-/// text field: where its queries look.
-pub(crate) fn string_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, DslError> {
+/// MappedFieldType.failIfNotIndexedNorDocValuesFallback: where the queries
+/// of a field look (`Terms`: its terms, or a numeric or date field's
+/// points).
+pub(crate) fn field_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, DslError> {
     match types.mapped(field) {
         Some(m) if !m.indexed && m.doc_values => Ok(Lookup::DocValues),
         Some(m) if !m.indexed => {
@@ -312,7 +313,7 @@ pub(crate) fn string_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, D
 /// KeywordFieldType.termsQuery (termQuery for one value): a TermInSetQuery
 /// (a TermQuery) over the terms, or the slow doc values set query.
 pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: bool, types: &FieldTypes) -> Result<Query, DslError> {
-    Ok(match string_lookup(field, types)? {
+    Ok(match field_lookup(field, types)? {
         Lookup::Terms if single => Query::Term { field: field.into(), term: terms.pop().expect("one term") },
         Lookup::Terms => Query::TermSet { field: field.into(), terms },
         Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::Terms(terms) },
@@ -325,7 +326,7 @@ pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: b
 fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result<Lookup, DslError> {
     let q = kind.name();
     match types.kind(field) {
-        FieldKind::Keyword | FieldKind::Text => string_lookup(field, types),
+        FieldKind::Keyword | FieldKind::Text => field_lookup(field, types),
         FieldKind::Id => Err(unsupported(format!("[{q}] queries on the [_id] field are not supported yet"))),
         _ => {
             let type_name = types.mapped(field).map(|m| m.type_name).filter(|t| NON_STRING_TYPES.contains(t));
@@ -505,7 +506,7 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
         FieldKind::Unmapped => Ok(Query::MatchNone),
         FieldKind::Keyword | FieldKind::Text => {
             let text = value_to_string(value)?;
-            Ok(match string_lookup(field, types)? {
+            Ok(match field_lookup(field, types)? {
                 // TermBasedFieldType: an empty value is a plain term query
                 Lookup::Terms if text.is_empty() => Query::Term { field: field.into(), term: Vec::new() },
                 Lookup::Terms => case_insensitive_term(field, &text),
@@ -514,10 +515,12 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
             })
         }
         // TermBasedFieldType over the indexed value, T or F
-        FieldKind::Boolean => match crate::dsl::term_query(field, value, types)? {
-            Query::Term { term, .. } => Ok(case_insensitive_term(field, &String::from_utf8_lossy(&term))),
-            other => Ok(other),
-        },
+        FieldKind::Boolean if types.mapped(field).is_none_or(|m| m.indexed) => {
+            match crate::dsl::term_query(field, value, types)? {
+                Query::Term { term, .. } => Ok(case_insensitive_term(field, &String::from_utf8_lossy(&term))),
+                other => Ok(other),
+            }
+        }
         FieldKind::Id => Err(unsupported("case insensitive [term] queries on the [_id] field are not supported yet")),
         _ => {
             let mapped = types.mapped(field);

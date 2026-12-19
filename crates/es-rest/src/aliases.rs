@@ -410,7 +410,9 @@ pub fn validate_alias_filter(meta: &IndexMetadata, alias: &str, filter: &[u8]) -
             "alias [{alias}] filter: {}",
             e.reason
         ))),
-        Err(e) => Err(failed(crate::action::dsl_exception(e))),
+        // validateAliasFilter calls QueryBuilder.toQuery itself: what a
+        // field type throws is not wrapped as a search wraps it
+        Err(e) => Err(failed(crate::action::dsl_exception(e.without_to_query_wrapping()))),
     }
 }
 

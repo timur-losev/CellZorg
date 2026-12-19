@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: apache/lucene releases/lucene/10.5.2
+// Derived from: apache/lucene releases/lucene/10.5.2 (sources listed below)
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+// Sources:
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90LiveDocsFormat.java
 //   lucene/core/src/java/org/apache/lucene/index/SoftDeletesDirectoryReaderWrapper.java
 //   lucene/core/src/java/org/apache/lucene/index/StandardDirectoryReader.java
 //   lucene/core/src/java/org/apache/lucene/codecs/perfield/PerField{Postings,DocValues}Format.java (FieldsReader)
 //   lucene/core/src/java/org/apache/lucene/search/FieldExistsQuery.java (norms, else vectors, else doc values)
-//   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary)
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary, getSkipper)
+//   lucene/core/src/java/org/apache/lucene/index/CodecReader.java (getDocValuesSkipper)
 //   lucene/core/src/java/org/apache/lucene/index/PointValues.java (getMin/MaxPackedValue of a reader)
 //   (composition over the ported format readers in this crate)
-// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
-// Method: direct-port
 //
 // Index reader for the search runtime: opens every segment of the latest
 // commit, applies hard deletes (.liv) and soft deletes (docs carrying a
@@ -92,6 +94,18 @@ static DV_RESOLVER: std::sync::OnceLock<DocValuesResolver> = std::sync::OnceLock
 /// registration keeps the first.
 pub fn register_dv_resolver(resolver: DocValuesResolver) {
     let _ = DV_RESOLVER.set(resolver);
+}
+
+/// Reads the skipper of a field written by a doc-values format the codec
+/// layer above knows (its DocValuesProducer.getSkipper); None for a format
+/// it does not know.
+pub type SkipperResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<doc_values::SkipperEntry>, BoxErr>;
+
+static SKIPPER_RESOLVER: std::sync::OnceLock<SkipperResolver> = std::sync::OnceLock::new();
+
+/// register_dv_resolver's counterpart for doc-values skippers.
+pub fn register_skipper_resolver(resolver: SkipperResolver) {
+    let _ = SKIPPER_RESOLVER.set(resolver);
 }
 
 pub struct SegmentHandle {
@@ -583,6 +597,42 @@ impl SegmentHandle {
         Ok(None)
     }
 
+    /// CodecReader.getDocValuesSkipper: the skipper of a field with a
+    /// skip index (None for a field this segment lacks, or one without a
+    /// skip index).
+    pub fn dv_skipper(&self, name: &str) -> Result<Option<doc_values::SkipperEntry>, BoxErr> {
+        let Some(info) = self.field(name) else {
+            return Ok(None);
+        };
+        if info.doc_values == DocValuesType::None || info.doc_values_skip_index == 0 {
+            return Ok(None);
+        }
+        let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
+        if fmt != "Lucene90" {
+            return match SKIPPER_RESOLVER.get().map(|r| r(self, info)).transpose()?.flatten() {
+                Some(entry) => Ok(Some(entry)),
+                None => Err(format!("dv format {fmt} unsupported").into()),
+            };
+        }
+        let (dvm, header_suffix) = self.dv_file(info, "dvm")?;
+        let (_, mut skippers) = doc_values::read_meta_and_skippers(&dvm, &self.seg_id, &header_suffix, &self.fields)?;
+        Ok(skippers.remove(&info.number))
+    }
+
+    /// A Lucene90 doc-values file of a field (generation-aware) and the
+    /// suffix its header carries.
+    fn dv_file(&self, info: &FieldInfo, ext: &str) -> Result<(Vec<u8>, String), BoxErr> {
+        let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
+        let sfx = info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no dv suffix")?;
+        let suffix = format!("{fmt}_{sfx}");
+        if info.dv_gen == -1 {
+            return Ok((self.load(&format!("_{suffix}.{ext}"))?, suffix));
+        }
+        let g = to_base36(info.dv_gen as u64);
+        let bytes = std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.{ext}", self.seg_name)))?;
+        Ok((bytes, format!("{g}_{suffix}")))
+    }
+
     /// Load the doc-values entry of a field (generation-aware). Returns the
     /// entry and the .dvd bytes it points into; None if the field has no dv.
     fn dv_entry(&self, name: &str) -> Result<Option<(doc_values::DvEntry, Vec<u8>)>, BoxErr> {
@@ -593,25 +643,11 @@ impl SegmentHandle {
             return Ok(None);
         }
         let fmt = info.attributes.get("PerFieldDocValuesFormat.format").ok_or("no dv format")?;
-        let sfx = info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no dv suffix")?;
         if fmt != "Lucene90" {
             return Err(format!("dv format {fmt} unsupported").into());
         }
-        let suffix = format!("{fmt}_{sfx}");
-        let (dvm, dvd, header_suffix) = if info.dv_gen == -1 {
-            (
-                self.load(&format!("_{suffix}.dvm"))?,
-                self.load(&format!("_{suffix}.dvd"))?,
-                suffix.clone(),
-            )
-        } else {
-            let g = to_base36(info.dv_gen as u64);
-            (
-                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvm", self.seg_name)))?,
-                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvd", self.seg_name)))?,
-                format!("{g}_{suffix}"),
-            )
-        };
+        let (dvm, header_suffix) = self.dv_file(info, "dvm")?;
+        let (dvd, _) = self.dv_file(info, "dvd")?;
         let mut entries = doc_values::read_meta(&dvm, &self.seg_id, &header_suffix, &self.fields)?;
         doc_values::check_data_file(&dvd, &self.seg_id, &header_suffix)?;
         Ok(entries.remove(&info.number).map(|e| (e, dvd)))

@@ -265,10 +265,11 @@ fn rewrite_range(body: &Value, ctx: &Context) -> Rewrite {
 }
 
 /// DateFieldType.isFieldWithinQuery(IndexReader, ...): a field with doc
-/// values but no points has no quick check (a doc-values skipper exists
-/// only in the time-series and logsdb index modes); otherwise the shard's
-/// values span its points' bounds, and a shard without points matches
-/// nothing.
+/// values but no points spans the global bounds of its doc-values skippers
+/// (a shard without segments matches nothing; one whose segments have no
+/// skipper keeps the empty bounds, which every range contains), or, without
+/// a skip index, has no quick check; otherwise the shard's values span its
+/// points' bounds, and a shard without points matches nothing.
 fn date_relation(
     field: &str,
     spec: &Value,
@@ -278,7 +279,22 @@ fn date_relation(
 ) -> Result<Relation, Failed> {
     let (indexed, doc_values) = index.mapping.lookup(field).map_or((true, true), |f| (f.index, f.doc_values));
     if !indexed && doc_values {
-        return Ok(Relation::Intersects);
+        // IndexType.hasDocValuesSkipper: the mapper's skippers
+        // (index.mapping.use_doc_values_skipper on a field without points)
+        if !index.mapping.doc_values_skipper {
+            return Ok(Relation::Intersects);
+        }
+        if reader.leaves.is_empty() {
+            return Ok(Relation::Disjoint);
+        }
+        let (mut min, mut max) = (i64::MAX, i64::MIN);
+        for leaf in &reader.leaves {
+            if let Some(skipper) = leaf.seg.dv_skipper(field).map_err(|_| Failed)? {
+                min = min.min(skipper.min_value);
+                max = max.max(skipper.max_value);
+            }
+        }
+        return dsl::date_range_relation(spec, formatter, min, max).map_err(|_| Failed);
     }
     let Some((min, max)) = reader.point_bounds(field).map_err(|_| Failed)? else {
         return Ok(Relation::Disjoint);

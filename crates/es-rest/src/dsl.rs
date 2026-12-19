@@ -15,7 +15,8 @@
 //     (toQuery: "failed to create query")
 //   server/src/main/java/org/elasticsearch/index/query/support/NestedScope.java (nearestAncestorOf)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
-//   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery,
+//     termsQuery, defaultTermsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (rangeQuery, isFieldWithinQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames)
 //   server/src/main/java/org/elasticsearch/index/mapper/{SourceFieldMapper,FieldNamesFieldMapper,IndexFieldMapper,
@@ -31,7 +32,8 @@
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (getMaxResultWindow,
 //     getMaxTermsCount, getMaxRegexLength: the limits a query reads as it is built)
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,BooleanFieldMapper,
-//     KeywordFieldMapper}.java (the term queries of a field that indexes no terms)
+//     KeywordFieldMapper}.java (the term queries of a field that indexes no terms;
+//     BooleanFieldType.termsQuery)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -54,6 +56,7 @@ use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use serde_json::Value;
 
+use crate::multi_term::{failed, field_lookup, Lookup};
 pub use crate::number_query::NumberType;
 
 /// IndicesModule.initBuiltInMetadataMappers: every metadata field a 9.6.0
@@ -478,20 +481,20 @@ fn mapped_indexed(def: &Value) -> bool {
     !matches!(def.get("index"), Some(Value::Bool(false))) && def.get("index").and_then(Value::as_str) != Some("false")
 }
 
-/// The query kind of a mapped field. Numeric, date and boolean queries run
-/// over points or terms: a field without them (`index: false`, doc values
-/// only) is not queryable yet; nor is a text field that indexes no terms
-/// (Elasticsearch answers its queries by re-analyzing its values). A
-/// keyword field without terms is queried through its doc values.
+/// The query kind of a mapped field. A keyword, numeric, date or boolean
+/// field without terms or points (`index: false`) is queried through its
+/// doc values (multi_term::field_lookup); a text field that indexes no
+/// terms is not queryable yet (Elasticsearch answers its queries by
+/// re-analyzing its values).
 fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     let indexed = mapped_indexed(def);
     match ty {
         "text" if indexed => FieldKind::Text,
         "keyword" => FieldKind::Keyword,
-        "boolean" if indexed => FieldKind::Boolean,
-        "date" if indexed => date_kind(def),
+        "boolean" => FieldKind::Boolean,
+        "date" => date_kind(def),
         other => match NumberType::from_name(other) {
-            Some(t) if indexed => FieldKind::Number(t),
+            Some(t) => FieldKind::Number(t),
             _ => FieldKind::Unsupported,
         },
     }
@@ -616,10 +619,32 @@ pub fn field_kind(reader: &IndexReader, field: &str) -> FieldKind {
 pub struct DslError {
     pub kind: &'static str,
     pub reason: String,
+    /// A failure a field type threw while building its query, which
+    /// SearchExecutionContext.toQuery wrapped into this
+    /// query_shard_exception ("failed to create query: " and its message):
+    /// the type it was thrown as. Code that builds the query without that
+    /// wrapping (an alias filter's validation) reports it bare
+    /// (`without_to_query_wrapping`).
+    pub to_query_cause: Option<&'static str>,
+}
+
+impl DslError {
+    /// The failure as QueryBuilder.toQuery threw it, before
+    /// SearchExecutionContext.toQuery's wrapping.
+    pub fn without_to_query_wrapping(self) -> DslError {
+        match self.to_query_cause {
+            Some(kind) => DslError {
+                kind,
+                reason: self.reason.strip_prefix("failed to create query: ").unwrap_or(&self.reason).to_string(),
+                to_query_cause: None,
+            },
+            None => self,
+        }
+    }
 }
 
 pub(crate) fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
-    DslError { kind, reason: reason.into() }
+    DslError { kind, reason: reason.into(), to_query_cause: None }
 }
 
 pub(crate) fn unsupported(reason: impl Into<String>) -> DslError {
@@ -865,7 +890,32 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     types,
                 )?,
                 FieldKind::Id => id_terms(arr)?,
-                FieldKind::Number(t) => crate::number_query::terms_query(t, field, arr)?,
+                FieldKind::Number(t) => match field_lookup(field, types)? {
+                    Lookup::Terms => crate::number_query::terms_query(t, field, arr).map_err(to_query_failure)?,
+                    Lookup::DocValues => crate::number_query::dv_terms_query(t, field, arr).map_err(to_query_failure)?,
+                },
+                // DateFieldType: MappedFieldType.termsQuery
+                FieldKind::Date(formatter) => {
+                    let lookup = field_lookup(field, types)?;
+                    default_terms_query(arr, |v| date_term(field, v, formatter, lookup))?
+                }
+                // BooleanFieldType.termsQuery: a TermInSetQuery over the
+                // indexed values, else the doc-values term query of each
+                // distinct value
+                FieldKind::Boolean => match field_lookup(field, types)? {
+                    Lookup::Terms => Query::TermSet {
+                        field: field.into(),
+                        terms: arr
+                            .iter()
+                            .map(|v| boolean_value(v).map(boolean_term))
+                            .collect::<Result<_, _>>()
+                            .map_err(to_query_failure)?,
+                    },
+                    Lookup::DocValues => default_terms_query(arr, |v| {
+                        let b = boolean_value(v).map_err(to_query_failure)? as i64;
+                        Ok(Query::SortedNumericRange { field: field.into(), lo: b, hi: b })
+                    })?,
+                },
                 FieldKind::Unmapped => Query::MatchNone,
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
@@ -942,10 +992,20 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let forced = range_format(o)?;
             let kind = types.kind(field);
             let q = match kind {
-                FieldKind::Date(formatter) => date_range(field, o, formatter, forced.as_ref())?,
+                // the shard's rewrite first (DateFieldType.isFieldWithinQuery):
+                // a field with neither points nor doc values is disjoint
+                // from every range
+                FieldKind::Date(_) if types.mapped(field).is_some_and(|m| !m.indexed && !m.doc_values) => {
+                    Query::MatchNone
+                }
+                FieldKind::Date(formatter) => {
+                    let lookup = field_lookup(field, types)?;
+                    date_range(field, o, formatter, forced.as_ref(), lookup)?
+                }
                 FieldKind::Number(t) => {
+                    let points = field_lookup(field, types)? == Lookup::Terms;
                     let bounds = range_bounds(o);
-                    crate::number_query::range_query(t, field, bounds.from, bounds.to)?
+                    crate::number_query::range_query(t, field, bounds.from, bounds.to, points).map_err(to_query_failure)?
                 }
                 FieldKind::Unmapped => Query::MatchNone,
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
@@ -1277,32 +1337,99 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         FieldKind::Keyword | FieldKind::Text => {
             crate::multi_term::string_terms_query(field, vec![value_to_string(value)?.into_bytes()], true, types)
         }
-        FieldKind::Number(t) => crate::number_query::term_query(t, field, value),
-        FieldKind::Date(formatter) => {
-            // termQuery -> rangeQuery(v, v, true, true): [parse(v), parse_up(v)],
-            // a number through the epoch_millis parser
-            let parser = date_math_parser(formatter, None, value.is_number());
-            let lo = date_bound(value, false, parser)?;
-            let hi = date_bound(value, true, parser)?;
-            Ok(Query::LongRange { field: field.into(), lo, hi })
+        FieldKind::Number(t) => {
+            let points = field_lookup(field, types)? == Lookup::Terms;
+            crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)
         }
+        FieldKind::Date(formatter) => date_term(field, value, formatter, field_lookup(field, types)?),
         FieldKind::Boolean => {
-            let b = match value {
-                Value::Bool(b) => *b,
-                Value::String(s) if s == "true" => true,
-                Value::String(s) if s == "false" => false,
-                other => {
-                    return Err(err(
-                        "illegal_argument_exception",
-                        format!("Can't parse boolean value [{other}], expected [true] or [false]"),
-                    ))
-                }
-            };
-            Ok(Query::Term { field: field.into(), term: if b { b"T".to_vec() } else { b"F".to_vec() } })
+            // BooleanFieldType.termQuery: the indexed value (T or F), else
+            // the doc value (1 or 0)
+            let lookup = field_lookup(field, types)?;
+            let b = boolean_value(value).map_err(to_query_failure)?;
+            Ok(match lookup {
+                Lookup::Terms => Query::Term { field: field.into(), term: boolean_term(b) },
+                Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo: b as i64, hi: b as i64 },
+            })
         }
         FieldKind::Unmapped => Ok(Query::MatchNone),
         FieldKind::Unsupported => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
     }
+}
+
+/// DateFieldType.termQuery -> rangeQuery(v, v, true, true): [parse(v),
+/// parse_up(v)], a number through the epoch_millis parser; over the
+/// points, else the doc values.
+fn date_term(field: &str, value: &Value, formatter: &es_data::date::DateFormatter, lookup: Lookup) -> Result<Query, DslError> {
+    let parser = date_math_parser(formatter, None, value.is_number());
+    let lo = date_bound(value, false, parser)?;
+    let hi = date_bound(value, true, parser)?;
+    Ok(match lookup {
+        Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
+        Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo, hi },
+    })
+}
+
+/// BooleanFieldType.indexedValueForSearch: a boolean, or its text
+/// (BytesRef.utf8ToString, Object.toString of anything else), which must
+/// be `true` or `false`.
+fn boolean_value(value: &Value) -> Result<bool, DslError> {
+    let text = match value {
+        Value::Bool(b) => return Ok(*b),
+        other => value_to_string(other)?,
+    };
+    match text.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(err(
+            "illegal_argument_exception",
+            format!(
+                "Can't parse boolean value [{}], expected [true] or [false]",
+                es_data::inet::truncate_for_error(&text)
+            ),
+        )),
+    }
+}
+
+/// SearchExecutionContext.toQuery: a failure other than a
+/// QueryShardException or a ParsingException while a field type builds
+/// its query becomes "failed to create query: {message}"; an
+/// Elasticsearch exception inside stays the root cause the response
+/// names, which is all this node reports of the wrapping (DIVERGENCES
+/// D-0001).
+fn to_query_failure(e: DslError) -> DslError {
+    if es_index::errors::is_java_exception(e.kind) {
+        DslError { to_query_cause: Some(e.kind), ..failed(e.reason) }
+    } else {
+        e
+    }
+}
+
+/// BooleanFieldMapper.Values: the indexed term of a boolean.
+fn boolean_term(b: bool) -> Vec<u8> {
+    if b { b"T".to_vec() } else { b"F".to_vec() }
+}
+
+/// MappedFieldType.defaultTermsQuery: a constant-score disjunction of the
+/// term query of each distinct value. Elasticsearch walks the values of a
+/// HashSet (a string's hash is seeded per JVM); the request's order here,
+/// which only decides which of several failing values is reported.
+pub(crate) fn default_terms_query(
+    values: &[Value],
+    mut term: impl FnMut(&Value) -> Result<Query, DslError>,
+) -> Result<Query, DslError> {
+    let mut distinct: Vec<&Value> = Vec::new();
+    for v in values {
+        if !distinct.contains(&v) {
+            distinct.push(v);
+        }
+    }
+    if distinct.is_empty() {
+        // a BooleanQuery without clauses
+        return Ok(Query::MatchNone);
+    }
+    let should = distinct.into_iter().map(&mut term).collect::<Result<Vec<_>, _>>()?;
+    Ok(Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![] })))
 }
 
 /// URI search `q=field:value` (a single query_string clause).
@@ -1427,6 +1554,7 @@ fn date_range(
     o: &serde_json::Map<String, Value>,
     formatter: &es_data::date::DateFormatter,
     forced: Option<&es_data::date::DateFormatter>,
+    lookup: Lookup,
 ) -> Result<Query, DslError> {
     let bounds = range_bounds(o);
     let parser = date_math_parser(formatter, forced, bounds.has_number());
@@ -1447,7 +1575,10 @@ fn date_range(
     if lo > hi {
         return Ok(Query::MatchNone);
     }
-    Ok(Query::LongRange { field: field.into(), lo, hi })
+    Ok(match lookup {
+        Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
+        Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo, hi },
+    })
 }
 
 /// MappedFieldType.Relation: how a shard's values of a field relate to a
@@ -1694,6 +1825,56 @@ mod tests {
         assert_eq!(e.kind, "illegal_argument_exception");
         assert!(e.reason.starts_with("negative [boost] are not allowed in [{\n  \"exists\" : {\n    \"field\" : \"k\",\n    \"boost\" : 1.0,\n    \"_name\" : \"n\""), "{}", e.reason);
         assert_eq!(failure(json!({"exists": {"field": "k", "_name": "n"}})).kind, "unsupported_query_exception");
+    }
+
+    #[test]
+    fn doc_values_only_fields_query_their_doc_values() {
+        let mut m = FieldMap::new();
+        let props = json!({
+            "n": {"type": "integer", "index": false},
+            "d": {"type": "date", "index": false},
+            "b": {"type": "boolean", "index": false},
+            "bi": {"type": "boolean"},
+            "x": {"type": "long", "index": false, "doc_values": false},
+            "xd": {"type": "date", "index": false, "doc_values": false},
+        });
+        flatten_props("", props.as_object().unwrap(), &mut m);
+        let types = FieldTypes::Mapping(&m);
+        let q = |v: Value| parse_query(&v, &types);
+        let dv = |f: &str, lo, hi| Query::SortedNumericRange { field: f.into(), lo, hi };
+        let constant_or = |should: Vec<Query>| {
+            Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![] }))
+        };
+        assert_eq!(q(json!({"term": {"n": 5}})).unwrap(), dv("n", 5, 5));
+        assert_eq!(q(json!({"range": {"n": {"gt": 1, "lte": 9}}})).unwrap(), dv("n", 2, 9));
+        assert_eq!(q(json!({"terms": {"n": [1, 2, 1]}})).unwrap(), constant_or(vec![dv("n", 1, 1), dv("n", 2, 2)]));
+        assert_eq!(q(json!({"term": {"d": 1000}})).unwrap(), dv("d", 1000, 1000));
+        assert_eq!(q(json!({"range": {"d": {"gte": 10, "lt": 20}}})).unwrap(), dv("d", 10, 19));
+        assert_eq!(q(json!({"terms": {"d": [7]}})).unwrap(), constant_or(vec![dv("d", 7, 7)]));
+        assert_eq!(q(json!({"term": {"b": "true"}})).unwrap(), dv("b", 1, 1));
+        assert_eq!(q(json!({"terms": {"b": [false]}})).unwrap(), constant_or(vec![dv("b", 0, 0)]));
+        // an indexed boolean: a TermInSetQuery of its indexed values
+        assert_eq!(
+            q(json!({"terms": {"bi": [true, "false"]}})).unwrap(),
+            Query::TermSet { field: "bi".into(), terms: vec![b"T".to_vec(), b"F".to_vec()] }
+        );
+        let e = q(json!({"term": {"b": "yes"}})).unwrap_err();
+        assert_eq!(e.reason, "failed to create query: Can't parse boolean value [yes], expected [true] or [false]");
+        let e = q(json!({"terms": {"n": ["abc"]}})).unwrap_err();
+        assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", "failed to create query: For input string: \"abc\""));
+        // as QueryBuilder.toQuery threw it (an alias filter's validation)
+        let bare = e.without_to_query_wrapping();
+        assert_eq!((bare.kind, bare.reason.as_str()), ("number_format_exception", "For input string: \"abc\""));
+        // neither points nor doc values
+        let e = q(json!({"term": {"x": 1}})).unwrap_err();
+        assert_eq!(
+            (e.kind, e.reason.as_str()),
+            ("query_shard_exception", "failed to create query: Cannot search on field [x] since it is not indexed nor has doc values.")
+        );
+        assert!(q(json!({"range": {"x": {"gte": 1}}})).is_err());
+        assert!(q(json!({"term": {"xd": 1}})).is_err());
+        // a date range is disjoint from such a field in the shard's rewrite
+        assert_eq!(q(json!({"range": {"xd": {"gte": 1}}})).unwrap(), Query::MatchNone);
     }
 
     #[test]

@@ -19,14 +19,22 @@
 // exclusive), and failures carry Java's messages, which print a string
 // value as a BytesRef ("[61 62]") in some places and as text in others.
 //
+// A field without points (index: false) is queried through its doc values
+// as each type does without them: SortedNumericDocValuesField's slow
+// range query over the values its doc values hold (the sortable int of a
+// float, the sortable short of a half_float, the sortable long of a
+// double), and termsQuery becomes MappedFieldType.termsQuery, a
+// disjunction of the term queries of the distinct values.
+//
 // JVM artifact: IndexOrDocValuesQuery (points or doc values, whichever is
-// cheaper) is one query here, the point query; fields without points are
-// refused before this module (the DSL's field kinds).
+// cheaper) is one query here, the point query, and so is the
+// IndexSortSortedNumericDocValuesRangeQuery an index sorted on the field
+// wraps around it (a faster way to the same docs).
 
-use core_codec_lucene::half_float;
+use core_codec_lucene::half_float::{self, half_float_to_sortable_short};
 use core_codec_lucene::numeric_points::{
-    double_next_down, double_next_up, encode_double, encode_float, encode_int, encode_long, float_next_down,
-    float_next_up,
+    double_next_down, double_next_up, double_to_sortable_long, encode_double, encode_float, encode_int, encode_long,
+    float_next_down, float_next_up, float_to_sortable_int,
 };
 use core_codec_lucene::search::Query;
 use es_data::java_fmt::{
@@ -85,11 +93,11 @@ enum JavaObject<'a> {
 use JavaObject::*;
 
 fn illegal_argument(reason: impl Into<String>) -> DslError {
-    DslError { kind: "illegal_argument_exception", reason: reason.into() }
+    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None }
 }
 
 fn number_format(reason: impl Into<String>) -> DslError {
-    DslError { kind: "number_format_exception", reason: reason.into() }
+    DslError { kind: "number_format_exception", reason: reason.into(), to_query_cause: None }
 }
 
 pub(crate) fn java_number_error(e: JavaNumberError) -> DslError {
@@ -268,6 +276,11 @@ fn point_range(field: &str, lower: Vec<u8>, upper: Vec<u8>) -> Query {
     Query::PointRange { field: field.into(), lower, upper }
 }
 
+/// SortedNumericDocValuesField.newSlowRangeQuery
+fn dv_range(field: &str, lo: i64, hi: i64) -> Query {
+    Query::SortedNumericRange { field: field.into(), lo, hi }
+}
+
 /// The finite-value check of the float types' parse.
 fn finite_float(ty: &str, f: f32, rounded: f32) -> Result<f32, DslError> {
     if rounded.is_finite() {
@@ -277,8 +290,9 @@ fn finite_float(ty: &str, f: f32, rounded: f32) -> Result<f32, DslError> {
     }
 }
 
-/// NumberType.termQuery
-pub fn term_query(ty: NumberType, field: &str, value: &Value) -> Result<Query, DslError> {
+/// NumberType.termQuery: over the points, or (`points` false) the doc
+/// values.
+pub fn term_query(ty: NumberType, field: &str, value: &Value, points: bool) -> Result<Query, DslError> {
     let v = JavaObject::of(value)?;
     match ty {
         NumberType::Byte | NumberType::Short => {
@@ -287,20 +301,24 @@ pub fn term_query(ty: NumberType, field: &str, value: &Value) -> Result<Query, D
             if d < min || d > max {
                 return Ok(Query::MatchNone);
             }
-            integer_term(field, v)
+            integer_term(field, v, points)
         }
-        NumberType::Integer => integer_term(field, v),
+        NumberType::Integer => integer_term(field, v, points),
         NumberType::Long => {
             if v.has_decimal_part()? || v.long_out_of_range()? {
                 return Ok(Query::MatchNone);
             }
             let l = v.to_long()?;
-            Ok(Query::LongRange { field: field.into(), lo: l, hi: l })
+            Ok(if points { Query::LongRange { field: field.into(), lo: l, hi: l } } else { dv_range(field, l, l) })
         }
         NumberType::HalfFloat => {
             let f = v.to_float()?;
             if !half_float::round_to_half_float(f).is_finite() {
                 return Ok(Query::MatchNone);
+            }
+            if !points {
+                let sv = half_float_to_sortable_short(f) as i64;
+                return Ok(dv_range(field, sv, sv));
             }
             let point = half_float::encode_dimension(f).to_vec();
             Ok(point_range(field, point.clone(), point))
@@ -310,6 +328,10 @@ pub fn term_query(ty: NumberType, field: &str, value: &Value) -> Result<Query, D
             if !f.is_finite() {
                 return Ok(Query::MatchNone);
             }
+            if !points {
+                let sv = float_to_sortable_int(f) as i64;
+                return Ok(dv_range(field, sv, sv));
+            }
             Ok(point_range(field, encode_float(f), encode_float(f)))
         }
         NumberType::Double => {
@@ -317,13 +339,17 @@ pub fn term_query(ty: NumberType, field: &str, value: &Value) -> Result<Query, D
             if !d.is_finite() {
                 return Ok(Query::MatchNone);
             }
+            if !points {
+                let sv = double_to_sortable_long(d);
+                return Ok(dv_range(field, sv, sv));
+            }
             Ok(point_range(field, encode_double(d), encode_double(d)))
         }
     }
 }
 
 /// INTEGER.termQuery
-fn integer_term(field: &str, v: JavaObject) -> Result<Query, DslError> {
+fn integer_term(field: &str, v: JavaObject, points: bool) -> Result<Query, DslError> {
     if v.has_decimal_part()? {
         return Ok(Query::MatchNone);
     }
@@ -331,7 +357,15 @@ fn integer_term(field: &str, v: JavaObject) -> Result<Query, DslError> {
     if d < i32::MIN as f64 || d > i32::MAX as f64 {
         return Ok(Query::MatchNone);
     }
-    Ok(int_point(field, v.to_int()?))
+    let v = v.to_int()?;
+    Ok(if points { int_point(field, v) } else { dv_range(field, v as i64, v as i64) })
+}
+
+/// MappedFieldType.termsQuery, which a field without points runs
+/// (defaultTermsQuery): a constant-score disjunction of the doc-values
+/// term query of each distinct value.
+pub fn dv_terms_query(ty: NumberType, field: &str, values: &[Value]) -> Result<Query, DslError> {
+    crate::dsl::default_terms_query(values, |v| term_query(ty, field, v, false))
 }
 
 /// NumberType.termsQuery (points: a PointInSetQuery)
@@ -383,8 +417,9 @@ pub fn terms_query(ty: NumberType, field: &str, values: &[Value]) -> Result<Quer
 /// A range bound: the value and whether it is inclusive.
 pub type Bound<'v> = Option<(&'v Value, bool)>;
 
-/// NumberType.rangeQuery
-pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Result<Query, DslError> {
+/// NumberType.rangeQuery: over the points, or (`points` false) the doc
+/// values.
+pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound, points: bool) -> Result<Query, DslError> {
     let from = from.map(|(v, inclusive)| JavaObject::of(v).map(|o| (o, inclusive))).transpose()?;
     let to = to.map(|(v, inclusive)| JavaObject::of(v).map(|o| (o, inclusive))).transpose()?;
     match ty {
@@ -412,7 +447,7 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Resul
                     u -= 1;
                 }
             }
-            Ok(Query::IntRange { field: field.into(), lo: l, hi: u })
+            Ok(if points { Query::IntRange { field: field.into(), lo: l, hi: u } } else { dv_range(field, l as i64, u as i64) })
         }
         NumberType::Long => {
             // longRangeQuery
@@ -438,7 +473,7 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Resul
                     u -= 1;
                 }
             }
-            Ok(Query::LongRange { field: field.into(), lo: l, hi: u })
+            Ok(if points { Query::LongRange { field: field.into(), lo: l, hi: u } } else { dv_range(field, l, u) })
         }
         NumberType::HalfFloat => {
             let mut l = f32::NEG_INFINITY;
@@ -456,6 +491,9 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Resul
                     u = half_float::next_up(u);
                 }
                 u = half_float::next_down(u);
+            }
+            if !points {
+                return Ok(dv_range(field, half_float_to_sortable_short(l) as i64, half_float_to_sortable_short(u) as i64));
             }
             Ok(point_range(field, half_float::encode_dimension(l).to_vec(), half_float::encode_dimension(u).to_vec()))
         }
@@ -476,6 +514,9 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Resul
                 }
                 u = float_next_down(u);
             }
+            if !points {
+                return Ok(dv_range(field, float_to_sortable_int(l) as i64, float_to_sortable_int(u) as i64));
+            }
             Ok(point_range(field, encode_float(l), encode_float(u)))
         }
         NumberType::Double => {
@@ -494,6 +535,9 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Resul
                     u = double_next_down(u);
                 }
             }
+            if !points {
+                return Ok(dv_range(field, double_to_sortable_long(l), double_to_sortable_long(u)));
+            }
             Ok(point_range(field, encode_double(l), encode_double(u)))
         }
     }
@@ -511,16 +555,16 @@ mod tests {
 
     #[test]
     fn integral_terms() {
-        let t = |ty, v: Value| term_query(ty, "f", &v).unwrap();
+        let t = |ty, v: Value| term_query(ty, "f", &v, true).unwrap();
         assert_eq!(t(NumberType::Integer, json!(1.5)), Query::MatchNone);
         assert_eq!(t(NumberType::Integer, json!("1.0")), int_point("f", 1));
         assert_eq!(t(NumberType::Byte, json!(200)), Query::MatchNone);
         assert_eq!(t(NumberType::Long, json!("9223372036854775808")), Query::MatchNone);
         assert_eq!(t(NumberType::Long, json!(1e10)), Query::LongRange { field: "f".into(), lo: 10_000_000_000, hi: 10_000_000_000 });
-        assert_eq!(err(term_query(NumberType::Integer, "f", &json!("abc"))), ("number_format_exception".into(), "For input string: \"abc\"".into()));
-        assert_eq!(err(term_query(NumberType::Integer, "f", &json!(true))), ("number_format_exception".into(), "For input string: \"true\"".into()));
+        assert_eq!(err(term_query(NumberType::Integer, "f", &json!("abc"), true)), ("number_format_exception".into(), "For input string: \"abc\"".into()));
+        assert_eq!(err(term_query(NumberType::Integer, "f", &json!(true), true)), ("number_format_exception".into(), "For input string: \"true\"".into()));
         assert_eq!(
-            err(term_query(NumberType::Long, "f", &json!(" 1"))),
+            err(term_query(NumberType::Long, "f", &json!(" 1"), true)),
             (
                 "number_format_exception".into(),
                 "Character   is neither a decimal digit number, decimal point, nor \"e\" notation exponential mark.".into()
@@ -531,7 +575,7 @@ mod tests {
     #[test]
     fn integral_ranges() {
         let r = |ty, from: Option<(Value, bool)>, to: Option<(Value, bool)>| {
-            range_query(ty, "f", from.as_ref().map(|(v, i)| (v, *i)), to.as_ref().map(|(v, i)| (v, *i)))
+            range_query(ty, "f", from.as_ref().map(|(v, i)| (v, *i)), to.as_ref().map(|(v, i)| (v, *i)), true)
         };
         assert_eq!(r(NumberType::Integer, Some((json!(1.5), true)), Some((json!(-1.5), true))).unwrap(), Query::IntRange { field: "f".into(), lo: 2, hi: -2 });
         assert_eq!(r(NumberType::Integer, Some((json!(1), false)), None).unwrap(), Query::IntRange { field: "f".into(), lo: 2, hi: i32::MAX });
@@ -550,10 +594,10 @@ mod tests {
     #[test]
     fn float_queries() {
         let one = encode_float(1.0);
-        assert_eq!(term_query(NumberType::Float, "f", &json!("1")).unwrap(), point_range("f", one.clone(), one.clone()));
-        let excl = range_query(NumberType::Float, "f", Some((&json!(1), false)), None).unwrap();
+        assert_eq!(term_query(NumberType::Float, "f", &json!("1"), true).unwrap(), point_range("f", one.clone(), one.clone()));
+        let excl = range_query(NumberType::Float, "f", Some((&json!(1), false)), None, true).unwrap();
         assert_eq!(excl, point_range("f", encode_float(float_next_up(1.0)), encode_float(f32::INFINITY)));
-        let incl = range_query(NumberType::Double, "f", Some((&json!(0.1), true)), Some((&json!(0.1), true))).unwrap();
+        let incl = range_query(NumberType::Double, "f", Some((&json!(0.1), true)), Some((&json!(0.1), true)), true).unwrap();
         assert_eq!(incl, point_range("f", encode_double(0.1), encode_double(0.1)));
         assert_eq!(
             err(terms_query(NumberType::HalfFloat, "f", &[json!(70000), json!(1)])),
@@ -564,5 +608,26 @@ mod tests {
             ("illegal_argument_exception".into(), "[double] supports only finite values, but got [Infinity]".into())
         );
         assert_eq!(terms_query(NumberType::Integer, "f", &[json!(1.5)]).unwrap(), Query::MatchNone);
+        // without points: the slow doc values queries over the sortable values
+        let dv = |lo, hi| Query::SortedNumericRange { field: "f".into(), lo, hi };
+        assert_eq!(term_query(NumberType::Integer, "f", &json!(7), false).unwrap(), dv(7, 7));
+        assert_eq!(term_query(NumberType::Integer, "f", &json!(7.5), false).unwrap(), Query::MatchNone);
+        assert_eq!(term_query(NumberType::Long, "f", &json!(-3), false).unwrap(), dv(-3, -3));
+        let half = half_float_to_sortable_short(1.5) as i64;
+        assert_eq!(term_query(NumberType::HalfFloat, "f", &json!(1.5), false).unwrap(), dv(half, half));
+        let f = float_to_sortable_int(0.25) as i64;
+        assert_eq!(term_query(NumberType::Float, "f", &json!(0.25), false).unwrap(), dv(f, f));
+        assert_eq!(
+            range_query(NumberType::Integer, "f", Some((&json!(1), false)), Some((&json!(9.5), true)), false).unwrap(),
+            dv(2, 9)
+        );
+        assert_eq!(
+            range_query(NumberType::Double, "f", None, Some((&json!(2.0), true)), false).unwrap(),
+            dv(double_to_sortable_long(f64::NEG_INFINITY), double_to_sortable_long(2.0))
+        );
+        // termsQuery: each distinct value's term query, in a constant-score disjunction
+        let terms = dv_terms_query(NumberType::Long, "f", &[json!(1), json!(2.5), json!(1)]).unwrap();
+        let should = vec![dv(1, 1), Query::MatchNone];
+        assert_eq!(terms, Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![] })));
     }
 }

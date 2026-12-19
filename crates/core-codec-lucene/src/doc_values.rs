@@ -341,6 +341,36 @@ fn read_binary(meta: &mut ByteSliceInput) -> Result<BinaryEntry> {
     })
 }
 
+/// DocValuesSkipperEntry: where a field's skip index lies and its global
+/// statistics (the DocValuesSkipper's minValue, maxValue, docCount).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkipperEntry {
+    pub offset: i64,
+    pub length: i64,
+    pub max_value: i64,
+    pub min_value: i64,
+    pub doc_count: i32,
+    pub max_doc_id: i32,
+}
+
+/// readDocValueSkipperMeta: offset, length, maxValue, minValue, docCount,
+/// maxDocID, then (formats that record it) the max value count, unused
+/// here.
+pub fn read_skipper_entry(meta: &mut ByteSliceInput, with_max_value_count: bool) -> Result<SkipperEntry> {
+    let e = SkipperEntry {
+        offset: meta.read_le_i64()?,
+        length: meta.read_le_i64()?,
+        max_value: meta.read_le_i64()?,
+        min_value: meta.read_le_i64()?,
+        doc_count: meta.read_le_i32()?,
+        max_doc_id: meta.read_le_i32()?,
+    };
+    if with_max_value_count {
+        meta.read_le_i32()?;
+    }
+    Ok(e)
+}
+
 /// Parse .dvm: field entries until fieldNumber == -1.
 pub fn read_meta(
     dvm: &[u8],
@@ -348,6 +378,18 @@ pub fn read_meta(
     suffix: &str,
     fields: &[FieldInfo],
 ) -> Result<BTreeMap<i32, DvEntry>> {
+    Ok(read_meta_and_skippers(dvm, seg_id, suffix, fields)?.0)
+}
+
+/// read_meta, with the skipper entries of the fields that have a skip
+/// index.
+#[allow(clippy::type_complexity)]
+pub fn read_meta_and_skippers(
+    dvm: &[u8],
+    seg_id: &[u8; ID_LENGTH],
+    suffix: &str,
+    fields: &[FieldInfo],
+) -> Result<(BTreeMap<i32, DvEntry>, BTreeMap<i32, SkipperEntry>)> {
     codec_util::check_footer(dvm)?;
     let mut meta = ByteSliceInput::new(dvm);
     let version = codec_util::check_index_header(
@@ -359,6 +401,7 @@ pub fn read_meta(
         suffix,
     )?;
     let mut entries = BTreeMap::new();
+    let mut skippers = BTreeMap::new();
     loop {
         let field_number = meta.read_le_i32()?;
         if field_number == -1 {
@@ -370,16 +413,8 @@ pub fn read_meta(
             .ok_or_else(|| CorruptIndex::msg(meta.position(), "unknown dv field number"))?;
         let dv_type = meta.read_u8()?;
         if info.doc_values_skip_index != 0 {
-            // DocValuesSkipperEntry
-            meta.read_le_i64()?; // offset
-            meta.read_le_i64()?; // length
-            meta.read_le_i64()?; // maxValue
-            meta.read_le_i64()?; // minValue
-            meta.read_le_i32()?; // docCount
-            meta.read_le_i32()?; // maxDocID
-            if version >= 2 {
-                meta.read_le_i32()?; // maxValueCount
-            }
+            // the max value count from VERSION_SKIPPER_MAX_VALUE_COUNT (2)
+            skippers.insert(field_number, read_skipper_entry(&mut meta, version >= 2)?);
         }
         let entry = match dv_type {
             0 => DvEntry::Numeric(read_numeric(&mut meta)?),
@@ -391,7 +426,7 @@ pub fn read_meta(
         };
         entries.insert(field_number, entry);
     }
-    Ok(entries)
+    Ok((entries, skippers))
 }
 
 /// Validate .dvd header; returns the buffer (all offsets are absolute... NOT:

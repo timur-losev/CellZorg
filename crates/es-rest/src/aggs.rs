@@ -11,6 +11,8 @@
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
 //     InternalStats,MinAggregator,CompensatedSum}.java
 //   DocValueFormat.java
+//   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder)
+//   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues)
 //
 // Top-level aggregations over the query's live matching docs, from doc
 // values: `terms` on keyword and long/integer/date fields (order _count desc
@@ -61,7 +63,7 @@ pub struct AggSpec {
 }
 
 fn unsupported(reason: impl Into<String>) -> DslError {
-    DslError { kind: "unsupported_query_exception", reason: reason.into() }
+    DslError { kind: "unsupported_query_exception", reason: reason.into(), to_query_cause: None }
 }
 
 /// XContentParser.intValue() with coerce: integers, floats (truncated) and
@@ -109,12 +111,14 @@ pub fn parse_aggs(v: &Value) -> Result<Vec<AggSpec>, DslError> {
                     Some(v) => coerce_int(v).ok_or_else(|| DslError {
                         kind: "x_content_parse_exception",
                         reason: format!("[terms] failed to parse field [size]: {v}"),
+                        to_query_cause: None,
                     })?,
                 };
                 if size <= 0 {
                     return Err(DslError {
                         kind: "illegal_argument_exception",
                         reason: format!("[size] must be greater than 0. Found [{size}] in [{name}]"),
+                        to_query_cause: None,
                     });
                 }
                 AggKind::Terms { size: size as usize }
@@ -197,6 +201,7 @@ pub(crate) fn date_value_string(f: &DateFormatter, millis: i64) -> Result<String
     f.format_millis(millis).map_err(|_| DslError {
         kind: "illegal_argument_exception",
         reason: format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern()),
+        to_query_cause: None,
     })
 }
 
@@ -264,10 +269,25 @@ pub fn collect(
     specs: &[AggSpec],
     types: &FieldTypes,
 ) -> Result<Vec<ShardAgg>, DslError> {
-    let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string() };
+    let internal = |e: Box<dyn std::error::Error + Send + Sync>| DslError { kind: "exception", reason: e.to_string(), to_query_cause: None };
     let mut out = Vec::with_capacity(specs.len());
     for spec in specs {
         let kind = types.kind(&spec.field);
+        // ValuesSourceConfig.resolve: the field type's fielddataBuilder
+        // (MappedFieldType.failIfNoDocValues for keyword, numeric and date
+        // fields)
+        if let Some(m) = types.mapped(&spec.field) {
+            if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(_)) {
+                return Err(DslError {
+                    kind: "illegal_argument_exception",
+                    reason: format!(
+                        "Can't load fielddata on [{}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+                        spec.field, m.type_name
+                    ),
+                    to_query_cause: None,
+                });
+            }
+        }
         let agg = match &spec.kind {
             AggKind::Terms { size } => {
                 let shard_size = suggest_shard_side_queue_size(*size);

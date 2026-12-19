@@ -12,6 +12,8 @@
 //   MultiTermQueryConstantScoreBlendedWrapper,DocValuesRewriteMethod}.java
 //   lucene/core/src/java/org/apache/lucene/document/SortedSetDocValuesField.java
 //     (newSlowExactQuery, newSlowSetQuery)
+//   lucene/core/src/java/org/apache/lucene/document/{SortedNumericDocValuesField,
+//   SortedNumericDocValuesRangeQuery}.java (newSlowRangeQuery, newSlowExactQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
 //   lucene/core/src/java/org/apache/lucene/search/IndexSearcher.java (search:
 //     the leaves in order, each collected in docID order)
@@ -28,6 +30,8 @@
 //   1.0; DocValues: the docs whose SORTED / SORTED_SET values a matcher
 //   accepts (DOC_VALUES_REWRITE, the slow doc values term queries, the
 //   string script-field queries over doc values), score 1.0;
+//   SortedNumericRange: the docs with a NUMERIC / SORTED_NUMERIC value in
+//   a range (the slow doc values range and exact queries), score 1.0;
 // - BoostQuery: the boost is pushed down into the leaves' weights (times
 //   the boost the parent hands down): BM25's weight, a constant-score
 //   query's score, a kNN result's score;
@@ -184,6 +188,12 @@ pub enum Query {
     /// A query answered from the field's SORTED / SORTED_SET doc values:
     /// the docs holding a value the matcher accepts; constant score 1.0
     DocValues { field: String, matcher: DvMatcher },
+    /// SortedNumericDocValuesField.newSlowRangeQuery (newSlowExactQuery
+    /// for lo == hi): the docs holding a NUMERIC or SORTED_NUMERIC value
+    /// within [lo, hi]; constant score 1.0. Its rewrites (a
+    /// FieldExistsQuery for the whole long range, nothing when lo > hi,
+    /// the skippers' global bounds) match the same docs.
+    SortedNumericRange { field: String, lo: i64, hi: i64 },
 }
 
 /// Which doc values a `Query::DocValues` accepts.
@@ -403,7 +413,8 @@ fn build_scorers(
         | Query::DocScores(_)
         | Query::Rewrite(_)
         | Query::Automaton { .. }
-        | Query::DocValues { .. } => {}
+        | Query::DocValues { .. }
+        | Query::SortedNumericRange { .. } => {}
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
@@ -653,6 +664,21 @@ fn eval_leaf(
             let accepted: Vec<bool> = terms.iter().map(|t| matcher.accepts(t)).collect();
             for (doc, doc_ords) in ords.iter().enumerate() {
                 if doc_ords.iter().any(|o| accepted[*o as usize]) {
+                    out.insert(doc as i32, boost);
+                }
+            }
+            Ok(out)
+        }
+        Query::SortedNumericRange { field, lo, hi } => {
+            let mut out = Matches::new();
+            if lo > hi {
+                return Ok(out);
+            }
+            let Some(per_doc) = seg.numeric_dv_by_doc(field)? else {
+                return Ok(out);
+            };
+            for (doc, values) in per_doc.iter().enumerate() {
+                if values.iter().any(|v| v >= lo && v <= hi) {
                     out.insert(doc as i32, boost);
                 }
             }
