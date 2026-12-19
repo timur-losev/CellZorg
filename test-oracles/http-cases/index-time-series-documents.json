@@ -698,6 +698,59 @@
   }
  },
  {
+  "method": "POST",
+  "path": "/zz-tsd5/_bulk?refresh=true",
+  "raw": "{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T02:12:00Z\", \"host\": \"h0\", \"n\": 0, \"ok\": true, \"ip\": \"10.0.0.2\", \"cpu\": 1.2, \"req\": 84, \"tag\": \"t0\"}\n{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T02:13:00Z\", \"host\": \"h1\", \"n\": 1, \"ok\": false, \"ip\": \"10.0.0.3\", \"cpu\": 1.3, \"req\": 91, \"tag\": \"t1\"}\n{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T02:14:00Z\", \"host\": \"h2\", \"n\": 2, \"ok\": true, \"ip\": \"10.0.0.4\", \"cpu\": 1.4, \"req\": 98, \"tag\": \"t0\"}\n{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T02:15:00Z\", \"host\": \"h0\", \"n\": 3, \"ok\": false, \"ip\": \"10.0.0.0\", \"cpu\": 1.5, \"req\": 105, \"tag\": \"t1\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd5/_forcemerge?max_num_segments=1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd5/_search",
+  "body": {
+   "size": 20,
+   "sort": [
+    {
+     "@timestamp": "asc"
+    }
+   ],
+   "query": {
+    "range": {
+     "cpu": {
+      "gte": 0.5
+     }
+    }
+   },
+   "docvalue_fields": [
+    "_tsid",
+    "_ts_routing_hash"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd5/_search",
+  "body": {
+   "size": 20,
+   "sort": [
+    {
+     "@timestamp": "desc"
+    }
+   ],
+   "query": {
+    "term": {
+     "host": "h0"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tsd5/_count"
+ },
+ {
   "method": "DELETE",
   "path": "/zz-tsd5",
   "compare": false

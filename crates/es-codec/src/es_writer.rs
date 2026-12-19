@@ -214,11 +214,17 @@ pub fn write_es96_merged_segment(
 /// fields (their merge may carry the inputs' quantiles over instead of
 /// computing them anew; not ported yet).
 pub fn check_merged_segment(merged: &MergedSegment) -> Result<(), String> {
-    // a synthetic _id (the only _id with doc values): the merge of its
-    // bloom filters (ES94BloomFilterDocValuesFormat.Writer.merge, which
-    // folds the inputs' filters together) is not ported yet
-    if merged.segment.fields.iter().any(|f| f.name == ID_FIELD && f.dv_kind == DocValuesKind::Binary) {
-        return Err("merging segments that hold a synthetic _id is not supported yet".into());
+    // a synthetic _id (the only _id with doc values): its bloom filters
+    // merge by folding (ES94BloomFilterDocValuesFormat.Writer.merge,
+    // mergeOptimized) when every input has one; otherwise the filter is
+    // rebuilt from the merged _id terms, which are not ported
+    if let Some(id) = merged.segment.fields.iter().find(|f| f.name == ID_FIELD && f.dv_kind == DocValuesKind::Binary) {
+        let every_input = id.dv_merge_states.as_ref().is_some_and(|s| s.iter().all(Option::is_some));
+        if !every_input {
+            return Err(
+                "merging segments that hold a synthetic _id, some of them without its bloom filter, is not supported yet".into()
+            );
+        }
     }
     for f in &merged.segment.fields {
         let Some(schema) = &f.vector else { continue };
@@ -354,15 +360,24 @@ fn write_segment(
         files.push((format!("{seg}_{suffix}.dvs"), dvs));
     }
     if let (Some(params), Some(id)) = (options.synthetic_id, dv_fields.iter().find(|f| synthetic_id(f))) {
-        // ES94BloomFilterDocValuesFormat.Writer.addBinaryField: a filter
-        // sized by the segment's maxDoc, every id added (a merged segment
-        // is refused before it gets here: check_merged_segment)
-        let mut bits = crate::es94_bloom_dv::BloomBits::new(
-            params.size_for_new_segment(max_doc as i64).expect("the size is bounded by max_size_in_bytes"),
-        );
-        for (_, value) in &id.dv_binary {
-            bits.add(value, params.num_hash_functions);
-        }
+        let bits = match merge {
+            // Writer.merge: the inputs' filters folded (check_merged_segment
+            // made sure every input has one)
+            Some(_) => crate::es94_bloom_dv::merged_bits(&params, id.dv_merge_states.as_deref())
+                .expect("checked by check_merged_segment")
+                .expect("the size is bounded by max_size_in_bytes"),
+            // Writer.addBinaryField: a filter sized by the segment's maxDoc,
+            // every id added
+            None => {
+                let mut bits = crate::es94_bloom_dv::BloomBits::new(
+                    params.size_for_new_segment(max_doc as i64).expect("the size is bounded by max_size_in_bytes"),
+                );
+                for (_, value) in &id.dv_binary {
+                    bits.add(value, params.num_hash_functions);
+                }
+                bits
+            }
+        };
         let suffix = format!("{}_0", crate::es94_bloom_dv::FORMAT_NAME);
         let (meta, data) = crate::es94_bloom_dv::write_files(seg_id, &suffix, Some(&bits), params.num_hash_functions);
         files.push((format!("{seg}_{suffix}.{}", crate::es94_bloom_dv::META_EXTENSION), meta));

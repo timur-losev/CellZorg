@@ -278,6 +278,12 @@ pub struct FieldData {
     /// a merged float vector field: what the inputs' readers tell of their
     /// vectors (a scalar-quantized writer derives its centroid from it)
     pub centroid_merge: Option<crate::scalar_quantized::CentroidMergeState>,
+    /// a merged field with doc values: per merge input (in reader order),
+    /// the state its doc-values producer offers the merge (see
+    /// SegmentHandle::dv_merge_state; None for an input without the field
+    /// or without such state); None when no input offers any, and outside
+    /// merges
+    pub dv_merge_states: Option<Vec<Option<Vec<u8>>>>,
 }
 
 impl FieldData {
@@ -302,6 +308,7 @@ impl FieldData {
             vector: None,
             vectors: Vec::new(),
             centroid_merge: None,
+            dv_merge_states: None,
         }
     }
 

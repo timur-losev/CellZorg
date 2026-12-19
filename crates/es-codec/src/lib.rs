@@ -39,6 +39,7 @@ pub mod zstd_stored_fields;
 /// segment reader (the format SPIs; once per process, idempotent).
 pub fn register_formats() {
     core_codec_lucene::reader::register_dv_resolver(dv_resolver);
+    core_codec_lucene::reader::register_dv_merge_state_resolver(es94_bloom_dv::dv_merge_state);
     tsdb_dv_reader::register();
     zstd_stored_fields::register();
 }

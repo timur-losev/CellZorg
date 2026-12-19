@@ -216,6 +216,39 @@ pub fn dv_resolver(
     Ok(Some(core_codec_lucene::reader::ResolvedDocValues::Binary(vec![None; seg.max_doc as usize])))
 }
 
+/// The state ES94BloomFilterDocValuesFormat.Writer.merge reads from an input
+/// (BloomFilterReaders): the filter's bitset when Reader.getBinary returns
+/// a BloomFilterFieldReader, None for a field of another format and for a
+/// VERSION_START filter of zeroes only (an AlwaysMatchingBloomFilter, with
+/// which the merge rebuilds the filter from the _id terms instead).
+/// checkIntegrity: the footers are verified as the files are read.
+pub fn dv_merge_state(
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    info: &core_codec_lucene::field_infos::FieldInfo,
+) -> std::result::Result<Option<Vec<u8>>, core_codec_lucene::reader::BoxErr> {
+    if info.attributes.get("PerFieldDocValuesFormat.format").map(String::as_str) != Some(FORMAT_NAME) {
+        return Ok(None);
+    }
+    let suffix = format!(
+        "{FORMAT_NAME}_{}",
+        info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no doc-values format suffix")?
+    );
+    let meta = seg.load(&format!("_{suffix}.{META_EXTENSION}"))?;
+    let data = seg.load(&format!("_{suffix}.{DATA_EXTENSION}"))?;
+    let reader = BloomReader::read(&meta, &data, &seg.seg_id, &suffix)?;
+    Ok((!reader.always_matches && !reader.bytes.is_empty()).then_some(reader.bytes))
+}
+
+/// The merged filter (Writer.merge): mergeOptimized over the inputs'
+/// filters when every input offers one, None when one does not (the merge
+/// would rebuild the filter from the merged _id terms: not ported).
+pub fn merged_bits(params: &BloomParams, states: Option<&[Option<Vec<u8>>]>) -> Option<Result<BloomBits>> {
+    let states = states?;
+    let inputs: Option<Vec<&[u8]>> = states.iter().map(|s| s.as_deref()).collect();
+    let inputs = inputs?;
+    (!inputs.is_empty()).then(|| BloomBits::merge(params, &inputs))
+}
+
 /// A segment's filter as Reader and BloomFilterFieldReader read it.
 #[derive(Clone, Debug)]
 pub struct BloomReader {
@@ -276,6 +309,23 @@ mod tests {
         assert_eq!(p.size_for_new_segment(240_000).unwrap(), 4 * 1024 * 1024);
         assert_eq!(p.size_for_new_segment(10_000_000).unwrap(), 8 * 1024 * 1024);
         assert_eq!(p.size_for_merged_segment(&[16, 64, 32]).unwrap(), 64);
+    }
+
+    #[test]
+    fn a_merge_folds_only_when_every_input_has_a_filter() {
+        let p = BloomParams::default();
+        let mut a = BloomBits::new(16);
+        a.add(b"x", 4);
+        let b = BloomBits::new(64);
+        let states = vec![Some(a.bytes.clone()), Some(b.bytes.clone())];
+        let merged = merged_bits(&p, Some(&states)).unwrap().unwrap();
+        // the largest input's size, the smaller filter repeated across it
+        assert_eq!(merged.bytes.len(), 64);
+        assert!(merged.bytes.chunks(16).all(|c| c == a.bytes.as_slice()));
+        // an input without a filter (or no merge state at all): the filter
+        // would be rebuilt from the _id terms, which is not ported
+        assert!(merged_bits(&p, Some(&[Some(a.bytes.clone()), None])).is_none());
+        assert!(merged_bits(&p, None).is_none());
     }
 
     #[test]

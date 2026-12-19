@@ -107,6 +107,22 @@ pub fn register_dv_resolver(resolver: DocValuesResolver) {
     let _ = DV_RESOLVER.set(resolver);
 }
 
+/// What the merge of a doc-values format the codec layer above knows reads
+/// from an input segment's producer beside the field's values (a
+/// DocValuesConsumer.merge is handed MergeState.docValuesProducers, and a
+/// format may merge its producers' state instead of re-adding values): the
+/// bytes its writer merges, None when the producer offers nothing of the
+/// kind (the field is not of such a format, or its producer stands in for
+/// one, such as a filter that matches everything).
+pub type DvMergeStateResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<Vec<u8>>, BoxErr>;
+
+static DV_MERGE_STATE_RESOLVER: std::sync::OnceLock<DvMergeStateResolver> = std::sync::OnceLock::new();
+
+/// register_dv_resolver's counterpart for the state a merge reads.
+pub fn register_dv_merge_state_resolver(resolver: DvMergeStateResolver) {
+    let _ = DV_MERGE_STATE_RESOLVER.set(resolver);
+}
+
 /// Reads the skipper of a field written by a doc-values format the codec
 /// layer above knows (its DocValuesProducer.getSkipper); None for a format
 /// it does not know.
@@ -409,6 +425,15 @@ impl SegmentHandle {
         match self.dv_resolver.map(|r| r(self, info)).transpose()?.flatten() {
             Some(values) => Ok(Some(values)),
             None => Err(format!("dv format {fmt} unsupported").into()),
+        }
+    }
+
+    /// The state a merge of `info`'s doc values reads from this segment's
+    /// producer (see DvMergeStateResolver); None without a resolver.
+    pub fn dv_merge_state(&self, info: &FieldInfo) -> Result<Option<Vec<u8>>, BoxErr> {
+        match DV_MERGE_STATE_RESOLVER.get() {
+            Some(resolver) => resolver(self, info),
+            None => Ok(None),
         }
     }
 

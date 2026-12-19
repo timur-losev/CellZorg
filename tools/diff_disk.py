@@ -992,6 +992,17 @@ SCENARIOS["tsdb_docs"] = [
     ("refresh", "POST", "/_refresh", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# then merged into one segment: the documents in _tsid and @timestamp
+# order, the bloom filters of the synthetic _id folded into one
+# (ES94BloomFilterDocValuesFormat's optimized merge)
+MAPPINGS["tsdb_docs_merge"] = MAPPINGS["tsdb_docs"]
+SETTINGS["tsdb_docs_merge"] = SETTINGS["tsdb_docs"]
+SCENARIOS["tsdb_docs_merge"] = SCENARIOS["tsdb_docs"] + [
+    ("create 310..1709", "POST", "/_bulk", None, _ts_bulk(310, 1400)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 # the same on two shards: each document goes where its dimensions route it
 MAPPINGS["tsdb_docs2"] = MAPPINGS["tsdb_docs"]
 SETTINGS["tsdb_docs2"] = SETTINGS["tsdb_docs"]

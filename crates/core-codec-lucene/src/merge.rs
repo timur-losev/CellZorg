@@ -521,6 +521,19 @@ fn merge_field(
     let mut postings: BTreeMap<Vec<u8>, Vec<Posting>> = BTreeMap::new();
     // doc values numbers in visiting order (sorted by new doc at the end)
     let mut numbers: Vec<(i32, Vec<i64>)> = Vec::new();
+    if fd.dv_kind != DocValuesKind::None {
+        // the producers a DocValuesConsumer.merge is handed, one per reader
+        let mut states = Vec::with_capacity(inputs.len());
+        for input in inputs.iter() {
+            states.push(match input.seg.field(name) {
+                Some(info) => input.seg.dv_merge_state(info)?,
+                None => None,
+            });
+        }
+        if states.iter().any(Option::is_some) {
+            fd.dv_merge_states = Some(states);
+        }
+    }
     for (i, input) in inputs.iter_mut().enumerate() {
         let map = &doc_maps[i];
         if input.seg.field(name).is_none() {
