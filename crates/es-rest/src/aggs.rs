@@ -11,6 +11,7 @@
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
 //     InternalStats,MinAggregator,CompensatedSum}.java
 //   DocValueFormat.java
+//   aggregations/bucket/DocCountProvider.java
 //   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder)
 //   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues)
 //
@@ -38,7 +39,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use core_codec_lucene::java_hash::JavaHashSet;
-use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::reader::{IndexReader, Leaf};
 use serde_json::Value;
 
 use es_data::date::DateFormatter;
@@ -261,6 +262,24 @@ fn num_or_null(v: Option<f64>) -> String {
     v.map(java_double).unwrap_or_else(|| "null".into())
 }
 
+/// DocCountProvider: the number of documents a bucket aggregation counts
+/// for a doc, the `_doc_count` the document gave (1 without one).
+struct DocCounts(Option<Vec<Vec<i64>>>);
+
+impl DocCounts {
+    /// setLeafReaderContext: the leaf's `_doc_count` doc values, if any
+    fn load(leaf: &Leaf) -> Result<DocCounts, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(DocCounts(leaf.seg.numeric_dv_by_doc(es_data::document::DOC_COUNT)?))
+    }
+
+    fn of(&self, doc: i32) -> u64 {
+        match self.0.as_ref().and_then(|col| col.get(doc as usize)).and_then(|v| v.first()) {
+            Some(&count) => count as u64,
+            None => 1,
+        }
+    }
+}
+
 /// The shard-level aggregation: every aggregation of the request over one
 /// shard's matching docs, in request order.
 pub fn collect(
@@ -299,9 +318,10 @@ pub fn collect(
                             let Some((ords, terms)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
                                 continue;
                             };
+                            let doc_counts = DocCounts::load(leaf).map_err(internal)?;
                             for d in docs {
                                 for o in &ords[*d as usize] {
-                                    *counts.entry(terms[*o as usize].clone()).or_insert(0) += 1;
+                                    *counts.entry(terms[*o as usize].clone()).or_insert(0) += doc_counts.of(*d);
                                 }
                             }
                         }
@@ -314,12 +334,13 @@ pub fn collect(
                             let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
                                 continue;
                             };
+                            let doc_counts = DocCounts::load(leaf).map_err(internal)?;
                             for d in docs {
                                 // sorted per doc; a repeated value counts the doc once
                                 let mut prev = None;
                                 for v in &values[*d as usize] {
                                     if prev != Some(*v) {
-                                        *counts.entry(*v).or_insert(0) += 1;
+                                        *counts.entry(*v).or_insert(0) += doc_counts.of(*d);
                                         prev = Some(*v);
                                     }
                                 }

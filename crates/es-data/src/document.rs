@@ -28,6 +28,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
 //   VersionFieldMapper.java, SeqNoFieldMapper.java, IgnoredFieldMapper.java, FieldNamesFieldMapper.java,
 //   RoutingFieldMapper.java
+//   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (findMetadataOrRootMapper), MetadataFieldMapper.java
+//     (parseCreateField), DocCountFieldMapper.java (parseCreateField)
 //   server/src/main/java/org/elasticsearch/index/mapper/ParsedDocument.java (deleteTombstone, noopTombstone)
 //   server/src/main/java/org/elasticsearch/index/similarity/NonZeroNormSimilarity.java
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (coercion)
@@ -959,10 +961,91 @@ fn java_is_blank(s: &str) -> bool {
 }
 
 fn parse_path(ctx: &mut Ctx, obj: &ObjectMapping, parts: &[&str], node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
+    // Mapping.findMetadataOrRootMapper: at the root, a metadata field's
+    // name reaches that field's mapper (a dotted key's made-up object too)
+    if obj.full_path.is_empty() {
+        if let Some(name) = root_metadata_mapper(parts[0]) {
+            return match parts.len() {
+                1 => parse_metadata(ctx, name, node),
+                _ => parse_metadata(ctx, name, &expanded(node, &parts[1..])),
+            };
+        }
+    }
     match obj.properties.get(parts[0]) {
         Some(m) => parse_mapped(ctx, m, &parts[1..], node, dynamic, false),
         None => parse_unmapped(ctx, obj, parts[0], &parts[1..], node, dynamic, false),
     }
+}
+
+/// DocCountFieldMapper.NAME
+pub const DOC_COUNT: &str = "_doc_count";
+
+/// The metadata field mapper a root key names: those MappingLookup holds
+/// for an index outside the time_series mode (a time_series index's
+/// documents are refused before parsing, so its _tsid and
+/// _ts_routing_hash mappers are not among them; under those names a
+/// document's values are ordinary fields).
+fn root_metadata_mapper(name: &str) -> Option<&'static str> {
+    crate::mapping::METADATA_FIELDS.iter().copied().find(|m| *m == name && !matches!(*m, "_tsid" | "_ts_routing_hash"))
+}
+
+/// FieldMapper.parse of a metadata field mapper. An array reaches it one
+/// element at a time (DocumentParser.parseArrayElements: no metadata
+/// mapper parses arrays whole); a failure is wrapped as any field's
+/// (rethrowAsDocumentParsingException), the type name being the field's.
+fn parse_metadata(ctx: &mut Ctx, name: &str, node: &Node) -> Result<(), DocError> {
+    if let JVal::Arr(items) = &node.val {
+        for item in items {
+            parse_metadata(ctx, name, item)?;
+        }
+        return Ok(());
+    }
+    metadata_create_field(ctx, name, node).map_err(|cause| {
+        let mut e = DocError::parsing(
+            &node.end_location(),
+            format!(
+                "failed to parse field [{name}] of type [{name}] in {}. Preview of field's value: '{}'",
+                ctx.document_description(),
+                preview(&node.val)
+            ),
+        );
+        e.caused_by = Some(Box::new(cause));
+        e
+    })
+}
+
+/// MetadataFieldMapper.parseCreateField: a metadata field takes no value
+/// from the document. DocCountFieldMapper's is the exception: the number
+/// of documents the document stands for (aggregations count it as that
+/// many), a positive int given once, kept as a numeric doc value (indices
+/// created on or after DOC_COUNT_FIELD_USES_NUMERIC_DOC_VALUES).
+fn metadata_create_field(ctx: &mut Ctx, name: &str, node: &Node) -> Result<(), DocError> {
+    if name != DOC_COUNT {
+        return Err(DocError::parsing(
+            &node.location(),
+            format!("Field [{name}] is a metadata field and cannot be added inside a document. Use the index API request parameters."),
+        ));
+    }
+    // XContentParserUtils.ensureExpectedToken
+    let JVal::Num { raw, is_int } = &node.val else {
+        return Err(DocError::parsing_at(
+            node,
+            format!("Failed to parse object: expecting token of type [VALUE_NUMBER] but found [{}]", node.val.token_name()),
+        ));
+    };
+    // context.doc().getByKey: one value per document
+    if ctx.fields.iter().any(|f| f.name == DOC_COUNT) {
+        return Err(DocError::iae(format!("Arrays are not allowed for field [{DOC_COUNT}].")));
+    }
+    // parser.intValue(false)
+    let value = integer_from_number(raw, *is_int, false, NumberType::Integer, &node.location())?;
+    if value <= 0 {
+        return Err(DocError::iae(format!("Field [{DOC_COUNT}] must be a positive integer. Value [{value}] is not allowed.")));
+    }
+    let mut field = DocField::new(DOC_COUNT);
+    field.doc_value = Some(DocValue::Numeric(value));
+    ctx.fields.push(field);
+    Ok(())
 }
 
 /// A value for a mapper. `rest` is what remains of a dotted key
@@ -2663,6 +2746,49 @@ mod tests {
         assert!(matches!(fields[7].invert, Some((IndexOptions::Docs, true, InvertValue::Term(ref t))) if t == b"F"));
         assert!(matches!(fields[9].doc_value, Some(DocValue::SortedSet(ref t)) if t == b"title.raw"));
         assert!(matches!(fields[11].point, Some(ref p) if p == &long_to_sortable_bytes(7)));
+    }
+
+    #[test]
+    fn root_metadata_fields_reach_their_mappers() {
+        let m = mapping(json!({"properties": {"a": {"properties": {}}}}));
+        let parsed = parse_document(&m, "1", br#"{"_doc_count": 3, "foo": "bar"}"#, &SEQ).unwrap();
+        let fields = &parsed.fields;
+        let i = fields.iter().position(|f| f.name == DOC_COUNT).unwrap();
+        // in document order, ahead of the dynamic field
+        assert_eq!(names(fields)[i + 1], "foo");
+        assert!(matches!(fields[i].doc_value, Some(DocValue::Numeric(3))));
+        // only the root names metadata fields; _tsid is no mapper here
+        let parsed = parse_document(&m, "1", br#"{"a": {"_doc_count": 1}, "_tsid": "x"}"#, &SEQ).unwrap();
+        assert!(names(&parsed.fields).iter().any(|n| n == "a._doc_count"));
+        assert!(names(&parsed.fields).iter().any(|n| n == "_tsid"));
+        let fails = |src: &str| {
+            let e = parse_document(&m, "1", src.as_bytes(), &SEQ).unwrap_err();
+            let cause = e.caused_by.as_deref().unwrap().clone();
+            (e.error_type, e.reason, cause.error_type, cause.reason, cause.parse_location)
+        };
+        let wrapped = |at: &str, field: &str, preview: &str| {
+            format!("[{at}] failed to parse field [{field}] of type [{field}] in document with id '1'. Preview of field's value: '{preview}'")
+        };
+        let (t, r, ct, cr, _) = fails(r#"{"_doc_count": [1, 2]}"#);
+        assert_eq!((t.as_str(), r), ("document_parsing_exception", wrapped("1:20", "_doc_count", "2")));
+        assert_eq!((ct.as_str(), cr.as_str()), ("illegal_argument_exception", "Arrays are not allowed for field [_doc_count]."));
+        let (_, r, _, cr, _) = fails(r#"{"_doc_count": 0}"#);
+        assert_eq!(r, wrapped("1:16", "_doc_count", "0"));
+        assert_eq!(cr, "Field [_doc_count] must be a positive integer. Value [0] is not allowed.");
+        let (_, _, _, cr, _) = fails(r#"{"_doc_count": 2.7}"#);
+        assert_eq!(cr, "2.7 cannot be converted to Integer without data loss");
+        let (_, r, ct, cr, at) = fails(r#"{"_doc_count.x": 1}"#);
+        assert_eq!(r, wrapped("1:18", "_doc_count", "{x=1}"));
+        assert_eq!(ct, "parsing_exception");
+        assert_eq!(cr, "Failed to parse object: expecting token of type [VALUE_NUMBER] but found [START_OBJECT]");
+        assert_eq!(at, Some((1, 2)));
+        let (_, r, ct, cr, _) = fails(r#"{"_source": {}}"#);
+        assert_eq!(r, wrapped("1:14", "_source", "{}"));
+        assert_eq!(ct, "document_parsing_exception");
+        assert_eq!(
+            cr,
+            "[1:13] Field [_source] is a metadata field and cannot be added inside a document. Use the index API request parameters."
+        );
     }
 
     #[test]

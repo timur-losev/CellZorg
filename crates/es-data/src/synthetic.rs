@@ -14,6 +14,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java
 //     (syntheticSourceSupport and the loader layers each builds)
 //   server/src/main/java/org/elasticsearch/index/fielddata/MultiValuedSortableBinaryDocValues.java (SeparateCount reading)
+//   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (syntheticFieldLoader), DocCountFieldMapper.java
+//     (SyntheticFieldLoader)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -600,6 +602,14 @@ fn object_loader(o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, Strin
             },
         }
     }
+    if is_root {
+        // Mapping.syntheticFieldLoader: the metadata mappers sit among the
+        // root's fields; DocCountFieldMapper's is the one that writes a
+        // value (its numeric doc value, as a long)
+        let field = crate::document::DOC_COUNT.to_string();
+        let layers = vec![Layer::SortedNumeric { field: field.clone(), conv: NumConv::Long }];
+        children.push(Child::Field(FieldLoader::Composite { leaf: field.clone(), full: field, layers }));
+    }
     children.sort_by_key(|c| java_key(c.full()));
     Ok(ObjectLoader {
         full: if is_root { "_doc".into() } else { o.full_path.clone() },
@@ -814,6 +824,10 @@ mod tests {
             r#"{"b":[false,true],"d":1.5,"ip":"::1","k":["a","b"],"n":[1,3,3],"o":{"a":"x","z":5}}"#
         );
         assert_eq!(round_trip(&m, "{}"), "{}");
+        // the root's _doc_count among the fields, by name ('_' sorts
+        // between upper and lower case letters)
+        let m = synthetic(serde_json::json!({"properties": {"k": {"type": "keyword"}, "K": {"type": "keyword"}}}));
+        assert_eq!(round_trip(&m, r#"{"k": "x", "_doc_count": 3, "K": "y"}"#), r#"{"K":"y","_doc_count":3,"k":"x"}"#);
     }
 
     #[test]
