@@ -186,7 +186,7 @@ pub enum LeafKind {
         locale: Locale,
         formatter: &'static DateFormatter,
     },
-    Boolean { null_value: Option<bool> },
+    Boolean { null_value: Option<bool>, ignore_malformed: bool },
     /// `null_value` in InetAddressPoint's 16-byte encoding
     Ip { ignore_malformed: bool, null_value: Option<[u8; 16]> },
     /// base64 values; never indexed
@@ -1932,7 +1932,7 @@ fn parse_leaf(
                     formatter: resolution.default_formatter(),
                 }
             }
-            "boolean" => LeafKind::Boolean { null_value: None },
+            "boolean" => LeafKind::Boolean { null_value: None, ignore_malformed: false },
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
             "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true },
@@ -2168,10 +2168,10 @@ fn parse_leaf(
                     configured.push("ignore_malformed");
                 }
             }
-            ("ignore_malformed", LeafKind::Boolean { .. }) => {
-                bool_param(v, k)?;
+            ("ignore_malformed", LeafKind::Boolean { ignore_malformed, .. }) => {
+                *ignore_malformed = bool_param(v, k)?;
+                f.echo.explicit_ignore_malformed = true;
                 configured.push("ignore_malformed");
-                pending.unsupported(unsupported(k));
             }
             ("null_value", LeafKind::Number { ty, null_value, .. }) => {
                 if !v.is_null() {
@@ -2218,7 +2218,7 @@ fn parse_leaf(
                     configured.push("null_value");
                 }
             }
-            ("null_value", LeafKind::Boolean { null_value }) => {
+            ("null_value", LeafKind::Boolean { null_value, .. }) => {
                 if !v.is_null() {
                     *null_value = Some(bool_param(v, k)?);
                     configured.push("null_value");
@@ -2616,7 +2616,7 @@ mod tests {
         assert!(matches!(m.lookup("title.raw").unwrap().kind, LeafKind::Keyword { ignore_above: Some(256), .. }));
         assert!(!m.lookup("a.b").unwrap().doc_values);
         assert!(m.lookup("a.c").is_some());
-        assert!(matches!(m.lookup("flag").unwrap().kind, LeafKind::Boolean { null_value: Some(true) }));
+        assert!(matches!(m.lookup("flag").unwrap().kind, LeafKind::Boolean { null_value: Some(true), .. }));
     }
 
     #[test]

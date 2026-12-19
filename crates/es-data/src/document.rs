@@ -62,6 +62,9 @@
 //     processArrayOffsets), FieldArrayContext.java (shouldRecordOffsets, addToLuceneDocument,
 //     storeArrayInIgnoredSource, oversizedOffsetsMessage), and the record calls of the keyword, number, date,
 //     ip and boolean mappers' parseCreateField
+//   malformed values under synthetic source: FallbackPostMapper.java (captureMalformed),
+//     IgnoreMalformedStoredValues.java (storeMalformedValueForSyntheticSource, saveToBinaryDocValues),
+//     MultiValuedBinaryDocValuesField.java (SeparateCount.addToDoc and binaryValue, ValueOrdering.SORTED)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -224,8 +227,20 @@ impl ParsedDocument {
 /// as LuceneDocument.getParent).
 struct DocFrame {
     fields: Vec<DocField>,
-    binary_dv: Vec<(usize, Vec<Vec<u8>>)>,
+    binary_dv: Vec<BinaryDv>,
     vectors: HashSet<String>,
+}
+
+/// A binary doc values field gathering the values of a document: the
+/// binary mapper's CustomBinaryDocValuesField (`count_slot` None: values
+/// sorted and unique, with their count), or a
+/// MultiValuedBinaryDocValuesField.SeparateCount (values sorted,
+/// duplicates kept) whose count is the numeric doc value of the field at
+/// `count_slot`.
+struct BinaryDv {
+    slot: usize,
+    count_slot: Option<usize>,
+    values: Vec<Vec<u8>>,
 }
 
 struct Ctx<'a> {
@@ -247,8 +262,8 @@ struct Ctx<'a> {
     ignored: Vec<String>,
     dynamic: DynamicMappers,
     /// binary doc values: the slot of each field's doc value in `fields`
-    /// and the values gathered for it (CustomBinaryDocValuesField)
-    binary_dv: Vec<(usize, Vec<Vec<u8>>)>,
+    /// and the values gathered for it
+    binary_dv: Vec<BinaryDv>,
     /// the dense_vector fields this document gave a value
     /// (context.doc().getByKey)
     vectors: HashSet<String>,
@@ -628,15 +643,50 @@ impl Ctx<'_> {
         }
     }
 
-    /// A value ignore_malformed drops: under synthetic source Elasticsearch
-    /// keeps a copy in binary doc values with a skip-indexed count field,
-    /// which this node cannot write yet.
-    fn add_malformed(&mut self, name: &str) {
+    /// A value of `f` ignore_malformed drops (`node`, as the parser stands
+    /// on it): named in _ignored, and under synthetic source kept for the
+    /// loader (FallbackPostMapper.captureMalformed, Reason.MALFORMED: the
+    /// IGNORE_MALFORMED destination, whatever was captured already) in the
+    /// SeparateCount binary doc values of `<field>._ignore_malformed`; an
+    /// array element takes no offsets slot but is recorded for the
+    /// _ignored_source fallback of oversized offsets.
+    fn add_malformed(&mut self, f: &FieldMapping, node: &Node) {
+        let name = f.full_path.as_str();
+        self.add_ignored(name);
+        if self.synthetic {
+            let encoded = xcontent_data::encode_token(node);
+            if let Some(offsets) = self.offsets_target(f) {
+                self.offsets_of(offsets, &f.kind).record_ignored(encoded.clone());
+            }
+            self.add_separate_count_value(&format!("{name}{}", crate::synthetic::IGNORE_MALFORMED_SUFFIX), encoded);
+        }
+    }
+
+    /// A malformed geo_point value: under synthetic source Elasticsearch
+    /// keeps what its parser consumed of the value (CopyingXContentParser),
+    /// which this node does not model yet.
+    fn add_malformed_geo(&mut self, name: &str) {
         if self.synthetic && self.unsupported.is_none() {
             self.unsupported =
                 Some(format!("ignoring a malformed value of field [{name}] under synthetic _source is not supported yet"));
         }
         self.add_ignored(name);
+    }
+
+    /// SeparateCount.addToDoc: the first value adds the binary field and
+    /// its count field (NumericDocValuesField.indexedField, a skip-indexed
+    /// numeric doc value) where the document stands; later values join.
+    fn add_separate_count_value(&mut self, name: &str, value: Vec<u8>) {
+        if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_some() && self.fields[dv.slot].name == name) {
+            dv.values.push(value);
+            return;
+        }
+        let slot = self.fields.len();
+        self.fields.push(DocField::new(name));
+        let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
+        count.dv_skip_index = true;
+        self.fields.push(count);
+        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value] });
     }
 
     fn add_ignored(&mut self, name: &str) {
@@ -706,11 +756,11 @@ impl Ctx<'_> {
     /// BinaryFieldMapper.indexValue: the first value adds the field (its
     /// place in the document), later values join it.
     fn add_binary_doc_value(&mut self, name: &str, value: Vec<u8>) {
-        if let Some((_, values)) = self.binary_dv.iter_mut().find(|(slot, _)| self.fields[*slot].name == name) {
-            values.push(value);
+        if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_none() && self.fields[dv.slot].name == name) {
+            dv.values.push(value);
             return;
         }
-        self.binary_dv.push((self.fields.len(), vec![value]));
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value] });
         self.fields.push(DocField::new(name));
     }
 
@@ -1166,10 +1216,37 @@ fn time_series_post_parse(
 
 /// CustomBinaryDocValuesField.binaryValue for the binary doc values one
 /// Lucene document gathered.
-fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<(usize, Vec<Vec<u8>>)>) {
-    for (slot, values) in binary_dv {
-        fields[slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(values)));
+fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<BinaryDv>) {
+    for dv in binary_dv {
+        match dv.count_slot {
+            None => fields[dv.slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(dv.values))),
+            Some(count_slot) => {
+                fields[count_slot].doc_value = Some(DocValue::Numeric(dv.values.len() as i64));
+                fields[dv.slot].doc_value = Some(DocValue::Binary(encode_separate_count(dv.values)));
+            }
+        }
     }
+}
+
+/// SeparateCount.binaryValue with ValueOrdering.SORTED: a single value as
+/// it is, else the values sorted (duplicates kept), each after its vInt
+/// length.
+fn encode_separate_count(mut values: Vec<Vec<u8>>) -> Vec<u8> {
+    if values.len() == 1 {
+        return values.pop().expect("one value");
+    }
+    values.sort();
+    let mut out = Vec::new();
+    for v in &values {
+        let mut len = v.len() as u32;
+        while len & !0x7f != 0 {
+            out.push((len & 0x7f) as u8 | 0x80);
+            len >>= 7;
+        }
+        out.push(len as u8);
+        out.extend_from_slice(v);
+    }
+    out
 }
 
 /// One instance of a nested object, parsed by `parse` into a Lucene
@@ -2217,7 +2294,7 @@ fn consume_geo_value(
         Ok(()) => Ok(()),
         Err(e) if e.error_type == "feature_not_supported" => Err(e),
         Err(_) if ignore_malformed => {
-            ctx.add_malformed(&f.full_path);
+            ctx.add_malformed_geo(&f.full_path);
             Ok(())
         }
         Err(cause) => {
@@ -2970,7 +3047,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 Err(e) => {
                     let is_value = !matches!(node.val, JVal::Obj(_) | JVal::Arr(_));
                     if *ignore_malformed && is_value && e.error_type != "feature_not_supported" {
-                        ctx.add_malformed(name);
+                        ctx.add_malformed(f, node);
                         return Ok(());
                     }
                     return Err(e);
@@ -3035,7 +3112,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 Err(e) => {
                     let is_value = !matches!(node.val, JVal::Obj(_) | JVal::Arr(_));
                     if *ignore_malformed && is_value && e.error_type != "feature_not_supported" {
-                        ctx.add_malformed(name);
+                        ctx.add_malformed(f, node);
                         return Ok(());
                     }
                     return Err(e);
@@ -3117,7 +3194,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 Ok(v) => v,
                 Err(e) => {
                     if *ignore_malformed && e.error_type != "feature_not_supported" {
-                        ctx.add_malformed(name);
+                        ctx.add_malformed(f, node);
                         return Ok(());
                     }
                     return Err(e);
@@ -3170,7 +3247,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         Ok(b) => Some(b),
                         Err(m) => {
                             if *ignore_malformed {
-                                ctx.add_malformed(name);
+                                ctx.add_malformed(f, node);
                                 return Ok(());
                             }
                             return Err(DocError::iae(m));
@@ -3253,25 +3330,47 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.add_to_field_names(name);
             }
         }
-        LeafKind::Boolean { null_value } => {
+        LeafKind::Boolean { null_value, ignore_malformed } => {
             if !f.index && !f.store && !f.doc_values {
                 return Ok(());
             }
             let value = match &node.val {
                 JVal::Null => *null_value,
                 JVal::Bool(b) => Some(*b),
-                JVal::Str(s) => Some(parse_boolean_text(s)?),
+                // Booleans.parseBoolean's IllegalArgumentException, which
+                // ignore_malformed catches
+                JVal::Str(s) => match parse_boolean_text(s) {
+                    Ok(b) => Some(b),
+                    Err(_) if *ignore_malformed => {
+                        ctx.add_malformed(f, node);
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                },
+                // Jackson's getBooleanValue fails with an
+                // XContentParseException, an IllegalArgumentException
+                // ignore_malformed catches on a value token
+                JVal::Num { .. } if *ignore_malformed => {
+                    ctx.add_malformed(f, node);
+                    return Ok(());
+                }
                 other => {
-                    let token = match other {
-                        JVal::Num { is_int: true, .. } => "VALUE_NUMBER_INT",
-                        JVal::Num { .. } => "VALUE_NUMBER_FLOAT",
-                        JVal::Obj(_) => "START_OBJECT",
-                        _ => "START_ARRAY",
+                    let (token, width) = match other {
+                        JVal::Num { is_int: true, raw } => ("VALUE_NUMBER_INT", raw.chars().count()),
+                        JVal::Num { raw, .. } => ("VALUE_NUMBER_FLOAT", raw.chars().count()),
+                        JVal::Obj(_) => ("START_OBJECT", 1),
+                        _ => ("START_ARRAY", 1),
                     };
-                    return Err(DocError::new(
+                    // located where Jackson stands, after the token; the
+                    // message leaves out Jackson's `at [Source: ...]`
+                    // suffix (DIVERGENCES D-0001)
+                    let message = format!("Current token ({token}) not of boolean type");
+                    let mut e = DocError::new(
                         "x_content_parse_exception",
-                        format!("[{}] Current token ({token}) not of boolean type", node.location()),
-                    ));
+                        format!("[{}:{}] {message}", node.line, node.column + width),
+                    );
+                    e.caused_by = Some(Box::new(DocError::new("json_parse_exception", message)));
+                    return Err(e);
                 }
             };
             let Some(b) = value else {

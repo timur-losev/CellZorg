@@ -203,12 +203,13 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_malformed"),
             Param::updateable("meta"),
         ],
-        LeafKind::Boolean { null_value } => vec![
+        LeafKind::Boolean { null_value, .. } => vec![
             Param::updateable("meta"),
             doc_values(false),
             index,
             Param::nullable("null_value", null_value.map(|b| b.to_string())),
             store,
+            Param::updateable("ignore_malformed"),
             dimension,
         ],
         LeafKind::Ip { .. } => vec![

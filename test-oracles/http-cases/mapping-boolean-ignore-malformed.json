@@ -1,0 +1,547 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-p",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-p",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "ignore_malformed": "abc"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-p/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-p",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-p",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "ignore_malformed": null
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-p/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-p",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-p",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "ignore_malformed": "true"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-p/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-p",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-p",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "ignore_malformed": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-p/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-p",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-p",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "ignore_malformed": {
+       "a": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-p/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-p",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-s",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "script": {
+       "source": "emit(true)"
+      },
+      "ignore_malformed": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-s",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-s",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "script": {
+       "source": "emit(true)"
+      },
+      "ignore_malformed": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim",
+  "body": {
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "boolean",
+      "ignore_malformed": true
+     },
+     "b2": {
+      "type": "boolean",
+      "ignore_malformed": false
+     },
+     "b3": {
+      "type": "boolean"
+     },
+     "bs": {
+      "type": "boolean",
+      "ignore_malformed": true,
+      "store": true
+     },
+     "bn": {
+      "type": "boolean",
+      "ignore_malformed": true,
+      "doc_values": false,
+      "index": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/1?refresh=true",
+  "body": {
+   "b": "yes",
+   "b3": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/2?refresh=true",
+  "body": {
+   "b": [
+    "true",
+    "nope",
+    false,
+    ""
+   ],
+   "bs": [
+    "no",
+    true
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/3?refresh=true",
+  "body": {
+   "b": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/4?refresh=true",
+  "body": {
+   "b": 1.5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/6?refresh=true",
+  "body": {
+   "b": [
+    [
+     "false"
+    ]
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/14?refresh=true",
+  "body": {
+   "bs": [
+    1,
+    true,
+    -25000000000.0
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/7?refresh=true",
+  "body": {
+   "b2": "yes"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/8?refresh=true",
+  "body": {
+   "b3": "off"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/9?refresh=true",
+  "body": {
+   "bn": "maybe",
+   "b": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/10?refresh=true",
+  "body": {
+   "b": " true"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_bulk?refresh=true",
+  "raw": "{\"index\":{\"_id\":\"11\"}}\n{\"b\":\"T\"}\n{\"index\":{\"_id\":\"12\"}}\n{\"b\":true,\"b2\":\"F\"}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/3"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/4"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/9"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/10"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/11"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/14"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/2?stored_fields=bs,b"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/14?stored_fields=bs"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_ignored"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_search",
+  "body": {
+   "query": {
+    "term": {
+     "b": true
+    }
+   },
+   "fields": [
+    "b",
+    "bs",
+    "bn"
+   ],
+   "docvalue_fields": [
+    "b"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1",
+      "2",
+      "3",
+      "9",
+      "10",
+      "14"
+     ]
+    }
+   },
+   "fields": [
+    "b",
+    "bs",
+    "bn"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "i": {
+     "terms": {
+      "field": "_ignored"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-bim/_count",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "b"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "boolean",
+     "ignore_malformed": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/20?refresh=true",
+  "body": {
+   "b": "yes"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_mapping",
+  "body": {
+   "properties": {
+    "b3": {
+     "type": "boolean",
+     "ignore_malformed": true
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_mapping/field/b3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_doc/21?refresh=true",
+  "body": {
+   "b3": "yes"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_doc/21"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim/_mapping",
+  "body": {
+   "properties": {
+    "b3": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim/_mapping/field/b3"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-d",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-d",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "bools": {
+       "match_mapping_type": "boolean",
+       "mapping": {
+        "type": "boolean",
+        "ignore_malformed": true
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-d/_doc/1?refresh=true",
+  "body": {
+   "x": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-d/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-bim-d/_doc/2?refresh=true",
+  "body": {
+   "x": "nah"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-bim-d/_doc/2"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-bim-d",
+  "compare": false
+ }
+]

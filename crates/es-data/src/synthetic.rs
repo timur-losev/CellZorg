@@ -638,7 +638,7 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         LeafKind::Date { resolution, ignore_malformed, formatter, .. } => {
             numeric(NumConv::Date(formatter, *resolution), *ignore_malformed)
         }
-        LeafKind::Boolean { .. } => numeric(NumConv::Boolean, false),
+        LeafKind::Boolean { ignore_malformed, .. } => numeric(NumConv::Boolean, *ignore_malformed),
         LeafKind::Ip { ignore_malformed, .. } => {
             if !f.doc_values {
                 return Ok(Support::Fallback);
@@ -1096,6 +1096,49 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn malformed_values_are_kept_in_binary_doc_values() {
+        let m = synthetic(serde_json::json!({"properties": {
+            "n": {"type": "long", "ignore_malformed": true},
+            "d": {"type": "date", "ignore_malformed": true},
+            "ip": {"type": "ip", "ignore_malformed": true},
+            "f": {"type": "double", "ignore_malformed": true},
+            "k": {"type": "integer", "ignore_malformed": true, "synthetic_source_keep": "arrays"},
+            "b": {"type": "boolean", "ignore_malformed": true}
+        }}));
+        // the field's own values, then the malformed ones in their sorted
+        // encoded order (ValueOrdering.SORTED: duplicates kept)
+        let doc = r#"{"n": "abc", "d": {"a": [1, "x"]}, "ip": "nope", "f": [1.5, "zz", 2, "yy", "zz"], "k": [3, "q", 1],
+            "b": ["yes", true, 7]}"#;
+        assert_eq!(
+            round_trip(&m, doc),
+            r#"{"b":[true,7,"yes"],"d":{"a":[1,"x"]},"f":[1.5,2.0,"yy","zz","zz"],"ip":"nope","k":[3,1,"q"],"n":"abc"}"#
+        );
+        // a boolean field fails on an object whatever ignore_malformed says
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let e = parse_document(&m, "1", br#"{"b": {"x": 1}}"#, &seq).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "[1:8] Current token (START_OBJECT) not of boolean type");
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", doc.as_bytes(), &seq).unwrap();
+        let names: Vec<&str> = parsed.fields.iter().map(|f| f.name.as_str()).collect();
+        // SeparateCount.addToDoc: the binary field and its count where the
+        // first value was met
+        let at = names.iter().position(|n| *n == "n._ignore_malformed").unwrap();
+        assert_eq!(names[at + 1], "n._ignore_malformed.counts");
+        let field = |name: &str| parsed.fields.iter().find(|f| f.name == name).unwrap();
+        let enc = |s: &str| xcontent_data::encode_token(&json::parse(s.as_bytes()).unwrap());
+        // one value: as it is; more: each after its vInt length
+        assert!(matches!(&field("n._ignore_malformed").doc_value, Some(DocValue::Binary(b)) if *b == enc(r#""abc""#)));
+        assert!(matches!(field("f._ignore_malformed.counts").doc_value, Some(DocValue::Numeric(3))));
+        assert!(field("f._ignore_malformed.counts").dv_skip_index);
+        let mut expected = Vec::new();
+        for v in [r#""yy""#, r#""zz""#, r#""zz""#] {
+            expected.push(enc(v).len() as u8);
+            expected.extend(enc(v));
+        }
+        assert!(matches!(&field("f._ignore_malformed").doc_value, Some(DocValue::Binary(b)) if *b == expected));
     }
 
     #[test]

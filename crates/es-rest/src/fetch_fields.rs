@@ -453,7 +453,7 @@ fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> 
             no_format(true)?;
             source(None, SourceParse::Floating(*ft))
         }
-        LeafKind::Boolean { null_value } => {
+        LeafKind::Boolean { null_value, .. } => {
             no_format(true)?;
             source(null_value.map(Value::Bool), SourceParse::Boolean)
         }

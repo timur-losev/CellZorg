@@ -354,7 +354,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             dv.write_params(f.index, &mut put);
             meta(e, &mut put);
         }
-        LeafKind::Boolean { null_value } => {
+        LeafKind::Boolean { null_value, ignore_malformed } => {
             meta(e, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
@@ -365,6 +365,9 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             if f.store {
                 put("store", true.into());
+            }
+            if e.explicit_ignore_malformed {
+                put("ignore_malformed", (*ignore_malformed).into());
             }
             time_series(f, &mut put);
         }
