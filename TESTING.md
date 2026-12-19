@@ -193,6 +193,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-19 | `synthetic_source_keep` arrays (98503d7) | 974 (37.5%): no regressions; 18 new passes: `indices.create/21_synthetic_source_stored` (17: field, index and object `synthetic_source_keep` arrays over root, nested and object arrays, field ordering, the legacy `store_array_source`), kept by the `.offsets` doc values of keyword, ip, number, date and boolean fields and `_ignored_source` elsewhere, and `mapping/20_synthetic_source` (text with an ignored multi-field and multiple values, in order) |
 | 2026-12-19 | mapping parameter default settings (76dfca6) | 976 (37.6%): no regressions; 2 new passes: `get/100_synthetic_source` 'fields with ignore_malformed' (malformed values kept for synthetic source, 13e8275) and `search/530_ignore_above_stored_source` 'date ignore_above index level setting' (`index.mapping.ignore_above` and its siblings `ignore_malformed` and `coerce` at index creation) |
 | 2026-12-19 | the logsdb index mode (8ab7734) | 994 (38.3%): no regressions; 18 new passes: `logsdb/10_settings` (14: the mode's default `@timestamp` sort and its host.name variants, sort overrides, the routing path refusal, the default timestamp mapping) and `logsdb/20_source_mapping` (4: synthetic `_source` by default, stored allowed, disabled and include/exclude refused) |
+| 2026-12-20 | sub-aggregations (8642c28) | 1001 (38.6%): no regressions; 7 new passes: `tsdb/40_search` 'aggregate a metric' and 'aggregate a tag', `tsdb/70_dimension_types` (keyword, long and ip dimensions) and `tsdb/140_routing_path` (2), all of which aggregate under `terms` |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
@@ -223,9 +224,12 @@ each test meets the indices of the one before.
 The aggregations module's own YAML suites
 (`modules/aggregations/src/yamlRestTest`, 641 tests, triple-licensed like
 the core) are a supplementary corpus, run the same way with `--tests`:
-46 (7.2%) on 8642c28 (sub-aggregations). Their first failures are the
-aggregation types not served yet (`date_histogram` 114, `composite` 40,
-`histogram` 35, `percentiles` 21, `nested` 17, `top_hits` 16, ...).
+46 (7.2%) on 8642c28 (sub-aggregations), 54 (8.4%) on 4e221ca
+(`histogram` and `date_histogram`). Their first failures are now the
+aggregation types not served yet (`composite` 40, `percentiles` 26,
+`bucket_sort` 23, `moving_fn` 23, `max_bucket` 17, `nested` 17,
+`top_hits` 16, ...), the profile API (22), and the `date_range` field
+type, which the setup of `date_histogram.yml` maps (15).
 
 
 ## 4. L2 — differential harness
