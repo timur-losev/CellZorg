@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Method: original (behavior of the JDK's java.util.Base64 basic decoder and
-// java.util.HexFormat as Elasticsearch 9.6.0 exposes them in dense_vector
-// error messages; no JDK or Elastic source consulted for this file).
+// Method: original (behavior of the JDK's java.util.Base64 basic and URL
+// decoders and java.util.HexFormat as Elasticsearch 9.6.0 exposes them in
+// dense_vector error messages and time series ids; no JDK or Elastic source
+// consulted for this file).
 //
 // The decoders dense_vector values go through: Base64.getDecoder() (the
 // RFC 4648 basic alphabet, padding optional, nothing but the alphabet
 // allowed) and HexFormat.of().parseHex (upper and lower case digits, no
 // delimiters). Their IllegalArgumentException messages reach responses, so
-// they are reproduced as the JDK words them.
+// they are reproduced as the JDK words them. Base64.getUrlDecoder() decodes
+// the same way with the URL and filename safe alphabet (a time series id
+// that fails it is an invalid id).
 
-/// The basic alphabet value of an input byte; -2 for the pad, -1 for
-/// anything else.
-fn base64_value(b: u8) -> i32 {
+/// The value of an input byte in the basic alphabet (or the URL and
+/// filename safe one); -2 for the pad, -1 for anything else.
+fn base64_value(b: u8, url: bool) -> i32 {
     match b {
         b'A'..=b'Z' => (b - b'A') as i32,
         b'a'..=b'z' => (b - b'a') as i32 + 26,
         b'0'..=b'9' => (b - b'0') as i32 + 52,
-        b'+' => 62,
-        b'/' => 63,
+        b'+' if !url => 62,
+        b'/' if !url => 63,
+        b'-' if url => 62,
+        b'_' if url => 63,
         b'=' => -2,
         _ => -1,
     }
@@ -26,6 +31,16 @@ fn base64_value(b: u8) -> i32 {
 /// Base64.Decoder.decode on bytes (a String goes in as its ISO-8859-1
 /// bytes: see latin1). Err is the IllegalArgumentException message.
 pub fn base64_decode(src: &[u8]) -> Result<Vec<u8>, String> {
+    decode(src, false)
+}
+
+/// Base64.getUrlDecoder().decode: the same with the URL and filename safe
+/// alphabet.
+pub fn base64_url_decode(src: &[u8]) -> Result<Vec<u8>, String> {
+    decode(src, true)
+}
+
+fn decode(src: &[u8], url: bool) -> Result<Vec<u8>, String> {
     let sl = src.len();
     if sl == 0 {
         return Ok(Vec::new());
@@ -40,7 +55,7 @@ pub fn base64_decode(src: &[u8]) -> Result<Vec<u8>, String> {
     while sp < sl {
         let raw = src[sp];
         sp += 1;
-        let b = base64_value(raw);
+        let b = base64_value(raw, url);
         if b < 0 {
             if b == -2 {
                 // "=" with nothing before it in the unit, or a unit of two

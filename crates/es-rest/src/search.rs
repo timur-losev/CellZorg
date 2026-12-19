@@ -325,6 +325,7 @@ impl Target<'_> {
                     synthetic: None,
                     doc_fields: None,
                     no_metadata,
+                    synthetic_id: false,
                 });
             }
         };
@@ -347,7 +348,8 @@ impl Target<'_> {
             _ => None,
         };
         let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
-        Ok(FetchPlan { loader, source_phase, fields, synthetic, doc_fields, no_metadata })
+        let synthetic_id = mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id);
+        Ok(FetchPlan { loader, source_phase, fields, synthetic, doc_fields, no_metadata, synthetic_id })
     }
 
     /// The field types the queries and aggregations over this index see.
@@ -356,6 +358,7 @@ impl Target<'_> {
         match &self.source {
             Resolved::Managed(svc) => {
                 let mut kinds: Kinds = svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+                dsl::index_flags_from(&mut kinds, &svc.mapping());
                 let get = |k: &str| svc.setting_text(k);
                 kinds.limits = dsl::QueryLimits {
                     max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
@@ -1322,6 +1325,9 @@ struct LeafFetch {
     columns: Option<SegmentColumns>,
     /// the docvalue_fields' columns
     doc_columns: Vec<LeafColumn>,
+    /// a time_series index with synthetic ids: the _id of each doc, put
+    /// back from its doc values (it stores none)
+    synthetic_ids: Option<Vec<Option<String>>>,
 }
 
 /// How the fetch phase reads one index's hits.
@@ -1337,6 +1343,8 @@ struct FetchPlan {
     doc_fields: Option<DocFieldsPlan>,
     /// stored_fields `_none_`: no _id and no metadata fields
     no_metadata: bool,
+    /// a time_series index with synthetic ids (its _id is not stored)
+    synthetic_id: bool,
 }
 
 impl FetchPlan {
@@ -1513,7 +1521,11 @@ fn fetch_hit(
             Some(p) => p.load_columns(&leaf.seg)?,
             None => Vec::new(),
         };
-        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions, columns, doc_columns });
+        let synthetic_ids = match plan.synthetic_id {
+            true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
+            false => None,
+        };
+        stored.insert((shard, leaf_idx), LeafFetch { docs, ignored, vectors, versions, columns, doc_columns, synthetic_ids });
     }
     let seg_fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
@@ -1524,7 +1536,7 @@ fn fetch_hit(
         .iter()
         .filter_map(|(name, by_doc)| by_doc.get(local).cloned().flatten().map(|v| (name.clone(), Ok(v))))
         .collect();
-    let mut id = String::new();
+    let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
     let mut routing: Option<String> = None;
     let mut loaded: Option<Loaded> = None;
     for sf in doc {

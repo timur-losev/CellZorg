@@ -36,6 +36,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java (dimensionParam,
 //     metricParam; the field mappers' doValidate: dimensions in nested fields)
 //   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (nested fields limit)
+//   (FieldMapper.java also: Parameter.indexParam, useTimeSeriesDocValuesSkippers; the number, date and
+//     geo_point mappers' index defaults and indexType(): the index-mode dependent parts)
 //
 // Failures surface in Elasticsearch's order: parameters in the order the
 // (HashMap-ordered) mapping holds them, each failing as it is parsed, then
@@ -276,6 +278,10 @@ pub struct Echo {
     pub explicit_ignore_malformed: bool,
     /// geo_point: ignore_z_value was given
     pub explicit_ignore_z_value: bool,
+    /// `index` as given (Parameter.isSet). Without it the parameter takes
+    /// its default, which depends on the index mode
+    /// (Mapping::apply_index_defaults).
+    pub index_given: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -429,6 +435,10 @@ pub struct Mapping {
     /// IndexSettings.useDocValuesSkipper (index.mapping.use_doc_values_skipper,
     /// not parsed from the mapping): doc-values-only fields carry a skip index
     pub doc_values_skipper: bool,
+    /// IndexSettings.seqNoIndexOptions() == DOC_VALUES_ONLY (not parsed from
+    /// the mapping): _seq_no is written as doc values with a skip index,
+    /// without points
+    pub seq_no_doc_values_only: bool,
     /// the root `_meta` object, if given
     pub meta: Option<serde_json::Map<String, Value>>,
     /// RootObjectMapper date_detection / numeric_detection when explicit
@@ -439,6 +449,23 @@ pub struct Mapping {
     pub dynamic_templates: Option<Vec<dynamic_template::DynamicTemplate>>,
     /// the configurable metadata field mappers the mapping sets
     pub metadata: MetadataMappers,
+    /// the index settings a time_series index parses its documents with
+    /// (None: another index mode); not parsed from the mapping
+    pub time_series: Option<TimeSeriesSettings>,
+}
+
+/// What the document mappers of a time_series index read from its
+/// IndexSettings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeSeriesSettings {
+    /// the index name (error messages)
+    pub index: String,
+    /// IndexSettings.getTimestampBounds: index.time_series.start_time and
+    /// end_time, epoch milliseconds
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// IndexSettings.useTimeSeriesSyntheticId
+    pub synthetic_id: bool,
 }
 
 /// The parameters a mapping gives the configurable metadata field mappers
@@ -779,6 +806,99 @@ pub const METADATA_FIELDS: &[&str] = &[
 ];
 
 impl Mapping {
+    /// FieldMapper.Parameter.useTimeSeriesDocValuesSkippers: with
+    /// index.mapping.use_doc_values_skipper, the fields of a time_series
+    /// index keep doc values with a skip index instead of terms or points
+    /// (dimensions and other fields alike: both version gates pass for the
+    /// indices this node creates).
+    pub fn time_series_skippers(&self) -> bool {
+        self.doc_values_skipper && self.time_series.is_some()
+    }
+
+    /// The default of a field's `index` parameter in this index mode:
+    /// Parameter.indexParam (keyword, ip, boolean), the number mapper's
+    /// (metrics are not indexed in a time_series index without skippers)
+    /// and the geo_point mapper's (a position metric is not indexed).
+    pub fn default_index(&self, f: &FieldMapping) -> bool {
+        let time_series = self.time_series.is_some();
+        match &f.kind {
+            LeafKind::Binary => false,
+            LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Boolean { .. } => !self.time_series_skippers(),
+            LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } => {
+                if self.time_series_skippers() {
+                    false
+                } else {
+                    !(time_series && matches!(f.time_series_metric, Some("counter" | "gauge")))
+                }
+            }
+            LeafKind::GeoPoint { .. } => !(time_series && f.time_series_metric == Some("position")),
+            _ => true,
+        }
+    }
+
+    /// The `index` parameter of every field that does not give it takes
+    /// this index mode's default (the builders read the index settings
+    /// while they parse; this model parses without them and applies the
+    /// mode afterwards). A dense_vector field keeps its own default.
+    pub fn apply_index_defaults(&mut self) {
+        let mut root = std::mem::replace(&mut self.root, ObjectMapping::new(""));
+        for child in root.properties.values_mut() {
+            self.apply_index_default_to(child);
+        }
+        self.root = root;
+    }
+
+    /// apply_index_defaults over one mapper and what it holds: a mapper
+    /// built outside the mapping (a dynamic one, or an update's).
+    pub fn apply_index_default_to(&self, mapper: &mut Mapper) {
+        fn apply(m: &Mapping, f: &mut FieldMapping) {
+            if f.echo.index_given.is_none() && !matches!(f.kind, LeafKind::DenseVector(_)) {
+                f.index = m.default_index(f);
+            }
+        }
+        match mapper {
+            Mapper::Object(o) => {
+                for child in o.properties.values_mut() {
+                    self.apply_index_default_to(child);
+                }
+            }
+            Mapper::Leaf(f) => {
+                apply(self, f);
+                for sub in &mut f.multi_fields {
+                    apply(self, sub);
+                }
+            }
+        }
+    }
+
+    /// IndexType.skippers() of the keyword, number, date, boolean and ip
+    /// mappers: with index.mapping.use_doc_values_skipper, a field with
+    /// doc values that is not indexed, and the @timestamp of a time_series
+    /// index (an index sort field: DateFieldMapper.indexType), which keeps
+    /// no points then whatever `index` says.
+    pub fn doc_values_skip_index(&self, f: &FieldMapping) -> bool {
+        if !self.doc_values_skipper || !f.doc_values {
+            return false;
+        }
+        match &f.kind {
+            LeafKind::Date { .. } => {
+                !f.index || (self.time_series.is_some() && f.full_path == crate::document::TIMESTAMP_FIELD)
+            }
+            LeafKind::Keyword { .. }
+            | LeafKind::Number { .. }
+            | LeafKind::FloatingPoint { .. }
+            | LeafKind::Boolean { .. }
+            | LeafKind::Ip { .. } => !f.index,
+            _ => false,
+        }
+    }
+
+    /// The field indexes terms or points (IndexType.hasTerms / hasPoints):
+    /// queries read those, else the doc values.
+    pub fn indexes_terms_or_points(&self, f: &FieldMapping) -> bool {
+        f.index && !self.doc_values_skip_index(f)
+    }
+
     /// Parse a mapping as given to create-index (`{"properties": ...}`) or as
     /// persisted in the cluster state (`{"_doc": {...}}`) the way
     /// MappingParser does, keys in the map's own order (the REST layer
@@ -910,11 +1030,13 @@ impl Mapping {
             root: root.clone(),
             source: SourceConfig::default(),
             doc_values_skipper: false,
+            seq_no_doc_values_only: false,
             meta: None,
             date_detection: None,
             numeric_detection: None,
             dynamic_templates: None,
             metadata: MetadataMappers::default(),
+            time_series: None,
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
@@ -1774,7 +1896,10 @@ fn parse_leaf(
             return Err(mpe(format!("[{k}] on mapper [{name}] of type [{ty}] must not have a [null] value")));
         }
         match (param, &mut f.kind) {
-            ("index", _) => f.index = bool_param(v, k)?,
+            ("index", _) => {
+                f.index = bool_param(v, k)?;
+                f.echo.index_given = Some(f.index);
+            }
             ("store", _) => f.store = bool_param(v, k)?,
             ("doc_values", kind) => {
                 // DocValuesParameter.parse: the object form is columnar only

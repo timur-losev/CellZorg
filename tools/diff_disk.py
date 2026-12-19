@@ -948,6 +948,55 @@ MAPPINGS["skipper_tsdb"] = MAPPINGS["skipper"]
 SETTINGS["skipper_tsdb"] = {"index.mapping.use_doc_values_skipper": True,
                             "index.use_time_series_doc_values_format": True}
 SCENARIOS["skipper_tsdb"] = SCENARIOS["skipper"]
+# a time_series index: documents routed and named by their dimensions
+# (synthetic _id, _tsid, _ts_routing_hash), sorted by _tsid then
+# @timestamp descending, doc-values skippers in place of points and terms
+# for the dimensions and @timestamp, the ES94 bloom filter of the
+# synthetic _id; the source stored (an Elasticsearch node without an
+# enterprise license stores it: DIVERGENCES D-0033)
+MAPPINGS["tsdb_docs"] = {"properties": {
+    "@timestamp": {"type": "date"}, "host": {"type": "keyword", "time_series_dimension": True},
+    "n": {"type": "integer", "time_series_dimension": True}, "cpu": {"type": "double", "time_series_metric": "gauge"},
+    "req": {"type": "long", "time_series_metric": "counter"}, "tag": {"type": "keyword"},
+}}
+SETTINGS["tsdb_docs"] = {"index.mode": "time_series", "index.routing_path": ["host", "n"],
+                         "index.time_series.start_time": "2021-04-28T00:00:00Z",
+                         "index.time_series.end_time": "2021-04-29T00:00:00Z",
+                         "index.mapping.source.mode": "stored"}
+
+
+def _ts_doc(i):
+    doc = {"@timestamp": 1619568000000 + i * 61000 + (i % 7), "host": "h%d" % (i % 13), "n": i % 4,
+           "cpu": (i % 17) / 8.0, "req": i * 31}
+    if i % 3:
+        doc["tag"] = ["a", "b", "c"][i % 3]
+    return doc
+
+
+def _ts_bulk(start, n):
+    return "".join('{"create":{}}\n%s\n' % json.dumps(_ts_doc(i)) for i in range(start, start + n))
+
+
+def _ts_delete(step, item):
+    # the synthetic _id the node gave a document of an earlier bulk
+    return lambda replies: "/_doc/" + json.loads(replies[step])["items"][item]["create"]["_id"]
+
+
+SCENARIOS["tsdb_docs"] = [
+    ("create 0..299", "POST", "/_bulk", None, _ts_bulk(0, 300)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("create 300..309", "POST", "/_bulk", None, _ts_bulk(300, 10)),
+    ("delete 7 (flushed)", "DELETE", _ts_delete(0, 7), None, None),
+    ("delete 303 (buffered)", "DELETE", _ts_delete(2, 3), None, None),
+    ("index 5 again", "POST", "/_bulk", None, '{"index":{}}\n%s\n' % json.dumps(_ts_doc(5))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+# the same on two shards: each document goes where its dimensions route it
+MAPPINGS["tsdb_docs2"] = MAPPINGS["tsdb_docs"]
+SETTINGS["tsdb_docs2"] = SETTINGS["tsdb_docs"]
+SCENARIOS["tsdb_docs2"] = SCENARIOS["tsdb_docs"]
+SHARDS["tsdb_docs2"] = 2
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
 FULL_LAYOUT = {"close", "close2"}
@@ -1152,6 +1201,7 @@ def main():
         roots[node] = os.path.join(data, uuid)
 
     ok = True
+    replies = {node: [] for node in nodes}
     for label, method, path, body, raw in SCENARIOS[a.scenario]:
         if method == "SLEEP":
             time.sleep(body)
@@ -1159,7 +1209,11 @@ def main():
             continue
         out = {}
         for node, (base, _) in nodes.items():
-            st, _ = call(base, method, f"/{a.index}{path}", body, raw)
+            # a path may be built from the node's earlier responses (an id
+            # the node derived)
+            p = path(replies[node]) if callable(path) else path
+            st, reply = call(base, method, f"/{a.index}{p}", body, raw)
+            replies[node].append(reply)
             out[node] = (st, layout(node))
         same = out["es"] == out["cz"]
         ok &= same

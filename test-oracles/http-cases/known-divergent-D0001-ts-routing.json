@@ -1,0 +1,65 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd3",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0,
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "k",
+     "a.b"
+    ],
+    "index.mapping.source.mode": "stored",
+    "index.time_series.start_time": "2021-04-28T00:00:00Z",
+    "index.time_series.end_time": "2021-04-29T00:00:00Z"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     },
+     "k": {
+      "type": "keyword",
+      "time_series_dimension": true
+     },
+     "a": {
+      "properties": {
+       "b": {
+        "type": "keyword",
+        "time_series_dimension": true
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd3/_doc",
+  "raw": "{\"k\": \"a\",}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd3/_doc",
+  "raw": "{\"k\": tru}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd3/_doc",
+  "raw": "{\"k\": \"a\", \"k\": \"b\"}"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd3",
+  "compare": false
+ }
+]

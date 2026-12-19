@@ -72,7 +72,7 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if let Some(n) = m.numeric_detection {
         body.insert("numeric_detection".into(), n.into());
     }
-    serialize_mappers(&m.root, &mut body);
+    serialize_mappers(m, &m.root, &mut body);
     let mut root = Map::new();
     root.insert("_doc".into(), Value::Object(body));
     Value::Object(root)
@@ -120,21 +120,21 @@ fn object_header(o: &ObjectMapping, out: &mut Map<String, Value>, is_root: bool)
 }
 
 /// ObjectMapper.serializeMappers: sorted by full path (String.compareTo).
-fn serialize_mappers(o: &ObjectMapping, out: &mut Map<String, Value>) {
+fn serialize_mappers(m: &Mapping, o: &ObjectMapping, out: &mut Map<String, Value>) {
     if o.properties.is_empty() {
         return;
     }
     let mut entries: Vec<(&String, &Mapper)> = o.properties.iter().collect();
     entries.sort_by(|a, b| full_path(a.1).encode_utf16().cmp(full_path(b.1).encode_utf16()));
     let mut props = Map::new();
-    for (name, m) in entries {
+    for (name, mapper) in entries {
         let mut body = Map::new();
-        match m {
+        match mapper {
             Mapper::Object(child) => {
                 object_header(child, &mut body, false);
-                serialize_mappers(child, &mut body);
+                serialize_mappers(m, child, &mut body);
             }
-            Mapper::Leaf(f) => field_body(f, &mut body),
+            Mapper::Leaf(f) => field_body(m, f, &mut body),
         }
         props.insert(name.clone(), Value::Object(body));
     }
@@ -157,7 +157,7 @@ fn index_options_name(io: IndexOptionsParam) -> &'static str {
 }
 
 /// FieldMapper.doXContentBody: type, the builder's parameters, multi-fields.
-fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
+fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
     let e = &f.echo;
     let mut put = |k: &str, v: Value| {
         out.insert(k.to_string(), v);
@@ -165,9 +165,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
     put("type", f.kind.type_name().into());
     match &f.kind {
         LeafKind::Keyword { ignore_above, null_value, norms, index_options } => {
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
             }
@@ -203,13 +201,11 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
         // TextFieldMapper.doXContentBody writes its own order: multi-fields
         // and meta come before the text parameters
         LeafKind::Text { norms, index_options, .. } => {
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
-            if let Some(fields) = multi_fields(f) {
+            if let Some(fields) = multi_fields(m, f) {
                 put("fields", fields);
             }
             if let Some(keep) = f.source_keep {
@@ -251,9 +247,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             }
         }
         LeafKind::Number { coerce, ignore_malformed, null_value, .. } => {
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
             }
@@ -273,9 +267,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             time_series(f, &mut put);
         }
         LeafKind::FloatingPoint { coerce, ignore_malformed, .. } => {
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
             }
@@ -292,9 +284,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             time_series(f, &mut put);
         }
         LeafKind::Date { ignore_malformed, format, locale, .. } => {
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
             }
@@ -317,9 +307,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
         }
         LeafKind::Ip { ignore_malformed, .. } => {
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
             }
@@ -339,9 +327,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -372,9 +358,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
-            if !f.index {
-                put("index", false.into());
-            }
+            put_index(m, f, &mut put);
             if let Some(b) = null_value {
                 put("null_value", (*b).into());
             }
@@ -385,7 +369,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
         }
     }
     if !matches!(f.kind, LeafKind::Text { .. }) {
-        if let Some(fields) = multi_fields(f) {
+        if let Some(fields) = multi_fields(m, f) {
             out.insert("fields".into(), fields);
         }
         // FieldMapper.doXContentBody: copy_to, then synthetic_source_keep
@@ -395,9 +379,17 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
     }
 }
 
+/// Parameter.toXContent of `index`: written when it differs from the
+/// default the index mode gives it (Mapping::default_index).
+fn put_index(m: &Mapping, f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
+    if f.index != m.default_index(f) {
+        put("index", f.index.into());
+    }
+}
+
 /// MultiFields.toXContent: the sub-fields by leaf name, in the order they
 /// are kept (sorted).
-fn multi_fields(f: &FieldMapping) -> Option<Value> {
+fn multi_fields(m: &Mapping, f: &FieldMapping) -> Option<Value> {
     if f.multi_fields.is_empty() {
         return None;
     }
@@ -405,7 +397,7 @@ fn multi_fields(f: &FieldMapping) -> Option<Value> {
     for sub in &f.multi_fields {
         let leaf = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
         let mut body = Map::new();
-        field_body(sub, &mut body);
+        field_body(m, sub, &mut body);
         fields.insert(leaf.to_string(), Value::Object(body));
     }
     Some(Value::Object(fields))

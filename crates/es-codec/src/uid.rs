@@ -120,7 +120,8 @@ pub fn decode_id(b: &[u8]) -> String {
 
 pub const BASE64_ESCAPE: u8 = 0xFD;
 
-fn base64_url_nopad(data: &[u8]) -> String {
+/// Strings.BASE_64_NO_PADDING_URL_ENCODER
+pub fn base64_url_nopad(data: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {

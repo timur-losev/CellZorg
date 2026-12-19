@@ -13,6 +13,8 @@
 //     (valueForDisplay, docValueFormat, fielddataBuilder; CustomBinaryDocValuesField)
 //   index/mapper/{DocValueFetcher,FieldTypeLookup}.java, search/DocValueFormat.java
 //   search/SearchHit.java (setDocumentField, addDocumentFields), common/io/stream/StreamInput.java
+//   index/mapper/{TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java (docValueFormat,
+//     fielddataBuilder), search/DocValueFormat.java (TimeSeriesIdDocValueFormat)
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
 //
 // The `stored_fields` and `docvalue_fields` options of a search: stored
@@ -24,8 +26,10 @@
 // Not served, each an explicit error: a custom numeric `format` (a
 // java.text.DecimalFormat pattern), doc values of geo_point and
 // dense_vector fields and of metadata fields other than _index, _seq_no,
-// _version and _ignored, stored geo_point values, and read-only indices
-// served from a directory (they have no mapping).
+// _version, _ignored and a time_series index's _tsid and _ts_routing_hash,
+// stored geo_point values, and read-only indices served from a directory
+// (they have no mapping). A _tsid renders as its base64 form: the dimension
+// map of a _tsid written before tsid hashing (8.13) is not decoded.
 //
 // JVM artifacts not carried over: the per-segment setNextReader plumbing
 // and StoredFieldsSpec; the hit's doc values are read with its segment.
@@ -197,6 +201,11 @@ enum DocValue {
     /// BINARY values of a binary field (CustomBinaryDocValuesField: the
     /// count, then each value's length and bytes), as base64
     Binary(String),
+    /// the SORTED _tsid of a time_series index (DocValueFormat
+    /// .TIME_SERIES_ID: URL-safe base64)
+    Tsid(String),
+    /// the SORTED _ts_routing_hash (its Uid-decoded text)
+    RoutingHash(String),
 }
 
 /// One leaf's doc values of a field, by document.
@@ -226,6 +235,12 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
     }
     for m in crate::get_field_mapping::METADATA_FIELDS {
         all.push((m.to_string(), None));
+    }
+    // the metadata mappers a time_series index registers
+    if mapping.time_series.is_some() {
+        for m in [es_data::document::TS_ROUTING_HASH_FIELD, es_data::document::TSID_FIELD] {
+            all.push((m.to_string(), None));
+        }
     }
     if is_match_all_pattern(pattern) {
         all.sort_by(|a, b| a.0.cmp(&b.0));
@@ -276,7 +291,9 @@ impl DocFieldsPlan {
             .iter()
             .map(|(_, dv)| {
                 Ok(match dv {
-                    DocValue::Terms { field, .. } => LeafColumn::Terms(seg.ordinal_dv_by_doc(field).map_err(internal)?),
+                    DocValue::Terms { field, .. } | DocValue::Tsid(field) | DocValue::RoutingHash(field) => {
+                        LeafColumn::Terms(seg.ordinal_dv_by_doc(field).map_err(internal)?)
+                    }
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
@@ -401,6 +418,17 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     let no_custom_format = |ty: &str| {
         EsException::illegal_argument(format!("Field [{name}] of type [{ty}] does not support custom formats"))
     };
+    if mapping.time_series.is_some() {
+        match name {
+            es_data::document::TSID_FIELD if format.is_some() => {
+                return Err(EsException::illegal_argument(format!("Field [{name}] of type [{name}] doesn't support formats.")))
+            }
+            es_data::document::TSID_FIELD => return Ok(DocValue::Tsid(name.to_string())),
+            // its DocValueFormat whatever the format
+            es_data::document::TS_ROUTING_HASH_FIELD => return Ok(DocValue::RoutingHash(name.to_string())),
+            _ => {}
+        }
+    }
     if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
         return match name {
             "_id" => Err(EsException::illegal_argument(
@@ -472,6 +500,14 @@ impl DocValue {
     fn fetch(&self, column: &LeafColumn, doc: usize) -> Result<Vec<Fetched>, EsException> {
         Ok(match (self, column) {
             (DocValue::Index(name), _) => vec![Fetched::Str(name.clone())],
+            (DocValue::Tsid(_), LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
+                .iter()
+                .map(|&o| Fetched::Str(es_data::time_series::encode_tsid(&terms[o as usize])))
+                .collect(),
+            (DocValue::RoutingHash(_), LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
+                .iter()
+                .map(|&o| Fetched::Str(es_codec::uid::decode_id(&terms[o as usize])))
+                .collect(),
             (DocValue::Terms { ip, .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()
                 .map(|&o| {

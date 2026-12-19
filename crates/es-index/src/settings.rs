@@ -15,6 +15,7 @@
 //     (validate: every key, the first failure with the others suppressed)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (refresh_interval,
 //     index.mapping.source.mode, index.recovery.use_synthetic_source, USE_DOC_VALUES_SKIPPER)
+//   server/src/main/java/org/elasticsearch/index/IndexVersions.java (STATELESS_SKIPPERS_ENABLED_FOR_TSDB, SEQ_NO_WITHOUT_POINTS)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
 //   (the index.sort.* settings: index_sort.rs)
@@ -529,10 +530,53 @@ pub fn synthetic_id(
     Ok(enabled.then(es_codec::es94_bloom_dv::BloomParams::default))
 }
 
-/// IndexSettings.useDocValuesSkipper: index.mapping.use_doc_values_skipper,
-/// false unless given for the standard and lookup modes this node creates.
+/// IndexVersions.STATELESS_SKIPPERS_ENABLED_FOR_TSDB
+const STATELESS_SKIPPERS_ENABLED_FOR_TSDB: i32 = 9_057_000;
+
+/// IndexSettings.useDocValuesSkipper: index.mapping.use_doc_values_skipper.
+/// Its default: true for a time_series index created on or after
+/// STATELESS_SKIPPERS_ENABLED_FOR_TSDB (the settings of an index being
+/// created hold no version: the current one), false for the standard and
+/// lookup modes.
 pub fn doc_values_skipper(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
-    Ok(get(INDEX_MAPPING_USE_DOC_VALUES_SKIPPER).map(|t| parse_bool_setting(&t)).transpose()?.unwrap_or(false))
+    if let Some(text) = get(INDEX_MAPPING_USE_DOC_VALUES_SKIPPER) {
+        return parse_bool_setting(&text);
+    }
+    let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
+    Ok(settings_index_mode(get) == IndexMode::TimeSeries && created >= STATELESS_SKIPPERS_ENABLED_FOR_TSDB)
+}
+
+/// IndexSettings.SEQ_NO_INDEX_OPTIONS_SETTING (Property.IndexScope,
+/// Property.Final): how _seq_no is indexed, POINTS_AND_DOC_VALUES or
+/// DOC_VALUES_ONLY (numeric doc values with a range skip index, no points).
+/// Only its default is taken at index creation (the setting given, and
+/// index.disable_sequence_numbers, are refused as not supported yet); an
+/// index's stored value is read back.
+pub const INDEX_SEQ_NO_INDEX_OPTIONS: &str = "index.seq_no.index_options";
+
+/// IndexVersions.SEQ_NO_WITHOUT_POINTS
+const SEQ_NO_WITHOUT_POINTS: i32 = 9_027_000;
+
+/// IndexSettings.seqNoIndexOptions() == DOC_VALUES_ONLY: the setting when
+/// stored, else its default, indexModeSupportsSeqNoDocValuesOnly: a
+/// strictly columnar mode, or a logsdb or time_series index created on or
+/// after SEQ_NO_WITHOUT_POINTS (or with no version: IndexVersions.ZERO;
+/// settings that hold no index.version.created here are the current
+/// version's).
+pub fn seq_no_doc_values_only(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
+    if let Some(text) = get(INDEX_SEQ_NO_INDEX_OPTIONS) {
+        return parse_enum(
+            &text,
+            "org.elasticsearch.index.mapper.SeqNoFieldMapper.SeqNoIndexOptions",
+            &[("DOC_VALUES_ONLY", true), ("POINTS_AND_DOC_VALUES", false)],
+        );
+    }
+    let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
+    Ok(match settings_index_mode(get) {
+        IndexMode::Columnar | IndexMode::LogsdbColumnar | IndexMode::VectordbColumnar => true,
+        IndexMode::Logsdb | IndexMode::TimeSeries => created >= SEQ_NO_WITHOUT_POINTS || created == 0,
+        IndexMode::Standard | IndexMode::Lookup | IndexMode::VectordbDocument => false,
+    })
 }
 
 /// The time series doc-values format's options when an index's doc values
@@ -1058,11 +1102,9 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             )));
         }
     }
-    // a time_series index sorts by _tsid and @timestamp once its documents
-    // are written (the sort settings given must be those defaults)
-    if mode != IndexMode::TimeSeries {
-        out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
-    }
+    // a time_series index sorts by _tsid and @timestamp (the sort settings
+    // given must be those defaults)
+    out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
     out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
     if let Some(reason) = unsupported_source_config(&out.source) {
         // a disabled source fails a time_series index's mapping
@@ -1222,7 +1264,9 @@ mod tests {
         assert_eq!(e.reason, "[index.mode=time_series] requires a non-empty [index.routing_path]");
         let ok = validate_create_settings(&flat(&[("mode", "time_series"), ("routing_path", "m")])).unwrap();
         assert_eq!(ok.source.mode, SourceMode::Synthetic);
-        assert!(ok.index_sort.is_empty());
+        // TIME_SERIES_SORT: _tsid ascending, @timestamp descending (max)
+        let sort: Vec<(&str, bool, bool)> = ok.index_sort.iter().map(|s| (s.field.as_str(), s.reverse, s.max)).collect();
+        assert_eq!(sort, [("_tsid", false, false), ("@timestamp", true, true)]);
         let e = validate_create_settings(&flat(&[("mode", "time_series"), ("routing_path", "m"), ("routing_partition_size", "2")]))
             .unwrap_err();
         assert_eq!(e.reason, "[index.mode=time_series] is incompatible with [index.routing_partition_size]");

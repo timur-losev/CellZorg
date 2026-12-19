@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(s.retention_leases().leases[0].id, "peer_recovery/node1");
         assert_eq!(s.retention_leases().leases[0].retaining_sequence_number, 0);
         let op = IndexOp {
-            id: "1",
+            id: Some("1"),
             source: br#"{"t":"a"}"#,
             routing: None,
             op_type: OpType::Index,

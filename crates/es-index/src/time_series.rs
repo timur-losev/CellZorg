@@ -27,9 +27,9 @@
 // The time_series index mode up to its documents: the settings it takes
 // and checks, the default mapping its mappings are merged over, the checks
 // its mapping goes through, and the errors Elasticsearch gives operations a
-// time_series index refuses. Documents are not routed by their dimensions
-// here yet: indexing into, and reading by id from, such an index is
-// feature_not_supported.
+// time_series index refuses. Its documents are routed by their dimensions
+// (es-rest, IndexRouting) and named by the _id their parse derives
+// (es-data).
 
 use std::collections::BTreeMap;
 
@@ -444,14 +444,6 @@ pub fn validate_alias_routing(index_routing: Option<&str>, search_routing: Optio
 pub fn routing_error(index: &str, operation: &str) -> EsException {
     EsException::illegal_argument(format!(
         "{operation} is not supported because the destination index [{index}] is in time_series mode"
-    ))
-}
-
-/// The document operations a time_series index takes once its documents
-/// are routed by their dimensions (slice to come).
-pub fn documents_not_supported(index: &str) -> EsException {
-    EsException::not_supported(format!(
-        "documents of index [{index}], which is in the time_series index mode, are not supported yet"
     ))
 }
 

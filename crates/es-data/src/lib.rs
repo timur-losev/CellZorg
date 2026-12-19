@@ -21,5 +21,6 @@ pub mod mapping;
 pub mod mapping_merge;
 pub mod mapping_source;
 pub mod synthetic;
+pub mod time_series;
 pub mod vector_value;
 pub mod xcontent_data;

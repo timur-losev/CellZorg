@@ -485,6 +485,22 @@ fn mapped_indexed(def: &Value) -> bool {
     !matches!(def.get("index"), Some(Value::Bool(false))) && def.get("index").and_then(Value::as_str) != Some("false")
 }
 
+/// MappedFieldType.isIndexed as the mapping built it, for the field types
+/// whose `index` default the index mode decides: the mapping source shows
+/// `index` only where it differs from that default (a time_series index's
+/// metrics and, with doc values skippers, its keywords, numbers, booleans
+/// and ips index nothing), and a skipper leaves a date without points.
+pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
+    for (path, f) in fields.iter_mut() {
+        if !matches!(f.kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(_) | FieldKind::Boolean | FieldKind::Ip) {
+            continue;
+        }
+        if let Some(m) = mapping.lookup(path) {
+            f.indexed = mapping.indexes_terms_or_points(m);
+        }
+    }
+}
+
 /// The query kind of a mapped field. A keyword, numeric, date or boolean
 /// field without terms or points (`index: false`) is queried through its
 /// doc values (multi_term::field_lookup); a text field that indexes no

@@ -528,7 +528,7 @@ pub(crate) struct FilterPathBasedFilter<'p> {
 }
 
 impl<'p> FilterPathBasedFilter<'p> {
-    fn new(filters: Vec<&'p FilterPath>, inclusive: bool, match_field_names_with_dots: bool) -> Self {
+    pub(crate) fn new(filters: Vec<&'p FilterPath>, inclusive: bool, match_field_names_with_dots: bool) -> Self {
         FilterPathBasedFilter { filters, inclusive, match_field_names_with_dots }
     }
 }

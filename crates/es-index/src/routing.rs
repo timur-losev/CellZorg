@@ -6,7 +6,10 @@
 //   server/src/main/java/org/elasticsearch/cluster/routing/Murmur3HashFunction.java (hash(String))
 //   server/src/main/java/org/elasticsearch/cluster/routing/RoutingFunction.java
 //   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java
-//     (fromIndexMetadata, create, shouldUseShardCountModRouting, Unpartitioned)
+//     (fromIndexMetadata, create, shouldUseShardCountModRouting, Unpartitioned;
+//     ExtractFromSource: getShard, deleteShard, checkNoRouting, idToHash)
+//   server/src/main/java/org/elasticsearch/index/mapper/TsidExtractingIdFieldMapper.java
+//     (extractRoutingHashFromSyntheticId)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
 //     (calculateNumRoutingShards)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java (routingFactor)
@@ -23,9 +26,9 @@
 // Scope: unpartitioned indices. Partitioned routing (an
 // index.routing_partition_size above 1) is refused when the index is
 // opened, never routed approximately. A time_series index routes its
-// documents by their dimensions (ExtractFromSource), which is not served
-// yet: its routing only says so, and its document operations are
-// refused (IndexService).
+// documents by their dimensions (ExtractFromSource): the coordinating
+// node hashes the routing path fields of the source, and an id carries
+// that hash for the operations that name a document by id.
 
 use core_codec_lucene::string_helper::murmurhash3_x86_32;
 use es_codec::index_metadata::IndexMetadata;
@@ -85,6 +88,8 @@ pub struct IndexRouting {
     function: RoutingFunction,
     /// ExtractFromSource: documents route by their dimensions
     extract_from_source: bool,
+    /// IndexMetadata.useTimeSeriesSyntheticId: the routing hash ends the id
+    synthetic_id: bool,
 }
 
 impl IndexRouting {
@@ -107,12 +112,18 @@ impl IndexRouting {
             let routing_num_shards = if meta.routing_num_shards > 0 { meta.routing_num_shards } else { shards };
             RoutingFunction::Legacy { routing_num_shards, routing_factor: routing_num_shards / shards }
         };
-        Ok(IndexRouting { function, extract_from_source })
+        let synthetic_id = extract_from_source
+            && crate::settings::synthetic_id(&|k| meta.setting(k).map(str::to_string)).map_err(|e| e.reason)?.is_some();
+        Ok(IndexRouting { function, extract_from_source, synthetic_id })
     }
 
     /// The routing of a new index created by this node (current version).
     pub fn for_new_index(number_of_shards: u32) -> IndexRouting {
-        IndexRouting { function: RoutingFunction::Modulo { number_of_shards: number_of_shards as i32 }, extract_from_source: false }
+        IndexRouting {
+            function: RoutingFunction::Modulo { number_of_shards: number_of_shards as i32 },
+            extract_from_source: false,
+            synthetic_id: false,
+        }
     }
 
     /// IndexRouting.ExtractFromSource: the index is in the time_series
@@ -125,6 +136,41 @@ impl IndexRouting {
     /// document with this id and routing.
     pub fn shard_id(&self, id: &str, routing: Option<&str>) -> u32 {
         self.function.shard_num(murmur3_hash(routing.unwrap_or(id)))
+    }
+
+    /// RoutingFunction.shardNum of a routing hash (ExtractFromSource
+    /// .indexShard, from the hash of the source's routing fields).
+    pub fn shard_num(&self, hash: i32) -> u32 {
+        self.function.shard_num(hash)
+    }
+
+    /// ExtractFromSource.getShard / deleteShard for the index `index`: no
+    /// routing value, and the shard of the routing hash the id carries
+    /// (idToHash: the last four bytes of a synthetic id, big-endian; the
+    /// first four of another, little-endian). An id that is no URL-safe
+    /// base64 of at least four bytes names no document.
+    pub fn id_shard(&self, index: &str, id: &str, routing: Option<&str>) -> Result<u32, crate::errors::EsException> {
+        if !self.extract_from_source {
+            return Ok(self.shard_id(id, routing));
+        }
+        if routing.is_some() {
+            return Err(crate::time_series::routing_error(index, "specifying routing"));
+        }
+        let invalid = || {
+            crate::errors::EsException::new("resource_not_found_exception", format!("invalid id [{id}] for index [{index}] in time_series mode"), 404)
+        };
+        // Base64.getUrlDecoder().decode(String): the id's chars as ISO-8859-1
+        let bytes = es_data::java_codec::base64_url_decode(&es_data::java_codec::latin1(id)).map_err(|_| invalid())?;
+        let n = bytes.len();
+        if n < 4 {
+            return Err(invalid());
+        }
+        let hash = if self.synthetic_id {
+            i32::from_be_bytes(bytes[n - 4..].try_into().expect("4 bytes"))
+        } else {
+            i32::from_le_bytes(bytes[..4].try_into().expect("4 bytes"))
+        };
+        Ok(self.function.shard_num(hash))
     }
 
     /// Unpartitioned.collectSearchShards: the shard one search routing

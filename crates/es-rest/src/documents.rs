@@ -629,15 +629,30 @@ pub fn execute_writes(
             continue;
         }
         // DocWriteRequest.process and route: a time_series index's
-        // IndexRouting.ExtractFromSource (updateShard, or a routing value)
+        // IndexRouting.ExtractFromSource refuses updates and routing
+        // values, routes an index request by the hash of its routing
+        // fields (which postProcess makes its routing) and a delete by the
+        // hash its id carries
         let routed = match item.update {
-            Some(_) => svc.check_update_routing(),
-            None => svc.check_document_routing(routing.as_deref()),
+            Some(_) => svc.check_update_routing().map(|()| None),
+            None => svc.check_document_routing(routing.as_deref()).and_then(|()| {
+                if !svc.routing().is_extract_from_source() {
+                    return Ok(None);
+                }
+                if item.delete {
+                    return svc.id_shard(item.id.as_deref().unwrap_or_default(), None).map(|s| Some((s, None)));
+                }
+                let hash = crate::ts_routing::routing_hash(&item.source, &svc.routing_paths())?;
+                Ok(Some((svc.hash_shard(hash), Some(es_data::time_series::encode_routing_hash(hash)))))
+            }),
         };
-        if let Err(e) = routed {
-            outcomes.push(Some(fail(&item, e)));
-            continue;
-        }
+        let time_series_route = match routed {
+            Ok(r) => r,
+            Err(e) => {
+                outcomes.push(Some(fail(&item, e)));
+                continue;
+            }
+        };
         if let Err(e) = check_active_shards(wait_for_active_shards, &svc) {
             outcomes.push(Some(fail(&item, e)));
             continue;
@@ -650,11 +665,22 @@ pub fn execute_writes(
         item.index = svc.name().to_string();
         item.routing = routing;
         let mut timestamp = UNSET_AUTO_GENERATED_TIMESTAMP;
-        if item.id.is_none() && !item.delete {
-            timestamp = now_millis().max(0);
-            item.id = Some(base64_uuid());
-        }
-        let shard = svc.shard_for(item.id.as_deref().expect("assigned"), item.routing.as_deref());
+        let shard = match time_series_route {
+            // a time_series document is named by the _id its parse derives
+            Some((shard, routing_hash)) => {
+                if routing_hash.is_some() {
+                    item.routing = routing_hash;
+                }
+                shard
+            }
+            None => {
+                if item.id.is_none() && !item.delete {
+                    timestamp = now_millis().max(0);
+                    item.id = Some(base64_uuid());
+                }
+                svc.shard_for(item.id.as_deref().expect("assigned"), item.routing.as_deref())
+            }
+        };
         match groups.iter_mut().find(|(s, id, _)| Arc::ptr_eq(s, &svc) && *id == shard) {
             Some((_, _, list)) => list.push((pos, item, timestamp)),
             None => groups.push((svc, shard, vec![(pos, item, timestamp)])),
@@ -685,6 +711,8 @@ pub fn execute_writes(
         // TransportShardBulkAction: the items in order, an update item
         // translated against the shard as the items before it left it
         let mut results: Vec<Result<(WriteResult, Option<String>), EsException>> = Vec::with_capacity(list.len());
+        // the _id each operation's parse derived (a time_series document's)
+        let mut parsed_ids: Vec<Option<String>> = Vec::with_capacity(list.len());
         let mut batch: Vec<usize> = Vec::new();
         for i in 0..=list.len() {
             if i < list.len() && list[i].1.update.is_none() {
@@ -693,14 +721,23 @@ pub fn execute_writes(
             }
             if !batch.is_empty() {
                 let ops: Vec<WriteOp> = batch.iter().map(|&b| write_op(&list[b].1, list[b].2)).collect();
-                match indices.write_ops(&svc, shard, &ops) {
-                    Ok(r) => results.extend(r.into_iter().map(|r| r.map(|w| (w, None)))),
-                    Err(e) => results.extend(ops.iter().map(|_| Err(e.clone()))),
+                match indices.write_ops_with_ids(&svc, shard, &ops) {
+                    Ok(r) => {
+                        for (result, id) in r {
+                            results.push(result.map(|w| (w, None)));
+                            parsed_ids.push(id);
+                        }
+                    }
+                    Err(e) => {
+                        results.extend(ops.iter().map(|_| Err(e.clone())));
+                        parsed_ids.extend(ops.iter().map(|_| None));
+                    }
                 }
                 batch.clear();
             }
             if i < list.len() {
                 results.push(execute_update(indices, &svc, shard, &list[i].1));
+                parsed_ids.push(None);
             }
         }
         if let Err(e) = indices.finish_shard_request(&svc, shard) {
@@ -728,7 +765,10 @@ pub fn execute_writes(
             Ok(f) => (f, None),
             Err(e) => (false, Some(e)),
         };
-        for ((pos, item, _), result) in list.into_iter().zip(results) {
+        for (((pos, item, _), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
+            // Engine.IndexResult's id: the request's, else the one the
+            // document's parse derived (a failure after the parse names it)
+            let id = item.id.clone().or(parsed_id);
             let (result, get) = match (&refresh_error, result) {
                 (Some(e), Ok(_)) => (Err(e.clone()), None),
                 (_, Ok((w, get))) => (Ok((w, total)), get),
@@ -737,7 +777,7 @@ pub fn execute_writes(
             outcomes[pos] = Some(ItemOutcome {
                 op: item.op_name(),
                 index: item.index,
-                id: item.id,
+                id,
                 routing: item.routing,
                 result,
                 forced_refresh: forced,
@@ -750,11 +790,11 @@ pub fn execute_writes(
 
 /// The engine operation of an index, create or delete item.
 fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
-    let id = item.id.as_deref().expect("assigned");
+    let id = item.id.as_deref();
     let if_seq_no = (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term));
     let (version, version_type) = (item.version, item.version_type);
     if item.delete {
-        WriteOp::Delete(DeleteOp { id, if_seq_no, version, version_type })
+        WriteOp::Delete(DeleteOp { id: id.expect("a delete names its document"), if_seq_no, version, version_type })
     } else {
         WriteOp::Index(IndexOp {
             id,
@@ -790,7 +830,7 @@ fn execute_update(
     loop {
         match prepare(&update, svc)? {
             Prepared::Noop { version, seq_no, primary_term, get } => {
-                return Ok((WriteResult { version, seq_no, primary_term, result: DocResult::Noop }, get));
+                return Ok((WriteResult { id: update.id.clone(), version, seq_no, primary_term, result: DocResult::Noop }, get));
             }
             Prepared::Index(translated) => {
                 let op = write_op(&translated, UNSET_AUTO_GENERATED_TIMESTAMP);
@@ -1090,9 +1130,9 @@ pub(crate) fn shard_get(
     version_type: VersionType,
     stored_fields: bool,
 ) -> Result<Option<es_index::engine::GetResult>, EsException> {
-    // IndexRouting.getShard: a time_series index's ExtractFromSource
-    svc.check_document_routing(routing)?;
-    let shard_id = svc.shard_for(id, routing);
+    // IndexRouting.getShard: a time_series index's ExtractFromSource takes
+    // the routing hash the id carries
+    let shard_id = svc.id_shard(id, routing)?;
     if refresh && !realtime {
         svc.refresh_shard(shard_id)?;
     }

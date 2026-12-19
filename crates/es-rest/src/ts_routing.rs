@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java
+//     (ExtractFromSource: its parser configuration, defaultOnEmpty; ForRoutingPath.hashSource,
+//     hashRoutingFields)
+//   server/src/main/java/org/elasticsearch/cluster/routing/RoutingHashBuilder.java
+//     (extractObject, extractArray, extractItem)
+//   server/src/main/java/org/elasticsearch/common/xcontent/XContentParserUtils.java (expectValueToken)
+//
+// How the coordinating node routes a document into a time_series index.
+// The source is read through an include filter of the index's routing paths,
+// where field names with dots match as paths. Every string, number and
+// boolean leaf left is hashed under its dotted path; a number hashes as its
+// source text. The hash of those hashes picks the shard and becomes the
+// request's routing (ExtractFromSource.postProcess).
+
+use es_data::json::{parse, JVal, Node};
+use es_data::time_series::RoutingHashBuilder;
+use es_index::errors::EsException;
+
+use crate::source_filter::{FilterPath, FilterPathBasedFilter};
+use crate::token_filter::{filter_root, Inclusion, TokenFilter, Tree};
+
+fn extracting_error(message: &str) -> EsException {
+    EsException::illegal_argument(format!("Error extracting routing: {message}"))
+}
+
+/// ExtractFromSource.defaultOnEmpty
+fn no_routing_fields() -> EsException {
+    extracting_error("source didn't contain any routing fields")
+}
+
+/// ForRoutingPath.hashSource: the routing hash of a JSON source, its fields
+/// filtered by the index's routing paths.
+pub fn routing_hash(source: &[u8], routing_paths: &[String]) -> Result<i32, EsException> {
+    let root = match parse(source) {
+        Ok(root) => root,
+        // the parser has no first token
+        Err(_) if source.iter().all(u8::is_ascii_whitespace) => return Err(no_routing_fields()),
+        // a JSON failure is no ParsingException: it is not wrapped
+        Err(e) => return Err(crate::admin::body_parse_error(e)),
+    };
+    let mut builder = RoutingHashBuilder::default();
+    // withFiltering(null, includePaths, null, true)
+    let Some(paths) = FilterPath::compile(routing_paths)? else {
+        return Err(no_routing_fields());
+    };
+    let filter = FilterPathBasedFilter::new(paths.iter().collect(), true, true);
+    match root.val {
+        JVal::Obj(_) => filter_object(None, &root, &filter, &mut builder)?,
+        // a value the filter leaves nothing of reads as an empty source
+        _ if filter_root(&Tree::Whole(&root), &filter).is_none() => {}
+        _ => {
+            return Err(EsException::not_supported(
+                "routing a time_series document whose source is not a JSON object is not supported yet",
+            ))
+        }
+    }
+    builder.build_hash().ok_or_else(no_routing_fields)
+}
+
+fn sub_path(path: Option<&str>, name: &str) -> String {
+    match path {
+        Some(p) => format!("{p}.{name}"),
+        None => name.to_string(),
+    }
+}
+
+/// RoutingHashBuilder.extractObject over an object the filter reads
+/// through: a property included whole is extracted whole, one the filter
+/// passes on is read through the property's filter.
+fn filter_object<F: TokenFilter>(path: Option<&str>, node: &Node, f: &F, b: &mut RoutingHashBuilder) -> Result<(), EsException> {
+    let JVal::Obj(entries) = &node.val else {
+        return filter_value(path, node, f, b);
+    };
+    for (name, value) in entries {
+        match f.include_property(name) {
+            Inclusion::Exclude => {}
+            Inclusion::All => extract_node(Some(&sub_path(path, name)), value, b)?,
+            Inclusion::Sub(g) => filter_value(Some(&sub_path(path, name)), value, &g, b)?,
+        }
+    }
+    Ok(())
+}
+
+/// A value under a filter: an object is read through it; an array's
+/// elements are, and an object or array the filter leaves something of is
+/// an element extractArray refuses; a scalar the filter keeps is hashed.
+fn filter_value<F: TokenFilter>(path: Option<&str>, node: &Node, f: &F, b: &mut RoutingHashBuilder) -> Result<(), EsException> {
+    match &node.val {
+        JVal::Obj(_) => filter_object(path, node, f, b),
+        JVal::Arr(items) => {
+            for item in items {
+                match item.val {
+                    JVal::Obj(_) | JVal::Arr(_) => {
+                        if let Some(location) = first_included(item, f) {
+                            return Err(not_a_value(item, location));
+                        }
+                    }
+                    _ => filter_value(path, item, f, b)?,
+                }
+            }
+            Ok(())
+        }
+        _ => {
+            if f.include_scalar() {
+                extract_node(path, node, b)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// RoutingHashBuilder.extractItem over a value included whole.
+fn extract_node(path: Option<&str>, node: &Node, b: &mut RoutingHashBuilder) -> Result<(), EsException> {
+    let path_text = || path.unwrap_or_default().to_string();
+    match &node.val {
+        JVal::Obj(entries) => {
+            for (name, value) in entries {
+                extract_node(Some(&sub_path(path, name)), value, b)?;
+            }
+        }
+        // extractArray
+        JVal::Arr(items) => {
+            for value in items {
+                if matches!(value.val, JVal::Obj(_) | JVal::Arr(_)) {
+                    return Err(not_a_value(value, (value.line, value.column)));
+                }
+                extract_node(path, value, b)?;
+            }
+        }
+        // optimizedText: a string's value, a number's or boolean's text
+        JVal::Str(s) => b.add(&path_text(), s.as_bytes()),
+        JVal::Num { raw, .. } => b.add(&path_text(), raw.as_bytes()),
+        JVal::Bool(v) => b.add(&path_text(), if *v { b"true" } else { b"false" }),
+        JVal::Null => {}
+    }
+    Ok(())
+}
+
+/// The location of the first token of `node` a filter includes, None when
+/// it includes none. A container the filter reads through is handed on
+/// only once the filtered parser has read ahead to such a token, which is
+/// where the parser stands (its token location) as the container's start
+/// comes out.
+fn first_included<F: TokenFilter>(node: &Node, f: &F) -> Option<(usize, usize)> {
+    match &node.val {
+        JVal::Obj(entries) => entries.iter().find_map(|(name, value)| match f.include_property(name) {
+            Inclusion::Exclude => None,
+            // the property's name
+            Inclusion::All => Some(value.key.unwrap_or((value.line, value.column))),
+            Inclusion::Sub(g) => first_included(value, &g),
+        }),
+        JVal::Arr(items) => items.iter().find_map(|item| first_included(item, f)),
+        _ => f.include_scalar().then_some((node.line, node.column)),
+    }
+}
+
+/// extractArray's expectValueToken: an array's elements are scalars or
+/// nulls (Token.isValue), never objects or arrays. The ParsingException is
+/// wrapped, with the location the parser reports for the element's start.
+fn not_a_value(node: &Node, (line, column): (usize, usize)) -> EsException {
+    let token = if matches!(node.val, JVal::Obj(_)) { "START_OBJECT" } else { "START_ARRAY" };
+    let message = format!("Failed to parse object: expecting value token but found [{token}]");
+    extracting_error(&message).with_cause(EsException::parsing(line, column, message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(p: &[&str]) -> Vec<String> {
+        p.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn hashes_the_routing_fields_as_an_elasticsearch_node() {
+        // tsprobe1's first document: Elasticsearch derived the routing
+        // hash its synthetic id ends with
+        let src = br#"{"@timestamp": "2021-04-28T18:50:04.467Z", "metricset": "pod", "k8s": {"pod": {"uid": "abc", "name": "cat", "n": 5, "v": 1}}}"#;
+        let id = "LKPxkuOhN6mELzmiyu5FowVGZCAxfWgdYvvqqMgyplK-3kXQU2S6e4Yayb4Tf__-huYu5szhulkL";
+        let expected = es_data::time_series::synthetic_uid_routing_hash(&es_codec::uid::encode_id(id)).unwrap();
+        let p = paths(&["metricset", "k8s.pod.u*"]);
+        assert_eq!(routing_hash(src, &p).unwrap(), expected);
+        // dotted field names match as paths
+        let dotted = br#"{"k8s.pod.uid": "abc", "metricset": "pod", "@timestamp": 1}"#;
+        assert_eq!(routing_hash(dotted, &p).unwrap(), expected);
+    }
+
+    #[test]
+    fn fails_as_elasticsearch_does() {
+        let p = paths(&["metricset"]);
+        let reason = |src: &[u8]| routing_hash(src, &p).unwrap_err().reason;
+        assert_eq!(reason(br#"{"other": 1}"#), "Error extracting routing: source didn't contain any routing fields");
+        assert_eq!(reason(br#"{"metricset": null}"#), "Error extracting routing: source didn't contain any routing fields");
+        assert_eq!(
+            reason(br#"{"metricset": [{"a": 1}]}"#),
+            "Error extracting routing: Failed to parse object: expecting value token but found [START_OBJECT]"
+        );
+        // an object under a routing path hashes its leaves
+        assert!(routing_hash(br#"{"metricset": {"a": 1}}"#, &p).is_ok());
+        assert!(routing_hash(br#"{"metricset": [7, null, true]}"#, &p).is_ok());
+        // tsprobe3: arrays of objects or arrays fail at the element (an
+        // element the filter reads through: at its first included token)
+        let p = paths(&["k", "a.b"]);
+        let e = routing_hash(br#"{"a": [{"b": "x"}]}"#, &p).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().parse_location, Some((1, 9)));
+        let e = routing_hash(br#"{"k": [["a"]]}"#, &p).unwrap_err();
+        assert_eq!(e.reason, "Error extracting routing: Failed to parse object: expecting value token but found [START_ARRAY]");
+        assert_eq!(e.caused_by.unwrap().parse_location, Some((1, 8)));
+        assert!(routing_hash(br#"{"k": [{}]}"#, &p).is_err());
+        // an element the filter leaves nothing of is no element
+        assert!(routing_hash(br#"{"a": [{"c": "x"}], "k": "z"}"#, &p).is_ok());
+        for src in [&br#"[1]"#[..], br#""x""#, b"{}", b"   "] {
+            assert_eq!(routing_hash(src, &p).unwrap_err().reason, "Error extracting routing: source didn't contain any routing fields");
+        }
+        assert_eq!(routing_hash(br#"{"k": tru}"#, &p).unwrap_err().error_type, "x_content_parse_exception");
+    }
+}

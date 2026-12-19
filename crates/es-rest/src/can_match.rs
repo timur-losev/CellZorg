@@ -277,11 +277,14 @@ fn date_relation(
     index: &IndexContext,
     reader: &IndexReader,
 ) -> Result<Relation, Failed> {
-    let (indexed, doc_values) = index.mapping.lookup(field).map_or((true, true), |f| (f.index, f.doc_values));
-    if !indexed && doc_values {
-        // IndexType.hasDocValuesSkipper: the mapper's skippers
-        // (index.mapping.use_doc_values_skipper on a field without points)
-        if !index.mapping.doc_values_skipper {
+    // IndexType.hasPointsMetadata, hasDocValuesSkipper: the skippers of
+    // index.mapping.use_doc_values_skipper on a field without points, and
+    // a time_series index's @timestamp
+    let m = index.mapping;
+    let (points, skipper, doc_values) =
+        m.lookup(field).map_or((true, false, true), |f| (m.indexes_terms_or_points(f), m.doc_values_skip_index(f), f.doc_values));
+    if !points && doc_values {
+        if !skipper {
             return Ok(Relation::Intersects);
         }
         if reader.leaves.is_empty() {

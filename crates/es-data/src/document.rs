@@ -3,6 +3,17 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (postParse,
+//     addSyntheticIdFieldsToNestedDocs)
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesRoutingHashFieldMapper.java (postParse)
+//   server/src/main/java/org/elasticsearch/index/mapper/TsidExtractingIdFieldMapper.java (createField,
+//     documentDescription)
+//   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java (postParse,
+//     storeTimestampValueForReuse, validateTimestampValue)
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (routing(): none in a
+//     time_series index)
+//   server/src/main/java/org/elasticsearch/index/mapper/ParsedDocument.java (deleteTombstone with a
+//     synthetic id)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java
 //   server/src/main/java/org/elasticsearch/index/mapper/DotExpandingXContentParser.java (expandDots, doExpandDots)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (ignored fields, _field_names,
@@ -106,6 +117,12 @@ use crate::{vector_value, xcontent_data};
 /// Lucene Analyzer.getOffsetGap default
 /// NestedPathFieldMapper.NAME (indices created on or after 8.0)
 pub const NESTED_PATH: &str = "_nested_path";
+/// DataStreamTimestampFieldMapper.DEFAULT_PATH
+pub const TIMESTAMP_FIELD: &str = "@timestamp";
+/// TimeSeriesIdFieldMapper.NAME
+pub const TSID_FIELD: &str = "_tsid";
+/// TimeSeriesRoutingHashFieldMapper.NAME
+pub const TS_ROUTING_HASH_FIELD: &str = "_ts_routing_hash";
 const OFFSET_GAP: u32 = 1;
 /// AbstractXContentParser.MAX_NUMERIC_STRING_LENGTH
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
@@ -176,6 +193,12 @@ pub struct ParsedDocument {
     /// is these, then the root document
     pub nested: Vec<Vec<DocField>>,
     pub dynamic_update: Option<DynamicUpdate>,
+    /// the document's _id: the request's, or the one a time_series index
+    /// derives from the document (TsidExtractingIdFieldMapper.createField)
+    pub id: String,
+    /// IdFieldMapper.documentDescription(ParsedDocument): how a version
+    /// conflict names the document
+    pub description: String,
 }
 
 impl ParsedDocument {
@@ -198,7 +221,15 @@ struct DocFrame {
 }
 
 struct Ctx<'a> {
-    id: &'a str,
+    /// the request's _id (None: a time_series index derives it)
+    id: Option<&'a str>,
+    mapping: &'a Mapping,
+    /// DocumentParserContext.getRoutingFields: the dimension values of a
+    /// time_series document (None in other index modes)
+    routing_fields: Option<crate::time_series::RoutingPathFields>,
+    /// DataStreamTimestampFieldMapper.TIMESTAMP_VALUE_KEY: the data stream
+    /// timestamp of the document, once parsed
+    timestamp: Option<i64>,
     /// the mapping's dynamic templates, in order
     templates: &'a [DynamicTemplate],
     /// the dynamic templates the request names
@@ -217,8 +248,6 @@ struct Ctx<'a> {
     synthetic: bool,
     /// IndexSettings.sourceKeepMode
     keep_default: SourceKeepMode,
-    /// IndexSettings.useDocValuesSkipper
-    skippers: bool,
     /// DocumentParserContext.recordedSource: the value being parsed is
     /// kept in _ignored_source already, nothing below it is captured again
     recorded: bool,
@@ -396,6 +425,14 @@ fn template_failure(location: &str, e: crate::mapping::MappingError) -> DocError
 }
 
 impl Ctx<'_> {
+    /// DocumentParserContext.addDynamicMapper of a mapper built here: the
+    /// builders read the index's mode while they build (the `index`
+    /// defaults of a time_series index), which this model applies now.
+    fn add_dynamic(&mut self, path: &str, mut mapper: Mapper, location: &str) -> Result<Rc<Mapper>, DocError> {
+        self.mapping.apply_index_default_to(&mut mapper);
+        self.dynamic.add(path, mapper, location)
+    }
+
     /// DocumentParserContext.findDynamicTemplate, then
     /// DynamicFieldsBuilder.parseDynamicTemplateMapping: the mapper the
     /// template for a value of type `ty` at `full` (named `name`) defines,
@@ -529,12 +566,20 @@ impl Ctx<'_> {
         }
     }
 
-    /// The doc values of a field carry a skip index (IndexType.skippers()):
-    /// with index.mapping.use_doc_values_skipper, a field with doc values
-    /// that is not indexed (the standard-mode rule of the keyword, number,
-    /// date, boolean and ip mappers).
+    /// The doc values of a field carry a skip index (IndexType.skippers()).
     fn skip_index(&self, f: &FieldMapping) -> bool {
-        self.skippers && f.doc_values && !f.index
+        self.mapping.doc_values_skip_index(f)
+    }
+
+    /// The dimension values of a time_series document gather while it is
+    /// mapped (the mappers' writeDimensionRouting: the index routes with
+    /// IndexRouting.ForRoutingPath, extractDimensionsWhileMapping).
+    fn dimension_values(&mut self, f: &FieldMapping) -> Option<&mut crate::time_series::RoutingPathFields> {
+        if f.time_series_dimension {
+            self.routing_fields.as_mut()
+        } else {
+            None
+        }
     }
 
     /// DocumentParserContext.addToFieldNames -> FieldNamesFieldMapper.addFieldNames
@@ -555,21 +600,31 @@ impl Ctx<'_> {
         self.fields.push(DocField::new(name));
     }
 
+    /// IdFieldMapper.documentDescription(DocumentParserContext). A time
+    /// series document is named by its @timestamp once the current
+    /// document holds it (its _tsid comes only after every field parsed).
     fn document_description(&self) -> String {
-        format!("document with id '{}'", self.id)
+        if self.mapping.time_series.is_some() {
+            let mut d = String::from("a time series document");
+            if let (true, Some(ts)) = (self.parents.is_empty(), self.timestamp) {
+                d.push_str(&format!(" at [{}]", format_default_millis(ts)));
+            }
+            return d;
+        }
+        format!("document with id '{}'", self.id.unwrap_or_default())
     }
 }
 
 /// Parse `source` (the bytes stored as _source) for document `id`.
 pub fn parse_document(mapping: &Mapping, id: &str, source: &[u8], seq: &SeqNos) -> Result<ParsedDocument, DocError> {
-    parse_routed_document(mapping, id, None, source, seq)
+    parse_routed_document(mapping, Some(id), None, source, seq)
 }
 
 /// parse_document for a request that carries a custom routing value
 /// (RoutingFieldMapper.preParse adds `_routing` after `_id`).
 pub fn parse_routed_document(
     mapping: &Mapping,
-    id: &str,
+    id: Option<&str>,
     routing: Option<&str>,
     source: &[u8],
     seq: &SeqNos,
@@ -577,10 +632,13 @@ pub fn parse_routed_document(
     parse_request_document(mapping, id, routing, source, seq, &RequestTemplates::default())
 }
 
-/// parse_routed_document for a request that names dynamic templates.
+/// parse_routed_document for a request that names dynamic templates. A
+/// time_series index takes documents without an id (and, from the
+/// coordinating node, the routing hash as the routing); other indices get
+/// it from the request.
 pub fn parse_request_document(
     mapping: &Mapping,
-    id: &str,
+    id: Option<&str>,
     routing: Option<&str>,
     source: &[u8],
     seq: &SeqNos,
@@ -606,6 +664,9 @@ pub fn parse_request_document(
     };
     let mut ctx = Ctx {
         id,
+        mapping,
+        routing_fields: mapping.time_series.as_ref().map(|_| crate::time_series::RoutingPathFields::default()),
+        timestamp: None,
         templates: mapping.dynamic_templates.as_deref().unwrap_or(&[]),
         request,
         fields: Vec::new(),
@@ -615,7 +676,6 @@ pub fn parse_request_document(
         vectors: HashSet::new(),
         synthetic: mapping.source.mode == SourceMode::Synthetic,
         keep_default: mapping.source.keep,
-        skippers: mapping.doc_values_skipper,
         recorded: false,
         in_multi_field: false,
         ignored_source: Vec::new(),
@@ -625,13 +685,23 @@ pub fn parse_request_document(
         nested_count: 0,
     };
 
-    // preParse, metadata mappers sorted by name
-    let uid = es_codec::uid::encode_id(id);
-    let mut id_field = DocField::new("_id");
-    id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
-    id_field.stored = Some(StoredW::Bin(uid));
-    ctx.fields.push(id_field);
-    if let Some(r) = routing {
+    // preParse, metadata mappers sorted by name. A time_series index adds
+    // its _id after parsing (TsidExtractingIdFieldMapper) and keeps no
+    // _routing (DocumentParserContext.routing(): the request's routing is
+    // the routing hash).
+    let time_series = mapping.time_series.as_ref();
+    if time_series.is_none() {
+        // ProvidedIdFieldMapper.preParse
+        let Some(id) = id else {
+            return Err(DocError::new("illegal_state_exception", "_id should have been set on the coordinating node"));
+        };
+        let uid = es_codec::uid::encode_id(id);
+        let mut id_field = DocField::new("_id");
+        id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
+        id_field.stored = Some(StoredW::Bin(uid));
+        ctx.fields.push(id_field);
+    }
+    if let Some(r) = routing.filter(|_| time_series.is_none()) {
         // StringField(_routing, routing, Store.YES), then its _field_names entry
         let mut routing_field = DocField::new("_routing");
         routing_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(r.as_bytes().to_vec())));
@@ -671,6 +741,11 @@ pub fn parse_request_document(
     finish_binary_doc_values(&mut ctx.fields, std::mem::take(&mut ctx.binary_dv));
 
     // postParse
+    // DataStreamTimestampFieldMapper.postParse (the first mapper by name):
+    // the timestamp must be there, inside a time_series index's bounds
+    if mapping.metadata.data_stream_timestamp_enabled() {
+        check_data_stream_timestamp(&ctx, &root.end_location())?;
+    }
     for name in std::mem::take(&mut ctx.ignored) {
         let mut dv = DocField::new("_ignored");
         dv.doc_value = Some(DocValue::SortedSet(name.as_bytes().to_vec()));
@@ -688,21 +763,26 @@ pub fn parse_request_document(
             ctx.fields.push(stored);
         }
     }
-    let mut seq_no = DocField::new("_seq_no");
-    seq_no.point = Some(long_to_sortable_bytes(seq.seq_no));
-    seq_no.doc_value = Some(DocValue::Numeric(seq.seq_no));
-    ctx.fields.push(seq_no);
+    let dv_only = ctx.mapping.seq_no_doc_values_only;
+    ctx.fields.push(seq_no_field(seq.seq_no, dv_only));
     let mut primary_term = DocField::new("_primary_term");
     primary_term.doc_value = Some(DocValue::Numeric(seq.primary_term));
     ctx.fields.push(primary_term);
-    // SeqNoFieldMapper.postParse then VersionFieldMapper.postParse: every
+    // SeqNoFieldMapper.postParse, then (a time_series index) the
+    // _ts_routing_hash and _tsid mappers', then VersionFieldMapper's: every
     // nested document shares the root's _seq_no and _version fields
     let mut nested = std::mem::take(&mut ctx.nested_docs);
     for doc in &mut nested {
-        let mut seq_no = DocField::new("_seq_no");
-        seq_no.point = Some(long_to_sortable_bytes(seq.seq_no));
-        seq_no.doc_value = Some(DocValue::Numeric(seq.seq_no));
-        doc.push(seq_no);
+        doc.push(seq_no_field(seq.seq_no, dv_only));
+    }
+    let (doc_id, description) = match time_series {
+        Some(ts) => time_series_post_parse(&mut ctx, ts, id, routing, &mut nested, &root.end_location())?,
+        None => {
+            let id = id.expect("checked in preParse");
+            (id.to_string(), format!("[{id}]"))
+        }
+    };
+    for doc in &mut nested {
         let mut version = DocField::new("_version");
         version.doc_value = Some(DocValue::Numeric(seq.version));
         doc.push(version);
@@ -713,7 +793,165 @@ pub fn parse_request_document(
             .map(|(path, m)| (path, Rc::try_unwrap(m).unwrap_or_else(|shared| (*shared).clone())))
             .collect(),
     });
-    Ok(ParsedDocument { fields: ctx.fields, nested, dynamic_update })
+    Ok(ParsedDocument { fields: ctx.fields, nested, dynamic_update, id: doc_id, description })
+}
+
+/// DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER.formatMillis
+fn format_default_millis(ms: i64) -> String {
+    crate::date::default_formatter().format_millis(ms).unwrap_or_else(|_| ms.to_string())
+}
+
+/// Instant.toString of an instant in milliseconds.
+fn instant_text(ms: i64) -> String {
+    crate::date::instant_string(ms.div_euclid(1_000), ms.rem_euclid(1_000) * 1_000_000)
+}
+
+/// DataStreamTimestampFieldMapper.postParse: extractTimestampValue, then
+/// (IndexMode.shouldValidateTimestamp: a time_series index)
+/// validateTimestampValue against the index's bounds.
+fn check_data_stream_timestamp(ctx: &Ctx, location: &str) -> Result<(), DocError> {
+    let fail = |reason: String| failed_to_parse(location, DocError::iae(reason));
+    let Some(ts) = ctx.timestamp else {
+        return Err(fail(format!("data stream timestamp field [{TIMESTAMP_FIELD}] is missing")));
+    };
+    if let Some(bounds) = &ctx.mapping.time_series {
+        if ts < bounds.start_ms {
+            return Err(fail(format!(
+                "time series index @timestamp value [{}] must be larger than {}",
+                instant_text(ts),
+                instant_text(bounds.start_ms)
+            )));
+        }
+        if ts >= bounds.end_ms {
+            return Err(fail(format!(
+                "time series index @timestamp value [{}] must be smaller than {}",
+                instant_text(ts),
+                instant_text(bounds.end_ms)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// SyntheticIdField: the _id indexed without terms, its value in binary
+/// doc values (not stored).
+fn synthetic_id_field(uid: Vec<u8>) -> DocField {
+    let mut f = DocField::new("_id");
+    let empty =
+        InvertValue::Tokens { tokens: Vec::new(), final_offset: 0, final_position_increment: 0, position_increment_gap: 0, offset_gap: 0 };
+    f.invert = Some((IndexOptions::Docs, true, empty));
+    f.doc_value = Some(DocValue::Binary(uid));
+    f
+}
+
+/// The doc values a synthetic _id is read back from (_tsid, @timestamp,
+/// _ts_routing_hash), as nested documents and delete tombstones of a
+/// time_series index carry them (with skip indexes under
+/// index.mapping.use_doc_values_skipper).
+fn synthetic_id_doc_values(tsid: &[u8], timestamp: i64, routing_hash_uid: &[u8], skippers: bool) -> Vec<DocField> {
+    let mut tsid_field = DocField::new(TSID_FIELD);
+    tsid_field.doc_value = Some(DocValue::Sorted(tsid.to_vec()));
+    tsid_field.dv_skip_index = skippers;
+    // SortedNumericDocValuesField.indexedField, else a LongField
+    let mut ts_field = DocField::new(TIMESTAMP_FIELD);
+    ts_field.doc_value = Some(DocValue::SortedNumeric(timestamp));
+    if skippers {
+        ts_field.dv_skip_index = true;
+    } else {
+        ts_field.point = Some(long_to_sortable_bytes(timestamp));
+    }
+    let mut hash_field = DocField::new(TS_ROUTING_HASH_FIELD);
+    hash_field.doc_value = Some(DocValue::Sorted(routing_hash_uid.to_vec()));
+    vec![tsid_field, ts_field, hash_field]
+}
+
+/// TimeSeriesRoutingHashFieldMapper.postParse, then
+/// TimeSeriesIdFieldMapper.postParse: the _ts_routing_hash, the _tsid
+/// built from the dimension values, the _id (TsidExtractingIdFieldMapper
+/// .createField) and what the nested documents need to go with it. The
+/// routing is the routing hash the coordinating node computed; an
+/// operation replayed by id has its id. Returns the id and the document's
+/// description.
+fn time_series_post_parse(
+    ctx: &mut Ctx,
+    ts: &crate::mapping::TimeSeriesSettings,
+    given_id: Option<&str>,
+    routing: Option<&str>,
+    nested: &mut [Vec<DocField>],
+    location: &str,
+) -> Result<(String, String), DocError> {
+    use crate::time_series as t;
+    let fail = |reason: String| failed_to_parse(location, DocError::iae(reason));
+    let missing_hash =
+        || fail(format!("_ts_routing_hash was null but must be set because index [{}] is in time_series mode", ts.index));
+    let routing_hash = match (routing, given_id) {
+        (Some(r), _) => r.to_string(),
+        (None, Some(id)) if ts.synthetic_id => {
+            let hash = t::synthetic_uid_routing_hash(&es_codec::uid::encode_id(id)).ok_or_else(missing_hash)?;
+            t::encode_routing_hash(hash)
+        }
+        (None, Some(id)) => {
+            let bytes = crate::java_codec::base64_url_decode(&crate::java_codec::latin1(id)).map_err(fail)?;
+            es_codec::uid::base64_url_nopad(&bytes[..bytes.len().min(4)])
+        }
+        (None, None) => return Err(missing_hash()),
+    };
+    let routing_hash_uid = es_codec::uid::encode_id(&routing_hash);
+    let mut hash_field = DocField::new(TS_ROUTING_HASH_FIELD);
+    hash_field.doc_value = Some(DocValue::Sorted(routing_hash_uid.clone()));
+    ctx.fields.push(hash_field);
+
+    let tsid = ctx.routing_fields.take().unwrap_or_default().build_hash();
+    let skippers = ctx.mapping.doc_values_skipper;
+    let mut tsid_field = DocField::new(TSID_FIELD);
+    tsid_field.doc_value = Some(DocValue::Sorted(tsid.clone()));
+    tsid_field.dv_skip_index = skippers;
+    ctx.fields.push(tsid_field);
+
+    let Some(timestamp) = ctx.timestamp else {
+        return Err(fail(format!("data stream timestamp field [{TIMESTAMP_FIELD}] is missing")));
+    };
+    let id = match (routing, given_id) {
+        (Some(r), _) => {
+            let hash = t::decode_routing_hash(r).map_err(fail)?;
+            if ts.synthetic_id {
+                t::synthetic_id(&tsid, timestamp, hash)
+            } else {
+                t::standard_id(hash, &tsid, timestamp)
+            }
+        }
+        // a translog operation: the id was derived when it was indexed
+        (None, Some(id)) => id.to_string(),
+        (None, None) => return Err(missing_hash()),
+    };
+    if let Some(given) = given_id.filter(|given| *given != id) {
+        return Err(fail(format!(
+            "_id must be unset or set to [{id}] but was [{given}] because [{}] is in time_series mode",
+            ts.index
+        )));
+    }
+    let uid = es_codec::uid::encode_id(&id);
+    if ts.synthetic_id {
+        ctx.fields.push(synthetic_id_field(uid.clone()));
+        for doc in nested.iter_mut() {
+            doc.extend(synthetic_id_doc_values(&tsid, timestamp, &routing_hash_uid, skippers));
+            doc.push(synthetic_id_field(uid.clone()));
+        }
+    } else {
+        // IdFieldMapper.standardIdField: indexed and stored, not stored in
+        // the nested documents
+        let mut id_field = DocField::new("_id");
+        id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
+        id_field.stored = Some(StoredW::Bin(uid.clone()));
+        ctx.fields.push(id_field);
+        for doc in nested.iter_mut() {
+            let mut id_field = DocField::new("_id");
+            id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
+            doc.push(id_field);
+        }
+    }
+    let description = format!("[{id}][{}@{}]", t::tsid_description(&tsid), format_default_millis(timestamp));
+    Ok((id, description))
 }
 
 /// CustomBinaryDocValuesField.binaryValue for the binary doc values one
@@ -747,12 +985,19 @@ fn in_nested_doc(
             ),
         ));
     }
-    let mut id = DocField::new("_id");
-    id.invert = Some((IndexOptions::Docs, true, InvertValue::Term(es_codec::uid::encode_id(ctx.id))));
+    // IdFieldMapper.nestedIdentityTerm: the request's _id (a time_series
+    // index adds the derived one after parsing)
+    let mut first = Vec::with_capacity(2);
+    if let (None, Some(id)) = (&ctx.mapping.time_series, ctx.id) {
+        let mut id_field = DocField::new("_id");
+        id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(es_codec::uid::encode_id(id))));
+        first.push(id_field);
+    }
     let mut path = DocField::new(NESTED_PATH);
     path.invert = Some((IndexOptions::Docs, true, InvertValue::Term(nested.full_path.as_bytes().to_vec())));
+    first.push(path);
     let parent = DocFrame {
-        fields: std::mem::replace(&mut ctx.fields, vec![id, path]),
+        fields: std::mem::replace(&mut ctx.fields, first),
         binary_dv: std::mem::take(&mut ctx.binary_dv),
         vectors: std::mem::take(&mut ctx.vectors),
     };
@@ -781,12 +1026,25 @@ fn in_nested_doc(
     Ok(())
 }
 
-/// SequenceIDFields.tombstone(POINTS_AND_DOC_VALUES).addFields after
+/// SequenceIDFields' _seq_no field: a SingleValueLongField (a point and
+/// numeric doc values) for POINTS_AND_DOC_VALUES,
+/// NumericDocValuesField.indexedField (doc values with a range skip index)
+/// for DOC_VALUES_ONLY.
+fn seq_no_field(seq_no: i64, doc_values_only: bool) -> DocField {
+    let mut field = DocField::new("_seq_no");
+    if doc_values_only {
+        field.dv_skip_index = true;
+    } else {
+        field.point = Some(long_to_sortable_bytes(seq_no));
+    }
+    field.doc_value = Some(DocValue::Numeric(seq_no));
+    field
+}
+
+/// SequenceIDFields.tombstone(seqNoIndexOptions).addFields after
 /// updateSeqID: _seq_no, _primary_term, _tombstone.
-fn tombstone_seq_fields(seq_no: i64, primary_term: i64) -> Vec<DocField> {
-    let mut seq = DocField::new("_seq_no");
-    seq.point = Some(long_to_sortable_bytes(seq_no));
-    seq.doc_value = Some(DocValue::Numeric(seq_no));
+fn tombstone_seq_fields(seq_no: i64, primary_term: i64, seq_no_doc_values_only: bool) -> Vec<DocField> {
+    let seq = seq_no_field(seq_no, seq_no_doc_values_only);
     let mut term = DocField::new("_primary_term");
     term.doc_value = Some(DocValue::Numeric(primary_term));
     let mut tombstone = DocField::new("_tombstone");
@@ -797,8 +1055,8 @@ fn tombstone_seq_fields(seq_no: i64, primary_term: i64) -> Vec<DocField> {
 /// ParsedDocument.deleteTombstone for a standard index (indexed and stored
 /// _id), with the engine's sequence number, primary term and version set.
 /// The engine appends the soft-deletes marker.
-pub fn delete_tombstone(id: &str, seq: &SeqNos) -> Vec<DocField> {
-    let mut fields = tombstone_seq_fields(seq.seq_no, seq.primary_term);
+pub fn delete_tombstone(id: &str, seq: &SeqNos, seq_no_doc_values_only: bool) -> Vec<DocField> {
+    let mut fields = tombstone_seq_fields(seq.seq_no, seq.primary_term, seq_no_doc_values_only);
     let mut version = DocField::new("_version");
     version.doc_value = Some(DocValue::Numeric(seq.version));
     fields.push(version);
@@ -810,11 +1068,32 @@ pub fn delete_tombstone(id: &str, seq: &SeqNos) -> Vec<DocField> {
     fields
 }
 
-/// ParsedDocument.noopTombstone: the reason is stored raw in _source; the
-/// engine sets version 1 (a dense _version column) and appends the
-/// soft-deletes marker.
-pub fn noop_tombstone(reason: &str, seq_no: i64, primary_term: i64) -> Vec<DocField> {
-    let mut fields = tombstone_seq_fields(seq_no, primary_term);
+/// ParsedDocument.deleteTombstone for the index `mapping` belongs to: a
+/// time_series index with synthetic ids writes the synthetic _id and the
+/// doc values it is read back from. Err for an id too short to be one.
+pub fn delete_tombstone_in(mapping: &Mapping, id: &str, seq: &SeqNos) -> Result<Vec<DocField>, DocError> {
+    let Some(ts) = mapping.time_series.as_ref().filter(|ts| ts.synthetic_id) else {
+        return Ok(delete_tombstone(id, seq, mapping.seq_no_doc_values_only));
+    };
+    let uid = es_codec::uid::encode_id(id);
+    let Some((tsid, timestamp, hash)) = crate::time_series::split_synthetic_uid(&uid) else {
+        return Err(DocError::iae(format!("invalid id [{id}] for index [{}] in time_series mode", ts.index)));
+    };
+    let mut fields = tombstone_seq_fields(seq.seq_no, seq.primary_term, mapping.seq_no_doc_values_only);
+    let mut version = DocField::new("_version");
+    version.doc_value = Some(DocValue::Numeric(seq.version));
+    fields.push(version);
+    fields.push(synthetic_id_field(uid));
+    let hash_uid = es_codec::uid::encode_id(&crate::time_series::encode_routing_hash(hash));
+    fields.extend(synthetic_id_doc_values(&tsid, timestamp, &hash_uid, mapping.doc_values_skipper));
+    Ok(fields)
+}
+
+/// ParsedDocument.noopTombstone (the index's seqNoIndexOptions): the
+/// reason is stored raw in _source; the engine sets version 1 (a dense
+/// _version column) and appends the soft-deletes marker.
+pub fn noop_tombstone(mapping: &Mapping, reason: &str, seq_no: i64, primary_term: i64) -> Vec<DocField> {
+    let mut fields = tombstone_seq_fields(seq_no, primary_term, mapping.seq_no_doc_values_only);
     let mut version = DocField::new("_version");
     version.doc_value = Some(DocValue::Numeric(1));
     fields.push(version);
@@ -1208,7 +1487,7 @@ fn parse_unmapped(
             if ctx.dynamic.get(&full).is_none() {
                 if let Some(m) = ctx.template_mapper(&full, name, XContentFieldType::Object, None, &location)? {
                     if parses_array_value(&m) {
-                        let m = ctx.dynamic.add(&full, m, &location)?;
+                        let m = ctx.add_dynamic(&full, m, &location)?;
                         return parse_mapped(ctx, &m, &[], node, dynamic, in_array);
                     }
                 }
@@ -1244,7 +1523,7 @@ fn parse_unmapped(
             let m = match ctx.dynamic.get(&full) {
                 Some(m) => m,
                 None => match ctx.dynamic_leaf(&full, name, node, &location, dynamic)? {
-                    Some(mapper) => ctx.dynamic.add(&full, mapper, &location)?,
+                    Some(mapper) => ctx.add_dynamic(&full, mapper, &location)?,
                     None => {
                         return Err(DocError::new(
                             "feature_not_supported",
@@ -1277,7 +1556,7 @@ fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -
         Some(m) => m,
         None => Mapper::Object(ObjectMapping::new(full)),
     };
-    ctx.dynamic.add(full, mapper, location)
+    ctx.add_dynamic(full, mapper, location)
 }
 
 /// FieldMapper.parsesArrayValue: the mappers that take an array as one
@@ -2244,6 +2523,9 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     return Ok(());
                 }
             }
+            if let Some(dims) = ctx.dimension_values(f) {
+                dims.add_string(name, value.as_bytes()).map_err(|e| DocError::new("feature_not_supported", e))?;
+            }
             let bytes = value.into_bytes();
             if bytes.len() > MAX_TERM_LENGTH {
                 let prefix: Vec<String> = bytes.iter().take(30).map(|b| (*b as i8).to_string()).collect();
@@ -2362,6 +2644,9 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             };
             let Some(v) = value else { return Ok(()) };
+            if let Some(dims) = ctx.dimension_values(f) {
+                dims.add_long(name, v).map_err(|e| DocError::new("feature_not_supported", e))?;
+            }
             let mut field = DocField::new(name);
             let point = match ty {
                 NumberType::Long => long_to_sortable_bytes(v),
@@ -2489,13 +2774,24 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             };
             let Some(ts) = value else { return Ok(()) };
+            // indexValue: the data stream timestamp is kept for its mapper
+            // and the _id (storeTimestampValueForReuse), once
+            if f.full_path == TIMESTAMP_FIELD && ctx.mapping.metadata.data_stream_timestamp_enabled() {
+                if ctx.timestamp.is_some() {
+                    return Err(DocError::iae(format!(
+                        "data stream timestamp field [{TIMESTAMP_FIELD}] encountered multiple values"
+                    )));
+                }
+                ctx.timestamp = Some(ts);
+            }
+            let skip = ctx.skip_index(f);
             let mut field = DocField::new(name);
-            if f.index {
+            if f.index && !skip {
                 field.point = Some(long_to_sortable_bytes(ts));
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedNumeric(ts));
-                field.dv_skip_index = ctx.skip_index(f);
+                field.dv_skip_index = skip;
             }
             if field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
@@ -2529,6 +2825,11 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             };
             let Some(b) = address else { return Ok(()) };
+            if let Some(dims) = ctx.dimension_values(f) {
+                // addIp: NetworkAddress.format
+                let text = crate::inet::to_addr_string(crate::inet::Addr::decode(&b));
+                dims.add_string(name, text.as_bytes()).map_err(|e| DocError::new("feature_not_supported", e))?;
+            }
             // indexValue: the point, the SortedSet doc value, the stored bytes
             let mut field = DocField::new(name);
             if f.index {
@@ -2615,6 +2916,9 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             };
             let Some(b) = value else { return Ok(()) };
+            if let Some(dims) = ctx.dimension_values(f) {
+                dims.add_boolean(name, b).map_err(|e| DocError::new("feature_not_supported", e))?;
+            }
             if f.index {
                 let mut field = DocField::new(name);
                 field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(if b { b"T".to_vec() } else { b"F".to_vec() })));
@@ -2651,6 +2955,179 @@ mod tests {
 
     fn names(fields: &[DocField]) -> Vec<String> {
         fields.iter().map(|f| f.name.clone()).collect()
+    }
+
+    /// The time_series index of tsprobe1 (routing_path [metricset,
+    /// k8s.pod.u*], 2021-04-28 to 2021-04-29), as an Elasticsearch node
+    /// created it.
+    fn time_series_mapping(synthetic_id: bool, skippers: bool) -> Mapping {
+        let mut m = mapping(json!({
+            "_data_stream_timestamp": {"enabled": true},
+            "properties": {
+                "@timestamp": {"type": "date"},
+                "metricset": {"type": "keyword", "time_series_dimension": true},
+                "k8s": {"properties": {"pod": {"properties": {
+                    "uid": {"type": "keyword", "time_series_dimension": true},
+                    "name": {"type": "keyword"},
+                    "n": {"type": "long", "time_series_dimension": true},
+                    "v": {"type": "long", "time_series_metric": "gauge"}
+                }}}}
+            }
+        }));
+        m.time_series = Some(crate::mapping::TimeSeriesSettings {
+            index: "zz-ts1".into(),
+            start_ms: 1_619_568_000_000,
+            end_ms: 1_619_654_400_000,
+            synthetic_id,
+        });
+        m.doc_values_skipper = skippers;
+        m.apply_index_defaults();
+        m
+    }
+
+    /// The document tsprobe1 indexes first, as json.dumps writes it.
+    const TS_DOC: &[u8] = br#"{"@timestamp": "2021-04-28T18:50:04.467Z", "metricset": "pod", "k8s": {"pod": {"uid": "abc", "name": "cat", "n": 5, "v": 1}}}"#;
+    /// The synthetic _id Elasticsearch derived for it.
+    const TS_ID: &str = "LKPxkuOhN6mELzmiyu5FowVGZCAxfWgdYvvqqMgyplK-3kXQU2S6e4Yayb4Tf__-huYu5szhulkL";
+
+    fn ts_routing() -> String {
+        let hash = crate::time_series::synthetic_uid_routing_hash(&es_codec::uid::encode_id(TS_ID)).unwrap();
+        crate::time_series::encode_routing_hash(hash)
+    }
+
+    #[test]
+    fn time_series_documents_get_the_id_elasticsearch_derives() {
+        let m = time_series_mapping(true, false);
+        let routing = ts_routing();
+        let parsed = parse_routed_document(&m, None, Some(&routing), TS_DOC, &SEQ).unwrap();
+        assert_eq!(parsed.id, TS_ID);
+        assert_eq!(
+            parsed.description,
+            format!("[{TS_ID}][LKPxkuOhN6mELzmiyu5FowVGZCAxfWgdYvvqqMgyplK-3kXQU2S6e4Yayb4T@2021-04-28T18:50:04.467Z]")
+        );
+        // no _id or _routing before the source; _ts_routing_hash, _tsid
+        // and the synthetic _id after the fields, in metadata mapper order
+        let n = names(&parsed.fields);
+        assert_eq!(n[0], "_source");
+        assert!(!n.iter().any(|f| f == "_routing"));
+        let at = |name: &str| n.iter().position(|f| f == name).unwrap();
+        assert!(at("_version") < at("_seq_no") && at("_seq_no") < at(TS_ROUTING_HASH_FIELD));
+        assert_eq!(at(TS_ROUTING_HASH_FIELD) + 1, at(TSID_FIELD));
+        assert_eq!(at(TSID_FIELD) + 1, at("_id"));
+        let id = &parsed.fields[at("_id")];
+        assert!(id.stored.is_none());
+        assert!(matches!(&id.doc_value, Some(DocValue::Binary(v)) if *v == es_codec::uid::encode_id(TS_ID)));
+        let Some(DocValue::Sorted(tsid)) = &parsed.fields[at(TSID_FIELD)].doc_value else { panic!("a sorted _tsid") };
+        assert_eq!(crate::time_series::tsid_description(tsid), "LKPxkuOhN6mELzmiyu5FowVGZCAxfWgdYvvqqMgyplK-3kXQU2S6e4Yayb4T");
+        // a replayed operation (by id, no routing) gives the same document
+        let replayed = parse_routed_document(&m, Some(TS_ID), None, TS_DOC, &SEQ).unwrap();
+        assert_eq!(names(&replayed.fields), n);
+        assert_eq!(replayed.id, TS_ID);
+    }
+
+    #[test]
+    fn time_series_documents_fail_as_elasticsearch_does() {
+        let m = time_series_mapping(true, false);
+        let routing = ts_routing();
+        let parse = |id: Option<&str>, src: &[u8]| parse_routed_document(&m, id, Some(&routing), src, &SEQ).unwrap_err();
+        let e = parse(Some("abc"), TS_DOC);
+        assert_eq!(e.error_type, "document_parsing_exception");
+        assert_eq!(
+            e.reason,
+            format!("[1:125] failed to parse: _id must be unset or set to [{TS_ID}] but was [abc] because [zz-ts1] is in time_series mode")
+        );
+        assert_eq!(e.caused_by.unwrap().error_type, "illegal_argument_exception");
+        let e = parse(None, br#"{"metricset": "pod"}"#);
+        assert_eq!(e.reason, "[1:20] failed to parse: data stream timestamp field [@timestamp] is missing");
+        let e = parse(None, br#"{"@timestamp": "2021-04-27T18:50:04.467Z", "metricset": "pod"}"#);
+        assert_eq!(
+            e.reason,
+            "[1:62] failed to parse: time series index @timestamp value [2021-04-27T18:50:04.467Z] must be larger than 2021-04-28T00:00:00Z"
+        );
+        let e = parse(None, br#"{"@timestamp": "2021-04-29T00:00:00Z", "metricset": "pod"}"#);
+        assert!(e.reason.ends_with("value [2021-04-29T00:00:00Z] must be smaller than 2021-04-29T00:00:00Z"), "{}", e.reason);
+        let e = parse(None, br#"{"@timestamp": ["2021-04-28T18:50:04.467Z", "2021-04-28T18:50:05Z"], "metricset": "pod"}"#);
+        assert_eq!(
+            e.reason,
+            "[1:45] failed to parse field [@timestamp] of type [date] in a time series document at [2021-04-28T18:50:04.467Z]. \
+             Preview of field's value: '2021-04-28T18:50:05Z'"
+        );
+        assert_eq!(e.caused_by.unwrap().reason, "data stream timestamp field [@timestamp] encountered multiple values");
+        // a standard index wants its id from the coordinating node
+        let e = parse_routed_document(&mapping(json!({})), None, None, b"{}", &SEQ).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("illegal_state_exception", "_id should have been set on the coordinating node"));
+    }
+
+    #[test]
+    fn time_series_index_defaults_follow_the_mode() {
+        let lookup = |m: &Mapping, path: &str| m.lookup(path).unwrap().clone();
+        let m = time_series_mapping(true, false);
+        // without skippers: gauges and counters are not indexed
+        assert!(lookup(&m, "k8s.pod.n").index);
+        assert!(!lookup(&m, "k8s.pod.v").index);
+        let source = crate::mapping_source::mapping_source(&m);
+        assert_eq!(
+            source["_doc"]["properties"]["k8s"]["properties"]["pod"]["properties"]["v"],
+            json!({"type": "long", "time_series_metric": "gauge"})
+        );
+        // with skippers: keyword, number, ip and boolean fields are not
+        // indexed unless they say so, and @timestamp keeps no points
+        let m = time_series_mapping(true, true);
+        assert!(!lookup(&m, "metricset").index);
+        assert!(!lookup(&m, "k8s.pod.n").index);
+        assert!(lookup(&m, "@timestamp").index);
+        assert!(m.doc_values_skip_index(&lookup(&m, "@timestamp")));
+        let parsed = parse_routed_document(&m, None, Some(&ts_routing()), TS_DOC, &SEQ).unwrap();
+        let ts = parsed.fields.iter().find(|f| f.name == TIMESTAMP_FIELD).unwrap();
+        assert!(ts.point.is_none() && ts.dv_skip_index);
+        // a dynamic string's keyword multi-field takes the mode's default too
+        let src = br#"{"@timestamp": 1619635804467, "metricset": "pod", "x": "y"}"#;
+        let parsed = parse_routed_document(&m, None, Some(&ts_routing()), src, &SEQ).unwrap();
+        let update = parsed.dynamic_update.expect("a dynamic update");
+        let Mapper::Leaf(x) = &update.mappers[0].1 else { panic!("a leaf") };
+        assert!(x.index && !x.multi_fields[0].index);
+        // given: kept, and serialized as given
+        let mut v = crate::mapping_source::mapping_source(&m);
+        v["_doc"]["properties"]["metricset"]["index"] = json!(true);
+        let mut explicit = Mapping::parse(&v["_doc"]).unwrap();
+        explicit.time_series = m.time_series.clone();
+        explicit.doc_values_skipper = true;
+        explicit.apply_index_defaults();
+        assert!(lookup(&explicit, "metricset").index);
+        assert_eq!(crate::mapping_source::mapping_source(&explicit)["_doc"]["properties"]["metricset"]["index"], json!(true));
+        assert_eq!(crate::mapping_source::mapping_source(&m)["_doc"]["properties"]["metricset"].get("index"), None);
+    }
+
+    #[test]
+    fn time_series_tombstones_carry_the_synthetic_id_doc_values() {
+        let m = time_series_mapping(true, false);
+        let fields = delete_tombstone_in(&m, TS_ID, &SEQ).unwrap();
+        assert_eq!(
+            names(&fields),
+            ["_seq_no", "_primary_term", "_tombstone", "_version", "_id", TSID_FIELD, TIMESTAMP_FIELD, TS_ROUTING_HASH_FIELD]
+        );
+        let ts = &fields[6];
+        assert!(matches!(ts.doc_value, Some(DocValue::SortedNumeric(1_619_635_804_467))));
+        assert!(ts.point.is_some());
+        let Some(DocValue::Sorted(hash)) = &fields[7].doc_value else { panic!("a sorted _ts_routing_hash") };
+        assert_eq!(hash, &es_codec::uid::encode_id(&ts_routing()));
+        assert!(delete_tombstone_in(&m, "abc", &SEQ).is_err());
+        // without synthetic ids: the standard tombstone
+        let m = time_series_mapping(false, false);
+        assert_eq!(names(&delete_tombstone_in(&m, "abc", &SEQ).unwrap()), ["_seq_no", "_primary_term", "_tombstone", "_version", "_id"]);
+        let seq_no = &delete_tombstone_in(&m, "abc", &SEQ).unwrap()[0];
+        assert!(seq_no.point.is_some() && !seq_no.dv_skip_index);
+        // DOC_VALUES_ONLY (a time_series index's default): doc values with a
+        // skip index, no point, on documents and tombstones alike
+        let mut m = time_series_mapping(true, false);
+        m.seq_no_doc_values_only = true;
+        let parsed = parse_routed_document(&m, None, Some(&ts_routing()), TS_DOC, &SEQ).unwrap();
+        let tombstone = delete_tombstone_in(&m, TS_ID, &SEQ).unwrap();
+        let noop = noop_tombstone(&m, "r", 3, 1);
+        for seq_no in [parsed.fields.iter().find(|f| f.name == "_seq_no").unwrap(), &tombstone[0], &noop[0]] {
+            assert!(seq_no.point.is_none() && seq_no.dv_skip_index);
+            assert!(matches!(seq_no.doc_value, Some(DocValue::Numeric(_))));
+        }
     }
 
     #[test]
@@ -3027,7 +3504,7 @@ mod tests {
             params: HashMap::from([("s".to_string(), HashMap::from([("unit".to_string(), "ms".to_string())]))]),
         };
         let parsed =
-            parse_request_document(&m, "x", None, br#"{"a": "41.12,-71.34", "b": [-71.34, 41.12], "s": "z"}"#, &SEQ, &request)
+            parse_request_document(&m, Some("x"), None, br#"{"a": "41.12,-71.34", "b": [-71.34, 41.12], "s": "z"}"#, &SEQ, &request)
                 .unwrap();
         let update = parsed.dynamic_update.unwrap();
         let kinds: Vec<(&str, &str)> = update
@@ -3040,11 +3517,11 @@ mod tests {
             .collect();
         assert_eq!(kinds, [("a", "geo_point"), ("b", "geo_point"), ("s", "keyword")]);
         let request = RequestTemplates { names: HashMap::from([("q".to_string(), "nope".to_string())]), ..Default::default() };
-        let e = parse_request_document(&m, "x", None, br#"{"q": [1]}"#, &SEQ, &request).unwrap_err();
+        let e = parse_request_document(&m, Some("x"), None, br#"{"q": [1]}"#, &SEQ, &request).unwrap_err();
         assert_eq!(e.reason, "[1:7] Can't find dynamic template for dynamic template name [nope] of field [q]");
         // an object a leaf template maps is that leaf's value
         let request = RequestTemplates { names: HashMap::from([("o".to_string(), "strings".to_string())]), ..Default::default() };
-        let e = parse_request_document(&m, "x", None, br#"{"o.p": "v"}"#, &SEQ, &request).unwrap_err();
+        let e = parse_request_document(&m, Some("x"), None, br#"{"o.p": "v"}"#, &SEQ, &request).unwrap_err();
         assert!(e.reason.contains("failed to parse field [o] of type [keyword]"), "{}", e.reason);
     }
 

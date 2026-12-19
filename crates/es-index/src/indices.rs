@@ -71,7 +71,7 @@ use es_codec::index_metadata::{
     INDEX_VERSION_CURRENT, NODE_STATE_PREFIX, NODE_VERSION_CURRENT, TRANSPORT_VERSION,
 };
 use es_codec::state_format;
-use es_data::mapping::{DynamicUpdate, Mapping, MappingError, SourceMode};
+use es_data::mapping::{DynamicUpdate, Mapping, MappingError, SourceMode, TimeSeriesSettings};
 use es_data::mapping_merge::MergeError;
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
@@ -509,13 +509,33 @@ impl IndexService {
     /// Elasticsearch fails it; the operation itself is not supported yet
     /// (documents are not routed by their dimensions here).
     pub fn check_document_routing(&self, routing: Option<&str>) -> Result<(), EsException> {
-        if !self.routing.is_extract_from_source() {
-            return Ok(());
-        }
-        if routing.is_some() {
+        if self.routing.is_extract_from_source() && routing.is_some() {
             return Err(crate::time_series::routing_error(&self.name, "specifying routing"));
         }
-        Err(crate::time_series::documents_not_supported(&self.name))
+        Ok(())
+    }
+
+    /// IndexRouting.getShard / deleteShard: the shard of the document an
+    /// operation names by id (a time_series index: the routing hash the id
+    /// carries; an invalid id is not found).
+    pub fn id_shard(&self, id: &str, routing: Option<&str>) -> Result<u32, EsException> {
+        self.routing.id_shard(&self.name, id, routing)
+    }
+
+    /// The shard of a time_series document whose routing fields hash to
+    /// `hash` (ExtractFromSource.indexShard).
+    pub fn hash_shard(&self, hash: i32) -> u32 {
+        self.routing.shard_num(hash)
+    }
+
+    /// IndexMetadata.getRoutingPaths: index.routing_path as a list.
+    pub fn routing_paths(&self) -> Vec<String> {
+        let meta = self.metadata.lock().unwrap();
+        match meta.settings.get(crate::settings::INDEX_ROUTING_PATH) {
+            Some(SettingValue::List(l)) => l.clone(),
+            Some(SettingValue::Str(s)) => crate::index_sort::get_as_list(Some(crate::index_sort::RawSetting::Str(s))).unwrap_or_default(),
+            None => Vec::new(),
+        }
     }
 
     /// IndexRouting.ExtractFromSource.updateShard: a time_series index
@@ -579,7 +599,7 @@ impl IndexService {
     ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
         let results = self.write_ops(shard_id, ops, update_mapping)?;
         self.finish_shard_request(shard_id)?;
-        Ok(results)
+        Ok(results.into_iter().map(|(r, _)| r).collect())
     }
 
     /// The operations of `write`, without the translog fsync and the
@@ -590,23 +610,25 @@ impl IndexService {
         shard_id: u32,
         ops: &[WriteOp],
         update_mapping: &dyn Fn(&IndexService, &DynamicUpdate) -> Result<(), EsException>,
-    ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+    ) -> Result<Vec<(Result<WriteResult, EsException>, Option<String>)>, EsException> {
         let mut shard = self.shard(shard_id)?;
         let mut results = Vec::with_capacity(ops.len());
         for op in ops {
             let mut updates = 0;
             let result = loop {
-                match shard.write(op) {
+                let written = shard.write(op);
+                let parsed_id = shard.engine.take_parsed_id();
+                match written {
                     Err(EngineError::MappingUpdateRequired(update)) if updates < MAX_MAPPING_UPDATE_RETRIES => {
                         updates += 1;
                         drop(shard);
                         let applied = update_mapping(self, &update);
                         shard = self.shard(shard_id)?;
                         if let Err(e) = applied {
-                            break Err(e);
+                            break (Err(e), None);
                         }
                     }
-                    other => break other.map_err(|e| self.engine_error(shard_id, e)),
+                    other => break (other.map_err(|e| self.engine_error(shard_id, e)), parsed_id),
                 }
             };
             results.push(result);
@@ -629,6 +651,20 @@ impl IndexService {
     /// way the interval moved) and restarts the refresh task.
     fn apply_settings(&self, metadata: IndexMetadata) -> Result<(), BoxErr> {
         let (interval, explicit) = refresh_schedule(&metadata)?;
+        // TimestampBounds.updateEndTime: documents take the new bounds
+        let bounds = time_series_settings(&metadata.name, &|k| metadata.setting(k).map(str::to_string)).map_err(|e| e.reason)?;
+        let current = self.mapping();
+        if current.time_series != bounds {
+            let mut mapping = (*current).clone();
+            mapping.time_series = bounds;
+            let mapping = Arc::new(mapping);
+            self.mapping.write().unwrap().0 = mapping.clone();
+            for id in 0..self.number_of_shards() {
+                if let Ok(mut shard) = self.shard(id) {
+                    shard.engine.set_mapping(mapping.clone());
+                }
+            }
+        }
         self.replicas.store(metadata.number_of_replicas(), Ordering::SeqCst);
         *self.metadata.lock().unwrap() = metadata;
         let mut timers = self.timers.lock().unwrap();
@@ -907,12 +943,6 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
             && !crate::settings::SOURCE_SETTINGS.contains(&k.as_str())
     }) {
         return Err(format!("index setting [{key}] is not supported yet"));
-    }
-    // a time_series index's segments hold documents routed and identified
-    // by their dimensions (a synthetic _id), which this node neither writes
-    // nor reads yet
-    if meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
-        return Err("reopening an index in the time_series index mode is not supported yet".into());
     }
     IndexRouting::from_metadata(&meta)?;
     let shards = meta.number_of_shards();
@@ -1294,6 +1324,23 @@ impl IndicesService {
         };
         let mut mapping = mapping;
         mapping.source = settings.source;
+        // the settings the mappers' builders read: the index mode's
+        // parameter defaults, the time series bounds and id format, the
+        // doc values skippers
+        let given_setting = |k: &str| -> Option<String> {
+            if k == crate::settings::INDEX_MODE {
+                return settings.mode.clone();
+            }
+            if let Some((_, v)) = settings.codec_settings.iter().find(|(n, _)| n == k) {
+                return Some(v.clone());
+            }
+            settings.mode_settings.iter().find(|(n, _)| n == k).and_then(|(_, raw)| raw.as_text())
+        };
+        mapping.doc_values_skipper = crate::settings::doc_values_skipper(&given_setting)?;
+        mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&given_setting)?;
+        mapping.time_series = time_series_settings(&req.name, &given_setting)?;
+        mapping.apply_index_defaults();
+        let mapping_bytes = mapping_bytes.map(|_| mapping_source_bytes(&mapping));
         // updateIndexMappingsAndBuildSortOrder: the merge validates the
         // mapping (DocumentMapper.validate), the index mode's timestamp
         // field is checked, then the sort is built
@@ -1309,9 +1356,9 @@ impl IndicesService {
             crate::index_sort::validate_sorted_vectors(&mapping)?;
         }
         let mut engine_settings = sorted_engine_settings(index_sort);
-        let given = |k: &str| settings.codec_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        engine_settings.codec = crate::settings::codec_options(&given)?;
-        mapping.doc_values_skipper = crate::settings::doc_values_skipper(&given)?;
+        // the codec reads the mode too (the time series doc values format,
+        // the synthetic _id's bloom filter)
+        engine_settings.codec = crate::settings::codec_options(&given_setting)?;
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -1661,6 +1708,17 @@ impl IndicesService {
         shard_id: u32,
         ops: &[WriteOp],
     ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
+        Ok(self.write_ops_with_ids(svc, shard_id, ops)?.into_iter().map(|(r, _)| r).collect())
+    }
+
+    /// write_ops, each result with the _id the operation's parse derived
+    /// (a time_series document's, which a failure after the parse names).
+    pub fn write_ops_with_ids(
+        &self,
+        svc: &IndexService,
+        shard_id: u32,
+        ops: &[WriteOp],
+    ) -> Result<Vec<(Result<WriteResult, EsException>, Option<String>)>, EsException> {
         svc.write_ops(shard_id, ops, &|svc, update| self.update_mapping(svc, update))
     }
 
@@ -1717,13 +1775,21 @@ impl IndicesService {
             // the update's _source mapper as built for the index
             let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
             crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
+            // the update's mappers as the index's settings build them
+            let mut update = incoming.clone();
+            update.doc_values_skipper = svc.mapping().doc_values_skipper;
+            update.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
+            update.time_series = svc.mapping().time_series.clone();
+            update.apply_index_defaults();
             let mut merged = match meta.mapping {
-                Some(_) => svc.mapping().merge_update(incoming),
-                None => Mapping::first_update(incoming),
+                Some(_) => svc.mapping().merge_update(&update),
+                None => Mapping::first_update(&update),
             }
             .map_err(merge_exception)?;
             merged.source = svc.mapping().source;
             merged.doc_values_skipper = svc.mapping().doc_values_skipper;
+            merged.seq_no_doc_values_only = svc.mapping().seq_no_doc_values_only;
+            merged.time_series = svc.mapping().time_series.clone();
             check_merged_mapping(&meta, &merged)?;
             check_metadata_supported(incoming, index_mode == crate::settings::IndexMode::TimeSeries)?;
             check_synthetic_mapping(&merged)?;
@@ -2265,7 +2331,27 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.doc_values_skipper = crate::settings::doc_values_skipper(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.apply_index_defaults();
     Ok(mapping)
+}
+
+/// The time_series settings documents of the index `name` are parsed with
+/// (TimestampBounds, IndexSettings.useTimeSeriesSyntheticId); None outside
+/// that mode.
+fn time_series_settings(name: &str, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<TimeSeriesSettings>, EsException> {
+    if crate::settings::settings_index_mode(get) != crate::settings::IndexMode::TimeSeries {
+        return Ok(None);
+    }
+    Ok(Some(TimeSeriesSettings {
+        index: name.to_string(),
+        start_ms: crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_START_TIME, get)?,
+        end_ms: crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, get)?,
+        synthetic_id: crate::settings::synthetic_id(get)?.is_some(),
+    }))
 }
 
 #[cfg(test)]
@@ -2361,7 +2447,7 @@ mod tests {
         assert_eq!(indices.get(idx.uuid()), Some(&meta.to_gateway_smile()));
         assert_eq!(mappings, 1);
         let op = IndexOp {
-            id: "1",
+            id: Some("1"),
             source: br#"{"k":"v"}"#,
             routing: None,
             op_type: OpType::Create,
@@ -2381,7 +2467,7 @@ mod tests {
         // is indexed, once per update
         let dynamic = |id: &'static str, source: &'static [u8]| {
             WriteOp::Index(IndexOp {
-                id,
+                id: Some(id),
                 source,
                 routing: None,
                 op_type: OpType::Index,
@@ -2597,7 +2683,7 @@ mod tests {
         assert_eq!((idx.shard_for("1", None), idx.shard_for("x", Some("8")), idx.shard_for("abc", None)), (2, 1, 0));
         let op = |id: &'static str| {
             WriteOp::Index(IndexOp {
-                id,
+                id: Some(id),
                 source: br#"{}"#,
                 routing: None,
                 op_type: OpType::Create,
@@ -2717,7 +2803,7 @@ mod tests {
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let op = WriteOp::Index(IndexOp {
-            id: "1",
+            id: Some("1"),
             source: br#"{"n":1}"#,
             routing: None,
             op_type: OpType::Create,
@@ -2814,7 +2900,7 @@ mod tests {
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let op = WriteOp::Index(IndexOp {
-            id: "1",
+            id: Some("1"),
             source: br#"{"n":1}"#,
             routing: None,
             op_type: OpType::Create,

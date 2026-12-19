@@ -79,7 +79,7 @@ use core_codec_lucene::segment_writer::{long_to_sortable_bytes, StoredW};
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::{
-    delete_tombstone, es_norm, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
+    delete_tombstone_in, es_norm, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
     SeqNos,
 };
 use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
@@ -173,7 +173,9 @@ pub enum OpType {
 /// An index operation on the primary (IndexRequest after routing).
 #[derive(Debug, Clone)]
 pub struct IndexOp<'a> {
-    pub id: &'a str,
+    /// None for a time_series index, whose documents are named by the
+    /// _id their parse derives
+    pub id: Option<&'a str>,
     pub source: &'a [u8],
     pub routing: Option<&'a str>,
     pub op_type: OpType,
@@ -192,6 +194,8 @@ pub struct IndexOp<'a> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexResult {
+    /// the document's _id (a time_series index derives it)
+    pub id: String,
     pub version: i64,
     pub seq_no: i64,
     pub primary_term: i64,
@@ -258,6 +262,8 @@ impl DocResult {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteResult {
+    /// the document's _id (a time_series index derives it)
+    pub id: String,
     pub version: i64,
     pub seq_no: i64,
     pub primary_term: i64,
@@ -508,6 +514,36 @@ struct SegmentDocs {
     ignored: Option<Vec<Vec<String>>>,
 }
 
+/// TsidExtractingIdFieldMapper.createSyntheticId over a segment's doc
+/// values, by doc: the _id of each document that has a _tsid, an
+/// @timestamp and a _ts_routing_hash (a root document, a nested one or a
+/// tombstone of a time_series index with synthetic ids, which stores no
+/// _id). None: the segment has none of them.
+pub fn synthesized_ids(handle: &SegmentHandle) -> Result<Option<Vec<Option<String>>>, BoxErr> {
+    use es_data::document::{TIMESTAMP_FIELD, TSID_FIELD, TS_ROUTING_HASH_FIELD};
+    let (Some((tsid_ords, tsids)), Some((hash_ords, hashes)), Some(timestamps)) = (
+        handle.ordinal_dv_by_doc(TSID_FIELD)?,
+        handle.ordinal_dv_by_doc(TS_ROUTING_HASH_FIELD)?,
+        handle.numeric_dv_by_doc(TIMESTAMP_FIELD)?,
+    ) else {
+        return Ok(None);
+    };
+    let mut ids = Vec::with_capacity(tsid_ords.len());
+    for doc in 0..tsid_ords.len() {
+        let (Some(&tsid), Some(&hash), Some(&timestamp)) =
+            (tsid_ords[doc].first(), hash_ords[doc].first(), timestamps[doc].first())
+        else {
+            ids.push(None);
+            continue;
+        };
+        // the routing hash's text, Uid-encoded
+        let routing = es_codec::uid::decode_id(&hashes[hash as usize]);
+        let hash = es_data::time_series::decode_routing_hash(&routing)?;
+        ids.push(Some(es_data::time_series::synthetic_id(&tsids[tsid as usize], timestamp, hash)));
+    }
+    Ok(Some(ids))
+}
+
 impl SegmentDocs {
     /// The nested documents of the block whose parent is `doc`.
     fn nested_before(&self, doc: i32) -> u32 {
@@ -575,6 +611,10 @@ pub struct Engine {
     max_seq_no: i64,
     processed_checkpoint: i64,
     max_unsafe_auto_id_timestamp: i64,
+    /// the _id the last index operation's parse derived (a time_series
+    /// document's): a failure after the parse reports it
+    /// (Engine.IndexResult's id)
+    last_parsed_id: Option<String>,
     global_checkpoint: i64,
 
     writer: IndexWriter,
@@ -751,6 +791,7 @@ impl Engine {
             max_seq_no,
             processed_checkpoint: local_checkpoint,
             max_unsafe_auto_id_timestamp: max_unsafe,
+            last_parsed_id: None,
             global_checkpoint: local_checkpoint,
             writer,
             committed_local_checkpoint: local_checkpoint,
@@ -826,7 +867,7 @@ impl Engine {
                 Operation::Index { uid, seq_no, primary_term, version, source, routing, auto_generated_id_timestamp } => {
                     let id = es_codec::uid::decode_id(&uid);
                     let seq = SeqNos { version, seq_no, primary_term };
-                    let parsed = parse_routed_document(&self.mapping, &id, routing.as_deref(), &source, &seq)
+                    let parsed = parse_routed_document(&self.mapping, Some(&id), routing.as_deref(), &source, &seq)
                         .map_err(|e| format!("translog replay of [{id}]: {}: {}", e.error_type, e.reason))?;
                     // the mapping update of an operation is persisted before
                     // the operation is written, so a replay never needs one
@@ -860,7 +901,8 @@ impl Engine {
                 }
                 Operation::Delete { uid, seq_no, primary_term, version } => {
                     let id = es_codec::uid::decode_id(&uid);
-                    let mut fields = delete_tombstone(&id, &SeqNos { version, seq_no, primary_term });
+                    let mut fields = delete_tombstone_in(&self.mapping, &id, &SeqNos { version, seq_no, primary_term })
+                        .map_err(|e| format!("translog replay of the delete of [{id}]: {}", e.reason))?;
                     fields.push(soft_deletes_field());
                     self.vm.enforce();
                     match self.versions.get(&id).copied() {
@@ -995,12 +1037,14 @@ impl Engine {
     pub fn write(&mut self, op: &WriteOp) -> Result<WriteResult, EngineError> {
         match op {
             WriteOp::Index(op) => self.index(op).map(|r| WriteResult {
+                id: r.id,
                 version: r.version,
                 seq_no: r.seq_no,
                 primary_term: r.primary_term,
                 result: if r.created { DocResult::Created } else { DocResult::Updated },
             }),
             WriteOp::Delete(op) => self.delete(op).map(|r| WriteResult {
+                id: op.id.to_string(),
                 version: r.version,
                 seq_no: r.seq_no,
                 primary_term: r.primary_term,
@@ -1021,6 +1065,7 @@ impl Engine {
         // IndexShard.prepareIndex: parse before any sequence number is used;
         // the metadata values are filled in once assigned (updateSeqID)
         let placeholder = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: self.primary_term };
+        self.last_parsed_id = None;
         let mut parsed = match op.templates {
             Some(t) => parse_request_document(&self.mapping, op.id, op.routing, op.source, &placeholder, t),
             None => parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder),
@@ -1031,6 +1076,10 @@ impl Engine {
         if let Some(update) = parsed.dynamic_update.take() {
             return Err(EngineError::MappingUpdateRequired(update));
         }
+        // Engine.Index names the parsed document's id
+        let id = std::mem::take(&mut parsed.id);
+        let description = std::mem::take(&mut parsed.description);
+        self.last_parsed_id = Some(id.clone());
         let mut block = parsed.into_block();
         let nested = block.len() as u32 - 1;
 
@@ -1042,17 +1091,18 @@ impl Engine {
             None
         } else {
             self.vm.enforce();
-            self.resolve_doc_version(op.id)?
+            self.resolve_doc_version(&id)?
         };
         let current_version = current.map_or(NOT_FOUND, |v| v.version);
         let not_found_or_deleted = current.is_none_or(|v| v.is_delete());
-        check_if_seq_no(op.id, op.if_seq_no, current)?;
+        check_if_seq_no(&id, op.if_seq_no, current)?;
         // IndexRequest.opType(CREATE): an INTERNAL write expecting
         // MATCH_DELETED
         let expected = if op.op_type == OpType::Create { MATCH_DELETED } else { op.version };
         if op.version_type.is_version_conflict_for_writes(current_version, expected, not_found_or_deleted) {
             let explanation = op.version_type.explain_conflict_for_writes(current_version, expected);
-            return Err(EngineError::VersionConflict { reason: format!("[{}]: version conflict, {explanation}", op.id) });
+            // ParsedDocument.documentDescription
+            return Err(EngineError::VersionConflict { reason: format!("{description}: version conflict, {explanation}") });
         }
         // canOptimizeAddDocument ? 1 : versionType.updateVersion
         let version = if auto_id { 1 } else { op.version_type.update_version(current_version, expected) };
@@ -1098,7 +1148,7 @@ impl Engine {
             }
         };
         let location = self.translog.add(&Operation::Index {
-            uid: es_codec::uid::encode_id(op.id),
+            uid: es_codec::uid::encode_id(&id),
             seq_no,
             primary_term: self.primary_term,
             version,
@@ -1107,12 +1157,15 @@ impl Engine {
             auto_generated_id_timestamp: op.auto_generated_id_timestamp,
         })?;
         let tlog = self.track_translog_location.then_some(location);
-        self.put_index(
-            op.id.to_string(),
-            VersionValue { version, seq_no, term: self.primary_term, loc: Some(addr), nested, time: 0, tlog },
-        );
+        self.put_index(id.clone(), VersionValue { version, seq_no, term: self.primary_term, loc: Some(addr), nested, time: 0, tlog });
         self.advance(seq_no);
-        Ok(IndexResult { version, seq_no, primary_term: self.primary_term, created: not_found_or_deleted })
+        Ok(IndexResult { id, version, seq_no, primary_term: self.primary_term, created: not_found_or_deleted })
+    }
+
+    /// The _id the last index operation's parse derived, if it parsed (the
+    /// id of its result, failed or not).
+    pub fn take_parsed_id(&mut self) -> Option<String> {
+        self.last_parsed_id.take()
     }
 
     /// InternalEngine.delete for an operation on the primary.
@@ -1131,7 +1184,8 @@ impl Engine {
         let seq_no = self.max_seq_no + 1;
 
         // deleteInLucene: the tombstone, soft-updating a live document
-        let mut fields = delete_tombstone(op.id, &SeqNos { version, seq_no, primary_term: self.primary_term });
+        let mut fields = delete_tombstone_in(&self.mapping, op.id, &SeqNos { version, seq_no, primary_term: self.primary_term })
+            .map_err(EngineError::Document)?;
         fields.push(soft_deletes_field());
         let added = if currently_deleted {
             self.writer.add_document(&fields, &es_norm)
@@ -1167,7 +1221,7 @@ impl Engine {
 
     /// applyNoOpToLucene: ParsedDocument.noopTombstone with version 1.
     fn add_noop_tombstone(&mut self, seq_no: i64, primary_term: i64, reason: &str) -> Result<(), EngineError> {
-        let mut fields = noop_tombstone(reason, seq_no, primary_term);
+        let mut fields = noop_tombstone(&self.mapping, reason, seq_no, primary_term);
         fields.push(soft_deletes_field());
         self.writer
             .add_document(&fields, &es_norm)
@@ -1516,6 +1570,17 @@ impl Engine {
             Some(by_doc) => by_doc.iter().map(|v| !v.is_empty()).collect(),
             None => vec![false; max_doc],
         };
+        // a time_series index with synthetic ids stores no _id: it is put
+        // back from the doc values it was derived from (the root documents
+        // and delete tombstones carry them)
+        if self.mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id) {
+            let by_doc = synthesized_ids(&handle).map_err(|e| format!("synthetic _id of segment [{}]: {e}", r.name))?;
+            for (doc, id) in by_doc.unwrap_or_default().into_iter().enumerate() {
+                if let (Some(id), true) = (id, docs.parent[doc]) {
+                    docs.ids.entry(id).or_default().push(doc as i32);
+                }
+            }
+        }
         docs.ignored = handle
             .ordinal_dv_by_doc("_ignored")
             .map_err(|e| format!("doc values [_ignored] of segment [{}]: {e}", r.name))?
@@ -1655,7 +1720,7 @@ impl Engine {
         source: &[u8],
     ) -> Result<Vec<u8>, EngineError> {
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
-        let parsed = parse_routed_document(&self.mapping, id, routing, source, &seq)
+        let parsed = parse_routed_document(&self.mapping, Some(id), routing, source, &seq)
             .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
         loader.synthesize(&DocView::from_fields(&parsed.fields)).map_err(synth_error)
     }
@@ -1671,7 +1736,7 @@ impl Engine {
         source: &[u8],
     ) -> Result<(Vec<(String, StoredValue)>, Vec<String>), EngineError> {
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
-        let parsed = parse_routed_document(&self.mapping, id, routing, source, &seq)
+        let parsed = parse_routed_document(&self.mapping, Some(id), routing, source, &seq)
             .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
         let mut stored = Vec::new();
         let mut ignored: Vec<Vec<u8>> = Vec::new();
@@ -1743,7 +1808,7 @@ impl Engine {
             return Vec::new();
         }
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
-        let Ok(parsed) = parse_routed_document(&self.mapping, id, routing, source, &seq) else {
+        let Ok(parsed) = parse_routed_document(&self.mapping, Some(id), routing, source, &seq) else {
             return Vec::new();
         };
         names
@@ -1800,13 +1865,16 @@ impl Engine {
 }
 
 /// ParsedDocument.updateSeqID / version.setLongValue: fill the metadata
-/// fields once the engine assigned them.
+/// fields once the engine assigned them. Field.setLongValue changes the
+/// value only: a _seq_no without a point (DOC_VALUES_ONLY) stays without.
 fn set_seq_id(fields: &mut [DocField], version: i64, seq_no: i64, primary_term: i64) {
     for f in fields.iter_mut() {
         match f.name.as_str() {
             "_version" => f.doc_value = Some(DocValue::Numeric(version)),
             "_seq_no" => {
-                f.point = Some(long_to_sortable_bytes(seq_no));
+                if f.point.is_some() {
+                    f.point = Some(long_to_sortable_bytes(seq_no));
+                }
                 f.doc_value = Some(DocValue::Numeric(seq_no));
             }
             "_primary_term" => f.doc_value = Some(DocValue::Numeric(primary_term)),
@@ -1840,7 +1908,7 @@ mod tests {
 
     fn op<'a>(id: &'a str, source: &'a [u8]) -> IndexOp<'a> {
         IndexOp {
-            id,
+            id: Some(id),
             source,
             routing: None,
             op_type: OpType::Index,
@@ -1869,7 +1937,7 @@ mod tests {
         assert_eq!(files(&shard.join("translog")), ["translog-2.tlog", "translog.ckp"]);
 
         let r = e.index(&op("1", br#"{"t":"a","n":1}"#)).unwrap();
-        assert_eq!(r, IndexResult { version: 1, seq_no: 0, primary_term: 1, created: true });
+        assert_eq!(r, IndexResult { id: "1".into(), version: 1, seq_no: 0, primary_term: 1, created: true });
         let mut routed = op("2", br#"{"t":"b"}"#);
         routed.routing = Some("r1");
         assert_eq!(e.index(&routed).unwrap().seq_no, 1);
@@ -1937,7 +2005,7 @@ mod tests {
 
         // overwrite: version 2, "updated"
         let r = e.index(&op("1", br#"{"t":"a2"}"#)).unwrap();
-        assert_eq!(r, IndexResult { version: 2, seq_no: 2, primary_term: 1, created: false });
+        assert_eq!(r, IndexResult { id: "1".into(), version: 2, seq_no: 2, primary_term: 1, created: false });
         // the searcher still sees the first copy until a refresh
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().version, 1);
         let g = e.get("1").unwrap().unwrap();
@@ -1976,7 +2044,7 @@ mod tests {
         // a create after the delete continues the deleted document's versions
         let mut create = op("2", br#"{"t":"b2"}"#);
         create.op_type = OpType::Create;
-        assert_eq!(e.index(&create).unwrap(), IndexResult { version: 3, seq_no: 5, primary_term: 1, created: true });
+        assert_eq!(e.index(&create).unwrap(), IndexResult { id: "2".into(), version: 3, seq_no: 5, primary_term: 1, created: true });
         assert!(e.refresh(Scope::External).unwrap());
         assert_eq!(e.doc_count(Scope::External), 2);
         assert_eq!(e.open_reader(Scope::External).unwrap().num_docs(), 2);

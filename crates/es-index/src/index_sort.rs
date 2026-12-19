@@ -7,6 +7,8 @@
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexNumericFieldData.java (indexSort)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexFieldData.java (missingObject)
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedSetOrdinalsIndexFieldData.java
+//   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedOrdinalsIndexFieldData.java (sortField)
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: nested)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java (setParentField)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getAsList)
@@ -17,7 +19,7 @@
 // (alias, runtime, scaled_float, ...) never arise: such mappings are
 // refused before the sort is built.
 
-use core_codec_lucene::index_sort::{NumericMissing, NumericSelector, NumericType, SetSelector, SortField, StringMissing};
+use core_codec_lucene::index_sort::{NumericMissing, NumericSelector, NumericType, PlainKind, SetSelector, SortField, StringMissing};
 use es_data::mapping::{FloatType, LeafKind, Mapping, NumberType};
 
 use crate::errors::EsException;
@@ -138,6 +140,16 @@ fn list_text<T: AsRef<str>>(items: &[T]) -> String {
 /// settings whose sort settings each parsed. Empty: no index sort.
 pub fn sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Vec<SortSpec>, EsException> {
     let field_given = get(INDEX_SORT_FIELD).is_some();
+    // IndexSortConfig.getSortDefault: a time_series index sorts by
+    // TIME_SERIES_SORT, the defaults of all four settings (given ones must
+    // equal them: IndexMode.TIME_SERIES.validateWithOtherSettings)
+    let time_series = matches!(get(crate::settings::INDEX_MODE), Some(RawSetting::Str(m)) if m.eq_ignore_ascii_case("time_series"));
+    if time_series && !field_given {
+        return Ok(vec![
+            SortSpec { field: es_data::document::TSID_FIELD.into(), reverse: false, max: false, missing_first: false },
+            SortSpec { field: es_data::document::TIMESTAMP_FIELD.into(), reverse: true, max: true, missing_first: false },
+        ]);
+    }
     let fields = get_as_list(get(INDEX_SORT_FIELD)).unwrap_or_default();
     let orders_given = get_as_list(get(INDEX_SORT_ORDER));
     // getDefaultSortMode walks the fields against the orders given
@@ -239,6 +251,17 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
     let mut sort = Vec::with_capacity(specs.len());
     for s in specs {
         let field = s.field.as_str();
+        // the _tsid of a time_series index: SortedOrdinalsIndexFieldData
+        // .sortField, a plain STRING sort
+        if field == es_data::document::TSID_FIELD && mapping.time_series.is_some() {
+            let last = !s.missing_first ^ s.reverse;
+            sort.push(SortField::Plain {
+                field: field.to_string(),
+                kind: PlainKind::String(Some(if last { StringMissing::Last } else { StringMissing::First })),
+                reverse: s.reverse,
+            });
+            continue;
+        }
         let Some(ft) = mapping.lookup(field) else {
             return Err(metadata_field_failure(field));
         };
