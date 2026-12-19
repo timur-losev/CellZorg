@@ -13,6 +13,7 @@
 //     (valueForDisplay, docValueFormat, fielddataBuilder; CustomBinaryDocValuesField)
 //   index/mapper/{DocValueFetcher,FieldTypeLookup}.java, search/DocValueFormat.java
 //   search/SearchHit.java (setDocumentField, addDocumentFields), common/io/stream/StreamInput.java
+//   index/mapper/TsidExtractingIdFieldMapper.java (the _id field type's fielddataBuilder)
 //   index/mapper/{TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java (docValueFormat,
 //     fielddataBuilder), search/DocValueFormat.java (TimeSeriesIdDocValueFormat)
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
@@ -431,6 +432,8 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     }
     if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
         return match name {
+            // TsidExtractingIdFieldMapper's field type
+            "_id" if mapping.time_series.is_some() => Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices")),
             "_id" => Err(EsException::illegal_argument(
                 "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
             )),

@@ -55,14 +55,29 @@ pub struct FieldSearchData {
 
 /// Where a field's postings are, as a PostingsResolver finds them for a
 /// per-field postings format other than Lucene104.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ResolvedPostings {
     /// in the Lucene104 files of this suffix (a format wrapping Lucene104)
     Lucene104(String),
-    /// nowhere: the format keeps no terms on disk (its reader derives them
-    /// from other data), so the segment's files hold none for the field
-    NoTerms,
+    /// nowhere on disk: the format's reader derives the terms from other
+    /// data of the segment, as this function does
+    Derived(TermsDeriver),
 }
+
+/// The terms of a field whose postings format derives them (its
+/// FieldsProducer reads other data of the segment): every term with the
+/// documents it matches, in term order, and the Terms statistics the
+/// format reports.
+#[derive(Debug, Clone, Default)]
+pub struct DerivedTerms {
+    pub terms: Vec<(Vec<u8>, Vec<i32>)>,
+    pub doc_count: u64,
+    pub sum_total_term_freq: u64,
+    pub sum_doc_freq: u64,
+}
+
+/// Derives a field's terms (see ResolvedPostings::Derived).
+pub type TermsDeriver = fn(&SegmentHandle, &FieldInfo) -> Result<DerivedTerms, BoxErr>;
 
 /// Resolves where the postings of a field whose per-field postings format
 /// is not Lucene104 (a format of another codec) are; None when the format
@@ -149,6 +164,9 @@ pub struct SegmentHandle {
     pub fields: Vec<FieldInfo>,
     field_cache: BTreeMap<String, Option<FieldSearchData>>,
     doc_file_cache: BTreeMap<String, Vec<u8>>, // per postings suffix
+    /// the postings of fields whose terms are derived, by field: the
+    /// documents of each term, by the term state's doc_start_fp
+    derived_postings: BTreeMap<String, Vec<Vec<i32>>>,
     pos_file_cache: BTreeMap<String, Vec<u8>>,
     postings_resolver: Option<PostingsResolver>,
     knn_resolver: Option<KnnResolver>,
@@ -203,6 +221,7 @@ impl SegmentHandle {
             fields,
             field_cache: BTreeMap::new(),
             doc_file_cache: BTreeMap::new(),
+            derived_postings: BTreeMap::new(),
             pos_file_cache: BTreeMap::new(),
             postings_resolver: None,
             knn_resolver: None,
@@ -381,10 +400,51 @@ impl SegmentHandle {
             "Lucene104" => Ok(Some(format!("{fmt}_{sfx}"))),
             other => match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
                 Some(ResolvedPostings::Lucene104(suffix)) => Ok(Some(suffix)),
-                Some(ResolvedPostings::NoTerms) => Ok(None),
+                Some(ResolvedPostings::Derived(_)) => Ok(None),
                 None => Err(format!("postings format {other} not supported by the search reader").into()),
             },
         }
+    }
+
+    /// The deriver of a field whose postings format derives its terms.
+    fn terms_deriver(&self, info: &FieldInfo) -> Result<Option<TermsDeriver>, BoxErr> {
+        let fmt = info.attributes.get("PerFieldPostingsFormat.format").map(String::as_str);
+        if fmt.is_none() || fmt == Some("Lucene104") {
+            return Ok(None);
+        }
+        Ok(match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
+            Some(ResolvedPostings::Derived(deriver)) => Some(deriver),
+            _ => None,
+        })
+    }
+
+    /// A field's derived terms as the searcher reads terms: a term state
+    /// per term (doc_start_fp: the term's index into derived_postings).
+    fn load_derived_field(&mut self, info: &FieldInfo, deriver: TermsDeriver) -> Result<Option<FieldSearchData>, BoxErr> {
+        let derived = deriver(self, info)?;
+        let mut terms = BTreeMap::new();
+        let mut postings = Vec::with_capacity(derived.terms.len());
+        for (term, docs) in derived.terms {
+            let state = IntBlockTermState {
+                doc_freq: docs.len() as i32,
+                total_term_freq: docs.len() as i64,
+                doc_start_fp: postings.len() as i64,
+                pos_start_fp: 0,
+                pay_start_fp: 0,
+                singleton_doc_id: -1,
+                last_pos_block_offset: -1,
+            };
+            postings.push(docs);
+            terms.insert(term, state);
+        }
+        self.derived_postings.insert(info.name.clone(), postings);
+        Ok(Some(FieldSearchData {
+            terms,
+            norms: vec![1; self.max_doc as usize],
+            doc_count: derived.doc_count,
+            sum_total_term_freq: derived.sum_total_term_freq,
+            sum_doc_freq: derived.sum_doc_freq,
+        }))
     }
 
     /// The Lucene104 suffix of a field whose term states were read.
@@ -478,7 +538,10 @@ impl SegmentHandle {
             return Ok(None);
         }
         let Some(suffix) = self.postings_suffix(&info)? else {
-            return Ok(None);
+            return match self.terms_deriver(&info)? {
+                Some(deriver) => self.load_derived_field(&info, deriver),
+                None => Ok(None),
+            };
         };
         let tmd = self.load(&format!("_{suffix}.tmd"))?;
         let tim = self.load(&format!("_{suffix}.tim"))?;
@@ -518,6 +581,10 @@ impl SegmentHandle {
 
     /// Postings (doc, freq) for one term state of a field.
     pub fn postings(&mut self, name: &str, state: &IntBlockTermState) -> Result<Vec<(i32, i32)>, BoxErr> {
+        if let Some(postings) = self.derived_postings.get(name) {
+            let docs = postings.get(state.doc_start_fp as usize).ok_or("no such derived term")?;
+            return Ok(docs.iter().map(|&d| (d, 1)).collect());
+        }
         let info = self.field(name).ok_or("unknown field")?.clone();
         let suffix = self.terms_suffix(&info)?;
         if !self.doc_file_cache.contains_key(&suffix) {
@@ -573,6 +640,10 @@ impl SegmentHandle {
         let Some(info) = self.field(name).cloned() else {
             return Ok(None);
         };
+        // terms a format derives are not on disk: a merge writes none
+        if self.terms_deriver(&info)?.is_some() {
+            return Ok(None);
+        }
         let states: Vec<(Vec<u8>, IntBlockTermState)> = match self.field_data(name)? {
             Some(data) => data.terms.iter().map(|(t, s)| (t.clone(), s.clone())).collect(),
             None => return Ok(None),

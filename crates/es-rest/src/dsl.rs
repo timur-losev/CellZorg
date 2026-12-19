@@ -36,6 +36,8 @@
 //     BooleanFieldType.termsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
 //     (rangeQuery: no relation, the time zone and format ignored)
+//   server/src/main/java/org/elasticsearch/index/mapper/{TimeSeriesIdFieldMapper,
+//     TimeSeriesRoutingHashFieldMapper}.java (termQuery)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -1387,6 +1389,11 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             crate::ip_query::term_query(field, value, points).map_err(to_query_failure)
         }
         FieldKind::Unmapped => Ok(Query::MatchNone),
+        // TimeSeriesIdFieldType and TimeSeriesRoutingHashFieldType.termQuery
+        // (an IllegalArgumentException SearchExecutionContext.toQuery wraps)
+        FieldKind::Unsupported if field == es_data::document::TSID_FIELD || field == es_data::document::TS_ROUTING_HASH_FIELD => {
+            Err(err("query_shard_exception", format!("failed to create query: [{field}] is not searchable")))
+        }
         FieldKind::Unsupported => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
     }
 }

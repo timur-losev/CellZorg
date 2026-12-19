@@ -9,7 +9,8 @@
 //   search/{MultiValueMode,DocValueFormat,SearchSortValues}.java
 //   index/fielddata/{IndexFieldData,IndexNumericFieldData}.java (missing values, reduced types)
 //   index/fielddata/fieldcomparator/{BytesRef,Long,Int,Float,HalfFloat,Double}*ComparatorSource.java
-//   index/mapper/{MappedFieldType,TextFieldMapper,BinaryFieldMapper,IdFieldMapper}.java,
+//   index/mapper/{MappedFieldType,TextFieldMapper,BinaryFieldMapper,IdFieldMapper,
+//     TsidExtractingIdFieldMapper}.java,
 //     index/fielddata/plain/{AbstractPointIndexFieldData,BytesBinaryIndexFieldData}.java,
 //     index/mapper/vectors/VectorIndexFieldData.java (the fielddata and sort errors)
 //   index/query/SearchExecutionContext.java (buildAnonymousFieldType)
@@ -860,6 +861,11 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     // context.getFieldType, else resolveUnmappedType
     let resolved = if METADATA_FIELDS.contains(&f.field.as_str()) {
         match f.field.as_str() {
+            // TsidExtractingIdFieldMapper's field type in a time_series
+            // index, else IdFieldMapper's (indices.id_field_data.enabled)
+            "_id" if mapping.time_series.is_some() => {
+                return Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices"))
+            }
             "_id" => {
                 return Err(EsException::illegal_argument(
                     "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
