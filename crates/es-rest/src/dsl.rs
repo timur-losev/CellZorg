@@ -371,6 +371,11 @@ fn metadata_exists(field: &str) -> Result<Query, DslError> {
         // doc values: _seq_no (points + doc values), _version (doc values
         // only), _ignored (IgnoredFieldType with doc values)
         "_seq_no" | "_version" | "_ignored" => Ok(Query::FieldExists { field: field.into() }),
+        // TimeSeriesIdFieldType and TimeSeriesRoutingHashFieldType: doc
+        // values (every document of a time_series index; other modes map
+        // neither, an unmapped field that matches nothing, as no document
+        // there has their doc values)
+        "_tsid" | "_ts_routing_hash" => Ok(Query::FieldExists { field: field.into() }),
         // FieldNamesFieldType: UnsupportedOperationException, wrapped by
         // SearchExecutionContext.toQuery
         "_field_names" => {

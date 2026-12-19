@@ -977,5 +977,214 @@
   "method": "DELETE",
   "path": "/zz-tsd6",
   "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd7",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd7",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     },
+     "host": {
+      "type": "keyword",
+      "time_series_dimension": true
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"0\"}}\n{\"@timestamp\": \"2021-04-28T01:00:00Z\", \"host\": \"h0\"}\n{\"index\": {\"_id\": \"1\"}}\n{\"@timestamp\": \"2021-04-28T01:01:00Z\", \"host\": \"h1\"}\n{\"index\": {\"_id\": \"2\"}}\n{\"@timestamp\": \"2021-04-28T01:02:00Z\", \"host\": \"h2\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_tsid"
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "@timestamp": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_count",
+  "body": {
+   "query": {
+    "bool": {
+     "must_not": {
+      "exists": {
+       "field": "_tsid"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_ts_routing_hash"
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "@timestamp": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_count",
+  "body": {
+   "query": {
+    "bool": {
+     "must_not": {
+      "exists": {
+       "field": "_ts_routing_hash"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd7",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd7",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tsd7",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.mode": "time_series",
+    "index.routing_path": [
+     "host"
+    ],
+    "index.mapping.source.mode": "stored",
+    "index.time_series.start_time": "2021-04-28T00:00:00Z",
+    "index.time_series.end_time": "2021-04-29T00:00:00Z"
+   },
+   "mappings": {
+    "properties": {
+     "@timestamp": {
+      "type": "date"
+     },
+     "host": {
+      "type": "keyword",
+      "time_series_dimension": true
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_bulk?refresh=true",
+  "raw": "{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T01:00:00Z\", \"host\": \"h0\"}\n{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T01:01:00Z\", \"host\": \"h1\"}\n{\"create\": {}}\n{\"@timestamp\": \"2021-04-28T01:02:00Z\", \"host\": \"h2\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_tsid"
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "@timestamp": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_count",
+  "body": {
+   "query": {
+    "bool": {
+     "must_not": {
+      "exists": {
+       "field": "_tsid"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "_ts_routing_hash"
+    }
+   },
+   "_source": false,
+   "sort": [
+    {
+     "@timestamp": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tsd7/_count",
+  "body": {
+   "query": {
+    "bool": {
+     "must_not": {
+      "exists": {
+       "field": "_ts_routing_hash"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tsd7",
+  "compare": false
  }
 ]
