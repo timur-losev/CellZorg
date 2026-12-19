@@ -30,7 +30,9 @@ pub enum JVal {
 /// A value with the location of its first token (1-based line and byte
 /// column, as Jackson reports token locations for byte input), of its last
 /// token (the closing bracket of an object or array, else the first), and
-/// of the field name that introduced it, if any.
+/// of the field name that introduced it, if any; `expanded` marks an
+/// object made up for a dotted key's remaining parts (its tokens come from
+/// DotExpandingXContentParser, not from the JSON parser).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub val: JVal,
@@ -38,6 +40,7 @@ pub struct Node {
     pub column: usize,
     pub end: (usize, usize),
     pub key: Option<(usize, usize)>,
+    pub expanded: bool,
 }
 
 impl Node {
@@ -277,7 +280,7 @@ impl<'a> Reader<'a> {
             JVal::Arr(_) | JVal::Obj(_) => self.line_col_at(self.i - 1),
             _ => self.line_col_at(start),
         };
-        Ok(Node { val, line, column, end, key: None })
+        Ok(Node { val, line, column, end, key: None, expanded: false })
     }
 
     /// Whitespace and, as ES's JSON factory allows them, `/* ... */` and

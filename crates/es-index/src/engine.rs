@@ -76,7 +76,10 @@ use core_codec_lucene::reader::{IndexReader, SegmentHandle, SegmentRef};
 use core_codec_lucene::segment_writer::long_to_sortable_bytes;
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
-use es_data::document::{delete_tombstone, es_norm, noop_tombstone, parse_routed_document, DocError, SeqNos};
+use es_data::document::{
+    delete_tombstone, es_norm, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
+    SeqNos,
+};
 use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
 use es_data::synthetic::{DocView, SegmentColumns, SynthError, SyntheticSource};
 use es_data::vector_value::VectorsError;
@@ -177,6 +180,9 @@ pub struct IndexOp<'a> {
     pub if_seq_no: Option<(i64, i64)>,
     /// set for auto-generated ids (append-only optimisation)
     pub auto_generated_id_timestamp: i64,
+    /// the dynamic templates the request names (IndexRequest
+    /// .getDynamicTemplates, getDynamicTemplateParams), if any
+    pub templates: Option<&'a RequestTemplates>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -939,8 +945,11 @@ impl Engine {
         // IndexShard.prepareIndex: parse before any sequence number is used;
         // the metadata values are filled in once assigned (updateSeqID)
         let placeholder = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: self.primary_term };
-        let mut parsed = parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder)
-            .map_err(EngineError::Document)?;
+        let mut parsed = match op.templates {
+            Some(t) => parse_request_document(&self.mapping, op.id, op.routing, op.source, &placeholder, t),
+            None => parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder),
+        }
+        .map_err(EngineError::Document)?;
         // IndexShard.applyIndexOperation returns before the engine sees an
         // operation whose parse produced a dynamic mappings update
         if let Some(update) = parsed.dynamic_update.take() {
@@ -1687,6 +1696,7 @@ mod tests {
             op_type: OpType::Index,
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            templates: None,
         }
     }
 

@@ -9,6 +9,8 @@
 //   dynamic mappers: addDynamicMapper, getDynamicMapper; createNestedContext, addDoc's nested docs limit)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (field)
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
+//   (DocumentParserContext.java also: findDynamicTemplate, getDynamicTemplateParams;
+//   DocumentParser.java: parseArrayDynamic, parseObjectDynamic)
 //   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (remainingFieldsUntilLimit)
@@ -58,8 +60,11 @@
 // objects get object mappers. The first mapper created for a path parses
 // every later value at that path in the same document. The new mappers
 // come back as the document's dynamic update, which the caller merges into
-// the mapping before indexing the document again. Not ported: runtime
-// fields (dynamic: runtime), dynamic templates and the dense_vector mapping
+// the mapping before indexing the document again. A dynamic template (the
+// one the request names for the path, else the first that matches the
+// value's type, name and path) supplies the mapping instead: for a value,
+// an object, or an array whose template's mapper takes arrays whole. Not
+// ported: runtime fields (dynamic: runtime) and the dense_vector mapping
 // of long float arrays; each fails with feature_not_supported. So does a
 // vector value for an indexed dense_vector field (index: true) whose format
 // is not ported (the quantized index types); a `flat` or `hnsw` one indexes
@@ -88,6 +93,7 @@ use crate::date::DateParseError;
 use crate::ignored_source::{self, NameValue};
 use crate::json::{self, JVal, Node};
 use crate::mapping::dense_vector::{DenseVector, ElementType, IndexType};
+use crate::mapping::dynamic_template::{self, DynamicTemplate, XContentFieldType};
 use crate::mapping::{
     Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
     ObjectMapping, SourceKeepMode, SourceMode, MAX_TERM_LENGTH, NESTED_OBJECTS_LIMIT,
@@ -190,6 +196,10 @@ struct DocFrame {
 
 struct Ctx<'a> {
     id: &'a str,
+    /// the mapping's dynamic templates, in order
+    templates: &'a [DynamicTemplate],
+    /// the dynamic templates the request names
+    request: &'a RequestTemplates,
     fields: Vec<DocField>,
     /// DocumentParserContext.ignoredFields, in first-seen order
     ignored: Vec<String>,
@@ -233,6 +243,8 @@ struct DynamicMappers {
     by_path: HashMap<String, usize>,
     /// NewFieldsBudget.Throwing: fields the mapping can still take
     budget: i64,
+    /// DocumentParserContext.fieldsAppliedFromTemplates
+    from_template: HashSet<String>,
 }
 
 impl DynamicMappers {
@@ -245,7 +257,7 @@ impl DynamicMappers {
     /// multi-fields).
     fn add(&mut self, path: &str, mapper: Mapper, location: &str) -> Result<Rc<Mapper>, DocError> {
         let cost = match &mapper {
-            Mapper::Object(_) => {
+            Mapper::Object(o) => {
                 // MappingParserContext.checkObjectDepthLimit
                 if path.matches('.').count() + 2 > DEPTH_LIMIT {
                     return Err(failed_to_parse(
@@ -256,7 +268,9 @@ impl DynamicMappers {
                         ),
                     ));
                 }
-                1
+                // getTotalFieldsCount: a template's object brings its
+                // properties
+                1 + o.total_fields_count() as i64
             }
             Mapper::Leaf(f) => 1 + f.multi_fields.len() as i64,
         };
@@ -286,43 +300,159 @@ impl DynamicMappers {
         }
     }
 
-    /// DynamicFieldsBuilder.createDynamicFieldFromValue with the Concrete
-    /// strategy: the definition of the mapper a value token gets.
-    fn leaf_definition(&self, node: &Node) -> Result<serde_json::Value, DocError> {
-        use serde_json::json;
-        let text_def = || json!({"type": "text", "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}});
+    /// DynamicFieldsBuilder.createDynamicFieldFromValue: the type a value
+    /// token is matched as, and for a string detected as a date the
+    /// dynamic date formatter (its index) that parses it.
+    fn value_type(&self, node: &Node) -> Result<(XContentFieldType, Option<usize>), DocError> {
         Ok(match &node.val {
             JVal::Str(s) => {
                 let as_long = java_parses_long(s);
                 let as_double = java_float_literal(s).is_ok();
                 if as_long && self.numeric_detection {
-                    json!({"type": "long"})
+                    (XContentFieldType::Long, None)
                 } else if as_double && self.numeric_detection {
-                    // DynamicFieldsBuilder: float, not double, without a template
-                    json!({"type": "float"})
+                    (XContentFieldType::Double, None)
                 } else if !as_long && !as_double && self.date_detection {
                     // pure numbers never become dates (epoch_millis would take them)
                     match detect_date(s)? {
-                        // DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER: the default
-                        // pattern and locale, neither of which is serialized
-                        Some(0) => json!({"type": "date"}),
-                        // the other dynamic formatter carries Locale.ROOT
-                        Some(i) => json!({
-                            "type": "date",
-                            "format": crate::date::dynamic_formatters()[i].pattern(),
-                            "locale": ""
-                        }),
-                        None => text_def(),
+                        Some(i) => (XContentFieldType::Date, Some(i)),
+                        None => (XContentFieldType::String, None),
                     }
                 } else {
-                    text_def()
+                    (XContentFieldType::String, None)
                 }
             }
-            JVal::Num { is_int: true, .. } => json!({"type": "long"}),
-            JVal::Num { .. } => json!({"type": "float"}),
-            JVal::Bool(_) => json!({"type": "boolean"}),
+            JVal::Num { is_int: true, .. } => (XContentFieldType::Long, None),
+            JVal::Num { .. } => (XContentFieldType::Double, None),
+            JVal::Bool(_) => (XContentFieldType::Boolean, None),
             JVal::Null | JVal::Arr(_) | JVal::Obj(_) => unreachable!("only value tokens get leaf mappers"),
         })
+    }
+}
+
+/// The Concrete strategy's definition of the mapper a value of a type gets
+/// without a template.
+fn default_definition(ty: XContentFieldType, date: Option<usize>) -> serde_json::Value {
+    use serde_json::json;
+    match ty {
+        XContentFieldType::Long => json!({"type": "long"}),
+        // DynamicFieldsBuilder: float, not double, without a template
+        XContentFieldType::Double => json!({"type": "float"}),
+        XContentFieldType::Boolean => json!({"type": "boolean"}),
+        XContentFieldType::Date => match date {
+            // DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER: the default
+            // pattern and locale, neither of which is serialized
+            None | Some(0) => json!({"type": "date"}),
+            // the other dynamic formatter carries Locale.ROOT
+            Some(i) => json!({
+                "type": "date",
+                "format": crate::date::dynamic_formatters()[i].pattern(),
+                "locale": ""
+            }),
+        },
+        // strings (objects and binary values never get leaf mappers)
+        _ => json!({"type": "text", "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}}),
+    }
+}
+
+/// The dynamic templates an index request names
+/// (IndexRequest.getDynamicTemplates, getDynamicTemplateParams): by a
+/// field's full path, the template's name, and the values of the template's
+/// `{{param}}` placeholders.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RequestTemplates {
+    pub names: HashMap<String, String>,
+    pub params: HashMap<String, HashMap<String, String>>,
+}
+
+impl RequestTemplates {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.params.is_empty()
+    }
+}
+
+/// A failure of a dynamic template's mapping met while a document is
+/// parsed: DocumentParser wraps it ("failed to parse: ..." at the current
+/// token); a mapping this port cannot build yet fails as not supported.
+fn template_failure(location: &str, e: crate::mapping::MappingError) -> DocError {
+    if e.error_type == "feature_not_supported" {
+        return DocError::new("feature_not_supported", e.reason);
+    }
+    let mut chain: Option<DocError> = None;
+    for (ty, reason) in e.nested.iter().rev() {
+        let mut d = DocError::new(ty, reason.clone());
+        d.caused_by = chain.map(Box::new);
+        chain = Some(d);
+    }
+    let reason = e.reason.strip_prefix("Failed to parse mapping: ").unwrap_or(&e.reason).to_string();
+    let mut cause = DocError::new(e.cause_type, reason);
+    cause.caused_by = chain.map(Box::new);
+    failed_to_parse(location, cause)
+}
+
+impl Ctx<'_> {
+    /// DocumentParserContext.findDynamicTemplate, then
+    /// DynamicFieldsBuilder.parseDynamicTemplateMapping: the mapper the
+    /// template for a value of type `ty` at `full` (named `name`) defines,
+    /// if one matches. `date`: the dynamic formatter a date was detected
+    /// with, which the date parsers' format and locale default to.
+    fn template_mapper(
+        &self,
+        full: &str,
+        name: &str,
+        ty: XContentFieldType,
+        date: Option<usize>,
+        location: &str,
+    ) -> Result<Option<Mapper>, DocError> {
+        let requested = self.request.names.get(full).map(String::as_str);
+        let Some(template) = dynamic_template::find(self.templates, requested, full, name, ty) else {
+            return match requested {
+                Some(n) => Err(DocError::parsing(
+                    location,
+                    format!("Can't find dynamic template for dynamic template name [{n}] of field [{full}]"),
+                )),
+                None => Ok(None),
+            };
+        };
+        // a runtime template is refused when the mapping is parsed
+        let dynamic_type = ty.default_mapping_type();
+        let mapping_type = template.mapping_type(dynamic_type).map_err(|e| template_failure(location, e))?;
+        let no_params = HashMap::new();
+        let params = self.request.params.get(full).unwrap_or(&no_params);
+        let mut mapping = template.mapping_for_name(name, dynamic_type, params);
+        if let Some(i) = date.filter(|&i| i > 0) {
+            if mapping_type == "date" {
+                // DateFieldMapper.Builder: the formatter's pattern and
+                // locale, unless the mapping gives its own
+                if !mapping.contains_key("format") {
+                    mapping.insert("format".into(), crate::date::dynamic_formatters()[i].pattern().into());
+                }
+                if !mapping.contains_key("locale") {
+                    mapping.insert("locale".into(), "".into());
+                }
+            }
+        }
+        crate::mapping::dynamic_template_mapper(full, name, &mapping_type, &mapping)
+            .map(Some)
+            .map_err(|e| template_failure(location, e))
+    }
+
+    /// DynamicFieldsBuilder.createDynamicFieldFromValue: the mapper a value
+    /// gets, from a template (marked as applied from one) or the Concrete
+    /// strategy (None under dynamic runtime, which this port does not map).
+    fn dynamic_leaf(&mut self, full: &str, name: &str, node: &Node, location: &str, dynamic: Dynamic) -> Result<Option<Mapper>, DocError> {
+        let (ty, date) = self.dynamic.value_type(node)?;
+        if let Some(m) = self.template_mapper(full, name, ty, date, location)? {
+            self.dynamic.from_template.insert(full.to_string());
+            return Ok(Some(m));
+        }
+        if dynamic == Dynamic::Runtime {
+            return Ok(None);
+        }
+        let def = default_definition(ty, date);
+        let mapper = crate::mapping::mapper_from_definition(full, &def)
+            .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
+        Ok(Some(mapper))
     }
 }
 
@@ -431,6 +561,18 @@ pub fn parse_routed_document(
     source: &[u8],
     seq: &SeqNos,
 ) -> Result<ParsedDocument, DocError> {
+    parse_request_document(mapping, id, routing, source, seq, &RequestTemplates::default())
+}
+
+/// parse_routed_document for a request that names dynamic templates.
+pub fn parse_request_document(
+    mapping: &Mapping,
+    id: &str,
+    routing: Option<&str>,
+    source: &[u8],
+    seq: &SeqNos,
+    request: &RequestTemplates,
+) -> Result<ParsedDocument, DocError> {
     if source.is_empty() {
         return Err(DocError::new("document_parsing_exception", "failed to parse, document is empty"));
     }
@@ -447,9 +589,12 @@ pub fn parse_routed_document(
         by_path: HashMap::new(),
         // MappingLookup.remainingFieldsUntilLimit
         budget: TOTAL_FIELDS_LIMIT - mapping.total_fields_count() as i64,
+        from_template: HashSet::new(),
     };
     let mut ctx = Ctx {
         id,
+        templates: mapping.dynamic_templates.as_deref().unwrap_or(&[]),
+        request,
         fields: Vec::new(),
         ignored: Vec::new(),
         dynamic,
@@ -700,7 +845,7 @@ fn expanded(node: &Node, rest: &[&str]) -> Node {
     let (line, column) = node.key.unwrap_or((node.line, node.column));
     let mut inner = node.clone();
     for p in rest.iter().rev() {
-        inner = Node { val: JVal::Obj(vec![(p.to_string(), inner)]), line, column, end: node.end, key: None };
+        inner = Node { val: JVal::Obj(vec![(p.to_string(), inner)]), line, column, end: node.end, key: None, expanded: true };
     }
     inner
 }
@@ -715,7 +860,7 @@ fn collapsed(node: &Node, rest: &[&str]) -> Node {
         return node.clone();
     }
     let (line, column) = node.key.unwrap_or((node.line, node.column));
-    Node { val: JVal::Obj(vec![(rest.join("."), node.clone())]), line, column, end: node.end, key: None }
+    Node { val: JVal::Obj(vec![(rest.join("."), node.clone())]), line, column, end: node.end, key: None, expanded: true }
 }
 
 /// The synthetic_source_keep mode in force for a mapper
@@ -957,6 +1102,22 @@ fn parse_unmapped(
     match &node.val {
         JVal::Null => Ok(()),
         JVal::Arr(items) => {
+            // parseArray: a mapper this document created for the path that
+            // takes arrays whole gets the array; else parseArrayDynamic: an
+            // object template's mapper that takes arrays whole (geo_point,
+            // dense_vector) is created for it, any other template's mapper
+            // is only built and the elements are parsed one by one
+            if let Some(m) = ctx.dynamic.get(&full).filter(|m| parses_array_value(m)) {
+                return parse_mapped(ctx, &m, &[], node, dynamic, in_array);
+            }
+            if ctx.dynamic.get(&full).is_none() {
+                if let Some(m) = ctx.template_mapper(&full, name, XContentFieldType::Object, None, &location)? {
+                    if parses_array_value(&m) {
+                        let m = ctx.dynamic.add(&full, m, &location)?;
+                        return parse_mapped(ctx, &m, &[], node, dynamic, in_array);
+                    }
+                }
+            }
             let mut values = 0;
             for item in items {
                 if !matches!(item.val, JVal::Null | JVal::Arr(_) | JVal::Obj(_)) {
@@ -964,8 +1125,9 @@ fn parse_unmapped(
                 }
                 parse_unmapped(ctx, obj, name, rest, item, dynamic, true)?;
             }
-            // DocumentParser.postProcessDynamicArrayMapping
-            if DENSE_VECTOR_DIMS.contains(&values) {
+            // DocumentParser.postProcessDynamicArrayMapping (not for a
+            // field a template mapped)
+            if DENSE_VECTOR_DIMS.contains(&values) && !ctx.dynamic.from_template.contains(&full) {
                 if let Some(Mapper::Leaf(FieldMapping { kind: LeafKind::FloatingPoint { ty: FloatType::Float, .. }, .. })) =
                     ctx.dynamic.get(&full).as_deref()
                 {
@@ -986,38 +1148,47 @@ fn parse_unmapped(
         _ => {
             let m = match ctx.dynamic.get(&full) {
                 Some(m) => m,
-                None if dynamic == Dynamic::Runtime => {
-                    return Err(DocError::new(
-                        "feature_not_supported",
-                        format!(
-                            "dynamic mapping of [{full}] as a runtime field ([dynamic: runtime]) is not supported yet; map the field explicitly"
-                        ),
-                    ))
-                }
-                None => {
-                    let def = ctx.dynamic.leaf_definition(node)?;
-                    let mapper = crate::mapping::mapper_from_definition(&full, &def)
-                        .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
-                    ctx.dynamic.add(&full, mapper, &location)?
-                }
+                None => match ctx.dynamic_leaf(&full, name, node, &location, dynamic)? {
+                    Some(mapper) => ctx.dynamic.add(&full, mapper, &location)?,
+                    None => {
+                        return Err(DocError::new(
+                            "feature_not_supported",
+                            format!(
+                                "dynamic mapping of [{full}] as a runtime field ([dynamic: runtime]) is not supported yet; map the field explicitly"
+                            ),
+                        ))
+                    }
+                },
             };
             parse_mapped(ctx, &m, &[], node, dynamic, in_array)
         }
     }
 }
 
-/// The object mapper an unmapped object gets: the one this document
-/// already created for the path, or a new one (parseObjectDynamic). Under
+/// The mapper an unmapped object gets: the one this document already
+/// created for the path, or a new one (parseObjectDynamic): its template's
+/// (DynamicFieldsBuilder.createDynamicObjectMapperBuilder; any type, a
+/// leaf then parses the object as its value) or a plain object. Under
 /// dynamic runtime objects are not mapped (NoOpObjectMapper).
 fn dynamic_object(ctx: &mut Ctx, full: &str, location: &str, dynamic: Dynamic) -> Result<Rc<Mapper>, DocError> {
     if let Some(m) = ctx.dynamic.get(full) {
         return Ok(m);
     }
-    let object = Mapper::Object(ObjectMapping::new(full));
     if dynamic == Dynamic::Runtime {
-        return Ok(Rc::new(object));
+        return Ok(Rc::new(Mapper::Object(ObjectMapping::new(full))));
     }
-    ctx.dynamic.add(full, object, location)
+    let name = full.rsplit('.').next().unwrap_or(full);
+    let mapper = match ctx.template_mapper(full, name, XContentFieldType::Object, None, location)? {
+        Some(m) => m,
+        None => Mapper::Object(ObjectMapping::new(full)),
+    };
+    ctx.dynamic.add(full, mapper, location)
+}
+
+/// FieldMapper.parsesArrayValue: the mappers that take an array as one
+/// value (geo points as [lon, lat], vectors).
+fn parses_array_value(m: &Mapper) -> bool {
+    matches!(m, Mapper::Leaf(FieldMapping { kind: LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_), .. }))
 }
 
 /// The _source SourceFieldMapper.preParse stores for a document: the source
@@ -1838,10 +2009,17 @@ fn integer_from_number(raw: &str, is_int: bool, coerce: bool, ty: NumberType, lo
     }
 }
 
-/// XContentParser.text() for the current token
+/// XContentParser.text() for the current token: the JSON parser refuses a
+/// non-value token with an IllegalArgumentException, the made-up object of
+/// a dotted key (DotExpandingXContentParser) with an IllegalStateException
 fn text_of(node: &Node) -> Result<String, DocError> {
     node.val.text().ok_or_else(|| {
-        DocError::iae(format!("Expected text at {} but found {}", node.location(), node.val.token_name()))
+        let (at, token) = (node.location(), node.val.token_name());
+        if node.expanded {
+            DocError::new("illegal_state_exception", format!("Can't get text on a {token} at {at}"))
+        } else {
+            DocError::iae(format!("Expected text at {at} but found {token}"))
+        }
     })
 }
 
@@ -2670,6 +2848,96 @@ mod tests {
         // the text mapper's keyword multi-field is indexed with it
         let fields = parse_document(&m, "x", br#"{"s": "x"}"#, &SEQ).unwrap().fields;
         assert_eq!(names(&fields)[3..5], ["s".to_string(), "s.keyword".to_string()]);
+    }
+
+    #[test]
+    fn dynamic_templates_supply_mappings() {
+        let m = mapping(json!({"dynamic_templates": [
+            {"loc": {"mapping": {"type": "geo_point"}}},
+            {"ids": {"match": "*_id", "match_mapping_type": "long", "mapping": {"type": "keyword"}}},
+            {"strings": {"match_mapping_type": "string", "unmatch": "raw*", "mapping": {"type": "keyword", "meta": {"unit": "{{unit}}"}}}},
+            {"dates": {"match_mapping_type": "date", "mapping": {"type": "date", "doc_values": false}}},
+            {"objs": {"path_match": "kv.*", "match_mapping_type": "object", "mapping": {"type": "object", "enabled": false}}}
+        ]}));
+        let got = update_paths(
+            &m,
+            br#"{"user_id": 5, "n": 5, "s": "x", "raw_s": "y", "d": "2015/01/01", "kv": {"o": {"a": 1}}}"#,
+        );
+        let want: Vec<(String, String)> = [
+            ("user_id", "keyword"),
+            ("n", "long"),
+            ("s", "keyword"),
+            ("raw_s", "text"),
+            // the detected formatter is the template's default format
+            ("d", "date yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis"),
+            ("kv", "object"),
+            ("kv.o", "object"),
+        ]
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        // a template named by the request, for a value or an array
+        let request = RequestTemplates {
+            names: HashMap::from([("a".to_string(), "loc".to_string()), ("b".to_string(), "loc".to_string())]),
+            params: HashMap::from([("s".to_string(), HashMap::from([("unit".to_string(), "ms".to_string())]))]),
+        };
+        let parsed =
+            parse_request_document(&m, "x", None, br#"{"a": "41.12,-71.34", "b": [-71.34, 41.12], "s": "z"}"#, &SEQ, &request)
+                .unwrap();
+        let update = parsed.dynamic_update.unwrap();
+        let kinds: Vec<(&str, &str)> = update
+            .mappers
+            .iter()
+            .map(|(p, m)| match m {
+                Mapper::Leaf(f) => (p.as_str(), f.kind.type_name()),
+                Mapper::Object(_) => (p.as_str(), "object"),
+            })
+            .collect();
+        assert_eq!(kinds, [("a", "geo_point"), ("b", "geo_point"), ("s", "keyword")]);
+        let request = RequestTemplates { names: HashMap::from([("q".to_string(), "nope".to_string())]), ..Default::default() };
+        let e = parse_request_document(&m, "x", None, br#"{"q": [1]}"#, &SEQ, &request).unwrap_err();
+        assert_eq!(e.reason, "[1:7] Can't find dynamic template for dynamic template name [nope] of field [q]");
+        // an object a leaf template maps is that leaf's value
+        let request = RequestTemplates { names: HashMap::from([("o".to_string(), "strings".to_string())]), ..Default::default() };
+        let e = parse_request_document(&m, "x", None, br#"{"o.p": "v"}"#, &SEQ, &request).unwrap_err();
+        assert!(e.reason.contains("failed to parse field [o] of type [keyword]"), "{}", e.reason);
+    }
+
+    #[test]
+    fn dynamic_template_failures() {
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "*", "mapping": {"type": "keyword", "foo": 1}}}]}))
+            .unwrap_err();
+        assert_eq!(
+            e.reason,
+            "Failed to parse mapping: dynamic template [t] has invalid content [{\"match\":\"*\",\"mapping\":{\"foo\":1,\"type\":\"keyword\"}}], attempted to validate it with the following match_mapping_type: [object, string, long, double, boolean, date, binary]"
+        );
+        assert_eq!(e.cause_type, "illegal_argument_exception");
+        assert_eq!(e.nested, [("mapper_parsing_exception", "unknown parameter [foo] on mapper [__dynamic__t] of type [keyword]".to_string())]);
+        // valid for one type is enough; a mapping naming the field is not checked
+        assert!(Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "*", "mapping": {"type": "{dynamic_type}"}}}]})).is_ok());
+        assert!(Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "*", "mapping": {"type": "keyword", "x{name}": 1}}}]})).is_ok());
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match_mapping_type": "object", "mapping": {"foo": "bar"}}}]}))
+            .unwrap_err();
+        assert_eq!(e.nested, [("illegal_argument_exception", "Unknown mapping attributes [{foo=bar}]".to_string())]);
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match_mapping_type": "long", "mapping": {"foo": 1}}}]}))
+            .unwrap_err();
+        assert_eq!(e.nested, [("mapper_parsing_exception", "unknown parameter [foo] on mapper [__dynamic__t] of type [null]".to_string())]);
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "*", "mapping": {"type": "nope"}}}]})).unwrap_err();
+        assert_eq!(e.nested, [("illegal_argument_exception", "No mapper found for type [nope]".to_string())]);
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "match_pattern": "regex", "mapping": {}}}]}))
+            .unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "flattened"}}}]}));
+        assert!(e.is_ok(), "a type Elasticsearch builds is valid");
+        let e = Mapping::parse(&json!({"dynamic_templates": {"t": {}}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Dynamic template syntax error. An array of named objects is expected.");
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"mapping": {}}, "u": {"mapping": {}}}]})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: A dynamic template must be defined with a name");
+        // the document parse fails once a template that cannot be built applies
+        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "flattened"}}}]}));
+        let e = parse_document(&m, "x", br#"{"a": "v"}"#, &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
     }
 
     #[test]

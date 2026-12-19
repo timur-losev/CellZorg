@@ -873,7 +873,9 @@ pub fn compose_mappings(sources: &[Vec<u8>]) -> Result<Option<Mapping>, EsExcept
         Value::Object(m) => Value::Object(m),
         _ => Value::Object(Map::new()),
     };
-    Mapping::parse(&definition).map(Some).map_err(mapping_exception)
+    let mut mapping = Mapping::parse(&definition).map_err(mapping_exception)?;
+    mapping.merge_dynamic_templates_by_name();
+    Ok(Some(mapping))
 }
 
 /// XContentHelper.merge(parent, first, second, RawFieldMappingMerge)

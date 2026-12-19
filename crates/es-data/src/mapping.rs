@@ -61,6 +61,7 @@ use crate::java_time::Locale;
 
 /// Lucene IndexWriter.MAX_TERM_LENGTH, the keyword preflight limit.
 pub mod dense_vector;
+pub mod dynamic_template;
 
 pub const MAX_TERM_LENGTH: usize = 32766;
 /// TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
@@ -302,6 +303,18 @@ pub const NESTED_PARENTS_LIMIT: usize = 50;
 pub const NESTED_OBJECTS_LIMIT: u64 = 10_000;
 
 impl ObjectMapping {
+    /// The object and field mappers below this object, multi-fields
+    /// included (its getTotalFieldsCount is one more).
+    pub fn total_fields_count(&self) -> usize {
+        self.properties
+            .values()
+            .map(|m| match m {
+                Mapper::Leaf(f) => 1 + f.multi_fields.len(),
+                Mapper::Object(child) => 1 + child.total_fields_count(),
+            })
+            .sum()
+    }
+
     /// An object mapper with the defaults and no properties.
     pub fn new(full_path: impl Into<String>) -> Self {
         ObjectMapping {
@@ -407,6 +420,8 @@ pub struct Mapping {
     /// (defaults: true / false)
     pub date_detection: Option<bool>,
     pub numeric_detection: Option<bool>,
+    /// RootObjectMapper dynamic_templates when explicit, in order
+    pub dynamic_templates: Option<Vec<dynamic_template::DynamicTemplate>>,
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, MappingError> {
@@ -734,6 +749,7 @@ impl Mapping {
             meta: None,
             date_detection: None,
             numeric_detection: None,
+            dynamic_templates: None,
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
@@ -765,10 +781,7 @@ impl Mapping {
                 "date_detection" => m.date_detection = Some(node_bool(val, "date_detection")?),
                 "numeric_detection" => m.numeric_detection = Some(node_bool(val, "numeric_detection")?),
                 "dynamic_templates" => {
-                    if !val.is_array() {
-                        return Err(mpe("Dynamic template syntax error. An array of named objects is expected."));
-                    }
-                    pending.unsupported(root_unsupported(k));
+                    m.dynamic_templates = Some(dynamic_template::parse_dynamic_templates(val, &mut pending)?)
                 }
                 "runtime" => match val {
                     Value::Object(fields) => {
@@ -859,16 +872,7 @@ impl Mapping {
     /// Mapping.getRoot().getTotalFieldsCount(): every object and field
     /// mapper below the root, multi-fields included (no runtime fields).
     pub fn total_fields_count(&self) -> usize {
-        fn count(o: &ObjectMapping) -> usize {
-            o.properties
-                .values()
-                .map(|m| match m {
-                    Mapper::Leaf(f) => 1 + f.multi_fields.len(),
-                    Mapper::Object(child) => 1 + count(child),
-                })
-                .sum()
-        }
-        count(&self.root)
+        self.root.total_fields_count()
     }
 
     /// MappingLookup.syntheticVectorFields: the full paths of the fields
@@ -1117,6 +1121,76 @@ pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, Mapping
     let mut pending = Pending::default();
     let mapper = parse_mapper(full, leaf, leaf, &ty, obj, &mut pending)?;
     let mapper = pending.finish(mapper)?;
+    Ok(mapper.expect("an unsupported type is a pending failure"))
+}
+
+/// DynamicFieldsBuilder.parseDynamicTemplateMapping: the mapper a dynamic
+/// template's mapping (for type `ty`) defines for the field `name` at
+/// `full` while a document is parsed.
+pub(crate) fn dynamic_template_mapper(
+    full: &str,
+    name: &str,
+    ty: &str,
+    obj: &serde_json::Map<String, Value>,
+) -> Result<Mapper, MappingError> {
+    if !KNOWN_TYPES.contains(&ty) {
+        return Err(mpe(format!("failed to find type parsed [{ty}] for [{name}]")));
+    }
+    template_mapper(full, name, ty, obj, false)
+}
+
+/// typeParser.parse(name, mapping, parserContext), then build, on a
+/// dynamic template's mapping for one field (RootObjectMapper.validate,
+/// DynamicFieldsBuilder.parseDynamicTemplateMapping): `ty` the template's
+/// mapping type (registered), `obj` the mapping, which may name no type.
+/// Field types refuse a parameter they do not know as they parse; the
+/// object parsers leave such keys in the map, which validation (`strict`)
+/// then refuses once the mapper is built and document parsing ignores.
+pub(crate) fn template_mapper(
+    full: &str,
+    name: &str,
+    ty: &str,
+    obj: &serde_json::Map<String, Value>,
+    strict: bool,
+) -> Result<Mapper, MappingError> {
+    let mut pending = Pending::default();
+    let is_object = ty == "object" || ty == "nested";
+    let (parsed, leftovers) = if is_object {
+        let nested = ty == "nested";
+        // parseSubobjects, parseNested and parseObjectOrDocumentTypeProperties
+        // consume these; "type" stays, and validate removes it
+        let consumed = |k: &str, v: &Value| {
+            matches!(
+                k,
+                "type" | "subobjects" | "dynamic" | "enabled" | "properties" | "synthetic_source_keep"
+                    | "store_array_source" | "include_in_all"
+            ) || (nested && matches!(k, "include_in_parent" | "include_in_root") && !v.is_null())
+        };
+        let kept: serde_json::Map<String, Value> =
+            obj.iter().filter(|(k, v)| consumed(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let left: Vec<(&String, &Value)> = obj.iter().filter(|(k, v)| !consumed(k, v)).collect();
+        (parse_mapper(full, name, name, ty, &kept, &mut pending), left)
+    } else {
+        (parse_mapper(full, name, name, ty, obj, &mut pending), Vec::new())
+    };
+    let parsed = match parsed {
+        Ok(p) => p,
+        // FieldMapper.Builder.parse names the type it removed from the map
+        Err(mut e) if !is_object && !obj.contains_key("type") => {
+            e.reason = e.reason.replace(&format!(" of type [{ty}]"), " of type [null]");
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(e) = pending.build.take() {
+        return Err(e);
+    }
+    if strict && !leftovers.is_empty() {
+        // "Unknown mapping attributes [" + the map + "]": HashMap.toString
+        let text: Vec<String> = leftovers.iter().map(|(k, v)| format!("{k}={}", java_class_and_text(v).1)).collect();
+        return Err(iae(format!("Unknown mapping attributes [{{{}}}]", text.join(", "))));
+    }
+    let mapper = pending.finish(parsed)?;
     Ok(mapper.expect("an unsupported type is a pending failure"))
 }
 

@@ -169,7 +169,7 @@ fn unsupported(node: &Node) -> DocError {
         JVal::Null => "null".into(),
         other => {
             let at = node.location();
-            if node.key.is_none() {
+            if node.expanded {
                 // the object DotExpandingXContentParser makes up for a
                 // dotted key below the field: its text() is refused
                 return failed_to_parse(

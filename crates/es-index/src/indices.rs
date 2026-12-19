@@ -1219,7 +1219,11 @@ impl IndicesService {
         // MapperService.merge does for INDEX_TEMPLATE
         let parsed = match (templated, &req.mapping) {
             (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?)?,
-            (false, Some(def)) => Some(Mapping::parse(def).map_err(mapping_exception)?),
+            (false, Some(def)) => {
+                let mut m = Mapping::parse(def).map_err(mapping_exception)?;
+                m.merge_dynamic_templates_by_name();
+                Some(m)
+            }
             (false, None) => None,
         };
         let (mapping, mapping_bytes) = match parsed {
@@ -2158,6 +2162,7 @@ mod tests {
             op_type: OpType::Create,
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            templates: None,
         };
         let r = svc.write(&idx, 0, &[WriteOp::Index(op)]).unwrap();
         assert_eq!(r[0].as_ref().unwrap().seq_no, 0);
@@ -2175,6 +2180,7 @@ mod tests {
                 op_type: OpType::Index,
                 if_seq_no: None,
                 auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+                templates: None,
             })
         };
         let r = svc.write(&idx, 0, &[dynamic("2", br#"{"k":"v","n":5}"#), dynamic("3", br#"{"n":6}"#)]).unwrap();
@@ -2388,6 +2394,7 @@ mod tests {
                 op_type: OpType::Create,
                 if_seq_no: None,
                 auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+                templates: None,
             })
         };
         // each shard numbers its own operations
@@ -2505,6 +2512,7 @@ mod tests {
             op_type: OpType::Create,
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            templates: None,
         });
         let shard = idx.shard_for("1", None);
         svc.write(&idx, shard, &[op]).unwrap();
@@ -2599,6 +2607,7 @@ mod tests {
             op_type: OpType::Create,
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            templates: None,
         });
         svc.write(&idx, 0, &[op]).unwrap();
         let commit = data.join("indices").join(idx.uuid()).join("0").join("index");

@@ -61,7 +61,8 @@ use std::time::Instant;
 
 use core_codec_lucene::java_hash::hash_map_order;
 use es_codec::translog_ops::{UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
-use es_data::document::string_long_value;
+use es_data::document::{string_long_value, RequestTemplates};
+use std::collections::HashMap;
 use es_data::json::{parse_prefix, JVal, Node as JNode};
 use es_index::engine::{DeleteOp, DocResult, EngineError, IndexOp, OpType, WriteOp, WriteResult};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
@@ -207,7 +208,8 @@ pub struct WriteItem {
     pub require_alias: bool,
     pub require_data_stream: bool,
     pub list_executed_pipelines: bool,
-    pub dynamic_templates: bool,
+    /// the action line's dynamic_templates and dynamic_template_params
+    pub templates: RequestTemplates,
     pub source: Vec<u8>,
     /// no `_index` in the action line and no default index in the path
     index_missing: bool,
@@ -232,7 +234,7 @@ impl WriteItem {
             require_alias: false,
             require_data_stream: false,
             list_executed_pipelines: false,
-            dynamic_templates: false,
+            templates: RequestTemplates::default(),
             source: Vec::new(),
             index_missing: false,
             update: None,
@@ -440,11 +442,27 @@ fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
         Some("[require_data_stream] is not supported yet")
     } else if item.list_executed_pipelines {
         Some("[list_executed_pipelines] is not supported yet")
-    } else if item.dynamic_templates {
-        Some("[dynamic_templates] is not supported yet")
     } else {
         None
     }
+}
+
+/// XContentParser.mapStrings: each value's text() (a string, number or
+/// boolean as written; any other token fails).
+fn map_strings(entries: &[(String, JNode)]) -> Result<HashMap<String, String>, EsException> {
+    let mut out = HashMap::with_capacity(entries.len());
+    for (k, v) in entries {
+        let Some(text) = v.val.text() else {
+            return Err(EsException::illegal_argument(format!(
+                "Expected text at {}:{} but found {}",
+                v.line,
+                v.column,
+                v.val.token_name()
+            )));
+        };
+        out.insert(k.clone(), text);
+    }
+    Ok(out)
 }
 
 /// An index name that is a date math expression (`<...>`), which
@@ -786,6 +804,7 @@ fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
             op_type: if item.create { OpType::Create } else { OpType::Index },
             if_seq_no,
             auto_generated_id_timestamp,
+            templates: (!item.templates.is_empty()).then_some(&item.templates),
         })
     }
 }
@@ -1367,7 +1386,7 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
     let mut op_type: Option<String> = None;
     let mut retry_on_conflict = 0;
     let mut fetch = d.fetch.clone();
-    let (mut dynamic_templates, mut dynamic_template_params) = (false, false);
+    let mut templates = RequestTemplates::default();
     match &value.val {
         JVal::Obj(meta) => {
             for (k, v) in meta {
@@ -1378,8 +1397,23 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
                         return Err(malformed(line, format!("expected a simple value for field [{key}] but found [START_ARRAY]")))
                     }
                     JVal::Obj(o) => match key {
-                        "dynamic_templates" => dynamic_templates = !o.is_empty(),
-                        "dynamic_template_params" => dynamic_template_params = !o.is_empty(),
+                        // parser.mapStrings(), and a map of those
+                        "dynamic_templates" => templates.names = map_strings(o)?,
+                        "dynamic_template_params" => {
+                            for (field, params) in o {
+                                let params = match &params.val {
+                                    JVal::Obj(p) => map_strings(p)?,
+                                    JVal::Arr(_) => {
+                                        return Err(EsException::not_supported(
+                                            "a [dynamic_template_params] entry that is an array is not supported yet",
+                                        ))
+                                    }
+                                    // findNonEmptyMapStart: no map
+                                    _ => HashMap::new(),
+                                };
+                                templates.params.insert(field.clone(), params);
+                            }
+                        }
                         "_source" => fetch = Some(action_line_fetch(v)?),
                         _ => {
                             return Err(malformed(
@@ -1431,13 +1465,14 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
     if es_data::json::skip_insignificant(bytes, end).map_err(body_parse_error)? < bytes.len() {
         return Err(malformed(line, "unexpected data after the closing brace".into()));
     }
+    let (dynamic_templates, dynamic_template_params) = (!templates.names.is_empty(), !templates.params.is_empty());
     let refuse_dynamic = |request: &str, field: &str| {
         Err(EsException::illegal_argument(format!("{request} request in line [{line}] does not accept {field}")))
     };
     Ok(Some(match op {
         "index" | "create" => {
             item.create = op == "create" || op_type.as_deref() == Some("create");
-            item.dynamic_templates = dynamic_templates || dynamic_template_params;
+            item.templates = templates;
             item
         }
         "delete" => {

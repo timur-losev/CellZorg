@@ -10,6 +10,7 @@ pub mod date;
 pub mod date_formatters;
 pub mod document;
 pub mod geo;
+pub mod glob;
 pub mod ignored_source;
 pub mod inet;
 pub mod java_codec;

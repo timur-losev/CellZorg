@@ -13,7 +13,7 @@ pub mod blocks;
 pub mod engine;
 pub mod errors;
 pub mod gateway;
-pub mod glob;
+pub use es_data::glob;
 pub mod index_sort;
 pub mod index_templates;
 pub mod indices;

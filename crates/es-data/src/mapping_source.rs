@@ -4,6 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
+//   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (doXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (toXContent, serializeMappers)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java
@@ -41,7 +42,19 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if let Some(meta) = &m.meta {
         body.insert("_meta".into(), Value::Object(meta.clone()));
     }
-    // RootObjectMapper.doXContent: explicit detection settings
+    // RootObjectMapper.doXContent: the explicit dynamic templates, each a
+    // single-key object, then the explicit detection settings
+    if let Some(templates) = &m.dynamic_templates {
+        let list = templates
+            .iter()
+            .map(|t| {
+                let mut one = Map::new();
+                one.insert(t.name().to_string(), t.to_xcontent());
+                Value::Object(one)
+            })
+            .collect();
+        body.insert("dynamic_templates".into(), Value::Array(list));
+    }
     if let Some(d) = m.date_detection {
         body.insert("date_detection".into(), d.into());
     }

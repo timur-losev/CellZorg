@@ -1,0 +1,1593 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "single": {
+       "match": "*name",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     },
+     {
+      "lists": {
+       "match": [
+        "*name",
+        "user*"
+       ],
+       "unmatch": [
+        "*one",
+        "two*"
+       ],
+       "path_match": [
+        "name.*",
+        "user.name.*"
+       ],
+       "path_unmatch": "*.middle",
+       "mapping": {
+        "type": "keyword",
+        "ignore_above": 10,
+        "doc_values": false
+       }
+      }
+     },
+     {
+      "types": {
+       "match_mapping_type": "*",
+       "unmatch_mapping_type": [
+        "object",
+        "boolean"
+       ],
+       "mapping": {
+        "type": "long"
+       }
+      }
+     },
+     {
+      "simple": {
+       "match": "s*",
+       "match_pattern": "simple",
+       "mapping": {
+        "type": "{dynamic_type}",
+        "meta": {
+         "z": "1",
+         "a": "{name}"
+        }
+       }
+      }
+     },
+     {
+      "num": {
+       "match": 5,
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     },
+     {
+      "dup": {
+       "match": "a*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     },
+     {
+      "dup": {
+       "match": "b*",
+       "mapping": {
+        "type": "text"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword",
+        "foo": 1
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "nope"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "object",
+       "mapping": {
+        "foo": "bar",
+        "dynamic": "strict"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "long",
+       "mapping": {
+        "foo": 1
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "string",
+       "mapping": {
+        "index": "not_analyzed"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "index": "no"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": [
+        "long",
+        "double"
+       ],
+       "mapping": {
+        "type": "integer",
+        "null_value": "x"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*dense*",
+       "mapping": {
+        "type": "dense_vector",
+        "dims": 5000,
+        "index": true,
+        "similarity": "cosine"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword"
+       },
+       "foo": 1
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword"
+       },
+       "runtime": {
+        "type": "keyword"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "strings",
+       "mapping": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "nope",
+       "unmatch_mapping_type": "bad",
+       "mapping": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": [
+        "object",
+        "binary"
+       ],
+       "runtime": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "object",
+       "runtime": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_pattern": "glob",
+       "mapping": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": [
+        "a",
+        1
+       ],
+       "mapping": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": null,
+       "mapping": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": "keyword"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": [
+        "keyword"
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": null
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": "x"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     null
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     "x"
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "mapping": {}
+      },
+      "u": {
+       "mapping": {}
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {}
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": {
+     "t": {
+      "mapping": {}
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": "x"
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": null
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "ok": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     },
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword",
+        "x": 1
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "{dynamic_type}"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword",
+        "x{name}": 1
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "mapping": {
+        "type": "keyword",
+        "x": 1
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "t": {
+       "match_mapping_type": "long",
+       "mapping": {
+        "type": "keyword",
+        "null_value": "{name}"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": []
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "loc": {
+       "mapping": {
+        "type": "geo_point"
+       }
+      }
+     },
+     {
+      "my_loc": {
+       "match": "my*",
+       "mapping": {
+        "type": "geo_point"
+       }
+      }
+     },
+     {
+      "ids": {
+       "match": "*_id",
+       "match_mapping_type": "long",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     },
+     {
+      "kv": {
+       "path_match": "kv.*",
+       "match_mapping_type": "object",
+       "mapping": {
+        "type": "object",
+        "enabled": false
+       }
+      }
+     },
+     {
+      "flt": {
+       "match": "*float*",
+       "mapping": {
+        "type": "float"
+       }
+      }
+     },
+     {
+      "dates": {
+       "match_mapping_type": "date",
+       "mapping": {
+        "type": "date",
+        "doc_values": false
+       }
+      }
+     },
+     {
+      "meta": {
+       "match": "m_*",
+       "mapping": {
+        "type": "keyword",
+        "meta": {
+         "unit": "{{unit}}",
+         "f": "{name}/{dynamic_type}"
+        }
+       }
+      }
+     },
+     {
+      "strings": {
+       "match_mapping_type": "string",
+       "unmatch": "raw*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/1?refresh=true",
+  "body": {
+   "user_id": 5,
+   "n": 5,
+   "s": "x",
+   "raw_s": "y",
+   "d1": "2015/01/01",
+   "d2": "2015-01-01T10:00:00Z",
+   "b": true,
+   "f": 1.5,
+   "kv": {
+    "o": {
+     "a": 1
+    },
+    "v": "x"
+   },
+   "my_location": "41.12,-71.34",
+   "m_x": "q",
+   "a.b.c": "dotted",
+   "floats": [
+    1.5,
+    2.5,
+    3.5
+   ],
+   "obj": {
+    "inner_id": 7,
+    "s": "y"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dt/_search",
+  "body": {
+   "query": {
+    "term": {
+     "user_id": "5"
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dt/_search",
+  "body": {
+   "query": {
+    "term": {
+     "s": "x"
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"create\": {\"_index\": \"zz-dt\", \"_id\": \"2\", \"dynamic_templates\": {\"location\": \"loc\"}}}\n{\"location\": \"41.12,-71.34\"}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"3\", \"dynamic_templates\": {\"location2\": \"loc\"}}}\n{\"location2\": [-71.34, 41.12]}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"4\", \"dynamic_templates\": {\"foo_location\": \"bar_foo\"}}}\n{\"foo_location\": [-71.34, 41.12]}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"5\", \"dynamic_templates\": {\"foo_location\": \"foo_bar\"}}}\n{\"foo_location\": \"41.12,-71.34\"}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"6\", \"dynamic_templates\": {\"new_location\": \"foo\"}}}\n{\"location\": \"41.12,-71.34\"}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"7\", \"dynamic_templates\": {\"foo\": \"strings\"}}}\n{\"foo.bar\": \"hello world\"}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"8\", \"dynamic_templates\": {\"foo.bar\": \"strings\"}}}\n{\"foo.bar\": \"hello world\"}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"9\", \"dynamic_template_params\": {\"m_unit\": {\"unit\": \"ms\", \"n\": 1}}}}\n{\"m_unit\": \"v\"}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"10\", \"dynamic_templates\": {\"obj2\": \"kv\"}}}\n{\"obj2\": {\"a\": 1}}\n{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"11\", \"dynamic_templates\": {\"num_s\": \"ids\"}}}\n{\"num_s\": \"abc\"}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dt/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "location"
+    }
+   },
+   "sort": [
+    {
+     "_seq_no": "asc"
+    }
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_templates\": {\"a\": {\"b\": 1}}}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_templates\": {\"a\": null}}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_templates\": {\"a\": [1]}}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_templates\": {\"a\": 1, \"b\": true}}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_templates\": \"x\"}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_templates\": null}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_template_params\": {\"a\": \"x\"}}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\": {\"_index\": \"zz-dt\", \"_id\": \"20\", \"dynamic_template_params\": {\"a\": {\"b\": {\"c\": 1}}}}}\n{\"zz_new\": 1}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"update\": {\"_index\": \"zz-dt\", \"_id\": \"1\", \"dynamic_templates\": {\"a\": \"b\"}}}\n{\"doc\": {}}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"update\": {\"_index\": \"zz-dt\", \"_id\": \"1\", \"dynamic_template_params\": {\"a\": {\"b\": \"c\"}}}}\n{\"doc\": {}}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"delete\": {\"_index\": \"zz-dt\", \"_id\": \"1\", \"dynamic_templates\": {\"a\": \"b\"}}}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"delete\": {\"_index\": \"zz-dt\", \"_id\": \"1\", \"dynamic_template_params\": {\"a\": {\"b\": \"c\"}}}}\n",
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_mapping",
+  "body": {
+   "dynamic_templates": [
+    {
+     "bad": {
+      "match": "bad*",
+      "mapping": {
+       "type": "keyword",
+       "x{name}": 1
+      }
+     }
+    },
+    {
+     "strict": {
+      "match": "st*",
+      "mapping": {
+       "type": "object",
+       "dynamic": "strict"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/30",
+  "body": {
+   "bad1": "v"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/31",
+  "body": {
+   "st1": {
+    "a": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/32",
+  "body": {
+   "bad2": [
+    1,
+    2
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "d": {
+       "match_mapping_type": "date",
+       "mapping": {
+        "type": "date",
+        "ignore_malformed": true
+       }
+      }
+     },
+     {
+      "e": {
+       "match": "e*",
+       "match_mapping_type": "date",
+       "mapping": {
+        "type": "{dynamic_type}",
+        "format": "yyyy/MM/dd"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/1?refresh=true",
+  "body": {
+   "a": "2015/01/01",
+   "b": "2015-01-01",
+   "e1": "2015/01/01",
+   "e2": "2015-01-01"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "s": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     }
+    ],
+    "dynamic": "strict"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/1",
+  "body": {
+   "x": "y"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "s": {
+       "match": "*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     }
+    ],
+    "dynamic": false
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_doc/1?refresh=true",
+  "body": {
+   "x": "y"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "a": {
+       "match": "a*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     },
+     {
+      "b": {
+       "match": "b*",
+       "mapping": {
+        "type": "long"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_mapping",
+  "body": {
+   "dynamic_templates": [
+    {
+     "b": {
+      "match": "b*",
+      "mapping": {
+       "type": "text"
+      }
+     }
+    },
+    {
+     "c": {
+      "match": "c*",
+      "mapping": {
+       "type": "keyword"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_mapping",
+  "body": {
+   "properties": {
+    "p": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt/_mapping",
+  "body": {
+   "dynamic_templates": []
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-dt-it",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-dt-ct",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-dt-ct",
+  "body": {
+   "template": {
+    "mappings": {
+     "dynamic_templates": [
+      {
+       "a": {
+        "match": "a*",
+        "mapping": {
+         "type": "keyword"
+        }
+       }
+      },
+      {
+       "b": {
+        "match": "b*",
+        "mapping": {
+         "type": "long"
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-dt-it",
+  "body": {
+   "index_patterns": [
+    "zz-dt*"
+   ],
+   "composed_of": [
+    "zz-dt-ct"
+   ],
+   "template": {
+    "mappings": {
+     "dynamic_templates": [
+      {
+       "c": {
+        "match": "c*",
+        "mapping": {
+         "type": "keyword"
+        }
+       }
+      },
+      {
+       "a": {
+        "match": "a*",
+        "mapping": {
+         "type": "text"
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dt",
+  "body": {
+   "mappings": {
+    "dynamic_templates": [
+     {
+      "d": {
+       "match": "d*",
+       "mapping": {
+        "type": "boolean"
+       }
+      }
+     },
+     {
+      "b": {
+       "match": "bb*",
+       "mapping": {
+        "type": "keyword"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-dt/_mapping"
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate_index/zz-dt2",
+  "mask": [
+   "\"index.creation_date\":\"\\d+\"",
+   "\"uuid\":\"[^\"]+\""
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dt",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-dt-it",
+  "body": {
+   "index_patterns": [
+    "zz-dt*"
+   ],
+   "template": {
+    "mappings": {
+     "dynamic_templates": [
+      {
+       "t": {
+        "match": "*",
+        "mapping": {
+         "type": "keyword",
+         "bad": 1
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-dt-it",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-dt-ct",
+  "compare": false
+ }
+]

@@ -575,6 +575,7 @@ mod tests {
             op_type: OpType::Index,
             if_seq_no: None,
             auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+            templates: None,
         };
         s.index(&op).unwrap();
         s.engine.sync_translog().unwrap(); // durability=request: synced before the response

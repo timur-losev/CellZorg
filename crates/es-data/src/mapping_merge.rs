@@ -421,6 +421,24 @@ fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &s
 }
 
 impl Mapping {
+    /// RootObjectMapper.Builder.merge for MergeReason.INDEX_TEMPLATE: a
+    /// mapping that creates an index is merged into a shallow copy of
+    /// itself (MapperService.applyFieldsBudget), which keys its dynamic
+    /// templates by name: a repeated name keeps its first position and
+    /// takes its last definition. A put-mapping update keeps the list it
+    /// is given.
+    pub fn merge_dynamic_templates_by_name(&mut self) {
+        let Some(templates) = self.dynamic_templates.take() else { return };
+        let mut by_name: Vec<crate::mapping::dynamic_template::DynamicTemplate> = Vec::with_capacity(templates.len());
+        for t in templates {
+            match by_name.iter_mut().find(|e| e.name() == t.name()) {
+                Some(slot) => *slot = t,
+                None => by_name.push(t),
+            }
+        }
+        self.dynamic_templates = Some(by_name);
+    }
+
     /// MapperService.mergeBuilders for a MAPPING_UPDATE: `incoming` (a
     /// put-mapping body, Mapping::parse_put) merged into this mapping. The
     /// merge's own failures are thrown as they are, not wrapped.
@@ -437,6 +455,11 @@ impl Mapping {
         }
         if incoming.date_detection.is_some() {
             merged.date_detection = incoming.date_detection;
+        }
+        // an update's dynamic templates replace the mapping's (merged by
+        // name only for an INDEX_TEMPLATE merge)
+        if incoming.dynamic_templates.is_some() {
+            merged.dynamic_templates = incoming.dynamic_templates.clone();
         }
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
