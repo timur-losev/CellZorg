@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 7881793 (YAML run 45), with the time_series index mode settings and mappings, the ES95TSDB doc-values format and metadata fields in documents.*
+*Last updated 2026-12-19, at commit 3bbf93d (YAML run 45), with the time_series index mode settings and mappings, the ES95TSDB doc-values format, metadata fields in documents and the on-disk synthetic `_id` (ES94 bloom filter doc values).*
 
 | Measure | Value |
 |---|---|
@@ -101,8 +101,9 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 ## Next up
 
 1. Documents of time_series indices: `_tsid`, the routing hash, the
-   synthetic `_id` and its postings format, `@timestamp` bounds and the
-   time-series index sort. The mode's settings and mappings are done.
+   synthetic `_id` field in documents, `@timestamp` bounds and the
+   time-series index sort. The mode's settings and mappings and the
+   synthetic `_id`'s on-disk formats are done.
    Then the logsdb and columnar index modes (about 280 YAML tests wait on
    these modes).
 2. Cluster state and nodes info APIs, then more aggregations.
