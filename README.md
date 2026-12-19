@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit a16f738 (YAML run 53), with the logsdb index mode (+18 YAML tests) and sub-aggregations: aggregations nested under `terms` at any depth, reduced across shards in Elasticsearch's exact bucket order, plus metrics and `terms` on floating-point and ip fields. The aggregations module's own 641 YAML tests are now tracked too (46 pass).*
+*Last updated 2026-12-20, at commit 439e25d (YAML run 54), with the `histogram` and `date_histogram` aggregations: fixed and calendar intervals, offsets, fixed-offset time zones, extended and hard bounds, empty buckets, keyed output and sub-aggregations, reduced across shards in Elasticsearch's order, with the same parse and shard errors. The aggregations module's own 641 YAML tests: 54 pass (46 before).*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **994 of 2,595 (38.3%)**, run on 8ab7734 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,001 of 2,595 (38.6%)**, run on 8642c28 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 114,000 lines of Rust |
+| Code | 7 crates, about 115,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -69,6 +69,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | synthetic_source_keep arrays | 974 (37.5%) |
 | 2026-12-19 | mapping parameter default settings | 976 (37.6%) |
 | 2026-12-19 | logsdb index mode | 994 (38.3%) |
+| 2026-12-20 | sub-aggregations | 1001 (38.6%) |
 
 ## Milestones
 
@@ -108,8 +109,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. `histogram` and `date_histogram` (they block 149 of the aggregations
-   module's YAML tests), then the cluster state and nodes info APIs.
+1. The cluster state, nodes info and desired nodes APIs (about 140
+   failing YAML tests use them, mostly in their setup).
 2. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
