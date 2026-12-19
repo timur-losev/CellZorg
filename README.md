@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit dcc95f5 (YAML run 46), with documents of time_series indices: routing from `routing_path`, `_tsid` and the routing hash, the synthetic `_id` (written, merged and searched byte-for-byte as Elasticsearch does), `@timestamp` bounds and the time-series index sort.*
+*Last updated 2026-12-19, at commit 303b77c (YAML run 47), with `_tsid` and `_ts_routing_hash` in search (`fields`, `docvalue_fields`, sort, `search_after`, terms aggregations) and the terms aggregation's `order`.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **923 of 2,595 (35.6%)**, run on 4809353 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **939 of 2,595 (36.2%)**, run on ea1340b against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 106,500 lines of Rust |
+| Code | 7 crates, about 107,500 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -62,6 +62,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | doc-values-only queries, ip queries | 846 (32.6%) |
 | 2026-12-19 | time_series settings and mappings | 884 (34.1%) |
 | 2026-12-19 | documents of time_series indices | 923 (35.6%) |
+| 2026-12-19 | time_series search, terms order | 939 (36.2%) |
 
 ## Milestones
 
@@ -90,7 +91,7 @@ A single node with one copy of each shard (primaries only).
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, `_source` filtering, routing, optimistic concurrency; documents of time_series indices (routing from `routing_path`, `_tsid`, the synthetic `_id`) |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
-| Aggregations | Partial | terms, min, max, sum, avg, value_count, stats |
+| Aggregations | Partial | terms (ordered by key or count, single or compound), min, max, sum, avg, value_count, stats. Missing: sub-aggregations, histograms, and the other types |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers |
 | Cluster APIs | Partial | `GET /`, cluster health. No transport, no second node (M2) |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
@@ -101,12 +102,11 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The rest of time_series search: aggregations, sort and `fields` on
-   `_tsid`, the field caps of the mode. Documents, the synthetic `_id`
-   and its queries are done.
-   Then the logsdb and columnar index modes (about 280 YAML tests wait on
-   these modes).
-2. Cluster state and nodes info APIs, then more aggregations.
+1. The `date_nanos` field type: mapping, documents, queries, sort,
+   aggregations and `fields` in nanosecond resolution (about 20 YAML
+   tests across the search, index and tsdb suites).
+2. The logsdb and columnar index modes (about 280 YAML tests wait on
+   these modes), then sub-aggregations and `date_histogram`.
 
 ## Repository layout
 
