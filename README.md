@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 53dfeb7 (YAML run 42), with the standard and knn retrievers, terminate_after and min_score.*
+*Last updated 2026-12-19, at commit 7881793 (YAML run 45), with the time_series index mode settings and mappings, the ES95TSDB doc-values format and metadata fields in documents.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **846 of 2,595 (32.6%)**, run on 51039d8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **884 of 2,595 (34.1%)**, run on fe2628a against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 100,000 lines of Rust |
+| Code | 7 crates, about 104,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -60,6 +60,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | standard and knn retrievers, terminate_after, min_score | 835 (32.2%) |
 | 2026-12-19 | time series doc-values format, ZSTD codecs | 836 (32.2%) |
 | 2026-12-19 | doc-values-only queries, ip queries | 846 (32.6%) |
+| 2026-12-19 | time_series settings and mappings | 884 (34.1%) |
 
 ## Milestones
 
