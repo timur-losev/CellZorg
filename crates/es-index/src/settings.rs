@@ -18,6 +18,10 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
 //   (the index.sort.* settings: index_sort.rs)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/AutoExpandReplicas.java (parse,
+//     calculateDesiredNumberOfReplicas)
+//   server/src/main/java/org/elasticsearch/cluster/routing/allocation/decider/EnableAllocationDecider.java
+//     (index.routing.rebalance.enable)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -257,6 +261,11 @@ pub struct CreateIndexSettings {
     pub sort_settings: Vec<(String, SettingRaw)>,
     /// the index sort those settings make (empty: none)
     pub index_sort: Vec<crate::index_sort::SortSpec>,
+    /// index.auto_expand_replicas and index.routing.rebalance.enable as
+    /// given, with their (validated) text
+    pub allocation_settings: Vec<(String, String)>,
+    /// index.auto_expand_replicas resolved (None: disabled)
+    pub auto_expand: Option<AutoExpandReplicas>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -277,13 +286,19 @@ pub const INDEX_MAPPING_SOURCE_MODE: &str = "index.mapping.source.mode";
 pub const INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP: &str = "index.mapping.synthetic_source_keep";
 /// IndexSettings.RECOVERY_USE_SYNTHETIC_SOURCE_SETTING
 pub const INDEX_RECOVERY_USE_SYNTHETIC_SOURCE: &str = "index.recovery.use_synthetic_source";
+/// IndexMetadata.SETTING_AUTO_EXPAND_REPLICAS (dynamic)
+pub const INDEX_AUTO_EXPAND_REPLICAS: &str = "index.auto_expand_replicas";
+/// EnableAllocationDecider.INDEX_ROUTING_REBALANCE_ENABLE_SETTING
+/// (dynamic). Rebalancing moves started shards between nodes; a single
+/// node never rebalances, whatever the value.
+pub const INDEX_ROUTING_REBALANCE_ENABLE: &str = "index.routing.rebalance.enable";
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 16] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 18] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -300,7 +315,62 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 16] = [
     crate::index_sort::SORT_SETTINGS[1],
     crate::index_sort::SORT_SETTINGS[2],
     crate::index_sort::SORT_SETTINGS[3],
+    INDEX_AUTO_EXPAND_REPLICAS,
+    INDEX_ROUTING_REBALANCE_ENABLE,
 ];
+
+/// AutoExpandReplicas when enabled: the replicas follow the number of data
+/// nodes an index may expand to, between min and max.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoExpandReplicas {
+    pub min: i32,
+    /// Integer.MAX_VALUE for `all`
+    pub max: i32,
+}
+
+impl AutoExpandReplicas {
+    /// calculateDesiredNumberOfReplicas
+    pub fn desired_replicas(self, matching_data_nodes: i32) -> i32 {
+        (matching_data_nodes - 1).max(self.min).min(self.max)
+    }
+}
+
+/// AutoExpandReplicas.parse (None: `false`, disabled), as the setting's
+/// parser: its failures are not wrapped by Setting.get.
+pub fn parse_auto_expand_replicas(value: &str) -> Result<Option<AutoExpandReplicas>, EsException> {
+    // Booleans.isFalse
+    if value == "false" {
+        return Ok(None);
+    }
+    let fail = |at: i64| {
+        EsException::illegal_argument(format!("failed to parse [{INDEX_AUTO_EXPAND_REPLICAS}] from value: [{value}] at index {at}"))
+    };
+    let Some(dash) = value.find('-') else {
+        return Err(fail(-1));
+    };
+    let parse_int = |s: &str| match java_parse_integer(s) {
+        Some(v) if (i32::MIN as i128..=i32::MAX as i128).contains(&v) => Ok(v as i32),
+        _ => Err(fail(dash as i64).with_cause(number_format(s))),
+    };
+    let min = parse_int(&value[..dash])?;
+    let max_text = &value[dash + 1..];
+    let max = if max_text == "all" { i32::MAX } else { parse_int(max_text)? };
+    if min > max {
+        return Err(EsException::illegal_argument(format!(
+            "[{INDEX_AUTO_EXPAND_REPLICAS}] minReplicas must be =< maxReplicas but wasn't {min} > {max}"
+        )));
+    }
+    Ok(Some(AutoExpandReplicas { min, max }))
+}
+
+/// INDEX_ROUTING_REBALANCE_ENABLE_SETTING's parser (Setting.enumSetting).
+pub fn parse_rebalance_enable(value: &str) -> Result<(), EsException> {
+    parse_enum(
+        value,
+        "org.elasticsearch.cluster.routing.allocation.decider.EnableAllocationDecider.Rebalance",
+        &[("ALL", ()), ("PRIMARIES", ()), ("REPLICAS", ()), ("NONE", ())],
+    )
+}
 
 /// A settings value as index_sort reads it.
 pub fn raw_setting(raw: &SettingRaw) -> Option<crate::index_sort::RawSetting<'_>> {
@@ -421,10 +491,14 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         source: SourceConfig::default(),
         sort_settings: Vec::new(),
         index_sort: Vec::new(),
+        allocation_settings: Vec::new(),
+        auto_expand: None,
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
-        let sort = crate::index_sort::SORT_SETTINGS.contains(&key.as_str());
+        let sort = crate::index_sort::SORT_SETTINGS.contains(&key.as_str())
+            || key == INDEX_AUTO_EXPAND_REPLICAS
+            || key == INDEX_ROUTING_REBALANCE_ENABLE;
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -522,6 +596,16 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     }
                     out.source_settings.push((key.clone(), text));
                 }
+                INDEX_AUTO_EXPAND_REPLICAS => {
+                    let text = raw.as_text().expect("not null");
+                    out.auto_expand = parse_auto_expand_replicas(&text)?;
+                    out.allocation_settings.push((key.clone(), text));
+                }
+                INDEX_ROUTING_REBALANCE_ENABLE => {
+                    let text = raw.as_text().expect("not null");
+                    parse_rebalance_enable(&text)?;
+                    out.allocation_settings.push((key.clone(), text));
+                }
                 k if crate::index_sort::SORT_SETTINGS.contains(&k) => {
                     crate::index_sort::validate_sort_setting(k, raw_setting(raw).expect("not null"))?;
                     out.sort_settings.push((key.clone(), raw.clone()));
@@ -599,6 +683,22 @@ pub fn parse_active_shard_count(s: &str) -> Result<i32, EsException> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn auto_expand_replicas_parse_as_elasticsearch_does() {
+        assert_eq!(parse_auto_expand_replicas("false"), Ok(None));
+        assert_eq!(parse_auto_expand_replicas("0-all"), Ok(Some(AutoExpandReplicas { min: 0, max: i32::MAX })));
+        let e = parse_auto_expand_replicas("true").unwrap_err();
+        assert_eq!(e.reason, "failed to parse [index.auto_expand_replicas] from value: [true] at index -1");
+        let e = parse_auto_expand_replicas("a-1").unwrap_err();
+        assert_eq!(e.reason, "failed to parse [index.auto_expand_replicas] from value: [a-1] at index 1");
+        assert_eq!(e.caused_by.unwrap().reason, "For input string: \"a\"");
+        let e = parse_auto_expand_replicas("1--2").unwrap_err();
+        assert_eq!(e.reason, "[index.auto_expand_replicas] minReplicas must be =< maxReplicas but wasn't 1 > -2");
+        let ae = parse_auto_expand_replicas("0-1").unwrap().unwrap();
+        assert_eq!((ae.desired_replicas(1), ae.desired_replicas(5)), (0, 1));
+        assert_eq!(parse_auto_expand_replicas("1-all").unwrap().unwrap().desired_replicas(1), 1);
+    }
 
     #[test]
     fn create_settings_collect_every_failure() {

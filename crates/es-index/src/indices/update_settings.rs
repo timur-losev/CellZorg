@@ -62,6 +62,7 @@ enum Kind {
 fn kind(key: &str) -> Option<Kind> {
     match key {
         INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL | TIER_PREFERENCE => Some(Kind::Dynamic),
+        crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
         // IndexSortConfig: Property.Final
@@ -123,6 +124,8 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         INDEX_NUMBER_OF_REPLICAS => parse_int_setting(&text, 0, i32::MAX as i64, key).map(|_| ()),
         INDEX_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
+        crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
+        crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => crate::settings::parse_rebalance_enable(&text),
         _ => Ok(()),
     }
 }
@@ -355,6 +358,8 @@ impl IndicesService {
                         let kept = target.get(k) == Some(v);
                         let modelled = k == INDEX_REFRESH_INTERVAL
                             || k == TIER_PREFERENCE
+                            || k == crate::settings::INDEX_AUTO_EXPAND_REPLICAS
+                            || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
                             || BLOCK_SETTINGS.contains(&k.as_str())
                             || (k == INDEX_NUMBER_OF_REPLICAS && to_apply.contains_key(k));
                         if !kept && !modelled && !to_apply.contains_key(k) {
@@ -385,6 +390,14 @@ impl IndicesService {
         }
         if !changed.contains(&true) {
             return Ok(false);
+        }
+        // the batch's reroute (the state changed): adaptAutoExpandReplicas
+        // over the open and verified-closed indices, of which only those
+        // whose settings changed can differ from their desired replicas
+        for (i, meta) in metas.iter_mut().enumerate() {
+            if changed[i] {
+                super::adapt_auto_expand_replicas(meta);
+            }
         }
         let changed_metas: Vec<IndexMetadata> =
             metas.iter().zip(&changed).filter(|(_, &c)| c).map(|(m, _)| m.clone()).collect();

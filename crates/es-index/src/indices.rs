@@ -30,6 +30,10 @@
 //      isIndexVerifiedBeforeClosed)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/close/TransportVerifyShardBeforeCloseAction.java
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (validateShardLimit for opening)
+//   server/src/main/java/org/elasticsearch/cluster/routing/allocation/AllocationService.java
+//     (adaptAutoExpandReplicas), cluster/metadata/AutoExpandReplicas.java (getAutoExpandReplicaChanges)
+//   server/src/main/java/org/elasticsearch/index/IndexService.java, index/engine/InternalEngine.java
+//     (the index sort and parent field a shard's writer gets)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
 // the list of indices: at startup each of its indices this node can serve is
@@ -1252,6 +1256,9 @@ impl IndicesService {
         put("index.routing.allocation.include._tier_preference", "data_content".into());
         put("index.uuid", uuid.clone());
         put("index.version.created", INDEX_VERSION_CURRENT.to_string());
+        for (k, v) in &settings.allocation_settings {
+            index_settings.insert(k.clone(), SettingValue::Str(v.clone()));
+        }
         for (k, raw) in &settings.sort_settings {
             let value = match raw {
                 SettingRaw::List(l) => SettingValue::List(l.clone()),
@@ -1281,6 +1288,9 @@ impl IndicesService {
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
         };
+        // the creation's reroute adapts the replicas before it assigns
+        // the primaries
+        adapt_auto_expand_replicas(&mut meta);
         // resolveAndValidateAliases: the request's aliases, then the
         // templates' (validated against the index with its mapping)
         for (alias, alias_meta) in &req.aliases {
@@ -1317,9 +1327,14 @@ impl IndicesService {
         // without replicas, any count above one never is (Elasticsearch
         // would create the index, then answer shards_acknowledged false once
         // the wait timed out; a timeout of zero or less gives up at once)
+        // ALL counts the copies the index has once its replicas expanded
+        let final_replicas = match settings.auto_expand {
+            Some(ae) => ae.desired_replicas(MATCHING_DATA_NODES),
+            None => settings.replicas as i32,
+        };
         let needs_more = match req.wait_for_active_shards {
             None | Some(0) | Some(1) => false,
-            Some(-1) => settings.replicas > 0,
+            Some(-1) => final_replicas > 0,
             Some(_) => true,
         };
         if needs_more && req.ack_timeout.unwrap_or(30_000) > 0 {
@@ -1952,6 +1967,33 @@ fn check_synthetic_mapping(mapping: &Mapping) -> Result<(), EsException> {
         }
     }
     Ok(())
+}
+
+/// The data nodes an index may auto-expand to (AutoExpandReplicas
+/// .getDesiredNumberOfReplicas): this node, which holds every role and
+/// which no allocation filter this node models excludes.
+const MATCHING_DATA_NODES: i32 = 1;
+
+/// AllocationService.adaptAutoExpandReplicas for one open (or verified
+/// closed) index: replicas set to the desired number when they differ,
+/// through ProjectMetadata.Builder.updateNumberOfReplicas and a settings
+/// version bump (two metadata puts). Whether they changed.
+pub(crate) fn adapt_auto_expand_replicas(meta: &mut IndexMetadata) -> bool {
+    if meta.state != IndexState::Open && meta.setting(VERIFIED_BEFORE_CLOSE) != Some("true") {
+        return false;
+    }
+    let Some(Ok(Some(ae))) = meta.setting(crate::settings::INDEX_AUTO_EXPAND_REPLICAS).map(crate::settings::parse_auto_expand_replicas)
+    else {
+        return false;
+    };
+    let desired = ae.desired_replicas(MATCHING_DATA_NODES);
+    if desired == meta.number_of_replicas() as i32 {
+        return false;
+    }
+    meta.settings.insert(INDEX_NUMBER_OF_REPLICAS.to_string(), SettingValue::Str(desired.to_string()));
+    meta.version += 2;
+    meta.settings_version += 1;
+    true
 }
 
 /// The index sort an index's settings give (they validated when it was

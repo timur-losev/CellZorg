@@ -1,0 +1,693 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "0-1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "0-all"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "1-all"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "1-3",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "false"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "x"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "a-1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "0-b"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "3-1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "1--2"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "-1-2"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "0-99999999999"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": true
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "0-1",
+    "routing.rebalance.enable": "none"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "routing.rebalance.enable": "bad"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "routing.rebalance.enable": "PRIMARIES"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {
+   "settings": {
+    "index": {
+     "auto_expand_replicas": "0-1",
+     "number_of_replicas": 3
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer?wait_for_active_shards=all",
+  "body": {
+   "settings": {
+    "auto_expand_replicas": "0-1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?wait_for_status=green&timeout=1s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer",
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "auto_expand_replicas": "0-1"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "number_of_replicas": 2
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "auto_expand_replicas": "false"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "number_of_replicas": 3
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "auto_expand_replicas": "1-all"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "auto_expand_replicas": "x"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "routing.rebalance.enable": "replicas"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "routing.rebalance.enable": "bad"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "auto_expand_replicas": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?timeout=0s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-aer/_close"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "auto_expand_replicas": "0-5"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-aer/_open"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-aer?wait_for_status=green&timeout=1s",
+  "mask": [
+   "\"cluster_name\":\"[a-z]+\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-aer/_settings",
+  "body": {
+   "index.auto_expand_replicas": "0-1",
+   "index.number_of_replicas": 4
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-aer/_settings?flat_settings=true"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-aer",
+  "compare": false
+ }
+]
