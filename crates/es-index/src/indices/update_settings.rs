@@ -77,7 +77,7 @@ fn kind(key: &str) -> Option<Kind> {
         // IndexSortConfig, IndexSettings.MODE: Property.Final
         k if crate::index_sort::SORT_SETTINGS.contains(&k) => Some(Kind::Final),
         crate::settings::INDEX_MODE | crate::settings::INDEX_ROUTING_PATH => Some(Kind::Final),
-        k if crate::settings::DOC_VALUES_FORMAT_SETTINGS.contains(&k) => Some(Kind::Final),
+        k if crate::settings::CODEC_FORMAT_SETTINGS.contains(&k) => Some(Kind::Final),
         NUMBER_OF_ROUTING_SHARDS => Some(Kind::Static),
         // EngineConfig.INDEX_CODEC_SETTING: IndexScope, neither dynamic nor final
         crate::settings::INDEX_CODEC => Some(Kind::Static),

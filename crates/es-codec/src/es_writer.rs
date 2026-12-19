@@ -18,8 +18,10 @@
 //
 // Writes one Elasticsearch96-codec segment from an in-memory inverted
 // segment (core_codec_lucene::indexing_chain): `_id` postings go through the
-// ES87BloomFilter wrapper over Lucene104 (suffix "0"), every other indexed
-// field through Lucene104 (suffix "Lucene104_0"); doc values are Lucene90
+// ES87BloomFilter wrapper over the default postings format (suffix "0"),
+// every other indexed field through the default format itself: Lucene104
+// (suffix "Lucene104_0"), or ES812Postings ("ES812Postings_0") when the
+// index uses the legacy postings format; doc values are Lucene90
 // ("Lucene90_0"), or the time series doc-values format (ES8193TSDB, or
 // ES95TSDB for time_series indices; suffix "<format>_0") for the fields
 // PerFieldFormatSupplier routes there when the index uses it, and the
@@ -71,7 +73,6 @@ use crate::zstd_stored_fields;
 /// Lucene field that holds the document id (bloom-filtered postings).
 pub const ID_FIELD: &str = "_id";
 
-const POSTINGS_SUFFIX: &str = "Lucene104_0";
 const ID_POSTINGS_SUFFIX: &str = "0";
 const DV_SUFFIX: &str = "Lucene90_0";
 
@@ -90,9 +91,21 @@ pub struct CodecOptions {
     /// SyntheticIdField, its doc values go to ES94BloomFilterDocValuesFormat
     /// sized by these parameters (index.mapping.synthetic_id.bloom_filter.*)
     pub synthetic_id: Option<crate::es94_bloom_dv::BloomParams>,
+    /// PerFieldFormatSupplier.getDefaultPostingsFormat: ES812Postings
+    /// (index.use_legacy_postings_format), else Lucene104
+    pub es812_postings: bool,
 }
 
 impl CodecOptions {
+    /// The default postings format's name (its fields' attribute).
+    fn postings_format(&self) -> &'static str {
+        if self.es812_postings {
+            crate::es812_postings::CODEC_NAME
+        } else {
+            "Lucene104"
+        }
+    }
+
     /// The stored-fields mode segments are written with.
     pub fn stored_fields_mode(&self) -> StoredFieldsMode {
         if self.zstd_stored_fields {
@@ -159,14 +172,30 @@ fn postings_input(f: &FieldData) -> FieldPostingsIn {
     FieldPostingsIn { opts: opts(f.index_options), terms: f.postings.clone() }
 }
 
+/// The files of one postings group of `format` (Lucene104 or
+/// ES812Postings).
+#[allow(clippy::too_many_arguments)]
 fn push_group(
     files: &mut Vec<(String, Vec<u8>)>,
     seg: &str,
     seg_id: &[u8; ID_LENGTH],
+    format: &str,
     suffix: &str,
     fields: &[(i32, FieldPostingsIn)],
     has_prox: bool,
+    max_doc: i32,
 ) {
+    if format == crate::es812_postings::CODEC_NAME {
+        let g = crate::es812_postings::write_group(seg_id, suffix, max_doc, fields, has_prox);
+        files.push((format!("{seg}_{suffix}.doc"), g.doc));
+        if let Some(pos) = g.pos {
+            files.push((format!("{seg}_{suffix}.pos"), pos));
+        }
+        files.push((format!("{seg}_{suffix}.tim"), g.tim));
+        files.push((format!("{seg}_{suffix}.tip"), g.tip));
+        files.push((format!("{seg}_{suffix}.tmd"), g.tmd));
+        return;
+    }
     let g = build_postings_group(seg_id, suffix, fields, has_prox);
     files.push((format!("{seg}_{suffix}.doc"), g.doc));
     if let Some(pos) = g.pos {
@@ -268,7 +297,8 @@ fn write_segment(
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
 
-    // ---- postings: _id through the bloom filter, the rest plain Lucene104.
+    // ---- postings: _id through the bloom filter, the rest the default
+    // format (Lucene104 or ES812Postings).
     // Only fields with terms reach PerFieldPostingsFormat (FreqProxTermsWriter
     // drops the others): a field whose values produced no tokens gets no
     // group, no format attributes, and no files when it is alone (as 9.6.0
@@ -286,14 +316,15 @@ fn write_segment(
         }
     }
     sort_by_field_name(&mut group, |n| by_number[&n].name.clone());
+    let postings_format = options.postings_format();
     if let Some((id_number, id_in)) = id_group.first() {
         let id_number = *id_number;
-        push_group(&mut files, seg, seg_id, ID_POSTINGS_SUFFIX, &id_group, has_prox);
+        push_group(&mut files, seg, seg_id, postings_format, ID_POSTINGS_SUFFIX, &id_group, has_prox, max_doc);
         let id_terms: Vec<Vec<u8>> = id_in.terms.keys().cloned().collect();
         let (bfm, bfi) = bloom_filter::build_bloom_files(
             seg_id,
             "ES87BloomFilter_0",
-            &[("Lucene104", ID_POSTINGS_SUFFIX, vec![id_number])],
+            &[(postings_format, ID_POSTINGS_SUFFIX, vec![id_number])],
             &[(id_number, &id_terms)],
             max_doc,
         );
@@ -301,7 +332,8 @@ fn write_segment(
         files.push((format!("{seg}_ES87BloomFilter_0.bfi"), bfi));
     }
     if !group.is_empty() {
-        push_group(&mut files, seg, seg_id, POSTINGS_SUFFIX, &group, has_prox);
+        let suffix = format!("{postings_format}_0");
+        push_group(&mut files, seg, seg_id, postings_format, &suffix, &group, has_prox, max_doc);
     }
 
     // ---- stored fields
@@ -511,7 +543,7 @@ fn write_segment(
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
             if in_postings(f) && !synthetic_id(f) {
-                let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { "Lucene104" };
+                let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { options.postings_format() };
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
             }
@@ -586,7 +618,7 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
 /// points, the vector formats' files (`vector_files`, field number
 /// order), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 32] = [
+    const ORDER: [&str; 37] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -598,6 +630,11 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_Lucene104_0.tim",
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
+        "_ES812Postings_0.doc",
+        "_ES812Postings_0.pos",
+        "_ES812Postings_0.tim",
+        "_ES812Postings_0.tip",
+        "_ES812Postings_0.tmd",
         "_ES87BloomFilter_0.bfi",
         "_0.psm",
         "_0.doc",
@@ -649,8 +686,8 @@ fn merge_diagnostics(details: &[(String, String)]) -> Vec<(String, String)> {
 /// first document arrives; then IndexingChain.flush writes norms, doc values,
 /// points, finishes stored fields (.fdx), postings, field infos. Postings
 /// formats are flushed in the order of an identity-keyed HashMap in
-/// PerFieldPostingsFormat, which differs between JVM runs; Lucene104 is
-/// placed first here. Within the bloom format: .bfi, the delegate's files,
+/// PerFieldPostingsFormat, which differs between JVM runs; the default
+/// format (Lucene104 or ES812Postings) is placed first here. Within the bloom format: .bfi, the delegate's files,
 /// then .bfm on close. The vector formats' files are created while the
 /// documents are indexed, as each vector field is first met: after the
 /// stored fields' .fdm/.fdt (`vector_files`, in that order).
@@ -666,7 +703,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 32] = [
+        const SORTED_ORDER: [&str; 37] = [
             ".nvd",
             ".nvm",
             "_DV0.0",
@@ -690,6 +727,11 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
             "_Lucene104_0.tim",
             "_Lucene104_0.tip",
             "_Lucene104_0.tmd",
+            "_ES812Postings_0.doc",
+            "_ES812Postings_0.pos",
+            "_ES812Postings_0.tim",
+            "_ES812Postings_0.tip",
+            "_ES812Postings_0.tmd",
             "_ES87BloomFilter_0.bfi",
             "_0.psm",
             "_0.doc",
@@ -710,7 +752,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         return 2 + i;
     }
     let skip = |rank: usize| if rank >= 2 { rank + vector_files.len() } else { rank };
-    const ORDER: [&str; 32] = [
+    const ORDER: [&str; 37] = [
         ".fdm",
         ".fdt",
         ".nvd",
@@ -734,6 +776,11 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         "_Lucene104_0.tim",
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
+        "_ES812Postings_0.doc",
+        "_ES812Postings_0.pos",
+        "_ES812Postings_0.tim",
+        "_ES812Postings_0.tip",
+        "_ES812Postings_0.tmd",
         "_ES87BloomFilter_0.bfi",
         "_0.psm",
         "_0.doc",

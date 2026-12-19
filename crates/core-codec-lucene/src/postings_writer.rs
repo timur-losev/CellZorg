@@ -98,6 +98,7 @@ impl<'a> PostingsWriter<'a> {
                 pay_start_fp: 0,
                 singleton_doc_id: postings[0].doc,
                 last_pos_block_offset,
+                skip_offset: -1,
             };
         }
 
@@ -280,6 +281,7 @@ impl<'a> PostingsWriter<'a> {
             pay_start_fp: 0,
             singleton_doc_id: -1,
             last_pos_block_offset,
+            skip_offset: -1,
         }
     }
 

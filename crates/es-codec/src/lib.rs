@@ -10,6 +10,7 @@
 pub mod bfloat16_vectors;
 pub mod bloom_filter;
 pub mod cluster_state;
+pub mod es812_postings;
 pub mod es94_bloom_dv;
 pub mod es_for_util;
 pub mod es_segment;
@@ -17,6 +18,7 @@ pub mod es_writer;
 pub mod flat_vectors;
 pub mod hnsw_vectors;
 pub mod knn_scorer;
+pub mod lucene90_terms_writer;
 pub mod osq_query;
 pub mod quantized_vectors;
 pub mod simdvec;

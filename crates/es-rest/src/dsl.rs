@@ -514,10 +514,19 @@ fn mapped_indexed(def: &Value) -> bool {
 /// whose `index` default the index mode decides: the mapping source shows
 /// `index` only where it differs from that default (a time_series index's
 /// metrics and, with doc values skippers, its keywords, numbers, booleans
-/// and ips index nothing), and a skipper leaves a date without points.
+/// and ips index nothing), and a skipper leaves a date without points;
+/// likewise a text field's `norms`, which decide how it answers `exists`
+/// (off by default in a time_series index).
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
     for (path, f) in fields.iter_mut() {
+        if let (FieldKind::Text, Some(m)) = (&f.kind, mapping.lookup(path)) {
+            if let es_data::mapping::LeafKind::Text { norms, .. } = m.kind {
+                let via_norms = m.index && norms;
+                f.exists = if m.doc_values || via_norms { ExistsVia::FieldExists } else { ExistsVia::FieldNames };
+            }
+            continue;
+        }
         if !matches!(f.kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip) {
             continue;
         }

@@ -63,11 +63,17 @@ pub fn synthetic_id(tsid: &[u8], timestamp: i64, routing_hash: i32) -> Vec<u8> {
 
 /// The postings formats of the Elasticsearch96 codec beside Lucene104, as
 /// a reader of its files finds them: TSDBSyntheticId keeps no terms on
-/// disk, its reader derives them (derived_terms); ES87BloomFilter's are in
-/// its delegate's files.
+/// disk, its reader derives them (derived_terms); ES812Postings is read by
+/// its own reader; ES87BloomFilter's are in its delegate's files.
 pub fn postings_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<ResolvedPostings>, BoxErr> {
-    if info.attributes.get(POSTINGS_FORMAT_KEY).map(String::as_str) == Some(FORMAT_NAME) {
-        return Ok(Some(ResolvedPostings::Derived(derived_terms)));
+    match info.attributes.get(POSTINGS_FORMAT_KEY).map(String::as_str) {
+        Some(FORMAT_NAME) => return Ok(Some(ResolvedPostings::Derived(derived_terms))),
+        Some(crate::es812_postings::CODEC_NAME) => {
+            let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("a postings format without a suffix")?;
+            let suffix = format!("{}_{sfx}", crate::es812_postings::CODEC_NAME);
+            return Ok(Some(ResolvedPostings::Codec(suffix, &crate::es812_postings::READER)));
+        }
+        _ => {}
     }
     crate::bloom_filter::postings_resolver(seg, info)
 }

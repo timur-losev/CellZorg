@@ -29,6 +29,11 @@ pub struct IntBlockTermState {
     pub pay_start_fp: i64,
     pub singleton_doc_id: i32,
     pub last_pos_block_offset: i64,
+    /// the start of the term's skip data, relative to doc_start_fp (the
+    /// ES812 format's multi-level skip lists, for terms of more than one
+    /// block of documents); -1 otherwise, and in formats that interleave
+    /// their skip data
+    pub skip_offset: i64,
 }
 
 fn subsumes_positions(o: IndexOptions) -> bool {

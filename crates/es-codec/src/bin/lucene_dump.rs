@@ -315,6 +315,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let mut work: BTreeMap<String, (Vec<&field_infos::FieldInfo>, Option<BloomCheck>)> =
             BTreeMap::new();
         let mut bloom_suffixes: Vec<(String, Vec<&field_infos::FieldInfo>)> = Vec::new();
+        let mut es812_suffixes: BTreeMap<String, Vec<&field_infos::FieldInfo>> = BTreeMap::new();
         for f in &fields {
             if f.index_options == IndexOptions::None {
                 continue;
@@ -328,6 +329,9 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     es_codec::synthetic_id::FORMAT_NAME => {
                         println!("  (field {}: postings format {} keeps no terms on disk)", f.name, fmt)
+                    }
+                    es_codec::es812_postings::CODEC_NAME => {
+                        es812_suffixes.entry(format!("{fmt}_{sfx}")).or_default().push(f);
                     }
                     "ES87BloomFilter" => {
                         let key = format!("{fmt}_{sfx}");
@@ -359,6 +363,11 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 meta.filters.len()
             );
             for group in &meta.groups {
+                if group.postings_format == es_codec::es812_postings::CODEC_NAME {
+                    let entry = es812_suffixes.entry(group.suffix.clone()).or_default();
+                    entry.extend(bloom_fields.iter().filter(|f| group.field_numbers.contains(&f.number)));
+                    continue;
+                }
                 if group.postings_format != "Lucene104" {
                     println!(
                         "  (skipping bloom delegate format {}: not implemented)",
@@ -492,8 +501,124 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        for (suffix, flds) in &es812_suffixes {
+            dump_es812_group(dir, &sci.name, &sci.id, si.is_compound_file, si.max_doc, suffix, flds, &fields)?;
+        }
     }
     println!("\nOK: all headers, ids, suffixes and CRC32 footers verified.");
+    Ok(())
+}
+
+/// The terms and postings of an ES812Postings group, then the group
+/// written anew from them (and the norms) by this node's writer, file by
+/// file against the segment's: the format's byte-exactness check.
+#[allow(clippy::too_many_arguments)]
+fn dump_es812_group(
+    dir: &Path,
+    seg: &str,
+    id: &[u8; 16],
+    compound: bool,
+    max_doc: i32,
+    suffix: &str,
+    flds: &[&field_infos::FieldInfo],
+    fields: &[field_infos::FieldInfo],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use core_codec_lucene::postings_writer::{IndexOpts, Posting};
+    use core_codec_lucene::segment_writer::FieldPostingsIn;
+    use es_codec::es812_postings;
+    let load = |ext: &str| load_virtual_file(dir, seg, &format!("_{suffix}.{ext}"), compound, id);
+    let (tmd, tim, tip, doc) = (load("tmd")?, load("tim")?, load("tip")?, load("doc")?);
+    let has_prox = fields.iter().any(|f| {
+        matches!(f.index_options, IndexOptions::DocsAndFreqsAndPositions | IndexOptions::DocsAndFreqsAndPositionsAndOffsets)
+    });
+    let pos = if has_prox { Some(load("pos")?) } else { None };
+    let lookup = |num: i32| fields.iter().find(|f| f.number == num).map(|f| f.index_options);
+    let norms_of = |f: &field_infos::FieldInfo| -> Result<BTreeMap<i32, i64>, Box<dyn std::error::Error>> {
+        let mut out = BTreeMap::new();
+        if f.omit_norms {
+            return Ok(out);
+        }
+        let nvm = load_virtual_file(dir, seg, ".nvm", compound, id)?;
+        let nvd = load_virtual_file(dir, seg, ".nvd", compound, id)?;
+        let entries = norms::read_meta(&nvm, id)?;
+        if let Some(e) = entries.get(&f.number) {
+            out.extend(norms::read_norms(&nvd, e, max_doc)?);
+        }
+        Ok(out)
+    };
+    let mut sorted: Vec<&field_infos::FieldInfo> = flds.to_vec();
+    sorted.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
+    let mut rebuilt: Vec<(i32, FieldPostingsIn)> = Vec::new();
+    for info in sorted {
+        let Some((field, entries)) = es812_postings::read_terms(&tmd, &tim, &tip, id, suffix, max_doc, info, &lookup)? else {
+            continue;
+        };
+        println!(
+            "\nterms of {:<12} [{}]: {} terms, sumDocFreq={}, sumTTF={}, docCount={}",
+            info.name, suffix, field.num_terms, field.sum_doc_freq, field.sum_total_term_freq, field.doc_count
+        );
+        if entries.len() as i64 != field.num_terms {
+            return Err(format!("term count mismatch for {}: {} vs {}", info.name, entries.len(), field.num_terms).into());
+        }
+        let opts = match info.index_options {
+            IndexOptions::Docs => IndexOpts::Docs,
+            IndexOptions::DocsAndFreqs => IndexOpts::Freqs,
+            _ => IndexOpts::Positions,
+        };
+        let norms = norms_of(info)?;
+        let mut terms = BTreeMap::new();
+        for e in &entries {
+            let plist = es812_postings::read_postings(&doc, info, &e.state)?;
+            let pos_lists = if opts == IndexOpts::Positions {
+                let p = pos.as_deref().ok_or("positional field but no .pos file")?;
+                Some(es812_postings::read_positions(p, info, &e.state, &plist)?)
+            } else {
+                None
+            };
+            let shown: Vec<String> = plist
+                .iter()
+                .enumerate()
+                .map(|(i, (d, f))| match &pos_lists {
+                    Some(pl) => format!("{d}:{f}@{}", pl[i].iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")),
+                    None if opts == IndexOpts::Docs => d.to_string(),
+                    None => format!("{d}:{f}"),
+                })
+                .collect();
+            if shown.len() <= 64 {
+                println!("  {:<24} df={:<3} ttf={:<4} -> [{}]", printable(&e.term), e.doc_freq, e.total_term_freq, shown.join(" "));
+            } else {
+                println!("  {:<24} df={:<3} ttf={:<4} -> [{} ...]", printable(&e.term), e.doc_freq, e.total_term_freq, shown[..64].join(" "));
+            }
+            let postings: Vec<Posting> = plist
+                .iter()
+                .enumerate()
+                .map(|(i, (d, f))| Posting {
+                    doc: *d,
+                    freq: *f,
+                    positions: pos_lists.as_ref().map(|pl| pl[i].clone()).unwrap_or_default(),
+                    norm: norms.get(d).copied().unwrap_or(1),
+                })
+                .collect();
+            terms.insert(e.term.clone(), postings);
+        }
+        rebuilt.push((info.number, FieldPostingsIn { opts, terms }));
+    }
+    let group = es812_postings::write_group(id, suffix, max_doc, &rebuilt, has_prox);
+    let mut files: Vec<(&str, &[u8], &[u8])> = vec![("doc", &doc, &group.doc), ("tim", &tim, &group.tim), ("tip", &tip, &group.tip), ("tmd", &tmd, &group.tmd)];
+    if let (Some(p), Some(g)) = (&pos, &group.pos) {
+        files.push(("pos", p, g));
+    }
+    for (ext, theirs, ours) in files {
+        match theirs.iter().zip(ours.iter()).position(|(a, b)| a != b) {
+            None if theirs.len() == ours.len() => println!("ES812 rewrite [{suffix}] .{ext}: identical ({} bytes)", theirs.len()),
+            at => println!(
+                "ES812 rewrite [{suffix}] .{ext}: DIFFERS at byte {} (ours {} bytes, theirs {})",
+                at.unwrap_or(theirs.len().min(ours.len())),
+                ours.len(),
+                theirs.len()
+            ),
+        }
+    }
     Ok(())
 }
 

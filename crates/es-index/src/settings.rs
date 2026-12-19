@@ -280,7 +280,7 @@ pub struct CreateIndexSettings {
     pub mode_settings: Vec<(String, SettingRaw)>,
     /// the search limits given (SEARCH_LIMIT_SETTINGS), as given
     pub limit_settings: Vec<(String, String)>,
-    /// the codec settings given (index.codec, DOC_VALUES_FORMAT_SETTINGS),
+    /// the codec settings given (index.codec, CODEC_FORMAT_SETTINGS),
     /// with their (validated) text
     pub codec_settings: Vec<(String, String)>,
 }
@@ -436,13 +436,19 @@ pub const INDEX_TIME_SERIES_ES95_CODEC_ENABLED: &str = "index.time_series.es95_c
 /// IndexSettings.USE_DOC_VALUES_SKIPPER: boolean, Property.IndexScope and
 /// Property.Final; defaults to false for the standard and lookup modes
 pub const INDEX_MAPPING_USE_DOC_VALUES_SKIPPER: &str = "index.mapping.use_doc_values_skipper";
-/// The boolean, Final settings that shape how doc values are written.
-pub const DOC_VALUES_FORMAT_SETTINGS: [&str; 5] = [
+/// IndexSettings.USE_ES_812_POSTINGS_FORMAT: boolean, Property.IndexScope
+/// and Property.Final; defaults to IndexMode.isColumnar (true for
+/// time_series, false for the standard and lookup modes)
+pub const INDEX_USE_LEGACY_POSTINGS_FORMAT: &str = "index.use_legacy_postings_format";
+/// The boolean, Final settings that shape how postings and doc values are
+/// written.
+pub const CODEC_FORMAT_SETTINGS: [&str; 6] = [
     INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT,
     INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE,
     INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE,
     INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED,
     INDEX_MAPPING_USE_DOC_VALUES_SKIPPER,
+    INDEX_USE_LEGACY_POSTINGS_FORMAT,
 ];
 
 /// EngineConfig.INDEX_CODEC_SETTING (Property.IndexScope, not dynamic).
@@ -507,7 +513,19 @@ pub fn codec_options(get: &dyn Fn(&str) -> Option<String>) -> Result<es_codec::e
         tsdb_doc_values: tsdb_doc_values(get)?,
         zstd_stored_fields: get(INDEX_CODEC).map(|c| parse_codec(&c)).transpose()?.unwrap_or(false),
         synthetic_id: synthetic_id(get)?,
+        es812_postings: es812_postings(get)?,
     })
+}
+
+/// PerFieldFormatSupplier.getDefaultPostingsFormat for an index created
+/// on or after UPGRADE_TO_LUCENE_10_3_0 (every index this node creates):
+/// ES812Postings when index.use_legacy_postings_format, whose default is
+/// IndexMode.isColumnar (of the modes taken here: time_series).
+pub fn es812_postings(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
+    match get(INDEX_USE_LEGACY_POSTINGS_FORMAT) {
+        Some(text) => parse_bool_setting(&text),
+        None => Ok(settings_index_mode(get) == IndexMode::TimeSeries),
+    }
 }
 
 /// IndexSettings.useTimeSeriesSyntheticId: index.mapping.synthetic_id,
@@ -617,7 +635,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 39] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 40] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -646,11 +664,12 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 39] = [
     SEARCH_LIMIT_SETTINGS[5].0,
     SEARCH_LIMIT_SETTINGS[6].0,
     SEARCH_LIMIT_SETTINGS[7].0,
-    DOC_VALUES_FORMAT_SETTINGS[0],
-    DOC_VALUES_FORMAT_SETTINGS[1],
-    DOC_VALUES_FORMAT_SETTINGS[2],
-    DOC_VALUES_FORMAT_SETTINGS[3],
-    DOC_VALUES_FORMAT_SETTINGS[4],
+    CODEC_FORMAT_SETTINGS[0],
+    CODEC_FORMAT_SETTINGS[1],
+    CODEC_FORMAT_SETTINGS[2],
+    CODEC_FORMAT_SETTINGS[3],
+    CODEC_FORMAT_SETTINGS[4],
+    CODEC_FORMAT_SETTINGS[5],
     INDEX_CODEC,
     crate::time_series::SETTINGS[0],
     crate::time_series::SETTINGS[1],
@@ -868,7 +887,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_MODE
             || key == INDEX_ROUTING_PATH
             || is_search_limit(key)
-            || DOC_VALUES_FORMAT_SETTINGS.contains(&key.as_str())
+            || CODEC_FORMAT_SETTINGS.contains(&key.as_str())
             || key == INDEX_CODEC
             || crate::time_series::SETTINGS.contains(&key.as_str());
         match key.as_str() {
@@ -1040,7 +1059,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_search_limit(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
-                k if DOC_VALUES_FORMAT_SETTINGS.contains(&k) => {
+                k if CODEC_FORMAT_SETTINGS.contains(&k) => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
                     out.codec_settings.push((key.clone(), text));

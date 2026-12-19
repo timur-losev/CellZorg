@@ -283,11 +283,16 @@ pub fn postings_resolver(
     let suffix = format!("{fmt}_{sfx}");
     let bfm = seg.load(&format!("_{suffix}.bfm"))?;
     let meta = read_meta(&bfm, &seg.seg_id, &suffix)?;
-    Ok(meta
-        .groups
-        .iter()
-        .find(|g| g.postings_format == "Lucene104" && g.field_numbers.contains(&info.number))
-        .map(|g| core_codec_lucene::reader::ResolvedPostings::Lucene104(g.suffix.clone())))
+    use core_codec_lucene::reader::ResolvedPostings;
+    Ok(meta.groups.iter().find(|g| g.field_numbers.contains(&info.number)).and_then(|g| {
+        match g.postings_format.as_str() {
+            "Lucene104" => Some(ResolvedPostings::Lucene104(g.suffix.clone())),
+            crate::es812_postings::CODEC_NAME => {
+                Some(ResolvedPostings::Codec(g.suffix.clone(), &crate::es812_postings::READER))
+            }
+            _ => None,
+        }
+    }))
 }
 
 #[cfg(test)]

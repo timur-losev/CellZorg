@@ -62,6 +62,46 @@ pub enum ResolvedPostings {
     /// nowhere on disk: the format's reader derives the terms from other
     /// data of the segment, as this function does
     Derived(TermsDeriver),
+    /// in the files of this suffix, written by a postings format the codec
+    /// layer above reads
+    Codec(String, &'static dyn PostingsCodec),
+}
+
+/// The terms of a field as a postings format's reader gives them: every
+/// term's state in term order, and the field's Terms statistics.
+#[derive(Debug, Clone, Default)]
+pub struct CodecTerms {
+    pub terms: Vec<(Vec<u8>, IntBlockTermState)>,
+    pub doc_count: u64,
+    pub sum_total_term_freq: u64,
+    pub sum_doc_freq: u64,
+}
+
+/// The reader of a postings format of another codec (its FieldsProducer):
+/// the terms of a field from the format's files under `suffix`, and the
+/// postings and positions of a term from its .doc and .pos files (which
+/// the segment reader loads once and checks with `check_doc_file` and
+/// `check_pos_file`).
+pub trait PostingsCodec: Sync + std::fmt::Debug {
+    fn read_field(&self, seg: &SegmentHandle, suffix: &str, info: &FieldInfo) -> Result<Option<CodecTerms>, BoxErr>;
+    fn check_doc_file(&self, doc: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &str) -> Result<(), BoxErr>;
+    fn check_pos_file(&self, pos: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &str) -> Result<(), BoxErr>;
+    /// (doc, freq) of every document of the term, in doc order
+    fn postings(&self, doc: &[u8], info: &FieldInfo, state: &IntBlockTermState) -> Result<Vec<(i32, i32)>, BoxErr>;
+    /// the positions of the term in each document of `plist`
+    fn positions(
+        &self,
+        pos: &[u8],
+        info: &FieldInfo,
+        state: &IntBlockTermState,
+        plist: &[(i32, i32)],
+    ) -> Result<Vec<Vec<i32>>, BoxErr>;
+}
+
+/// Where the postings of a field with terms on disk are.
+enum PostingsSource {
+    Lucene104(String),
+    Codec(String, &'static dyn PostingsCodec),
 }
 
 /// The terms of a field whose postings format derives them (its
@@ -390,16 +430,17 @@ impl SegmentHandle {
 
     /// Resolve the Lucene104 postings suffix of a field; None when its
     /// format keeps no terms on disk.
-    fn postings_suffix(&self, info: &FieldInfo) -> Result<Option<String>, BoxErr> {
+    fn postings_source(&self, info: &FieldInfo) -> Result<Option<PostingsSource>, BoxErr> {
         let fmt = info
             .attributes
             .get("PerFieldPostingsFormat.format")
             .ok_or_else(|| format!("field {} has no postings format", info.name))?;
         let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
         match fmt.as_str() {
-            "Lucene104" => Ok(Some(format!("{fmt}_{sfx}"))),
+            "Lucene104" => Ok(Some(PostingsSource::Lucene104(format!("{fmt}_{sfx}")))),
             other => match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
-                Some(ResolvedPostings::Lucene104(suffix)) => Ok(Some(suffix)),
+                Some(ResolvedPostings::Lucene104(suffix)) => Ok(Some(PostingsSource::Lucene104(suffix))),
+                Some(ResolvedPostings::Codec(suffix, codec)) => Ok(Some(PostingsSource::Codec(suffix, codec))),
                 Some(ResolvedPostings::Derived(_)) => Ok(None),
                 None => Err(format!("postings format {other} not supported by the search reader").into()),
             },
@@ -418,6 +459,43 @@ impl SegmentHandle {
         })
     }
 
+    /// A field's terms as another codec's postings format reads them, with
+    /// the field's norms.
+    fn load_codec_field(
+        &mut self,
+        info: &FieldInfo,
+        suffix: &str,
+        codec: &'static dyn PostingsCodec,
+    ) -> Result<Option<FieldSearchData>, BoxErr> {
+        let Some(read) = codec.read_field(self, suffix, info)? else {
+            return Ok(None);
+        };
+        Ok(Some(FieldSearchData {
+            terms: read.terms.into_iter().collect(),
+            norms: self.norms_by_doc(info)?,
+            doc_count: read.doc_count,
+            sum_total_term_freq: read.sum_total_term_freq,
+            sum_doc_freq: read.sum_doc_freq,
+        }))
+    }
+
+    /// A field's norm per document (1 where it has none).
+    fn norms_by_doc(&self, info: &FieldInfo) -> Result<Vec<i64>, BoxErr> {
+        let mut norm_by_doc = vec![1i64; self.max_doc as usize];
+        if !info.omit_norms {
+            let nvm = self.load(".nvm")?;
+            let nvd = self.load(".nvd")?;
+            norms::check_data_file(&nvd, &self.seg_id)?;
+            let entries = norms::read_meta(&nvm, &self.seg_id)?;
+            if let Some(e) = entries.get(&info.number) {
+                for (doc, v) in norms::read_norms(&nvd, e, self.max_doc)? {
+                    norm_by_doc[doc as usize] = v;
+                }
+            }
+        }
+        Ok(norm_by_doc)
+    }
+
     /// A field's derived terms as the searcher reads terms: a term state
     /// per term (doc_start_fp: the term's index into derived_postings).
     fn load_derived_field(&mut self, info: &FieldInfo, deriver: TermsDeriver) -> Result<Option<FieldSearchData>, BoxErr> {
@@ -433,6 +511,7 @@ impl SegmentHandle {
                 pay_start_fp: 0,
                 singleton_doc_id: -1,
                 last_pos_block_offset: -1,
+                skip_offset: -1,
             };
             postings.push(docs);
             terms.insert(term, state);
@@ -447,9 +526,9 @@ impl SegmentHandle {
         }))
     }
 
-    /// The Lucene104 suffix of a field whose term states were read.
-    fn terms_suffix(&self, info: &FieldInfo) -> Result<String, BoxErr> {
-        self.postings_suffix(info)?.ok_or_else(|| format!("field {} keeps no postings", info.name).into())
+    /// Where the postings of a field whose term states were read are.
+    fn terms_source(&self, info: &FieldInfo) -> Result<PostingsSource, BoxErr> {
+        self.postings_source(info)?.ok_or_else(|| format!("field {} keeps no postings", info.name).into())
     }
 
     pub fn set_postings_resolver(&mut self, resolver: PostingsResolver) {
@@ -537,11 +616,15 @@ impl SegmentHandle {
         if !info.attributes.contains_key("PerFieldPostingsFormat.format") {
             return Ok(None);
         }
-        let Some(suffix) = self.postings_suffix(&info)? else {
-            return match self.terms_deriver(&info)? {
-                Some(deriver) => self.load_derived_field(&info, deriver),
-                None => Ok(None),
-            };
+        let suffix = match self.postings_source(&info)? {
+            Some(PostingsSource::Lucene104(suffix)) => suffix,
+            Some(PostingsSource::Codec(suffix, codec)) => return self.load_codec_field(&info, &suffix, codec),
+            None => {
+                return match self.terms_deriver(&info)? {
+                    Some(deriver) => self.load_derived_field(&info, deriver),
+                    None => Ok(None),
+                };
+            }
         };
         let tmd = self.load(&format!("_{suffix}.tmd"))?;
         let tim = self.load(&format!("_{suffix}.tim"))?;
@@ -557,22 +640,9 @@ impl SegmentHandle {
         terms::enumerate_terms(&tim, root_fp, &info, &mut entries)?;
         let terms_map: BTreeMap<Vec<u8>, IntBlockTermState> =
             entries.into_iter().map(|e| (e.term, e.state)).collect();
-
-        let mut norm_by_doc = vec![1i64; self.max_doc as usize];
-        if !info.omit_norms {
-            let nvm = self.load(".nvm")?;
-            let nvd = self.load(".nvd")?;
-            norms::check_data_file(&nvd, &self.seg_id)?;
-            let entries = norms::read_meta(&nvm, &self.seg_id)?;
-            if let Some(e) = entries.get(&info.number) {
-                for (doc, v) in norms::read_norms(&nvd, e, self.max_doc)? {
-                    norm_by_doc[doc as usize] = v;
-                }
-            }
-        }
         Ok(Some(FieldSearchData {
             terms: terms_map,
-            norms: norm_by_doc,
+            norms: self.norms_by_doc(&info)?,
             doc_count: meta.doc_count as u64,
             sum_total_term_freq: meta.sum_total_term_freq as u64,
             sum_doc_freq: meta.sum_doc_freq as u64,
@@ -586,13 +656,24 @@ impl SegmentHandle {
             return Ok(docs.iter().map(|&d| (d, 1)).collect());
         }
         let info = self.field(name).ok_or("unknown field")?.clone();
-        let suffix = self.terms_suffix(&info)?;
+        let (suffix, codec) = match self.terms_source(&info)? {
+            PostingsSource::Lucene104(suffix) => (suffix, None),
+            PostingsSource::Codec(suffix, codec) => (suffix, Some(codec)),
+        };
         if !self.doc_file_cache.contains_key(&suffix) {
             let doc = self.load(&format!("_{suffix}.doc"))?;
-            postings::check_doc_file(&doc, &self.seg_id, &suffix)?;
+            match codec {
+                Some(c) => c.check_doc_file(&doc, &self.seg_id, &suffix)?,
+                None => {
+                    postings::check_doc_file(&doc, &self.seg_id, &suffix)?;
+                }
+            }
             self.doc_file_cache.insert(suffix.clone(), doc);
         }
-        Ok(postings::read_postings(&self.doc_file_cache[&suffix], &info, state)?)
+        match codec {
+            Some(c) => c.postings(&self.doc_file_cache[&suffix], &info, state),
+            None => Ok(postings::read_postings(&self.doc_file_cache[&suffix], &info, state)?),
+        }
     }
 
     /// Positions aligned with `plist` for a positional field.
@@ -603,13 +684,24 @@ impl SegmentHandle {
         plist: &[(i32, i32)],
     ) -> Result<Vec<Vec<i32>>, BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
-        let suffix = self.terms_suffix(&info)?;
+        let (suffix, codec) = match self.terms_source(&info)? {
+            PostingsSource::Lucene104(suffix) => (suffix, None),
+            PostingsSource::Codec(suffix, codec) => (suffix, Some(codec)),
+        };
         if !self.pos_file_cache.contains_key(&suffix) {
             let pos = self.load(&format!("_{suffix}.pos"))?;
-            positions::check_pos_file(&pos, &self.seg_id, &suffix)?;
+            match codec {
+                Some(c) => c.check_pos_file(&pos, &self.seg_id, &suffix)?,
+                None => {
+                    positions::check_pos_file(&pos, &self.seg_id, &suffix)?;
+                }
+            }
             self.pos_file_cache.insert(suffix.clone(), pos);
         }
-        Ok(positions::read_positions(&self.pos_file_cache[&suffix], &info, state, plist)?)
+        match codec {
+            Some(c) => c.positions(&self.pos_file_cache[&suffix], &info, state, plist),
+            None => Ok(positions::read_positions(&self.pos_file_cache[&suffix], &info, state, plist)?),
+        }
     }
 
     /// The norms of a field for the docs that have one (NormsProducer);

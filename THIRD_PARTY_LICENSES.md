@@ -28,5 +28,22 @@ Copyright (C) 2008 The Guava Authors.
 Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
 
+## Apache Lucene (via Elasticsearch)
+
+`crates/es-codec/src/es812_postings.rs` and
+`crates/es-codec/src/lucene90_terms_writer.rs` are derived from
+Elasticsearch's copies of Lucene code in
+`server/src/main/java/org/elasticsearch/index/codec/postings/`
+(elastic/elasticsearch v9.6.0): `ES812PostingsFormat.java`,
+`ES812PostingsWriter.java`, `ES812SkipWriter.java`,
+`ES812PostingsReader.java`, `PForUtil.java` and
+`Lucene90BlockTreeTermsWriter.java`. Their own headers carry the Apache
+License rather than the license of the files around them.
+
+Copyright © The Apache Software Foundation.
+Modifications copyright (C) 2022, 2025 Elasticsearch B.V.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)

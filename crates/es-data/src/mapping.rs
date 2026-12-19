@@ -284,6 +284,9 @@ pub struct Echo {
     /// its default, which depends on the index mode
     /// (Mapping::apply_index_defaults).
     pub index_given: Option<bool>,
+    /// text: `norms` as given; without it the parameter takes the index
+    /// mode's default (Mapping::default_text_norms)
+    pub norms_given: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -838,10 +841,19 @@ impl Mapping {
         }
     }
 
+    /// TextFieldMapper's `norms` default for an index created on or after
+    /// DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB: off in the columnar
+    /// index modes (of those taken here: time_series), except the
+    /// search-optimized ones.
+    pub fn default_text_norms(&self) -> bool {
+        self.time_series.is_none()
+    }
+
     /// The `index` parameter of every field that does not give it takes
     /// this index mode's default (the builders read the index settings
     /// while they parse; this model parses without them and applies the
-    /// mode afterwards). A dense_vector field keeps its own default.
+    /// mode afterwards), and so does a text field's `norms`. A
+    /// dense_vector field keeps its own `index` default.
     pub fn apply_index_defaults(&mut self) {
         let mut root = std::mem::replace(&mut self.root, ObjectMapping::new(""));
         for child in root.properties.values_mut() {
@@ -856,6 +868,10 @@ impl Mapping {
         fn apply(m: &Mapping, f: &mut FieldMapping) {
             if f.echo.index_given.is_none() && !matches!(f.kind, LeafKind::DenseVector(_)) {
                 f.index = m.default_index(f);
+            }
+            let norms_given = f.echo.norms_given;
+            if let (None, LeafKind::Text { norms, .. }) = (norms_given, &mut f.kind) {
+                *norms = m.default_text_norms();
             }
         }
         match mapper {
@@ -1961,7 +1977,11 @@ fn parse_leaf(
             }
             ("meta", _) => f.echo.meta = parse_meta(name, v)?,
             ("eager_global_ordinals", _) => f.echo.eager_global_ordinals = bool_param(v, k)?,
-            ("norms", LeafKind::Text { norms, .. } | LeafKind::Keyword { norms, .. }) => *norms = bool_param(v, k)?,
+            ("norms", LeafKind::Text { norms, .. }) => {
+                *norms = bool_param(v, k)?;
+                f.echo.norms_given = Some(*norms);
+            }
+            ("norms", LeafKind::Keyword { norms, .. }) => *norms = bool_param(v, k)?,
             ("index_options", LeafKind::Text { index_options: io, .. }) => {
                 *io = match restricted(v, k, &["positions", "docs", "freqs", "offsets"])?.as_str() {
                     "docs" => IndexOptionsParam::Docs,

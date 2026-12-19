@@ -215,8 +215,9 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if *index_options != IndexOptionsParam::Positions {
                 put("index_options", index_options_name(*index_options).into());
             }
-            if !*norms {
-                put("norms", false.into());
+            // Parameter.isConfigured: given, and not the mode's default
+            if *norms != m.default_text_norms() {
+                put("norms", (*norms).into());
             }
             // TextParams.Analyzers: each analyzer defaults to the one before
             // it; the serializer checks also write a default value whenever
@@ -451,5 +452,27 @@ mod tests {
             r#"{"_doc":{"dynamic":"strict","properties":{"f":{"type":"boolean","meta":{"a":"1","b":"2"},"null_value":true},"t":{"type":"text","analyzer":"default","search_analyzer":"standard"}}}}"#
         );
         assert_eq!(source(json!({})), r#"{"_doc":{}}"#);
+    }
+
+    #[test]
+    fn text_norms_follow_the_index_mode_default() {
+        let v = json!({"properties": {"a": {"type": "text"}, "b": {"type": "text", "norms": false}, "c": {"type": "text", "norms": true}}});
+        let mut m = Mapping::parse(&v).unwrap();
+        m.time_series = Some(crate::mapping::TimeSeriesSettings {
+            index: "i".into(),
+            start_ms: 0,
+            end_ms: 1,
+            synthetic_id: false,
+        });
+        m.apply_index_defaults();
+        let norms = |name: &str| match m.lookup(name).unwrap().kind {
+            crate::mapping::LeafKind::Text { norms, .. } => norms,
+            _ => unreachable!(),
+        };
+        assert_eq!((norms("a"), norms("b"), norms("c")), (false, false, true));
+        assert_eq!(
+            String::from_utf8(mapping_source_bytes(&m)).unwrap(),
+            r#"{"_doc":{"properties":{"a":{"type":"text"},"b":{"type":"text"},"c":{"type":"text","norms":true}}}}"#
+        );
     }
 }

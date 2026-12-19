@@ -1011,6 +1011,62 @@ SHARDS["tsdb_docs2"] = 2
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
 FULL_LAYOUT = {"close", "close2"}
+# the legacy postings format (ES812Postings) in a standard index: the
+# `_id` bloom filter's delegate too; terms over more than eight blocks of
+# documents (two skip levels) and a block of positions, dictionaries of
+# several blocks, then merges
+MAPPINGS["es812"] = {"properties": {"body": {"type": "text"}, "tag": {"type": "keyword"},
+                                    "few": {"type": "text", "index_options": "freqs"},
+                                    "ids": {"type": "keyword", "index_options": "docs"}, "n": {"type": "long"}}}
+SETTINGS["es812"] = {"index.use_legacy_postings_format": True}
+_ES812_WORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"]
+
+
+def _es812_doc(i):
+    body = " ".join("common" if k % 4 == 0 else _ES812_WORDS[(i + k * 3) % 10] for k in range(1 + (i * 7) % 13))
+    if i % 11 == 0:
+        body += " rare%d" % i
+    return {"body": body, "tag": "t%05d" % ((i * 7919) % 10007), "few": "x%d y" % (i % 3), "ids": "u%d" % (i // 2), "n": i}
+
+
+def _es812_bulk(start, n):
+    return "".join('{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(_es812_doc(i))) for i in range(start, start + n))
+
+
+SCENARIOS["es812"] = [
+    ("index 0..1499", "POST", "/_bulk", None, _es812_bulk(0, 1500)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 1500..1799", "POST", "/_bulk", None, _es812_bulk(1500, 300)),
+    ("overwrite 3", "PUT", "/_doc/3", {"body": "common common common words", "tag": "t3"}, None),
+    ("delete 4", "DELETE", "/_doc/4", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+SCENARIOS["es812_flush"] = SCENARIOS["es812"][:7]
+MAPPINGS["es812_flush"] = MAPPINGS["es812"]
+SETTINGS["es812_flush"] = SETTINGS["es812"]
+# a time_series index's text field: ES812Postings is the default postings
+# format of the mode (index.use_legacy_postings_format)
+MAPPINGS["tsdb_text"] = {"properties": dict(MAPPINGS["tsdb_docs"]["properties"], msg={"type": "text"})}
+SETTINGS["tsdb_text"] = SETTINGS["tsdb_docs"]
+
+
+def _ts_text_bulk(start, n):
+    return "".join('{"create":{}}\n%s\n' % json.dumps(dict(_ts_doc(i), msg="request %d from h%d took %d ms" % (i, i % 13, i % 50)))
+                   for i in range(start, start + n))
+
+
+SCENARIOS["tsdb_text"] = [
+    ("create 0..299", "POST", "/_bulk", None, _ts_text_bulk(0, 300)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("create 300..309", "POST", "/_bulk", None, _ts_text_bulk(300, 10)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 
 
 def call(base, method, path, body=None, raw=None):

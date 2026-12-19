@@ -195,6 +195,11 @@ pub struct TermEntry {
     pub state: IntBlockTermState,
 }
 
+/// A postings format's PostingsReaderBase.decodeTerm: reads the term's
+/// metadata from its block's metadata bytes into the state (which carries
+/// the term's statistics); `absolute` for the first term of a block.
+pub type DecodeTerm = fn(&mut ByteSliceInput, &FieldInfo, &mut IntBlockTermState, bool) -> Result<()>;
+
 /// Depth-first enumeration of all terms of one field, in sorted order.
 /// `tim` is the WHOLE .tim virtual file (header included; fps are absolute);
 /// `root_block_fp` comes from trie_root_block_fp over the .tip slice.
@@ -204,7 +209,20 @@ pub fn enumerate_terms(
     info: &FieldInfo,
     out: &mut Vec<TermEntry>,
 ) -> Result<()> {
-    visit_block(tim, root_block_fp, &[], info, out)
+    visit_block(tim, root_block_fp, &[], info, decode_term, out)
+}
+
+/// The same walk with another postings format's term metadata: the blocks
+/// of the Lucene 9.0 BlockTree dictionary (SegmentTermsEnumFrame.loadBlock
+/// and decodeMetaData of lucene90/blocktree) are laid out as these.
+pub fn enumerate_terms_with(
+    tim: &[u8],
+    root_block_fp: u64,
+    info: &FieldInfo,
+    decode: DecodeTerm,
+    out: &mut Vec<TermEntry>,
+) -> Result<()> {
+    visit_block(tim, root_block_fp, &[], info, decode, out)
 }
 
 fn visit_block(
@@ -212,6 +230,7 @@ fn visit_block(
     mut fp: u64,
     prefix: &[u8],
     info: &FieldInfo,
+    decode: DecodeTerm,
     out: &mut Vec<TermEntry>,
 ) -> Result<()> {
     // floor chain: blocks follow each other until isLastInFloor
@@ -295,7 +314,7 @@ fn visit_block(
 
             if is_sub_block {
                 let sub_fp = fp - sub_code as u64;
-                visit_block(tim, sub_fp, &term, info, out)?;
+                visit_block(tim, sub_fp, &term, info, decode, out)?;
             } else {
                 // decodeStats
                 let (doc_freq, total_term_freq) = if singleton_run > 0 {
@@ -318,7 +337,7 @@ fn visit_block(
                 };
                 state.doc_freq = doc_freq;
                 state.total_term_freq = total_term_freq;
-                decode_term(&mut meta, info, &mut state, absolute)?;
+                decode(&mut meta, info, &mut state, absolute)?;
                 absolute = false;
                 out.push(TermEntry {
                     term,

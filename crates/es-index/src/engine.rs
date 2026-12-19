@@ -2421,6 +2421,7 @@ mod tests {
                 )),
                 zstd_stored_fields: false,
                 synthetic_id: None,
+                es812_postings: false,
             },
             ..EngineSettings::default()
         };
@@ -2483,6 +2484,56 @@ mod tests {
         assert_eq!(leaf.seg.binary_dv_by_doc("b").unwrap().unwrap(), [None, None, Some(vec![1, 2, 1, 2])]);
         drop(reader);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"t": "b", "n": [3, 1]}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn legacy_postings_format_round_trips_through_flush_and_merge() {
+        let shard = temp_shard("es812");
+        let m = serde_json::json!({"properties": {"body": {"type": "text"}, "tag": {"type": "keyword"}}});
+        let settings = EngineSettings {
+            compound: false,
+            codec: es_codec::es_writer::CodecOptions { es812_postings: true, ..Default::default() },
+            ..EngineSettings::default()
+        };
+        let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&m).unwrap()), settings).unwrap();
+        // a term in more than a block of documents (skip data) and with
+        // more than a block of positions
+        for i in 0..300 {
+            let doc = format!(r#"{{"body": "w{} common common", "tag": "t{}"}}"#, i % 3, i % 2);
+            e.index(&op(&i.to_string(), doc.as_bytes())).unwrap();
+            if i == 149 {
+                e.flush(false).unwrap();
+            }
+        }
+        e.flush(false).unwrap();
+        let on_disk = files(&shard.join("index"));
+        for name in ["_0_ES812Postings_0.doc", "_0_ES812Postings_0.pos", "_0_0.tim", "_1_ES812Postings_0.tmd"] {
+            assert!(on_disk.iter().any(|f| f == name), "{name} in {on_disk:?}");
+        }
+        assert!(!on_disk.iter().any(|f| f.ends_with(".psm")), "{on_disk:?}");
+        let read = |e: &mut Engine| -> Vec<(usize, Vec<i32>, usize)> {
+            e.refresh(Scope::External).unwrap();
+            let mut reader = e.open_reader(Scope::External).unwrap();
+            let mut out = Vec::new();
+            for leaf in &mut reader.leaves {
+                let format = |name: &str| leaf.seg.field(name).unwrap().attributes["PerFieldPostingsFormat.format"].clone();
+                assert_eq!(format("body"), "ES812Postings");
+                assert_eq!(format("_id"), "ES87BloomFilter");
+                let body = leaf.seg.all_postings("body").unwrap().unwrap();
+                let common = &body.iter().find(|(t, _)| t == b"common").unwrap().1;
+                assert!(common.iter().all(|(_, freq, positions)| *freq == 2 && positions == &[1, 2]));
+                let ids = leaf.seg.all_postings("_id").unwrap().unwrap();
+                let tag = leaf.seg.all_postings("tag").unwrap().unwrap();
+                out.push((common.len(), tag.iter().map(|(_, p)| p.len() as i32).collect(), ids.len()));
+            }
+            out
+        };
+        assert_eq!(read(&mut e), [(150, vec![75, 75], 150), (150, vec![75, 75], 150)]);
+        e.force_merge(true, 1, false, "u").unwrap();
+        assert_eq!(read(&mut e), [(300, vec![150, 150], 300)]);
+        assert_eq!(e.get_from_searcher("7").unwrap().unwrap().source, br#"{"body": "w1 common common", "tag": "t1"}"#);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }
