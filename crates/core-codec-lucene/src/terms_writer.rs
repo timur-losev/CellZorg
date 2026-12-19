@@ -328,7 +328,10 @@ impl<'a> TermsWriter<'a> {
             let prefix_top_size = self.pending.len() - self.prefix_starts[i];
             if prefix_top_size >= MIN_ITEMS_IN_BLOCK {
                 self.write_blocks(i + 1, prefix_top_size);
-                self.prefix_starts[i] -= prefix_top_size - 1;
+                // Lucene's int goes negative here when the blocks written
+                // reach below this prefix's start; the entry is not read
+                // again before a later term resets it, so it wraps
+                self.prefix_starts[i] = self.prefix_starts[i].wrapping_sub(prefix_top_size - 1);
             }
         }
         if self.prefix_starts.len() < text.len() {

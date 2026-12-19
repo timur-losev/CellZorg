@@ -1348,4 +1348,44 @@ mod tests {
         let empty = build_postings_group(&id, "Lucene104_0", &[(1, field(&[]))], true);
         assert!(!empty.tmd.is_empty());
     }
+
+    #[test]
+    fn a_block_below_its_prefix_start_round_trips() {
+        // thirty terms under "a" (three sub-prefixes of ten, each too few
+        // for a block), then "b": closing "a" writes the thirty from the
+        // first pending entry, and Lucene's prefixStarts[0] goes negative
+        use crate::field_infos::{DocValuesType, FieldInfo, IndexOptions};
+        let names: Vec<String> = (0..30).map(|i| format!("a{i:02}")).chain(["b".to_string()]).collect();
+        let terms: Vec<&str> = names.iter().map(String::as_str).collect();
+        let id = [7u8; ID_LENGTH];
+        let group = build_postings_group(&id, "Lucene104_0", &[(0, field(&terms))], true);
+        let lookup = |n: i32| (n == 0).then_some(IndexOptions::DocsAndFreqsAndPositions);
+        let meta = crate::terms::read_terms_meta(&group.tmd, &id, "Lucene104_0", &lookup).unwrap();
+        assert_eq!(meta[0].num_terms, 31);
+        let info = FieldInfo {
+            name: "f".into(),
+            number: 0,
+            store_term_vector: false,
+            omit_norms: false,
+            store_payloads: false,
+            soft_deletes: false,
+            parent_field: false,
+            index_options: IndexOptions::DocsAndFreqsAndPositions,
+            doc_values: DocValuesType::None,
+            doc_values_skip_index: 0,
+            dv_gen: -1,
+            attributes: Default::default(),
+            point_data_dims: 0,
+            point_index_dims: 0,
+            point_num_bytes: 0,
+            vector_dimension: 0,
+            vector_encoding: 1,
+            vector_similarity: 0,
+        };
+        let root = crate::terms::trie_root_block_fp(&group.tip, &meta[0]).unwrap();
+        let mut read = Vec::new();
+        crate::terms::enumerate_terms(&group.tim, root, &info, &mut read).unwrap();
+        let read: Vec<&[u8]> = read.iter().map(|t| t.term.as_slice()).collect();
+        assert_eq!(read, terms.iter().map(|t| t.as_bytes()).collect::<Vec<_>>());
+    }
 }
