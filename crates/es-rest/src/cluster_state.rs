@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   rest/action/admin/cluster/RestClusterStateAction.java (prepareRequest,
+//     RestClusterStateResponse)
+//   action/admin/cluster/state/ClusterStateRequest.java (defaults)
+//   action/admin/cluster/state/TransportClusterStateAction.java
+//     (localClusterStateOperation, buildResponse)
+//   cluster/ClusterState.java (Metric, toXContentChunked, blocksXContentSingleProject,
+//     indexRoutingTableXContent)
+//   cluster/block/ClusterBlock.java (toXContent)
+//   cluster/metadata/Metadata.java, cluster/metadata/ProjectMetadata.java
+//     (toXContentChunked in the API context, single-project format)
+//   cluster/metadata/IndexMetadata.java (Builder.toXContent, API context)
+//   cluster/metadata/IndexTemplateMetadata.java (Builder.toXContentWithTypes)
+//   cluster/routing/ShardRouting.java, UnassignedInfo.java, AllocationId.java,
+//     RelocationFailureInfo.java, RecoverySource.java (toXContent)
+//   cluster/routing/RoutingNodes.java (unassigned and per-node shards)
+//   cluster/version/CompatibilityVersions.java, cluster/ClusterFeatures.java (toXContent)
+//
+// `GET /_cluster/state[/{metric}[/{index}]]` of the single-node cluster
+// this node leads. What the state holds here:
+// - nodes: this node alone, the elected master; it declares no node
+//   features and has no system index mappings (DIVERGENCES D-0034);
+// - blocks: the blocks of each index (no global block is ever set);
+// - metadata: the persisted global metadata and the indices' metadata;
+// - routing: every primary started on this node, every replica unassigned
+//   (es-index records why and since when);
+// - no cluster state customs: this node runs none of the services that add
+//   them (health metadata, snapshots and restores in progress).
+// Indices and the members of Elasticsearch's hash maps (blocks by index,
+// customs, routing nodes) come out in name order (DIVERGENCES D-0011).
+
+use std::time::{Duration, Instant};
+
+use es_codec::index_metadata::{IndexMetadata, SettingValue};
+use es_codec::smile::SmileValue;
+use es_index::blocks::{BlockLevel, ClusterBlock};
+use es_index::errors::EsException;
+use es_index::indices::UnassignedReplica;
+use es_index::templates::java_hash_ordered;
+use serde_json::Value;
+
+use crate::action::Node;
+use crate::http::Response;
+use crate::indices_options::{split_string_by_comma, IndicesOptions};
+use crate::json::{string, value as json_value};
+use crate::resolver::{concrete_index_names, Project};
+use crate::rest::{parse_boolean, RestRequest};
+use crate::settings_xcontent::{to_xcontent, Settings};
+
+/// ClusterStateRequest.DEFAULT_WAIT_FOR_NODE_TIMEOUT
+const DEFAULT_WAIT_FOR_TIMEOUT_MS: i64 = 60_000;
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// TransportVersion.current() of 9.6.0, as CompatibilityVersions prints it
+const TRANSPORT_VERSION: &str = es_codec::index_metadata::TRANSPORT_VERSION;
+
+/// ClusterState.Metric
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Metric {
+    Version,
+    MasterNode,
+    Blocks,
+    Nodes,
+    Metadata,
+    RoutingTable,
+    RoutingNodes,
+    Customs,
+}
+
+const ALL_METRICS: [Metric; 8] = [
+    Metric::Version,
+    Metric::MasterNode,
+    Metric::Blocks,
+    Metric::Nodes,
+    Metric::Metadata,
+    Metric::RoutingTable,
+    Metric::RoutingNodes,
+    Metric::Customs,
+];
+
+impl Metric {
+    fn value(self) -> &'static str {
+        match self {
+            Metric::Version => "version",
+            Metric::MasterNode => "master_node",
+            Metric::Blocks => "blocks",
+            Metric::Nodes => "nodes",
+            Metric::Metadata => "metadata",
+            Metric::RoutingTable => "routing_table",
+            Metric::RoutingNodes => "routing_nodes",
+            Metric::Customs => "customs",
+        }
+    }
+
+    /// Metric.parseString(param, ignoreUnknown=true)
+    fn parse_string(param: &str) -> Vec<Metric> {
+        let mut result = Vec::new();
+        for metric in split_string_by_comma(param) {
+            if metric == "_all" {
+                return ALL_METRICS.to_vec();
+            }
+            if let Some(m) = ALL_METRICS.iter().find(|m| m.value() == metric) {
+                if !result.contains(m) {
+                    result.push(*m);
+                }
+            }
+        }
+        result
+    }
+}
+
+/// RestClusterStateAction.prepareRequest, then the transport action.
+pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    let options = IndicesOptions::from_request(req, IndicesOptions::LENIENT_EXPAND_OPEN)?;
+    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
+    // deprecation warning header is DIVERGENCES D-0006)
+    if req.has_param("local") {
+        req.param_as_bool("local", false)?;
+    }
+    let wait_for_metadata_version =
+        if req.has_param("wait_for_metadata_version") { Some(req.param_as_long("wait_for_metadata_version", 0)?) } else { None };
+    let wait_for_timeout = req.param_as_time("wait_for_timeout")?.unwrap_or(DEFAULT_WAIT_FOR_TIMEOUT_MS);
+    let indices = split_string_by_comma(&req.param("indices").unwrap_or_else(|| "_all".into()));
+    let all_indices = indices.len() == 1 && indices[0] == "_all";
+    // the metric parameter is read again while rendering (a response param)
+    let metrics = Metric::parse_string(&req.param("metric").unwrap_or_else(|| "_all".into()));
+    // settingsFilter.addFilterSettingParams replaces any settings_filter the
+    // request gives with the patterns of the filtered settings; none of the
+    // settings this node holds is filtered
+    let _settings_filter = req.param("settings_filter");
+    let flat_settings = req.param("flat_settings");
+    if req.param_as_bool("multi_project", false)? {
+        return Err(EsException::not_supported("the multi-project cluster state format is not supported yet"));
+    }
+    req.finish_prepare()?;
+    let indices_service = node.indices_service()?;
+
+    // localClusterStateOperation: wait for the metadata version, if asked
+    let deadline = Instant::now() + Duration::from_millis(wait_for_timeout.max(0) as u64);
+    let view = loop {
+        let view = indices_service.state_view();
+        let metadata_version = view.global.as_ref().and_then(|g| g.get("version")).and_then(SmileValue::as_i64).unwrap_or(0);
+        match wait_for_metadata_version {
+            Some(v) if metadata_version < v => {
+                if Instant::now() >= deadline {
+                    let body = format!(r#"{{"wait_for_timed_out":true,"cluster_name":{}}}"#, string(&node.settings.cluster_name));
+                    return Ok(Response::json(200, body));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            _ => break view,
+        }
+    };
+
+    // Settings.toXContent reads flat_settings with paramAsBoolean when the
+    // first settings are written
+    let flat = match flat_settings.as_deref() {
+        None => false,
+        Some("") => true,
+        Some(v) => parse_boolean(v)?,
+    };
+    let project = Project::from_node(node)?;
+    // buildResponse: the indices the request names, resolved
+    let filtered: Option<Vec<String>> = if all_indices {
+        None
+    } else {
+        Some(concrete_index_names(&project, options, true, &indices)?)
+    };
+
+    let mut fields = Vec::new();
+    if wait_for_metadata_version.is_some() {
+        fields.push(r#""wait_for_timed_out":false"#.to_string());
+    }
+    fields.push(format!(r#""cluster_name":{}"#, string(&node.settings.cluster_name)));
+    let global = view.global.as_ref();
+    let cluster_uuid = global.and_then(|g| g.get("cluster_uuid")).and_then(SmileValue::as_str).unwrap_or("_na_").to_string();
+    fields.push(format!(r#""cluster_uuid":{}"#, string(&cluster_uuid)));
+    if metrics.contains(&Metric::Version) {
+        fields.push(format!(r#""version":{}"#, view.version));
+        fields.push(format!(r#""state_uuid":{}"#, string(&view.state_uuid)));
+    }
+    if metrics.contains(&Metric::MasterNode) {
+        fields.push(format!(r#""master_node":{}"#, string(&node.local.id)));
+    }
+    let routing = routing_entries(node, &project, filtered.as_deref())?;
+    if metrics.contains(&Metric::Blocks) {
+        fields.push(format!(r#""blocks":{}"#, blocks_xcontent(&project)));
+    }
+    if metrics.contains(&Metric::Nodes) {
+        fields.push(format!(r#""nodes":{{{}}}"#, node.local.to_xcontent()));
+        // CompatibilityVersions.toXContent: no system index mappings here
+        fields.push(format!(
+            r#""nodes_versions":[{{"node_id":{},"transport_version":{},"mappings_versions":{{}}}}]"#,
+            string(&node.local.id),
+            string(TRANSPORT_VERSION)
+        ));
+        // ClusterFeatures.toXContentChunked
+        fields.push(format!(r#""nodes_features":[{{"node_id":{},"features":[]}}]"#, string(&node.local.id)));
+    }
+    if metrics.contains(&Metric::Metadata) {
+        fields.push(format!(r#""metadata":{}"#, metadata_xcontent(node, &view, &project, filtered.as_deref(), flat, req.human())?));
+    }
+    if metrics.contains(&Metric::RoutingTable) {
+        let members: Vec<String> = routing.iter().map(|r| r.table_xcontent()).collect();
+        fields.push(format!(r#""routing_table":{{"indices":{{{}}}}}"#, members.join(",")));
+    }
+    if metrics.contains(&Metric::RoutingNodes) {
+        // RoutingNodes: the unassigned copies in routing table order, then
+        // each data node with the copies assigned to it
+        let unassigned: Vec<String> = routing.iter().flat_map(|r| r.unassigned_xcontent()).collect();
+        let assigned: Vec<String> = routing.iter().flat_map(|r| r.assigned_xcontent()).collect();
+        fields.push(format!(
+            r#""routing_nodes":{{"unassigned":[{}],"nodes":{{{}:[{}]}}}}"#,
+            unassigned.join(","),
+            string(&node.local.id),
+            assigned.join(",")
+        ));
+    }
+    // Metric::Customs: this node's cluster state has no customs
+    Ok(Response::json(200, format!("{{{}}}", fields.join(","))))
+}
+
+/// ClusterBlock.toXContent
+fn block_xcontent(b: &ClusterBlock) -> String {
+    // the levels are an EnumSet: in ClusterBlockLevel declaration order
+    let order = [BlockLevel::Read, BlockLevel::Write, BlockLevel::MetadataRead, BlockLevel::MetadataWrite, BlockLevel::Refresh];
+    let levels: Vec<String> = order
+        .iter()
+        .filter(|l| b.contains(**l))
+        .map(|l| {
+            string(match l {
+                BlockLevel::Read => "read",
+                BlockLevel::Write => "write",
+                BlockLevel::MetadataRead => "metadata_read",
+                BlockLevel::MetadataWrite => "metadata_write",
+                BlockLevel::Refresh => "refresh",
+            })
+        })
+        .collect();
+    // every index block is non-retryable and persisted
+    format!(r#""{}":{{"description":{},"retryable":false,"levels":[{}]}}"#, b.id, string(b.description), levels.join(","))
+}
+
+/// ClusterState.blocksXContentSingleProject: no global block; the blocks
+/// of each blocked index.
+fn blocks_xcontent(project: &Project) -> String {
+    let mut indices = Vec::new();
+    for (name, meta) in &project.indices {
+        let mut blocks = meta.blocks();
+        if blocks.is_empty() {
+            continue;
+        }
+        blocks.sort_by_key(|b| b.id);
+        let members: Vec<String> = blocks.iter().map(|b| block_xcontent(b)).collect();
+        indices.push(format!("{}:{{{}}}", string(name), members.join(",")));
+    }
+    if indices.is_empty() {
+        "{}".into()
+    } else {
+        format!(r#"{{"indices":{{{}}}}}"#, indices.join(","))
+    }
+}
+
+/// The metadata section (Metadata.toXContentChunked, API context): the
+/// whole metadata, or, when the request names indices, only those (with
+/// the data streams they back and their other backing indices).
+fn metadata_xcontent(
+    node: &Node,
+    view: &es_index::indices::StateView,
+    project: &Project,
+    filtered: Option<&[String]>,
+    flat: bool,
+    human: bool,
+) -> Result<String, EsException> {
+    let global = view.global.as_ref();
+    let get = |k: &str| global.and_then(|g| g.get(k));
+    let mut fields = Vec::new();
+    let cluster_uuid = get("cluster_uuid").and_then(SmileValue::as_str).unwrap_or("_na_");
+    fields.push(format!(r#""cluster_uuid":{}"#, string(cluster_uuid)));
+    // buildResponse copies clusterUUIDCommitted only with the whole metadata
+    let committed = filtered.is_none() && matches!(get("cluster_uuid_committed"), Some(SmileValue::Bool(true)));
+    fields.push(format!(r#""cluster_uuid_committed":{committed}"#));
+    let coordination = get("cluster_coordination").map(SmileValue::to_json).unwrap_or_else(|| serde_json::json!({}));
+    fields.push(format!(r#""cluster_coordination":{}"#, json_value(&coordination)));
+
+    let svc = node.indices_service()?;
+    match filtered {
+        None => {
+            // ProjectMetadata.toXContentChunked: templates, indices, customs
+            let mut templates = Vec::new();
+            for (name, t) in svc.legacy_templates() {
+                let t = t.map_err(|u| u.into_legacy_template_exception(&name))?;
+                templates.push(format!("{}:{}", string(&name), legacy_template_with_types(&t, flat)));
+            }
+            fields.push(format!(r#""templates":{{{}}}"#, templates.join(",")));
+            let names: Vec<String> = project.indices.keys().cloned().collect();
+            fields.push(format!(r#""indices":{{{}}}"#, indices_xcontent(node, &names, flat)?.join(",")));
+            for (name, v) in &view.project {
+                match name.as_str() {
+                    "templates" => {}
+                    "component_template" => fields.push(component_templates_xcontent(svc, flat, human)?),
+                    "index_template" => fields.push(index_templates_xcontent(svc, flat, human)?),
+                    // Metadata.toXContentChunked reports the project's
+                    // persistent tasks with the cluster's (combined)
+                    _ => fields.push(format!("{}:{}", string(name), json_value(&v.to_json()))),
+                }
+            }
+            // cluster customs exposed in the API context, as stored
+            if let Some(SmileValue::Object(md)) = global {
+                for (k, v) in md {
+                    let known = [
+                        "version",
+                        "cluster_uuid",
+                        "cluster_uuid_committed",
+                        "cluster_coordination",
+                        "projects",
+                        "settings",
+                        "hashes_of_consistent_settings",
+                        "reserved_state",
+                        "cluster_persistent_tasks",
+                    ];
+                    if !known.contains(&k.as_str()) {
+                        fields.push(format!("{}:{}", string(k), json_value(&v.to_json())));
+                    }
+                }
+            }
+            let reserved = get("reserved_state").map(SmileValue::to_json).unwrap_or_else(|| serde_json::json!({}));
+            fields.push(format!(r#""reserved_state":{}"#, json_value(&reserved)));
+        }
+        Some(names) => {
+            // an empty project with the indices, their data streams and the
+            // other backing indices of those
+            let mut selected: Vec<String> = Vec::new();
+            let mut streams: Vec<String> = Vec::new();
+            for name in names {
+                match project.indices.get(name).and_then(|m| m.data_stream.clone()) {
+                    Some(ds) => {
+                        if let Some(info) = project.data_streams.get(&ds) {
+                            for i in &info.indices {
+                                if !selected.contains(i) {
+                                    selected.push(i.clone());
+                                }
+                            }
+                        }
+                        if !streams.contains(&ds) {
+                            streams.push(ds);
+                        }
+                    }
+                    None => {
+                        if project.indices.contains_key(name) && !selected.contains(name) {
+                            selected.push(name.clone());
+                        }
+                    }
+                }
+            }
+            selected.sort();
+            fields.push(r#""templates":{}"#.into());
+            fields.push(format!(r#""indices":{{{}}}"#, indices_xcontent(node, &selected, flat)?.join(",")));
+            fields.push(r#""index-graveyard":{"tombstones":[]}"#.into());
+            if !streams.is_empty() {
+                streams.sort();
+                let stored = view.project.iter().find(|(k, _)| k == "data_stream").map(|(_, v)| v.to_json());
+                let defs = stored.as_ref().and_then(|v| v.get("data_stream"));
+                let members: Vec<String> = streams
+                    .iter()
+                    .filter_map(|s| defs.and_then(|d| d.get(s)).map(|d| format!("{}:{}", string(s), json_value(d))))
+                    .collect();
+                fields.push(format!(r#""data_stream":{{"data_stream":{{{}}},"data_stream_aliases":{{}}}}"#, members.join(",")));
+            }
+            fields.push(r#""reserved_state":{}"#.into());
+        }
+    }
+    Ok(format!("{{{}}}", fields.join(",")))
+}
+
+/// ComponentTemplateMetadata.toXContentChunked
+fn component_templates_xcontent(svc: &es_index::indices::IndicesService, flat: bool, human: bool) -> Result<String, EsException> {
+    let mut members = Vec::new();
+    for (name, v) in svc.component_templates() {
+        let t = es_index::templates::ComponentTemplate::from_gateway(&v).map_err(|u| u.into_exception(&name))?;
+        members.push(format!("{}:{}", string(&name), crate::templates::component_template_xcontent(&t, flat, human)));
+    }
+    Ok(format!(r#""component_template":{{"component_template":{{{}}}}}"#, members.join(",")))
+}
+
+/// ComposableIndexTemplateMetadata.toXContentChunked
+/// (hide_registry_installed is no parameter of this API: never hidden)
+fn index_templates_xcontent(svc: &es_index::indices::IndicesService, flat: bool, human: bool) -> Result<String, EsException> {
+    let mut members = Vec::new();
+    for (name, v) in svc.index_templates() {
+        let t = es_index::index_templates::ComposableIndexTemplate::from_gateway(&v);
+        t.modelled(&name)?;
+        members.push(format!("{}:{}", string(&name), crate::templates::index_template_xcontent(&t, flat, human, false)));
+    }
+    Ok(format!(r#""index_template":{{"index_template":{{{}}}}}"#, members.join(",")))
+}
+
+/// IndexTemplateMetadata.Builder.toXContentWithTypes: the mapping keeps its
+/// type (reduceEmptyMapping only drops an empty `_doc`).
+fn legacy_template_with_types(t: &es_index::legacy_templates::IndexTemplateMetadata, flat: bool) -> String {
+    let mut fields = vec![format!(r#""order":{}"#, t.order)];
+    if let Some(v) = t.version {
+        fields.push(format!(r#""version":{v}"#));
+    }
+    fields.push(format!(r#""index_patterns":[{}]"#, t.patterns.iter().map(|p| string(p)).collect::<Vec<_>>().join(",")));
+    fields.push(format!(
+        r#""settings":{{{}}}"#,
+        crate::settings_xcontent::to_xcontent_nullable(t.settings.iter().map(|(k, v)| (k, v.as_ref())), flat)
+    ));
+    let mappings = match &t.mappings {
+        Some(Value::Object(m)) if m.len() == 1 && m.get("_doc").is_some_and(|d| d.as_object().is_some_and(|o| o.is_empty())) => {
+            "{}".to_string()
+        }
+        Some(m) => json_value(m),
+        None => "{}".into(),
+    };
+    fields.push(format!(r#""mappings":{mappings}"#));
+    let aliases: Vec<String> = t.aliases.iter().map(|(n, a)| crate::aliases::alias_xcontent(n, a)).collect();
+    fields.push(format!(r#""aliases":{{{}}}"#, aliases.join(",")));
+    format!("{{{}}}", fields.join(","))
+}
+
+/// The `name:{...}` members of the metadata's indices.
+fn indices_xcontent(node: &Node, names: &[String], flat: bool) -> Result<Vec<String>, EsException> {
+    let svc = node.indices_service()?;
+    let mut out = Vec::new();
+    for name in names {
+        if let Some(index) = svc.get(name) {
+            let md = index.metadata();
+            let body = gateway_body(&md)?;
+            let mapping = match &md.mapping {
+                Some(bytes) => Some(serde_json::from_slice(bytes).map_err(|e| EsException::internal(e.to_string()))?),
+                None => None,
+            };
+            out.push(format!("{}:{}", string(name), index_metadata_api(&body, mapping.as_ref(), flat)));
+        } else if let Some(f) = svc.foreign().get(name) {
+            out.push(format!("{}:{}", string(name), index_metadata_api(&f.metadata, f.mapping.as_ref(), flat)));
+        }
+    }
+    Ok(out)
+}
+
+/// The GATEWAY-context body of an index's metadata (deduplicated mappings).
+fn gateway_body(md: &IndexMetadata) -> Result<Value, EsException> {
+    let doc = es_codec::smile::decode(&md.to_gateway_smile()).map_err(|e| EsException::internal(e.to_string()))?;
+    doc.get(&md.name).cloned().ok_or_else(|| EsException::internal(format!("index metadata of [{}] without its body", md.name)))
+}
+
+/// IndexMetadata.Builder.toXContent in the API context, from the
+/// GATEWAY-context body (the same members in the same order): settings
+/// nested unless flat, the mapping as a map under its type (always
+/// written, empty without a mapping), aliases by name, primary terms by
+/// shard.
+fn index_metadata_api(body: &Value, mapping: Option<&Value>, flat: bool) -> String {
+    let mut fields = Vec::new();
+    let Some(obj) = body.as_object() else {
+        return "{}".into();
+    };
+    let has_mapping = obj.contains_key("mappings") || obj.contains_key("mappings_hash");
+    for (k, v) in obj {
+        match k.as_str() {
+            "settings" => {
+                let mut settings = Settings::new();
+                if let Some(s) = v.as_object() {
+                    for (sk, sv) in s {
+                        let value = match sv {
+                            Value::String(x) => SettingValue::Str(x.clone()),
+                            Value::Array(items) => SettingValue::List(
+                                items.iter().map(|i| i.as_str().map(str::to_string).unwrap_or_else(|| i.to_string())).collect(),
+                            ),
+                            other => SettingValue::Str(other.to_string()),
+                        };
+                        settings.insert(sk.clone(), value);
+                    }
+                }
+                fields.push(format!(r#""settings":{{{}}}"#, to_xcontent(&settings, flat)));
+                if !has_mapping {
+                    fields.push(r#""mappings":{}"#.to_string());
+                }
+            }
+            "mappings" | "mappings_hash" => {
+                // the mapping source is `{"_doc":{...}}`: the type is the
+                // root, its body the mapping, read back with
+                // XContentHelper.convertToMap(ordered=false): every object
+                // a HashMap
+                let rendered = match mapping {
+                    Some(Value::Object(m)) if m.len() == 1 => {
+                        let (ty, inner) = m.iter().next().expect("one member");
+                        format!("{{{}:{}}}", string(ty), json_value(&java_hash_ordered(inner)))
+                    }
+                    Some(m) => format!(r#"{{"_doc":{}}}"#, json_value(&java_hash_ordered(m))),
+                    None => "{}".into(),
+                };
+                fields.push(format!(r#""mappings":{rendered}"#));
+            }
+            "aliases" => {
+                let names: Vec<String> = v.as_object().map(|a| a.keys().map(|n| string(n)).collect()).unwrap_or_default();
+                fields.push(format!(r#""aliases":[{}]"#, names.join(",")));
+            }
+            "primary_terms" => {
+                let terms: Vec<String> = v
+                    .as_array()
+                    .map(|a| a.iter().enumerate().map(|(i, t)| format!(r#""{i}":{}"#, json_value(t))).collect())
+                    .unwrap_or_default();
+                fields.push(format!(r#""primary_terms":{{{}}}"#, terms.join(",")));
+            }
+            _ => fields.push(format!("{}:{}", string(k), json_value(v))),
+        }
+    }
+    format!("{{{}}}", fields.join(","))
+}
+
+/// An index of the routing table: its primaries, started here, and its
+/// unassigned replicas.
+struct IndexRouting {
+    name: String,
+    node_id: String,
+    /// the in-sync allocation id of each shard's primary
+    primaries: Vec<String>,
+    replicas: Vec<UnassignedReplica>,
+}
+
+impl IndexRouting {
+    fn started(&self, shard: usize) -> String {
+        format!(
+            r#"{{"state":"STARTED","primary":true,"node":{},"relocating_node":null,"shard":{shard},"index":{},"allocation_id":{{"id":{}}},"relocation_failure_info":{{"failed_attempts":0}}}}"#,
+            string(&self.node_id),
+            string(&self.name),
+            string(&self.primaries[shard]),
+        )
+    }
+
+    /// ShardRouting.toXContent of an unassigned replica (PeerRecoverySource)
+    fn unassigned(&self, shard: usize, r: &UnassignedReplica) -> String {
+        format!(
+            r#"{{"state":"UNASSIGNED","primary":false,"node":null,"relocating_node":null,"shard":{shard},"index":{},"recovery_source":{{"type":"PEER"}},"recovery_priority":{},"unassigned_info":{{"reason":{},"at":{},"delayed":false,"allocation_status":"no_attempt"}},"relocation_failure_info":{{"failed_attempts":0}}}}"#,
+            string(&self.name),
+            string(r.priority),
+            string(r.reason),
+            // UnassignedInfo.DATE_TIME_FORMATTER: date_optional_time, UTC
+            string(&crate::aggs::format_date_millis(r.at_millis)),
+        )
+    }
+
+    /// ClusterState.indexRoutingTableXContent
+    fn table_xcontent(&self) -> String {
+        let shards: Vec<String> = (0..self.primaries.len())
+            .map(|s| {
+                let mut copies = vec![self.started(s)];
+                copies.extend(self.replicas.iter().map(|r| self.unassigned(s, r)));
+                format!(r#""{s}":[{}]"#, copies.join(","))
+            })
+            .collect();
+        format!(r#"{}:{{"shards":{{{}}}}}"#, string(&self.name), shards.join(","))
+    }
+
+    fn unassigned_xcontent(&self) -> Vec<String> {
+        (0..self.primaries.len()).flat_map(|s| self.replicas.iter().map(move |r| self.unassigned(s, r))).collect()
+    }
+
+    fn assigned_xcontent(&self) -> Vec<String> {
+        (0..self.primaries.len()).map(|s| self.started(s)).collect()
+    }
+}
+
+/// The routing table's indices (all, or those the request names), in name
+/// order.
+fn routing_entries(node: &Node, project: &Project, filtered: Option<&[String]>) -> Result<Vec<IndexRouting>, EsException> {
+    let svc = node.indices_service()?;
+    let mut names: Vec<String> = match filtered {
+        Some(f) => f.iter().filter(|n| project.indices.contains_key(*n)).cloned().collect(),
+        None => project.indices.keys().cloned().collect(),
+    };
+    names.sort();
+    names.dedup();
+    let mut out = Vec::new();
+    for name in names {
+        let (in_sync, replicas): (Value, Vec<UnassignedReplica>) = if let Some(index) = svc.get(&name) {
+            let md = index.metadata();
+            let in_sync = serde_json::to_value(
+                md.in_sync_allocations
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), Value::from(v.clone())))
+                    .collect::<serde_json::Map<String, Value>>(),
+            )
+            .unwrap_or(Value::Null);
+            (in_sync, index.unassigned_replicas())
+        } else if let Some(f) = svc.foreign().get(&name) {
+            let replicas = f
+                .metadata
+                .pointer("/settings/index.number_of_replicas")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1);
+            // an index of the recovered state this node serves read-only
+            let recovered =
+                UnassignedReplica { reason: "CLUSTER_RECOVERED", at_millis: node.local.start_millis, priority: "UNASSIGNED_UNEXPECTED" };
+            (f.metadata.get("in_sync_allocations").cloned().unwrap_or(Value::Null), vec![recovered; replicas])
+        } else {
+            continue;
+        };
+        let shards = project.indices.get(&name).map(|m| m.settings.get("index.number_of_shards")).and_then(|v| match v {
+            Some(SettingValue::Str(s)) => s.parse::<usize>().ok(),
+            _ => None,
+        });
+        let shards = shards.unwrap_or(1);
+        let primaries = (0..shards)
+            .map(|s| {
+                in_sync
+                    .get(s.to_string())
+                    .and_then(Value::as_array)
+                    .and_then(|ids| ids.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        out.push(IndexRouting { name, node_id: node.local.id.clone(), primaries, replicas });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metrics_parse_leniently() {
+        assert_eq!(Metric::parse_string("nodes,bogus,blocks"), vec![Metric::Nodes, Metric::Blocks]);
+        assert_eq!(Metric::parse_string("nodes,_all").len(), 8);
+        assert!(Metric::parse_string("").is_empty());
+    }
+
+    #[test]
+    fn index_metadata_renders_in_the_api_context() {
+        let body = serde_json::json!({
+            "version": 3, "settings": {"index.number_of_shards": "2", "index.uuid": "u"},
+            "mappings_hash": "h", "aliases": {"a1": {}, "a2": {"is_write_index": true}},
+            "primary_terms": [1, 2], "system": false
+        });
+        let mapping = serde_json::json!({"_doc": {"properties": {"f": {"type": "keyword"}}}});
+        assert_eq!(
+            index_metadata_api(&body, Some(&mapping), false),
+            r#"{"version":3,"settings":{"index":{"number_of_shards":"2","uuid":"u"}},"mappings":{"_doc":{"properties":{"f":{"type":"keyword"}}}},"aliases":["a1","a2"],"primary_terms":{"0":1,"1":2},"system":false}"#
+        );
+        let no_mapping = serde_json::json!({
+            "version": 3, "settings": {"index.number_of_shards": "2", "index.uuid": "u"},
+            "aliases": {"a1": {}, "a2": {"is_write_index": true}}, "primary_terms": [1, 2], "system": false
+        });
+        let flat = index_metadata_api(&no_mapping, None, true);
+        assert!(flat
+            .contains(r#""settings":{"index.number_of_shards":"2","index.uuid":"u"},"mappings":{},"aliases""#), "{flat}");
+        // a HashMap puts ignore_above before type
+        let dynamic = serde_json::json!({"_doc": {"properties": {"f": {"type": "keyword", "ignore_above": 256}}}});
+        assert!(index_metadata_api(&body, Some(&dynamic), false).contains(r#"{"ignore_above":256,"type":"keyword"}"#));
+    }
+}

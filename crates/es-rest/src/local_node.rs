@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   cluster/node/DiscoveryNode.java (toXContent, getRolesFromSettings)
+//   cluster/node/DiscoveryNodeRole.java (the built-in roles, isEnabledByDefault)
+//   node/Node.java, node/NodeConstruction.java (node.attr.* attributes)
+//   common/network/NetworkAddress.java (format of a socket address)
+//   index/IndexVersions.java (MINIMUM_COMPATIBLE, current)
+//
+// The local node as the cluster state and the nodes info API describe it:
+// its persistent id, a new ephemeral id each start, its addresses, roles
+// and attributes.
+//
+// The node publishes the host it serves HTTP on. It has no transport layer
+// yet: its transport address is that host at the first port of the default
+// transport.port range (9300), where nothing listens (DIVERGENCES D-0034).
+
+use std::collections::BTreeMap;
+
+use crate::json::string;
+
+/// DiscoveryNodeRole.roles() enabled by default (isEnabledByDefault): every
+/// built-in role but voting_only, index and search, in role-name order (the
+/// node's roles are a sorted set).
+pub const DEFAULT_ROLES: [&str; 11] = [
+    "data",
+    "data_cold",
+    "data_content",
+    "data_frozen",
+    "data_hot",
+    "data_warm",
+    "ingest",
+    "master",
+    "ml",
+    "remote_cluster_client",
+    "transform",
+];
+
+/// The first port of TransportSettings.PORT's default range "9300-9399"
+pub const TRANSPORT_PORT: u16 = 9300;
+/// IndexVersions.MINIMUM_COMPATIBLE of 9.6.0
+pub const MIN_INDEX_VERSION: i32 = 8_000_099;
+/// IndexVersion.current() of 9.6.0
+pub const MAX_INDEX_VERSION: i32 = es_codec::index_metadata::INDEX_VERSION_CURRENT;
+/// Build.current().version()
+pub const VERSION: &str = crate::root::VERSION_NUMBER;
+
+#[derive(Debug, Clone)]
+pub struct LocalNode {
+    /// the persistent node id (NodeEnvironment's node metadata)
+    pub id: String,
+    pub name: String,
+    /// UUIDs.randomBase64UUID at each start
+    pub ephemeral_id: String,
+    /// InetSocketAddress.getHostString of the publish address
+    pub host_name: String,
+    /// InetAddress.getHostAddress of the publish address
+    pub host_address: String,
+    /// TransportAddress.toString
+    pub transport_address: String,
+    /// the HTTP address the node serves (bound and published)
+    pub http_address: String,
+    /// node.attr.* settings, without the prefix
+    pub attributes: BTreeMap<String, String>,
+    pub roles: Vec<&'static str>,
+    /// when the node started (epoch millis): when it recovered the state
+    pub start_millis: i64,
+}
+
+/// The host and port of a socket address as given (`127.0.0.1:9200`,
+/// `[::1]:9200`, `localhost:9200`).
+fn split_host_port(addr: &str) -> (String, Option<u16>) {
+    if let Some(rest) = addr.strip_prefix('[') {
+        if let Some((host, port)) = rest.split_once(']') {
+            return (host.to_string(), port.strip_prefix(':').and_then(|p| p.parse().ok()));
+        }
+    }
+    match addr.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host.to_string(), port.parse().ok()),
+        _ => (addr.to_string(), None),
+    }
+}
+
+/// NetworkAddress.format(InetSocketAddress): an IPv6 address in brackets.
+pub fn format_address(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+impl LocalNode {
+    pub fn new(id: String, settings: &crate::action::NodeSettings) -> LocalNode {
+        let (host, port) = split_host_port(&settings.http_address);
+        let host_address = match host.as_str() {
+            "localhost" => "127.0.0.1".to_string(),
+            h => h.to_string(),
+        };
+        LocalNode {
+            id,
+            name: settings.node_name.clone(),
+            ephemeral_id: es_index::uuids::random_base64_uuid(),
+            host_name: host.clone(),
+            transport_address: format_address(&host_address, TRANSPORT_PORT),
+            http_address: format_address(&host_address, port.unwrap_or(9200)),
+            host_address,
+            attributes: settings.attributes.clone(),
+            roles: DEFAULT_ROLES.to_vec(),
+            start_millis: es_index::shard::now_millis(),
+        }
+    }
+
+    /// DiscoveryNode.toXContent: `"<id>":{...}`
+    pub fn to_xcontent(&self) -> String {
+        let attributes: Vec<String> = self.attributes.iter().map(|(k, v)| format!("{}:{}", string(k), string(v))).collect();
+        let roles: Vec<String> = self.roles.iter().map(|r| string(r)).collect();
+        format!(
+            r#"{}:{{"name":{},"ephemeral_id":{},"transport_address":{},"external_id":{},"attributes":{{{}}},"roles":[{}],"version":{},"min_index_version":{},"max_index_version":{}}}"#,
+            string(&self.id),
+            string(&self.name),
+            string(&self.ephemeral_id),
+            string(&self.transport_address),
+            // DiscoveryNode.getExternalId: the node name unless set
+            string(&self.name),
+            attributes.join(","),
+            roles.join(","),
+            string(VERSION),
+            MIN_INDEX_VERSION,
+            MAX_INDEX_VERSION,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_split_and_format_as_network_address_does() {
+        assert_eq!(split_host_port("127.0.0.1:9203"), ("127.0.0.1".into(), Some(9203)));
+        assert_eq!(split_host_port("[::1]:9200"), ("::1".into(), Some(9200)));
+        assert_eq!(format_address("::1", 9300), "[::1]:9300");
+        assert_eq!(format_address("127.0.0.1", 9300), "127.0.0.1:9300");
+    }
+
+    #[test]
+    fn default_roles_are_sorted() {
+        let mut sorted = DEFAULT_ROLES.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(sorted, DEFAULT_ROLES.to_vec());
+    }
+}

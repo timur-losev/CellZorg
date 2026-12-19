@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   rest/action/admin/cluster/RestNodesInfoAction.java (prepareRequest)
+//   action/admin/cluster/node/info/NodesInfoMetrics.java (Metric)
+//   action/admin/cluster/node/info/NodesInfoResponse.java (toXContent)
+//   rest/action/RestActions.java (buildNodesHeader)
+//   cluster/node/DiscoveryNodes.java (resolveNodes)
+//   monitor/os/OsInfo.java, monitor/os/OsProbe.java (getPrettyName)
+//   monitor/process/ProcessInfo.java, http/HttpInfo.java, ingest/IngestInfo.java
+//   search/aggregations/support/AggregationInfo.java
+//   common/xcontent XContentBuilder.humanReadableField (TimeValue, ByteSizeValue)
+//
+// `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
+// The sections describe this node, not a JVM's:
+// - os: what the JDK reports for the host (os.name, os.arch, os.version as
+//   System.getProperty gives them on the same machine) and its processors;
+// - process: this process's id; memory is never locked;
+// - http: the address it serves and Elasticsearch's default maximum
+//   content length, which the HTTP layer enforces;
+// - plugins and modules: none (the features of Elasticsearch's modules this
+//   node serves are built in); ingest: no processors;
+// - aggregations: the aggregations it serves and their value types.
+// There is no jvm, thread_pool or transport section and no
+// total_indexing_buffer: the node has no JVM, no named thread pools, no
+// transport layer and no indexing buffer controller yet (DIVERGENCES
+// D-0034).
+
+use es_index::errors::EsException;
+
+use crate::action::Node;
+use crate::http::Response;
+use crate::json::string;
+use crate::local_node::LocalNode;
+use crate::rest::{parse_boolean, RestRequest};
+use crate::settings_xcontent::to_xcontent;
+
+/// NodesInfoMetrics.Metric.allMetrics()
+const ALLOWED_METRICS: [&str; 12] = [
+    "settings",
+    "os",
+    "process",
+    "jvm",
+    "thread_pool",
+    "transport",
+    "http",
+    "remote_cluster_server",
+    "plugins",
+    "ingest",
+    "aggregations",
+    "indices",
+];
+
+/// HttpTransportSettings.SETTING_HTTP_MAX_CONTENT_LENGTH default (100mb)
+pub const MAX_CONTENT_LENGTH: u64 = 100 * 1024 * 1024;
+/// monitor.os.refresh_interval and monitor.process.refresh_interval defaults
+const REFRESH_INTERVAL_MS: i64 = 1000;
+
+/// The aggregations this node serves, with their value source types
+/// (AggregationUsageService registrations), both in name order.
+const AGGREGATIONS: [(&str, &[&str]); 9] = [
+    ("avg", &["date", "numeric"]),
+    ("date_histogram", &["date", "numeric"]),
+    ("histogram", &["date", "numeric"]),
+    ("max", &["date", "numeric"]),
+    ("min", &["date", "numeric"]),
+    ("stats", &["date", "numeric"]),
+    ("sum", &["date", "numeric"]),
+    ("terms", &["date", "ip", "keyword", "numeric"]),
+    ("value_count", &["date", "ip", "keyword", "numeric"]),
+];
+
+/// Strings.tokenizeToStringArray(s, ","): trimmed, empty tokens dropped
+fn tokenize(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+/// Regex.simpleMatch
+fn simple_match(pattern: &str, value: &str) -> bool {
+    crate::glob::glob_match(pattern, value)
+}
+
+/// DiscoveryNodes.resolveNodes over this one-node cluster: whether the
+/// local node is selected.
+fn resolve_nodes(local: &LocalNode, ids: &[String]) -> Result<bool, EsException> {
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    let mut selected = false;
+    for id in ids {
+        if id == "_local" || id == "_master" || *id == local.id {
+            selected = true;
+            continue;
+        }
+        if id == "_all" || simple_match(id, &local.name) || simple_match(id, &local.host_address) || simple_match(id, &local.host_name) {
+            selected = true;
+        }
+        if let Some((attr, value)) = id.split_once(':') {
+            let all_roles = [
+                "data",
+                "data_cold",
+                "data_content",
+                "data_frozen",
+                "data_hot",
+                "data_warm",
+                "index",
+                "ingest",
+                "master",
+                "ml",
+                "remote_cluster_client",
+                "search",
+                "transform",
+                "voting_only",
+            ];
+            if all_roles.contains(&attr) {
+                // Booleans.parseBoolean(value, true): the value is never null
+                let add = parse_boolean(value)?;
+                // data matches any data role; a data_ role matches itself or
+                // data; any other role must be held
+                let has = match attr {
+                    "data" => local.roles.iter().any(|r| r.starts_with("data") || *r == "index" || *r == "search"),
+                    r if r.starts_with("data_") => local.roles.iter().any(|x| *x == r || *x == "data"),
+                    r => local.roles.contains(&r),
+                };
+                if has {
+                    selected = add;
+                }
+            } else if attr == "coordinating_only" {
+                // the node holds roles: it is not coordinating-only
+                parse_boolean(value)?;
+            } else {
+                for (k, v) in &local.attributes {
+                    if simple_match(attr, k) && simple_match(value, v) {
+                        selected = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok(selected)
+}
+
+/// RestNodesInfoAction.prepareRequest, then the nodes' responses.
+pub fn nodes_info(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let node_id_param = req.param("nodeId");
+    let metrics_param = req.param("metrics");
+    let (node_ids, metrics): (Vec<String>, Vec<String>) = match (&node_id_param, &metrics_param) {
+        // /_nodes/os: metrics where a node id could be
+        (Some(node_id), None) => {
+            let set = tokenize(node_id);
+            if set.iter().all(|m| ALLOWED_METRICS.contains(&m.as_str())) {
+                (vec!["_all".into()], set)
+            } else {
+                (tokenize(node_id), vec!["_all".into()])
+            }
+        }
+        _ => (
+            tokenize(node_id_param.as_deref().unwrap_or("_all")),
+            tokenize(metrics_param.as_deref().unwrap_or("_all")),
+        ),
+    };
+    let _timeout = req.param_as_time("timeout")?;
+    // response params (Settings.FORMAT_PARAMS); addFilterSettingParams
+    // replaces settings_filter with the filtered settings' patterns, none of
+    // which this node holds
+    let flat_settings = req.param("flat_settings");
+    let _settings_filter = req.param("settings_filter");
+    req.finish_prepare()?;
+    // nodesInfoRequest.all(), or the allowed metrics named (unknown ones
+    // disregarded)
+    let all = metrics.len() == 1 && metrics[0] == "_all";
+    let wants = |m: &str| all || metrics.iter().any(|x| x == m);
+
+    let selected = resolve_nodes(&node.local, &node_ids)?;
+    let human = req.human();
+    let mut nodes = Vec::new();
+    if selected {
+        nodes.push(node_xcontent(node, &wants, human, flat_settings.as_deref())?);
+    }
+    let n = nodes.len();
+    let body = format!(
+        r#"{{"_nodes":{{"total":{n},"successful":{n},"failed":0}},"cluster_name":{},"nodes":{{{}}}}}"#,
+        string(&node.settings.cluster_name),
+        nodes.join(",")
+    );
+    Ok(Response::json(200, body))
+}
+
+/// XContentBuilder.humanReadableField over the refresh interval (a
+/// TimeValue of 1000ms prints as `1s`)
+fn time_field(raw: &str, readable: &str, ms: i64, human: bool) -> String {
+    debug_assert_eq!(ms, REFRESH_INTERVAL_MS);
+    let mut out = String::new();
+    if human {
+        out.push_str(&format!(r#"{}:"1s","#, string(readable)));
+    }
+    out.push_str(&format!("{}:{ms}", string(raw)));
+    out
+}
+
+/// NodesInfoResponse.toXContent of one node.
+fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_settings: Option<&str>) -> Result<String, EsException> {
+    let local = &node.local;
+    let mut f = vec![
+        format!(r#""name":{}"#, string(&local.name)),
+        format!(r#""transport_address":{}"#, string(&local.transport_address)),
+        format!(r#""host":{}"#, string(&local.host_name)),
+        format!(r#""ip":{}"#, string(&local.host_address)),
+        format!(r#""version":{}"#, string(crate::local_node::VERSION)),
+        format!(r#""transport_version":{}"#, es_codec::index_metadata::TRANSPORT_VERSION),
+        format!(r#""index_version":{}"#, crate::local_node::MAX_INDEX_VERSION),
+        // no plugin declares a component version
+        r#""component_versions":{}"#.to_string(),
+        r#""build_flavor":"default""#.to_string(),
+        format!(r#""build_type":{}"#, string(crate::root::BUILD_TYPE)),
+        format!(r#""build_hash":{}"#, string(crate::root::BUILD_HASH)),
+    ];
+    let roles: Vec<String> = local.roles.iter().map(|r| string(r)).collect();
+    f.push(format!(r#""roles":[{}]"#, roles.join(",")));
+    if !local.attributes.is_empty() {
+        let attrs: Vec<String> = local.attributes.iter().map(|(k, v)| format!("{}:{}", string(k), string(v))).collect();
+        f.push(format!(r#""attributes":{{{}}}"#, attrs.join(",")));
+    }
+    if wants("settings") {
+        // Settings.toXContent reads flat_settings with paramAsBoolean
+        let flat = match flat_settings {
+            None => false,
+            Some("") => true,
+            Some(v) => parse_boolean(v)?,
+        };
+        f.push(format!(r#""settings":{{{}}}"#, to_xcontent(&node.settings.given, flat)));
+    }
+    if wants("os") {
+        let os = os_info();
+        let processors = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let mut members = vec![time_field("refresh_interval_in_millis", "refresh_interval", REFRESH_INTERVAL_MS, human)];
+        members.push(format!(r#""name":{}"#, string(&os.name)));
+        members.push(format!(r#""pretty_name":{}"#, string(&os.pretty_name)));
+        members.push(format!(r#""arch":{}"#, string(&os.arch)));
+        members.push(format!(r#""version":{}"#, string(&os.version)));
+        members.push(format!(r#""available_processors":{processors}"#));
+        // node.processors defaults to the available processors
+        members.push(format!(r#""allocated_processors":{processors}"#));
+        f.push(format!(r#""os":{{{}}}"#, members.join(",")));
+    }
+    if wants("process") {
+        f.push(format!(
+            r#""process":{{{},"id":{},"mlockall":false}}"#,
+            time_field("refresh_interval_in_millis", "refresh_interval", REFRESH_INTERVAL_MS, human),
+            std::process::id()
+        ));
+    }
+    if wants("http") {
+        let mut members = vec![
+            format!(r#""bound_address":[{}]"#, string(&local.http_address)),
+            format!(r#""publish_address":{}"#, string(&local.http_address)),
+        ];
+        if human {
+            members.push(r#""max_content_length":"100mb""#.to_string());
+        }
+        members.push(format!(r#""max_content_length_in_bytes":{MAX_CONTENT_LENGTH}"#));
+        f.push(format!(r#""http":{{{}}}"#, members.join(",")));
+    }
+    if wants("plugins") {
+        f.push(r#""plugins":[]"#.to_string());
+        f.push(r#""modules":[]"#.to_string());
+    }
+    if wants("ingest") {
+        f.push(r#""ingest":{"processors":[]}"#.to_string());
+    }
+    if wants("aggregations") {
+        let members: Vec<String> = AGGREGATIONS
+            .iter()
+            .map(|(name, types)| {
+                let t: Vec<String> = types.iter().map(|x| string(x)).collect();
+                format!(r#"{}:{{"types":[{}]}}"#, string(name), t.join(","))
+            })
+            .collect();
+        f.push(format!(r#""aggregations":{{{}}}"#, members.join(",")));
+    }
+    Ok(format!("{}:{{{}}}", string(&local.id), f.join(",")))
+}
+
+/// The os.* system properties a JDK reports on this host, and OsProbe's
+/// pretty name.
+struct OsNames {
+    name: String,
+    pretty_name: String,
+    arch: String,
+    version: String,
+}
+
+/// os.arch: the JDK names x86_64 `amd64` except on macOS
+fn java_arch() -> String {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "x86_64") => "x86_64".into(),
+        (_, "x86_64") => "amd64".into(),
+        (_, "x86") => "x86".into(),
+        (_, a) => a.into(),
+    }
+}
+
+#[cfg(windows)]
+fn os_info() -> OsNames {
+    // RtlGetVersion: the true version (GetVersionEx lies to unmanifested
+    // programs); the JDK names Windows 10 builds from 22000 on Windows 11,
+    // and server editions by their build
+    #[repr(C)]
+    struct OsVersionInfoEx {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+        sp_major: u16,
+        sp_minor: u16,
+        suite: u16,
+        product_type: u8,
+        reserved: u8,
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfoEx) -> i32;
+    }
+    let mut info = OsVersionInfoEx {
+        size: std::mem::size_of::<OsVersionInfoEx>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        csd: [0; 128],
+        sp_major: 0,
+        sp_minor: 0,
+        suite: 0,
+        product_type: 0,
+        reserved: 0,
+    };
+    // SAFETY: RtlGetVersion fills the structure whose size it is given
+    let ok = unsafe { RtlGetVersion(&mut info) } == 0;
+    let (major, minor, build) = if ok { (info.major, info.minor, info.build) } else { (0, 0, 0) };
+    // VER_NT_WORKSTATION = 1
+    let workstation = info.product_type == 1;
+    let name = match (major, minor) {
+        (10, 0) if workstation && build >= 22000 => "Windows 11".to_string(),
+        (10, 0) if workstation => "Windows 10".to_string(),
+        (10, 0) if build >= 26100 => "Windows Server 2025".to_string(),
+        (10, 0) if build >= 20348 => "Windows Server 2022".to_string(),
+        (10, 0) if build >= 17763 => "Windows Server 2019".to_string(),
+        (10, 0) => "Windows Server 2016".to_string(),
+        (6, 3) if workstation => "Windows 8.1".to_string(),
+        (6, 3) => "Windows Server 2012 R2".to_string(),
+        _ => "Windows NT (unknown)".to_string(),
+    };
+    OsNames { pretty_name: name.clone(), name, arch: java_arch(), version: format!("{major}.{minor}") }
+}
+
+#[cfg(target_os = "linux")]
+fn os_info() -> OsNames {
+    let version = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default();
+    // OsProbe.getPrettyName: PRETTY_NAME of /etc/os-release, else of
+    // /usr/lib/os-release, its quotes removed; else the os name
+    let pretty = ["/etc/os-release", "/usr/lib/os-release"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| {
+            text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| {
+                let v = v.trim();
+                let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
+                let v = v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')).unwrap_or(v);
+                v.to_string()
+            })
+        })
+        .unwrap_or_else(|| "Linux".to_string());
+    OsNames { name: "Linux".into(), pretty_name: pretty, arch: java_arch(), version }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn os_info() -> OsNames {
+    let name = match std::env::consts::OS {
+        "macos" => "Mac OS X".to_string(),
+        other => other.to_string(),
+    };
+    OsNames { pretty_name: name.clone(), name, arch: java_arch(), version: String::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local() -> LocalNode {
+        let mut settings = crate::action::NodeSettings::parse(&["node.name=n1".into(), "node.attr.zone=a".into()]).unwrap();
+        settings.http_address = "127.0.0.1:9203".into();
+        LocalNode::new("id1".into(), &settings)
+    }
+
+    #[test]
+    fn nodes_resolve_as_discovery_nodes_does() {
+        let l = local();
+        let ok = |ids: &[&str]| resolve_nodes(&l, &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        assert!(ok(&[]) && ok(&["_local"]) && ok(&["_master"]) && ok(&["id1"]) && ok(&["n*"]) && ok(&["127.0.0.1"]));
+        assert!(ok(&["zone:a"]) && ok(&["master:true"]) && ok(&["data_hot:true"]));
+        assert!(!ok(&["other"]) && !ok(&["zone:b"]) && !ok(&["_all", "master:false"]) && !ok(&["voting_only:true"]));
+        assert!(resolve_nodes(&l, &["master:bogus".to_string()]).is_err());
+    }
+
+    #[test]
+    fn java_os_arch() {
+        assert!(!java_arch().is_empty());
+    }
+}

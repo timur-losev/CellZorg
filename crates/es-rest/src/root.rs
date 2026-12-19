@@ -32,8 +32,8 @@ const MIN_WIRE_COMPAT_VERSION: &str = "8.19.0";
 /// Build.minIndexCompatVersion() of 9.6.0
 const MIN_INDEX_COMPAT_VERSION: &str = "8.0.0";
 /// Build.Type.UNKNOWN
-const BUILD_TYPE: &str = "unknown";
-const BUILD_HASH: &str = env!("CZ_BUILD_HASH");
+pub(crate) const BUILD_TYPE: &str = "unknown";
+pub(crate) const BUILD_HASH: &str = env!("CZ_BUILD_HASH");
 const BUILD_DATE: &str = env!("CZ_BUILD_DATE");
 /// Metadata.UNKNOWN_CLUSTER_UUID
 const UNKNOWN_CLUSTER_UUID: &str = "_na_";

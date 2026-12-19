@@ -360,6 +360,43 @@ pub struct IndexService {
     /// the copies of a closed index (NoOpEngine), by shard id
     closed_shards: Mutex<Vec<ClosedShard>>,
     timers: Mutex<Timers>,
+    /// why each replica copy is unassigned, by copy (every shard alike)
+    unassigned: Mutex<Vec<UnassignedReplica>>,
+}
+
+/// The UnassignedInfo and RecoveryPriority of an unassigned replica copy.
+/// On a single node only primaries are assigned: every replica stays
+/// unassigned with the info IndexRoutingTable.Builder gave it when the
+/// index routing was initialized (initializeAsNew, initializeAsRecovery,
+/// initializeAsFromCloseToOpen, initializeAsFromOpenToClose) or the
+/// replica added (MetadataUpdateSettingsService: REPLICA_ADDED).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnassignedReplica {
+    /// UnassignedInfo.Reason
+    pub reason: &'static str,
+    /// unassignedTimeMillis
+    pub at_millis: i64,
+    /// ShardRouting.RecoveryPriority
+    pub priority: &'static str,
+}
+
+impl UnassignedReplica {
+    fn now(reason: &'static str, priority: &'static str) -> UnassignedReplica {
+        UnassignedReplica { reason, at_millis: now_millis(), priority }
+    }
+}
+
+/// What IndicesService.state_view reads of the cluster state.
+#[derive(Debug, Clone)]
+pub struct StateView {
+    /// ClusterState.version
+    pub version: i64,
+    /// ClusterState.stateUUID
+    pub state_uuid: String,
+    /// the global metadata as stored (`meta-data`)
+    pub global: Option<es_codec::smile::SmileValue>,
+    /// the default project's fields as stored, without its id
+    pub project: Vec<(String, es_codec::smile::SmileValue)>,
 }
 
 impl std::fmt::Debug for IndexService {
@@ -434,6 +471,10 @@ impl IndexService {
             None => None,
         };
         let now = Instant::now();
+        // initializeAsRecovery: the routing of an index of the recovered
+        // state (creation, close and open replace it)
+        let recovered = UnassignedReplica::now("CLUSTER_RECOVERED", "UNASSIGNED_UNEXPECTED");
+        let unassigned = Mutex::new(vec![recovered; metadata.number_of_replicas() as usize]);
         Ok(IndexService {
             name: metadata.name.clone(),
             uuid: metadata.uuid().to_string(),
@@ -453,7 +494,22 @@ impl IndexService {
                 next_idle_check: now + SHARD_INACTIVE_INTERVAL,
                 next_trim: now + TRANSLOG_RETENTION_CHECK_INTERVAL,
             }),
+            unassigned,
         })
+    }
+
+    /// The unassigned replica copies of each shard (UnassignedInfo and
+    /// RecoveryPriority), in copy order.
+    pub fn unassigned_replicas(&self) -> Vec<UnassignedReplica> {
+        self.unassigned.lock().unwrap().clone()
+    }
+
+    /// IndexRoutingTable.Builder.initializeEmpty: every replica copy
+    /// unassigned for `reason` from now on.
+    fn initialize_routing(&self, reason: &'static str, priority: &'static str) {
+        let mut unassigned = self.unassigned.lock().unwrap();
+        let n = unassigned.len();
+        *unassigned = vec![UnassignedReplica::now(reason, priority); n];
     }
 
     /// The index is closed (IndexMetadata.State.CLOSE).
@@ -684,6 +740,18 @@ impl IndexService {
             }
         }
         self.replicas.store(metadata.number_of_replicas(), Ordering::SeqCst);
+        {
+            // RoutingTable.Builder.updateNumberOfReplicas: added copies are
+            // unassigned as REPLICA_ADDED, removed ones go last first
+            let mut unassigned = self.unassigned.lock().unwrap();
+            let n = metadata.number_of_replicas() as usize;
+            if n < unassigned.len() {
+                unassigned.truncate(n);
+            }
+            while unassigned.len() < n {
+                unassigned.push(UnassignedReplica::now("REPLICA_ADDED", "UNASSIGNED_EXPECTED"));
+            }
+        }
         *self.metadata.lock().unwrap() = metadata;
         let mut timers = self.timers.lock().unwrap();
         let changed = timers.refresh_interval != interval;
@@ -1115,6 +1183,18 @@ impl IndicesService {
     }
 
     /// The UUID of the cluster this node leads.
+    /// The cluster state's version, state UUID, the stored global metadata
+    /// and the default project's fields, read together.
+    pub fn state_view(&self) -> StateView {
+        let gateway = self.gateway.lock().unwrap();
+        StateView {
+            version: gateway.version(),
+            state_uuid: gateway.state_uuid().to_string(),
+            global: gateway.global_metadata().cloned(),
+            project: gateway.project_fields(),
+        }
+    }
+
     pub fn cluster_uuid(&self) -> String {
         self.gateway.lock().unwrap().cluster_uuid().to_string()
     }
@@ -1551,7 +1631,9 @@ impl IndicesService {
                 gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[])?;
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
             }
-            IndexService::new(meta.clone(), path.clone(), mapping.clone(), shards)
+            let svc = IndexService::new(meta.clone(), path.clone(), mapping.clone(), shards)?;
+            svc.initialize_routing("INDEX_CREATED", "UNASSIGNED_EXPECTED");
+            Ok(svc)
         })();
         match created {
             Ok(svc) => {
@@ -2023,7 +2105,12 @@ impl IndicesService {
         for (svc, meta) in old.iter().zip(&metas) {
             let opened = (|| -> Result<IndexService, BoxErr> {
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
-                open_copies(&self.env.node_id, meta.clone(), svc.path.clone(), svc.mapping())
+                let opened = open_copies(&self.env.node_id, meta.clone(), svc.path.clone(), svc.mapping())?;
+                match meta.state {
+                    IndexState::Close => opened.initialize_routing("INDEX_CLOSED", "UNASSIGNED_EXPECTED"),
+                    IndexState::Open => opened.initialize_routing("INDEX_REOPENED", "UNASSIGNED_EXPECTED"),
+                }
+                Ok(opened)
             })();
             let opened = opened.map_err(|e| EsException::internal(format!("failed to assign the shards of [{}]: {e}", svc.name())))?;
             services.push(opened);

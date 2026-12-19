@@ -33,10 +33,11 @@ fn main() {
         eprintln!("usage: cz-node <listen-addr> --data <path.data> [-E key=value ...]\n       cz-node <listen-addr> <index>=<shard-index-dir> ... [-E key=value ...]");
         std::process::exit(2);
     }
-    let settings = NodeSettings::parse(&settings).unwrap_or_else(|e| {
+    let mut settings = NodeSettings::parse(&settings).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(78); // ExitCodes.CONFIG
     });
+    settings.http_address = args[0].clone();
     eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
     let node = if args[1] == "--data" {
         let data = args.get(2).expect("--data <path.data>");
@@ -74,7 +75,9 @@ fn main() {
                 },
             );
         }
-        Node { indices: None, statics: indices, settings }
+        // no data path: a node id of its own for this run
+        let local = es_rest::local_node::LocalNode::new(es_index::uuids::random_base64_uuid(), &settings);
+        Node { indices: None, statics: indices, settings, local }
     };
     let node = Arc::new(node);
     eprintln!("cz-node listening on {}", args[0]);

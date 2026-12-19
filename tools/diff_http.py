@@ -159,11 +159,21 @@ def sort_top_level(body):
 
 
 def sort_member(body, name):
-    """The body with the members of its top-level `name` object in key order."""
+    """The body with the members of its `name` object in key order: a
+    top-level member, a dotted path of members, or a list of those."""
+    if isinstance(name, list):
+        for n in name:
+            body = sort_member(body, n)
+        return body
     members = top_members(body)
     if members is None:
         return body
-    return "{" + ",".join(json.dumps(k) + ":" + (sort_top_level(v) if k == name else v) for k, v in members) + "}"
+    head, _, rest = name.partition(".")
+
+    def inner(v):
+        return sort_member(v, rest) if rest else sort_top_level(v)
+
+    return "{" + ",".join(json.dumps(k) + ":" + (inner(v) if k == head else v) for k, v in members) + "}"
 
 
 def sort_elements(body, name):

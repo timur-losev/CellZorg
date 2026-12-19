@@ -104,6 +104,13 @@ fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()>
             headers.push((k, v));
         }
     }
+    // http.max_content_length: an oversized request is answered 413
+    // without a body, and the connection closed, before it is read
+    if content_length as u64 > crate::nodes_info::MAX_CONTENT_LENGTH {
+        let mut stream = stream;
+        stream.write_all(b"HTTP/1.1 413 Request Entity Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")?;
+        return stream.shutdown(std::net::Shutdown::Both);
+    }
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body)?;
 

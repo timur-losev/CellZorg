@@ -1,0 +1,574 @@
+[
+ {
+  "method": "GET",
+  "path": "/_nodes/os",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os?human",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os?human=true",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/process?human",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/http",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/http?human",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os,process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/process,os,http",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_local/os",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_master/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_all/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/*/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/127.0.0.1/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/127.0.0.*/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/master:true/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/master:false/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/data:true/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/data_hot:true/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/ingest:true/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/voting_only:true/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/voting_only:false/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_all,master:false/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/master:false,_local/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/coordinating_only:true/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/coordinating_only:false/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/testattr:test/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/testattr:t*/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/testattr:other/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/nomatch:x/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/bogus/os",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/bogus,_local/os",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_all/bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_all/os,bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os,bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_local/_all/x",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_local/remote_cluster_server",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os?timeout=10s",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/master:bogus/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/coordinating_only:x/process",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os?timeout=abc",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os?bogus=1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/os?flat_settings=bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"(name|transport_address|host|ip|build_hash|build_type|cluster_name)\":\"[^\"]*\"",
+   "\"attributes\":\\{[^}]*\\}",
+   "\"component_versions\":\\{[^}]*\\}",
+   "\"(available|allocated)_processors\":\\d+",
+   "\"id\":\\d+",
+   "\"(bound_address|publish_address)\":(\\[[^\\]]*\\]|\"[^\"]*\")"
+  ]
+ }
+]

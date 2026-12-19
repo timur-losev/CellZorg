@@ -202,6 +202,9 @@ pub struct GatewayState {
     current_term: i64,
     /// version of the last accepted (and committed) cluster state
     version: i64,
+    /// ClusterState.stateUUID of that state: a new random UUID at every
+    /// publication (never persisted)
+    state_uuid: String,
     /// {"meta-data": {...}}
     global: SmileValue,
     /// index documents this node does not serve, as stored
@@ -235,6 +238,7 @@ impl GatewayState {
                 cluster_uuid,
                 current_term: 0,
                 version: 0,
+                state_uuid: random_base64_uuid(),
                 foreign: Vec::new(),
                 foreign_mappings: Vec::new(),
                 component_order: JavaHashSet::new(),
@@ -336,6 +340,7 @@ impl GatewayState {
             cluster_uuid: commit.cluster_uuid.clone(),
             current_term: commit.current_term.max(accepted_term),
             version: commit.last_accepted_version,
+            state_uuid: random_base64_uuid(),
             global,
             foreign: Vec::new(),
             foreign_mappings: Vec::new(),
@@ -419,6 +424,24 @@ impl GatewayState {
         self.version
     }
 
+    pub fn state_uuid(&self) -> &str {
+        &self.state_uuid
+    }
+
+    /// The global metadata as stored (`meta-data`).
+    pub fn global_metadata(&self) -> Option<&SmileValue> {
+        self.global.get("meta-data")
+    }
+
+    /// The default project's fields (templates, index-graveyard and its
+    /// customs) as stored, without its id.
+    pub fn project_fields(&self) -> Vec<(String, SmileValue)> {
+        match self.project() {
+            Some(SmileValue::Object(fields)) => fields.iter().filter(|(k, _)| k != "id").cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Keep an index this node does not serve: its documents are written
     /// back unchanged at every publication.
     pub fn keep_foreign(&mut self, idx: &LoadedIndex) {
@@ -457,6 +480,7 @@ impl GatewayState {
     /// documents as read and `owned` from this node's metadata.
     pub fn publish(&mut self, owned: &[IndexMetadata], deleted: &[(String, String)]) -> Result<(), BoxErr> {
         self.version += 1;
+        self.state_uuid = random_base64_uuid();
         let md = meta_data(&mut self.global)?;
         let metadata_version = md.get("version").and_then(SmileValue::as_i64).unwrap_or(0) + 1;
         set_long(md, "version", metadata_version);

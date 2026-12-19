@@ -1,0 +1,837 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-cs1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 2
+   },
+   "aliases": {
+    "zz-cs-a": {
+     "is_write_index": true,
+     "routing": "r"
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "keyword"
+     },
+     "o": {
+      "properties": {
+       "n": {
+        "type": "long"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs2",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs3",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 2
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs2/_doc/1?refresh=true",
+  "compare": false,
+  "body": {
+   "f": "x"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?flat_settings=true",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?flat_settings",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?flat_settings=false",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs-a",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs*",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs*?expand_wildcards=all",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs*?expand_wildcards=open,hidden",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1,zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs2,zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-missing",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-missing?ignore_unavailable=false",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-missing*",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-missing*?allow_no_indices=false",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?local=true",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?local",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?master_timeout=10s",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?wait_for_metadata_version=1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?wait_for_metadata_version=99999999&wait_for_timeout=10ms",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata,bogus/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/bogus/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs1,zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_nodes/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_nodes/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table,routing_nodes/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata,routing_table/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table,metadata/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/version,master_node/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/master_node/zz-cs1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?wait_for_metadata_version=abc",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?wait_for_timeout=abc",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?master_timeout=abc",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?local=bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?expand_wildcards=bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?ignore_unavailable=bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state?bogus=1",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs1?multi_project=bogus",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_block/write",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_settings",
+  "compare": false,
+  "body": {
+   "index.blocks.write": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_block/read_only",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_settings",
+  "compare": false,
+  "body": {
+   "index.blocks.read_only": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_block/read",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_settings",
+  "compare": false,
+  "body": {
+   "index.blocks.read": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_block/metadata",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_settings",
+  "compare": false,
+  "body": {
+   "index.blocks.metadata": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_block/read_only_allow_delete",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1/_settings",
+  "compare": false,
+  "body": {
+   "index.blocks.read_only_allow_delete": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs2/_settings",
+  "compare": false,
+  "body": {
+   "index.number_of_replicas": 2
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs2/_settings",
+  "compare": false,
+  "body": {
+   "index.number_of_replicas": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs2",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs3/_close",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/blocks",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_nodes/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs*",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs*?expand_wildcards=closed",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ],
+  "unordered_member": [
+   "metadata.indices",
+   "routing_table.indices"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs3/_open?wait_for_active_shards=0",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/metadata/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/state/routing_table/zz-cs3",
+  "mask": [
+   "\"[A-Za-z0-9_\\-]{22}\"",
+   "\"at\":\"[^\"]*\"",
+   "\"term\":\\d+",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"version\":\\d+,\"state_uuid\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs3",
+  "compare": false
+ }
+]

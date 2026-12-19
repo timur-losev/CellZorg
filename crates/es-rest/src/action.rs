@@ -62,6 +62,8 @@ pub struct Node {
     /// read-only indices
     pub statics: BTreeMap<String, IndexEntry>,
     pub settings: NodeSettings,
+    /// this node as the cluster sees it (DiscoveryNode)
+    pub local: crate::local_node::LocalNode,
 }
 
 /// The node settings this node reads (`-E` on the command line).
@@ -79,6 +81,13 @@ pub struct NodeSettings {
     /// action.auto_create_index (AutoCreateIndex.AUTO_CREATE_INDEX_SETTING,
     /// default "true"); dynamic in Elasticsearch, a node setting here
     pub auto_create_index: crate::auto_create::AutoCreate,
+    /// node.attr.* (the node's attributes, without the prefix)
+    pub attributes: BTreeMap<String, String>,
+    /// every setting the node was started with, as given (the node
+    /// settings the nodes info API shows), path.data included
+    pub given: crate::settings_xcontent::Settings,
+    /// the HTTP address the node serves (its first argument)
+    pub http_address: String,
 }
 
 impl NodeSettings {
@@ -89,9 +98,16 @@ impl NodeSettings {
         let mut cluster_name = None;
         let mut destructive_requires_name = true;
         let mut auto_create_index = crate::auto_create::AutoCreate::default();
+        let mut attributes = BTreeMap::new();
+        let mut given = crate::settings_xcontent::Settings::new();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
+            given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
             match k {
+                // Node: the node.attr. group setting, attribute values kept as given
+                _ if k.starts_with("node.attr.") && k.len() > "node.attr.".len() => {
+                    attributes.insert(k["node.attr.".len()..].to_string(), v.to_string());
+                }
                 "node.name" => node_name = Some(v.to_string()),
                 "cluster.name" => cluster_name = Some(v.to_string()),
                 // Setting.boolSetting: Booleans.parseBoolean, wrapped by Setting.get
@@ -110,6 +126,9 @@ impl NodeSettings {
             cluster_name: cluster_name.unwrap_or_else(|| "elasticsearch".into()),
             destructive_requires_name,
             auto_create_index,
+            attributes,
+            given,
+            http_address: "127.0.0.1:9200".into(),
         })
     }
 }
@@ -147,6 +166,11 @@ impl Node {
     ) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
         let indices = IndicesService::open(data)?;
         indices.start_scheduler();
+        let mut settings = settings;
+        settings
+            .given
+            .insert("path.data".into(), es_codec::index_metadata::SettingValue::Str(data.display().to_string()));
+        let local = crate::local_node::LocalNode::new(indices.node_id().to_string(), &settings);
         let mut statics = BTreeMap::new();
         for (name, f) in indices.foreign() {
             let setting = |k: &str| f.metadata.pointer(&format!("/settings/{k}")).and_then(Value::as_str).map(str::to_string);
@@ -171,7 +195,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings })
+        Ok(Node { indices: Some(indices), statics, settings, local })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -225,7 +249,8 @@ const SERVED_APIS: &[&str] = &[
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
-    "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping",
+    "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
+    "nodes.info",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -437,6 +462,28 @@ impl Node {
             ("GET" | "HEAD", [index, "_alias", name]) if route.api.ends_with("_alias") => {
                 bind(r, &[("index", index), ("name", name)]);
                 (route.api, Box::new(move |r| crate::aliases::get_alias(self, r, head)))
+            }
+            // RestClusterStateAction
+            ("GET", ["_cluster", "state"]) => ("cluster.state", Box::new(|r| crate::cluster_state::cluster_state(self, r))),
+            ("GET", ["_cluster", "state", metric]) => {
+                bind(r, &[("metric", metric)]);
+                ("cluster.state", Box::new(|r| crate::cluster_state::cluster_state(self, r)))
+            }
+            ("GET", ["_cluster", "state", metric, indices]) => {
+                bind(r, &[("metric", metric), ("indices", indices)]);
+                ("cluster.state", Box::new(|r| crate::cluster_state::cluster_state(self, r)))
+            }
+            // RestNodesInfoAction (`/_nodes/{nodeId}` takes metrics too)
+            ("GET", ["_nodes"]) if route.api == "nodes.info" => {
+                ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))
+            }
+            ("GET", ["_nodes", node_id]) if route.api == "nodes.info" => {
+                bind(r, &[("nodeId", node_id)]);
+                ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))
+            }
+            ("GET", ["_nodes", node_id, metrics]) if route.api == "nodes.info" => {
+                bind(r, &[("nodeId", node_id), ("metrics", metrics)]);
+                ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))
             }
             ("GET", ["_cluster", "health"]) => ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r))),
             ("GET", ["_cluster", "health", index]) => {

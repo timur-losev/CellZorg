@@ -731,7 +731,7 @@ pub fn get_index_template(node: &Node, req: &RestRequest, head: bool) -> Result<
 }
 
 /// ComposableIndexTemplate.toXContent (API context)
-fn index_template_xcontent(t: &ComposableIndexTemplate, flat: bool, human: bool, hide_registry_installed: bool) -> String {
+pub(crate) fn index_template_xcontent(t: &ComposableIndexTemplate, flat: bool, human: bool, hide_registry_installed: bool) -> String {
     let list = |v: &[String]| format!("[{}]", v.iter().map(|s| string(s)).collect::<Vec<_>>().join(","));
     let mut fields = vec![format!(r#""index_patterns":{}"#, list(&t.index_patterns))];
     if let Some(tpl) = &t.template {
@@ -856,7 +856,7 @@ pub fn get_component_template(node: &Node, req: &RestRequest, head: bool) -> Res
 }
 
 /// ComponentTemplate.toXContent (API context)
-fn component_template_xcontent(t: &ComponentTemplate, flat: bool, human: bool) -> String {
+pub(crate) fn component_template_xcontent(t: &ComponentTemplate, flat: bool, human: bool) -> String {
     let mut fields = vec![format!(r#""template":{}"#, template_xcontent(&t.template, flat))];
     if let Some(v) = t.version {
         fields.push(format!(r#""version":{v}"#));
