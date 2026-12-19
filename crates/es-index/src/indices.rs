@@ -1235,6 +1235,7 @@ impl IndicesService {
         };
         let mut mapping = mapping;
         mapping.source = settings.source;
+        check_field_mappers(&mapping)?;
         check_synthetic_mapping(&mapping)?;
         // updateIndexMappingsAndBuildSortOrder: the merge validates the
         // mapping (DocumentMapper.validate), then the sort is built
@@ -1610,6 +1611,7 @@ impl IndicesService {
             _ => return Err(EsException::index_not_found(svc.name())),
         }
         let merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
+        check_field_mappers(&merged)?;
         check_synthetic_mapping(&merged)?;
         check_sort_mapping(&svc.metadata(), &merged)?;
         let source = mapping_source_bytes(&merged);
@@ -1648,6 +1650,7 @@ impl IndicesService {
             .map_err(merge_exception)?;
             merged.source = svc.mapping().source;
             merged.doc_values_skipper = svc.mapping().doc_values_skipper;
+            check_field_mappers(&merged)?;
             check_synthetic_mapping(&merged)?;
             check_sort_mapping(&meta, &merged)?;
             let source = mapping_source_bytes(&merged);
@@ -1970,6 +1973,16 @@ fn merges_after_recovery(meta: &IndexMetadata) -> bool {
 /// TRACKS_UNMAPPED_FIELD_RETENTION.
 fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
     meta.setting("index.version.created").and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v >= TRACKS_UNMAPPED_FIELD_RETENTION)
+}
+
+/// DocumentMapper.validate's walk of the field mappers (Mapping.validate:
+/// FieldMapper.doValidate): a time series dimension inside a nested object
+/// is refused.
+pub(crate) fn check_field_mappers(mapping: &Mapping) -> Result<(), EsException> {
+    match mapping.dimension_in_nested() {
+        Some(message) => Err(EsException::illegal_argument(message)),
+        None => Ok(()),
+    }
 }
 
 /// A mapping whose synthetic _source this node cannot write or rebuild yet

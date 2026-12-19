@@ -19,6 +19,7 @@
 //     TextParams.java, NumberFieldMapper.java, DateFieldMapper.java, BooleanFieldMapper.java,
 //     IpFieldMapper.java, BinaryFieldMapper.java, GeoPointFieldMapper.java,
 //     AbstractGeometryFieldMapper.java (getParameters order, updateable flags)
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java (neither updateable)
 //   (dense_vector's merge rules: mapping/dense_vector.rs)
 //
 // A put-mapping update (MergeReason.MAPPING_UPDATE) merged into the current
@@ -134,6 +135,9 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     let index = Param::flag("index", Equal, f.index);
     let store = Param::flag("store", Equal, f.store);
     let doc_values = |high| Param::new("doc_values", Equal, doc_values_record(f.doc_values, high));
+    // TimeSeriesParams: neither is updateable
+    let dimension = Param::flag("time_series_dimension", Equal, f.time_series_dimension);
+    let metric = Param::nullable("time_series_metric", f.time_series_metric.map(str::to_string));
     match &f.kind {
         LeafKind::Keyword { null_value, norms, index_options, .. } => vec![
             index,
@@ -147,6 +151,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::nullable("similarity", e.similarity.clone()),
             Param::updateable("split_queries_on_whitespace"),
             Param::updateable("meta"),
+            dimension,
         ],
         LeafKind::Text { norms, index_options, .. } => vec![
             index,
@@ -172,6 +177,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("coerce"),
             Param::nullable("null_value", null_value.map(|n| n.to_string())),
             Param::updateable("meta"),
+            dimension,
+            metric,
         ],
         LeafKind::FloatingPoint { .. } => vec![
             index,
@@ -180,6 +187,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_malformed"),
             Param::updateable("coerce"),
             Param::updateable("meta"),
+            dimension,
+            metric,
         ],
         LeafKind::Date { format, locale, .. } => vec![
             index,
@@ -198,6 +207,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             index,
             Param::nullable("null_value", null_value.map(|b| b.to_string())),
             store,
+            dimension,
         ],
         LeafKind::Ip { .. } => vec![
             index,
@@ -206,6 +216,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_malformed"),
             Param::nullable("null_value", e.null_value_text.clone()),
             Param::updateable("meta"),
+            dimension,
         ],
         LeafKind::Binary => vec![Param::updateable("meta"), store, doc_values(true)],
         // Parameter.docValuesParam: a plain boolean
@@ -216,6 +227,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_malformed"),
             Param::updateable("ignore_z_value"),
             Param::updateable("meta"),
+            dimension,
+            metric,
         ],
         // merged by dense_vector::merge
         LeafKind::DenseVector(_) => Vec::new(),

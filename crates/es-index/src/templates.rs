@@ -388,6 +388,7 @@ pub fn validate_template(settings: Option<&TemplateSettings>, mappings: Option<&
         let v: Value = serde_json::from_slice(m).map_err(|e| EsException::internal(format!("stored mapping is not JSON: {e}")))?;
         let mapping = Mapping::parse(&v).map_err(mapping_exception)?;
         // DocumentMapper.validate
+        crate::indices::check_field_mappers(&mapping)?;
         crate::index_sort::validate_sort_mapping(&dummy_settings.index_sort, &mapping)?;
     }
     Ok(())

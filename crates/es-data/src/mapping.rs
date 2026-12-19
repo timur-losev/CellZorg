@@ -29,6 +29,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (syntheticVectorFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (TypeParser, Builder.build)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java (dimensionParam,
+//     metricParam; the field mappers' doValidate: dimensions in nested fields)
 //   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (nested fields limit)
 //
 // Failures surface in Elasticsearch's order: parameters in the order the
@@ -209,6 +211,12 @@ pub struct FieldMapping {
     pub index: bool,
     pub doc_values: bool,
     pub store: bool,
+    /// time_series_dimension (TimeSeriesParams.dimensionParam): keyword,
+    /// numeric, ip and boolean fields
+    pub time_series_dimension: bool,
+    /// time_series_metric as given (TimeSeriesParams.metricParam): gauge
+    /// or counter on numeric fields, position on geo_point
+    pub time_series_metric: Option<&'static str>,
     /// sorted by full path
     pub multi_fields: Vec<FieldMapping>,
     /// parameters that change no indexing behaviour here but are part of
@@ -889,6 +897,31 @@ impl Mapping {
         self.synthetic_vector_field_list().into_iter().collect()
     }
 
+    /// FieldMapper.validate's doValidate of the dimensions (KeywordFieldMapper,
+    /// NumberFieldMapper, IpFieldMapper, BooleanFieldMapper): a dimension
+    /// inside a nested object fails with this IllegalArgumentException
+    /// message. Each
+    /// field's multi-fields are checked before it, the fields in name order
+    /// (D-0022's caveat on the walk order applies).
+    pub fn dimension_in_nested(&self) -> Option<String> {
+        fn check(m: &Mapping, f: &FieldMapping) -> Option<String> {
+            for sub in &f.multi_fields {
+                if let Some(e) = check(m, sub) {
+                    return Some(e);
+                }
+            }
+            (f.time_series_dimension && m.nested_parent(&f.full_path).is_some())
+                .then(|| format!("time_series_dimension can't be configured in nested field [{}]", f.full_path))
+        }
+        fn walk(m: &Mapping, o: &ObjectMapping) -> Option<String> {
+            o.properties.values().find_map(|child| match child {
+                Mapper::Leaf(f) => check(m, f),
+                Mapper::Object(c) => walk(m, c),
+            })
+        }
+        walk(self, &self.root)
+    }
+
     /// MappingLookup.syntheticVectorFields in its iteration order: the
     /// mapping's fields walked depth first, each object's fields in name
     /// order here (Elasticsearch walks an object's fields in the order of
@@ -1493,6 +1526,8 @@ fn parse_leaf(
         index: ty != "binary",
         doc_values: !matches!(ty, "text" | "binary"),
         store: false,
+        time_series_dimension: false,
+        time_series_metric: None,
         multi_fields: Vec::new(),
         echo: Echo::default(),
         source_keep: None,
@@ -1575,8 +1610,8 @@ fn parse_leaf(
             ("time_series_metric", LeafKind::GeoPoint { .. }) => {
                 if !v.is_null() {
                     restricted(v, k, &["position"])?;
+                    f.time_series_metric = Some("position");
                     configured.push("time_series_metric");
-                    pending.unsupported(unsupported(k));
                 }
             }
             ("meta", _) => f.echo.meta = parse_meta(name, v)?,
@@ -1614,10 +1649,17 @@ fn parse_leaf(
             ("null_value", LeafKind::Keyword { null_value, .. }) => *null_value = (!v.is_null()).then(|| java_text(v)),
             ("normalizer", _) => {
                 if !v.is_null() {
+                    configured.push("normalizer");
                     pending.unsupported(unsupported(k));
                 }
             }
-            ("normalizer_skip_store_original_value" | "time_series_dimension" | "index_phrases", _) => {
+            ("time_series_dimension", _) => {
+                f.time_series_dimension = bool_param(v, k)?;
+                if f.time_series_dimension {
+                    configured.push("time_series_dimension");
+                }
+            }
+            ("normalizer_skip_store_original_value" | "index_phrases", _) => {
                 if bool_param(v, k)? {
                     pending.unsupported(unsupported(k));
                 }
@@ -1638,9 +1680,13 @@ fn parse_leaf(
                 }
             }
             ("time_series_metric", _) => {
-                if !v.is_null() {
-                    restricted(v, k, &["gauge", "counter"])?;
-                    pending.unsupported(unsupported(k));
+                f.time_series_metric = match v.is_null() {
+                    true => None,
+                    false if restricted(v, k, &["gauge", "counter"])? == "gauge" => Some("gauge"),
+                    false => Some("counter"),
+                };
+                if f.time_series_metric.is_some() {
+                    configured.push("time_series_metric");
                 }
             }
             ("index_terms", _) => index_terms = bool_param(v, k)?,
@@ -1815,6 +1861,24 @@ fn parse_leaf(
             }
             "time_series_metric" if ty == "geo_point" && configured.contains(&"time_series_metric") && !f.doc_values => {
                 return Err(iae("Field [time_series_metric] requires that [doc_values] is true"));
+            }
+            "time_series_dimension" if ty != "geo_point" && f.time_series_dimension => {
+                if !f.doc_values {
+                    return Err(iae("Field [time_series_dimension] requires that [doc_values] is true"));
+                }
+                // KeywordFieldMapper: the dimension precludes a normalizer
+                if configured.contains(&"normalizer") {
+                    return Err(iae("Field [normalizer] cannot be set in conjunction with field [time_series_dimension]"));
+                }
+            }
+            "time_series_metric" if ty != "geo_point" && f.time_series_metric.is_some() => {
+                if !f.doc_values {
+                    return Err(iae("Field [time_series_metric] requires that [doc_values] is true"));
+                }
+                // NumberFieldMapper: the metric precludes a dimension
+                if f.time_series_dimension {
+                    return Err(iae("Field [time_series_dimension] cannot be set in conjunction with field [time_series_metric]"));
+                }
             }
             _ => {}
         }
@@ -2165,6 +2229,42 @@ mod tests {
         ] {
             assert_eq!(geo(g).unwrap_err().cause_type, "feature_not_supported");
         }
+    }
+
+    #[test]
+    fn time_series_parameters_like_es() {
+        let field = |f: serde_json::Value| Mapping::parse(&json!({"properties": {"x": f}}));
+        let m = field(json!({"type": "long", "time_series_metric": "counter", "time_series_dimension": false})).unwrap();
+        let x = m.lookup("x").unwrap();
+        assert_eq!((x.time_series_dimension, x.time_series_metric), (false, Some("counter")));
+        for ty in ["keyword", "ip", "boolean", "double", "short"] {
+            assert!(field(json!({"type": ty, "time_series_dimension": true})).unwrap().lookup("x").unwrap().time_series_dimension);
+        }
+        let g = field(json!({"type": "geo_point", "time_series_metric": "position"})).unwrap();
+        assert_eq!(g.lookup("x").unwrap().time_series_metric, Some("position"));
+        assert!(field(json!({"type": "long", "time_series_metric": null})).unwrap().lookup("x").unwrap().time_series_metric.is_none());
+        for (f, reason) in [
+            (json!({"type": "long", "time_series_dimension": true, "time_series_metric": "gauge"}),
+             "Field [time_series_dimension] cannot be set in conjunction with field [time_series_metric]"),
+            (json!({"type": "long", "time_series_dimension": true, "time_series_metric": "gauge", "doc_values": false}),
+             "Field [time_series_dimension] requires that [doc_values] is true"),
+            (json!({"type": "ip", "time_series_dimension": true, "doc_values": false}), "Field [time_series_dimension] requires that [doc_values] is true"),
+            (json!({"type": "double", "time_series_metric": "counter", "doc_values": false}), "Field [time_series_metric] requires that [doc_values] is true"),
+            (json!({"type": "keyword", "time_series_dimension": true, "normalizer": "lowercase"}),
+             "Field [normalizer] cannot be set in conjunction with field [time_series_dimension]"),
+            (json!({"type": "long", "time_series_metric": "histogram"}), "Unknown value [histogram] for field [time_series_metric] - accepted values are [gauge, counter]"),
+            (json!({"type": "date", "time_series_dimension": true}), "unknown parameter [time_series_dimension] on mapper [x] of type [date]"),
+        ] {
+            assert_eq!(field(f).unwrap_err().reason, format!("Failed to parse mapping: {reason}"));
+        }
+        let nested = Mapping::parse(&json!({"properties": {
+            "a": {"type": "keyword", "time_series_dimension": true},
+            "n": {"type": "nested", "properties": {"t": {"type": "text", "fields": {"raw": {"type": "keyword", "time_series_dimension": true}}}}}
+        }}))
+        .unwrap();
+        assert_eq!(nested.dimension_in_nested().as_deref(), Some("time_series_dimension can't be configured in nested field [n.t.raw]"));
+        let ip = Mapping::parse(&json!({"properties": {"n": {"type": "nested", "properties": {"i": {"type": "ip", "time_series_dimension": true}}}}}));
+        assert_eq!(ip.unwrap().dimension_in_nested().as_deref(), Some("time_series_dimension can't be configured in nested field [n.i]"));
     }
 
     #[test]

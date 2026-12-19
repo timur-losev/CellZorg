@@ -17,6 +17,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java, BinaryFieldMapper.java,
 //   GeoPointFieldMapper.java (getParameters order)
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java
 //     (getParameters order, serializer checks: mapping/dense_vector.rs)
 //
@@ -187,6 +188,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("split_queries_on_whitespace", true.into());
             }
             meta(e, &mut put);
+            time_series(f, &mut put);
         }
         // TextFieldMapper.doXContentBody writes its own order: multi-fields
         // and meta come before the text parameters
@@ -258,6 +260,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("null_value", (*n).into());
             }
             meta(e, &mut put);
+            time_series(f, &mut put);
         }
         LeafKind::FloatingPoint { coerce, ignore_malformed, .. } => {
             if !f.index {
@@ -276,6 +279,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("coerce", (*coerce).into());
             }
             meta(e, &mut put);
+            time_series(f, &mut put);
         }
         LeafKind::Date { ignore_malformed, format, locale, .. } => {
             if !f.index {
@@ -319,6 +323,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("null_value", t.clone().into());
             }
             meta(e, &mut put);
+            time_series(f, &mut put);
         }
         LeafKind::GeoPoint { ignore_malformed, ignore_z_value } => {
             if !f.doc_values {
@@ -337,6 +342,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("ignore_z_value", (*ignore_z_value).into());
             }
             meta(e, &mut put);
+            time_series(f, &mut put);
         }
         LeafKind::Binary => {
             meta(e, &mut put);
@@ -365,6 +371,7 @@ fn field_body(f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
+            time_series(f, &mut put);
         }
     }
     if !matches!(f.kind, LeafKind::Text { .. }) {
@@ -397,6 +404,17 @@ fn multi_fields(f: &FieldMapping) -> Option<Value> {
 fn meta(e: &crate::mapping::Echo, put: &mut impl FnMut(&str, Value)) {
     if let Some(m) = &e.meta {
         put("meta", Value::Object(m.clone()));
+    }
+}
+
+/// time_series_dimension and time_series_metric, when configured (true,
+/// or a metric): the last parameters of each type that has them.
+fn time_series(f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
+    if f.time_series_dimension {
+        put("time_series_dimension", true.into());
+    }
+    if let Some(m) = f.time_series_metric {
+        put("time_series_metric", m.into());
     }
 }
 

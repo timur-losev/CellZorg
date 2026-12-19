@@ -613,6 +613,8 @@ pub(super) fn parse(
         index,
         doc_values: false,
         store: false,
+        time_series_dimension: false,
+        time_series_metric: None,
         multi_fields,
         echo: Echo { meta, ..Echo::default() },
         source_keep,

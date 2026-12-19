@@ -665,7 +665,10 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     validate_template(Some(&resolved), None)?;
     resolve_and_validate_template_aliases(&temporary, &resolve_aliases(t, templates)?, checks)?;
     let mappings = collect_mappings(t, templates)?;
-    compose_mappings(&mappings).map_err(|e| {
+    // merged into the throwaway index: DocumentMapper.validate's field checks
+    let composed = compose_mappings(&mappings)
+        .and_then(|m| m.as_ref().map_or(Ok(()), crate::indices::check_field_mappers));
+    composed.map_err(|e| {
         if e.error_type == "feature_not_supported" {
             return e;
         }
