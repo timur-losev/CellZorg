@@ -16,6 +16,7 @@
 //   server/src/main/java/org/elasticsearch/common/xcontent/XContentHelper.java (update, convertToMap)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java, Engine.java
 //     (get with if_seq_no / if_primary_term)
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource.updateShard)
 //
 // The update API: POST /{index}/_update/{id}. A partial document merges
 // into the stored source (XContentHelper.update), which is written back
@@ -349,6 +350,8 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait_for: 
     if let Some(e) = index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
         return Err(e);
     }
+    // shards(): IndexRouting.updateShard (a time_series index takes none)
+    svc.check_update_routing()?;
     let mut retry_count = 0;
     loop {
         match shard_operation(node, &r, &svc, refresh, wait_for) {

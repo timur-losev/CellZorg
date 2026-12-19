@@ -4,7 +4,9 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
-//   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, _meta)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, metadata, _meta)
+//   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java,
+//   DataStreamTimestampFieldMapper.java (their parameters' merge validators)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (Builder.merge)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java
 //     (Builder.mergeWith, merge, flattenBuildersIfNeeded, mergeChildMappers)
@@ -474,6 +476,10 @@ impl Mapping {
         if incoming.dynamic_templates.is_some() {
             merged.dynamic_templates = incoming.dynamic_templates.clone();
         }
+        // the metadata mappers the update configures, in the order their
+        // builders are registered (the _source parameters accepted are its
+        // defaults, which merge to nothing)
+        merge_metadata(&mut merged.metadata, &incoming.metadata)?;
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
         }
@@ -494,6 +500,32 @@ impl Mapping {
         built.build();
         Ok(built)
     }
+}
+
+/// MappingBuilder.mergeWith over the metadata mappers an update configures:
+/// RoutingFieldMapper `required` (not updateable), then
+/// DataStreamTimestampFieldMapper `enabled` (false may become true).
+fn merge_metadata(existing: &mut crate::mapping::MetadataMappers, incoming: &crate::mapping::MetadataMappers) -> Result<(), MergeError> {
+    let conflict = |mapper: &str, param: &str, from: bool, to: bool| {
+        MergeError::IllegalArgument(format!(
+            "Mapper for [{mapper}] conflicts with existing mapper:\n\tCannot update parameter [{param}] from [{from}] to [{to}]"
+        ))
+    };
+    if let Some(required) = incoming.routing_required {
+        let from = existing.routing_required();
+        if from != required {
+            return Err(conflict("_routing", "required", from, required));
+        }
+        existing.routing_required = Some(required);
+    }
+    if let Some(enabled) = incoming.data_stream_timestamp {
+        let from = existing.data_stream_timestamp_enabled();
+        if from && !enabled {
+            return Err(conflict("_data_stream_timestamp", "enabled", from, enabled));
+        }
+        existing.data_stream_timestamp = Some(enabled);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

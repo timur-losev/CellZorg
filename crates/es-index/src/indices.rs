@@ -34,6 +34,12 @@
 //     (adaptAutoExpandReplicas), cluster/metadata/AutoExpandReplicas.java (getAutoExpandReplicaChanges)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java, index/engine/InternalEngine.java
 //     (the index sort and parent field a shard's writer gets)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
+//     (updateIndexMappingsAndBuildSortOrder: the index mode's default mapping merged first)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (metadata field
+//     mappers first: fields and objects defined more than once), DocumentMapper.java (validate)
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource:
+//     getShard, updateShard, collectSearchShards, error)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
 // the list of indices: at startup each of its indices this node can serve is
@@ -498,6 +504,38 @@ impl IndexService {
         self.shards.len() as u32
     }
 
+    /// IndexRouting.ExtractFromSource for a time_series index, before an
+    /// index, get or delete operation is routed: a routing value fails as
+    /// Elasticsearch fails it; the operation itself is not supported yet
+    /// (documents are not routed by their dimensions here).
+    pub fn check_document_routing(&self, routing: Option<&str>) -> Result<(), EsException> {
+        if !self.routing.is_extract_from_source() {
+            return Ok(());
+        }
+        if routing.is_some() {
+            return Err(crate::time_series::routing_error(&self.name, "specifying routing"));
+        }
+        Err(crate::time_series::documents_not_supported(&self.name))
+    }
+
+    /// IndexRouting.ExtractFromSource.updateShard: a time_series index
+    /// takes no updates.
+    pub fn check_update_routing(&self) -> Result<(), EsException> {
+        if self.routing.is_extract_from_source() {
+            return Err(crate::time_series::routing_error(&self.name, "update"));
+        }
+        Ok(())
+    }
+
+    /// IndexRouting.ExtractFromSource.collectSearchShards: a time_series
+    /// index is not searched by routing value.
+    pub fn check_search_routing(&self) -> Result<(), EsException> {
+        if self.routing.is_extract_from_source() {
+            return Err(crate::time_series::routing_error(&self.name, "searching with a specified routing"));
+        }
+        Ok(())
+    }
+
     /// The shard of a document with this id and routing (IndexRouting).
     pub fn shard_for(&self, id: &str, routing: Option<&str>) -> u32 {
         self.routing.shard_id(id, routing)
@@ -863,9 +901,18 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
     // mapped (limits, coerce, ignore_malformed, dynamic strings); only the
     // defaults are implemented
     if let Some(key) = meta.settings.keys().find(|k| {
-        k.starts_with("index.mapping.") && k.as_str() != RETAINS_UNMAPPED_FIELDS && !crate::settings::SOURCE_SETTINGS.contains(&k.as_str())
+        k.starts_with("index.mapping.")
+            && k.as_str() != RETAINS_UNMAPPED_FIELDS
+            && k.as_str() != crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
+            && !crate::settings::SOURCE_SETTINGS.contains(&k.as_str())
     }) {
         return Err(format!("index setting [{key}] is not supported yet"));
+    }
+    // a time_series index's segments hold documents routed and identified
+    // by their dimensions (a synthetic _id), which this node neither writes
+    // nor reads yet
+    if meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+        return Err("reopening an index in the time_series index mode is not supported yet".into());
     }
     IndexRouting::from_metadata(&meta)?;
     let shards = meta.number_of_shards();
@@ -1215,9 +1262,21 @@ impl IndicesService {
                 )));
             }
         }
+        let mode = ModeContext::of(&settings);
+        let time_series = mode.time_series();
         // the request's mapping alone, or merged with the templates' as
-        // MapperService.merge does for INDEX_TEMPLATE
+        // MapperService.merge does for INDEX_TEMPLATE; a time_series
+        // index's mappings merge over its mode's default mapping
         let parsed = match (templated, &req.mapping) {
+            _ if time_series => {
+                let mut sources = vec![crate::time_series::default_mapping(mode.temporality.as_deref())];
+                if templated {
+                    sources.extend(creation.mapping_sources(req.mapping.as_ref())?);
+                } else if let Some(def) = &req.mapping {
+                    sources.push(serde_json::to_vec(def).expect("a JSON value always serializes"));
+                }
+                compose_mappings(&sources)?
+            }
             (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?)?,
             (false, Some(def)) => {
                 let mut m = Mapping::parse(def).map_err(mapping_exception)?;
@@ -1235,11 +1294,16 @@ impl IndicesService {
         };
         let mut mapping = mapping;
         mapping.source = settings.source;
-        check_field_mappers(&mapping)?;
-        check_synthetic_mapping(&mapping)?;
         // updateIndexMappingsAndBuildSortOrder: the merge validates the
-        // mapping (DocumentMapper.validate), then the sort is built
+        // mapping (DocumentMapper.validate), the index mode's timestamp
+        // field is checked, then the sort is built
+        check_new_mapping(&mode, settings.source.mode, &mapping)?;
+        if time_series {
+            crate::time_series::validate_timestamp_mapping(&mapping)?;
+        }
         crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
+        check_metadata_supported(&mapping, time_series)?;
+        check_synthetic_mapping(&mapping)?;
         let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name)?;
         if !index_sort.is_empty() {
             crate::index_sort::validate_sorted_vectors(&mapping)?;
@@ -1280,6 +1344,13 @@ impl IndicesService {
         }
         if let Some(mode) = &settings.mode {
             index_settings.insert(crate::settings::INDEX_MODE.to_string(), SettingValue::Str(mode.clone()));
+        }
+        for (k, raw) in &settings.mode_settings {
+            let value = match raw {
+                SettingRaw::List(l) => SettingValue::List(l.clone()),
+                other => SettingValue::Str(other.as_text().expect("not null")),
+            };
+            index_settings.insert(k.clone(), value);
         }
         for (k, raw) in &settings.sort_settings {
             let value = match raw {
@@ -1611,7 +1682,7 @@ impl IndicesService {
             _ => return Err(EsException::index_not_found(svc.name())),
         }
         let merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
-        check_field_mappers(&merged)?;
+        check_merged_mapping(&svc.metadata(), &merged)?;
         check_synthetic_mapping(&merged)?;
         check_sort_mapping(&svc.metadata(), &merged)?;
         let source = mapping_source_bytes(&merged);
@@ -1643,6 +1714,9 @@ impl IndicesService {
         let mut changes = Vec::new();
         for svc in &services {
             let meta = svc.metadata();
+            // the update's _source mapper as built for the index
+            let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
+            crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
             let mut merged = match meta.mapping {
                 Some(_) => svc.mapping().merge_update(incoming),
                 None => Mapping::first_update(incoming),
@@ -1650,7 +1724,8 @@ impl IndicesService {
             .map_err(merge_exception)?;
             merged.source = svc.mapping().source;
             merged.doc_values_skipper = svc.mapping().doc_values_skipper;
-            check_field_mappers(&merged)?;
+            check_merged_mapping(&meta, &merged)?;
+            check_metadata_supported(incoming, index_mode == crate::settings::IndexMode::TimeSeries)?;
             check_synthetic_mapping(&merged)?;
             check_sort_mapping(&meta, &merged)?;
             let source = mapping_source_bytes(&merged);
@@ -1979,10 +2054,119 @@ fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
 /// FieldMapper.doValidate): a time series dimension inside a nested object
 /// is refused.
 pub(crate) fn check_field_mappers(mapping: &Mapping) -> Result<(), EsException> {
+    // Mapping.validate: the metadata mappers', then the fields'
+    crate::time_series::validate_timestamp_field(mapping)?;
     match mapping.dimension_in_nested() {
         Some(message) => Err(EsException::illegal_argument(message)),
         None => Ok(()),
     }
+}
+
+/// MappingLookup: the index's metadata field mappers come first among its
+/// field mappers (after its object mappers), so an object or a field
+/// mapped under a metadata field's name fails.
+pub(crate) fn check_metadata_field_names(mapping: &Mapping, time_series: bool) -> Result<(), EsException> {
+    let metadata = crate::time_series::metadata_fields(time_series);
+    let objects = mapping.object_paths();
+    let mpe = |m: String| EsException::new("mapper_parsing_exception", m, 400);
+    if let Some(name) = metadata.iter().find(|n| objects.contains(n)) {
+        return Err(mpe(format!("Field [{name}] is defined both as an object and a field")));
+    }
+    let is_field = |n: &str| matches!(mapping.root.properties.get(n), Some(es_data::mapping::Mapper::Leaf(_)));
+    if let Some(name) = metadata.iter().find(|n| is_field(n)) {
+        return Err(mpe(format!("Field [{name}] is defined more than once")));
+    }
+    Ok(())
+}
+
+/// An index's mapping update merged: its MappingLookup, then
+/// DocumentMapper.validate with the index mode's checks (a time_series
+/// index's IndexMode.validateMapping and routing paths).
+fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), EsException> {
+    let get = |k: &str| meta.setting(k).map(str::to_string);
+    let time_series = crate::settings::settings_index_mode(&get) == crate::settings::IndexMode::TimeSeries;
+    check_metadata_field_names(mapping, time_series)?;
+    check_field_mappers(mapping)?;
+    if !time_series {
+        return Ok(());
+    }
+    crate::time_series::validate_mapping(mapping, get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD).as_deref())?;
+    let paths = match meta.settings.get(crate::settings::INDEX_ROUTING_PATH) {
+        Some(SettingValue::List(l)) => l.clone(),
+        Some(SettingValue::Str(s)) => crate::time_series::routing_paths(Some(&SettingRaw::Str(s.clone()))),
+        None => Vec::new(),
+    };
+    crate::time_series::validate_routing_paths(mapping, &paths)
+}
+
+/// The index mode of an index's settings, with the settings its mapping
+/// checks read.
+pub(crate) struct ModeContext {
+    pub mode: crate::settings::IndexMode,
+    /// index.time_series.temporality_field
+    pub temporality: Option<String>,
+    /// index.routing_path
+    pub routing_paths: Vec<String>,
+}
+
+impl ModeContext {
+    pub(crate) fn of(settings: &crate::settings::CreateIndexSettings) -> ModeContext {
+        let given = |k: &str| settings.mode_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        let get = |k: &str| match k {
+            crate::settings::INDEX_MODE => settings.mode.clone(),
+            _ => given(k).and_then(SettingRaw::as_text),
+        };
+        ModeContext {
+            mode: crate::settings::settings_index_mode(&get),
+            temporality: get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD),
+            routing_paths: crate::time_series::routing_paths(given(crate::settings::INDEX_ROUTING_PATH)),
+        }
+    }
+
+    pub(crate) fn time_series(&self) -> bool {
+        self.mode == crate::settings::IndexMode::TimeSeries
+    }
+}
+
+/// A mapping merged into an index of these settings (one being created,
+/// or a template's throwaway index): the _source mapper as built for the
+/// index (a parse failure), then DocumentMapper.validate with the index
+/// mode's checks (IndexMode.validateMapping, the routing paths).
+pub(crate) fn check_new_mapping(
+    mode: &ModeContext,
+    source_mode: es_data::mapping::SourceMode,
+    mapping: &Mapping,
+) -> Result<(), EsException> {
+    crate::time_series::check_source_params(mapping.metadata.source.as_ref(), mode.mode, source_mode)?;
+    check_metadata_field_names(mapping, mode.time_series())?;
+    check_field_mappers(mapping)?;
+    if mode.time_series() {
+        crate::time_series::validate_mapping(mapping, mode.temporality.as_deref())?;
+        crate::time_series::validate_routing_paths(mapping, &mode.routing_paths)?;
+    }
+    Ok(())
+}
+
+/// The metadata mapper parameters this node does not honour yet: a
+/// disabled or filtered _source, a required _routing (which only a
+/// time_series index refuses), the data stream timestamp outside a
+/// time_series index (whose documents are refused) since documents are
+/// not checked for their @timestamp here.
+pub(crate) fn check_metadata_supported(mapping: &Mapping, time_series: bool) -> Result<(), EsException> {
+    if mapping.metadata.source.as_ref().is_some_and(|p| !p.is_default()) {
+        return Err(EsException::not_supported(
+            "metadata field [_source] with [enabled: false], [includes] or [excludes] is not supported yet",
+        ));
+    }
+    if mapping.metadata.routing_required() {
+        return Err(EsException::not_supported("metadata field [_routing] with [required: true] is not supported yet"));
+    }
+    if !time_series && mapping.metadata.data_stream_timestamp_enabled() {
+        return Err(EsException::not_supported(
+            "metadata field [_data_stream_timestamp] with [enabled: true] is not supported yet outside the time_series index mode",
+        ));
+    }
+    Ok(())
 }
 
 /// A mapping whose synthetic _source this node cannot write or rebuild yet

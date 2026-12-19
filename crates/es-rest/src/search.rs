@@ -10,6 +10,7 @@
 //   action/search/AbstractSearchAsyncAction.java (shard order, empty response)
 //   action/search/SearchShardIterator.java, index/shard/ShardId.java (compareTo)
 //   cluster/routing/OperationRouting.java (searchShards, computeTargetedShards)
+//   cluster/routing/IndexRouting.java (ExtractFromSource.collectSearchShards)
 //   action/search/SearchPhaseController.java (sortDocs / mergeTopDocs,
 //     TopDocsStats.getTotalHits, reducedQueryPhase, newSearchPhaseResults)
 //   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
@@ -187,10 +188,16 @@ impl Target<'_> {
 
     fn index_routing(&self) -> Result<IndexRouting, EsException> {
         match &self.source {
-            Resolved::Managed(svc) => Ok(svc.routing()),
-            Resolved::Static(e) => e.routing.clone().map_err(|reason| {
-                EsException::not_supported(format!("search routing on index [{}]: {reason}", self.name))
-            }),
+            // IndexRouting.collectSearchShards: a time_series index's
+            // ExtractFromSource takes no routing values
+            Resolved::Managed(svc) => svc.check_search_routing().map(|_| svc.routing()),
+            Resolved::Static(e) => match e.routing.clone() {
+                Ok(r) if r.is_extract_from_source() => {
+                    Err(es_index::time_series::routing_error(&self.name, "searching with a specified routing"))
+                }
+                Ok(r) => Ok(r),
+                Err(reason) => Err(EsException::not_supported(format!("search routing on index [{}]: {reason}", self.name))),
+            },
         }
     }
 

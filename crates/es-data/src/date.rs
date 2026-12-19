@@ -205,6 +205,24 @@ pub struct FastDateTime {
 }
 
 impl FastDateTime {
+    /// The DateTime record's toString: each component, null when absent;
+    /// the zone id, and the offset when the zone is one.
+    pub fn record_string(&self) -> String {
+        let opt = |v: Option<i64>| v.map_or("null".to_string(), |v| v.to_string());
+        format!(
+            "DateTime[years={}, months={}, days={}, hours={}, minutes={}, seconds={}, nanos={}, zoneId={}, offset={}]",
+            self.years,
+            opt(self.months),
+            opt(self.days),
+            opt(self.hours),
+            opt(self.minutes),
+            opt(self.seconds),
+            opt(self.nanos),
+            self.zone.as_ref().map_or("null".to_string(), Zone::id),
+            self.offset().map_or("null".to_string(), java_time::offset_id),
+        )
+    }
+
     /// TemporalQueries.offset(): only a zone that is a ZoneOffset.
     pub fn offset(&self) -> Option<i32> {
         self.zone.as_ref().filter(|z| z.id.is_none()).map(|z| z.offset)
@@ -786,6 +804,53 @@ impl Accessor {
         match self {
             Accessor::Java { resolved, .. } => resolved.date,
             _ => None,
+        }
+    }
+
+    /// Instant.from(accessor), as Setting.dateSetting applies it to what
+    /// DateFormatter.parse read: the instant's seconds and nanoseconds,
+    /// or the DateTimeException and its cause (type, reason). The DateTime
+    /// record has INSTANT_SECONDS only with a full date and time, read at
+    /// its offset (UTC without one: a region zone is not applied).
+    /// Formatter-built accessors (none of the date settings' format)
+    /// are not converted here: None.
+    pub fn to_instant(&self) -> Option<Result<(i64, i64), Vec<(&'static str, String)>>> {
+        match self {
+            Accessor::Epoch { seconds, nanos } => Some(Ok((*seconds, *nanos))),
+            Accessor::Fast(dt) => {
+                let unable = |cause: String, cause_type: &'static str| {
+                    vec![
+                        (
+                            "date_time_exception",
+                            format!(
+                                "Unable to obtain Instant from TemporalAccessor: {} of type org.elasticsearch.common.time.DateTime",
+                                dt.record_string()
+                            ),
+                        ),
+                        (cause_type, cause),
+                    ]
+                };
+                let (Some(months), Some(days), Some(hours), Some(minutes), Some(seconds)) =
+                    (dt.months, dt.days, dt.hours, dt.minutes, dt.seconds)
+                else {
+                    return Some(Err(unable("No InstantSeconds value available".into(), "unsupported_temporal_type_exception")));
+                };
+                // LocalDateTime.of(years, months, days, hours, minutes, seconds)
+                let checked = Date::of(dt.years, months, days).and_then(|date| {
+                    check_valid(Field::HourOfDay, hours)?;
+                    check_valid(Field::MinuteOfHour, minutes)?;
+                    check_valid(Field::SecondOfMinute, seconds)?;
+                    Ok(date)
+                });
+                let date = match checked {
+                    Ok(d) => d,
+                    Err(m) => return Some(Err(unable(m, "date_time_exception"))),
+                };
+                let offset = dt.offset().unwrap_or(0) as i64;
+                let epoch_second = date.epoch_day() * 86_400 + hours * 3_600 + minutes * 60 + seconds - offset;
+                Some(Ok((epoch_second, dt.nanos.unwrap_or(0))))
+            }
+            Accessor::Java { .. } => None,
         }
     }
 

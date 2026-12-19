@@ -662,12 +662,19 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
 fn validate_composite_template(templates: &Templates, name: &str, t: &ComposableIndexTemplate, checks: &TemplateChecks) -> Result<(), EsException> {
     let temporary = format!("validate-template-{}:{name}", random_base64_uuid().to_lowercase());
     let resolved = resolve_settings(t, templates)?;
-    validate_template(Some(&resolved), None)?;
+    let settings = validate_template(Some(&resolved), None)?;
     resolve_and_validate_template_aliases(&temporary, &resolve_aliases(t, templates)?, checks)?;
     let mappings = collect_mappings(t, templates)?;
-    // merged into the throwaway index: DocumentMapper.validate's field checks
-    let composed = compose_mappings(&mappings)
-        .and_then(|m| m.as_ref().map_or(Ok(()), crate::indices::check_field_mappers));
+    // merged into the throwaway index, in the index mode of its settings:
+    // DocumentMapper.validate
+    let mode = crate::indices::ModeContext::of(&settings);
+    let composed = compose_mappings(&mappings).and_then(|m| match &m {
+        Some(m) => {
+            crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
+            crate::indices::check_metadata_supported(m, mode.time_series())
+        }
+        None => Ok(()),
+    });
     composed.map_err(|e| {
         if e.error_type == "feature_not_supported" {
             return e;
@@ -960,6 +967,10 @@ fn raw_field_mapping_merge(parent: Option<&str>, key: &str, old: &Raw, new: &Raw
     }
     if key == "required" && parent == Some("_routing") && !same_boxed_value(old, new) {
         return Err(EsException::new("mapper_parsing_exception", "contradicting `_routing.required` settings", 400));
+    }
+    // the new value; a null one (Java null) leaves the base's in place
+    if matches!(new, Raw::Leaf(Value::Null)) {
+        return Ok(None);
     }
     Ok(Some(new.clone()))
 }

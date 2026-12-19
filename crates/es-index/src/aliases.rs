@@ -379,6 +379,13 @@ pub fn apply_alias_actions(
             AliasAction::Add { alias, metadata, .. } => {
                 validate_alias(alias, index, metadata.index_routing.as_deref(), |n| taken(n, &working))?;
                 let meta = &working[index];
+                // IndexMode.validateAlias
+                if meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+                    crate::time_series::validate_alias_routing(
+                        metadata.index_routing.as_deref(),
+                        metadata.search_routing.as_deref(),
+                    )?;
+                }
                 if let Some(filter) = metadata.filter.as_deref().filter(|f| !f.is_empty()) {
                     validate_filter(meta, alias, filter)?;
                 }

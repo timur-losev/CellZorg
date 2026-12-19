@@ -17,6 +17,8 @@
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java
 //     (validateShardLimitOnReplicaUpdate)
 //   server/src/main/java/org/elasticsearch/common/util/set/Sets.java (union)
+//   server/src/main/java/org/elasticsearch/index/TimestampBounds.java (updateEndTime, the
+//     settings update consumer IndexSettings registers for a time_series index)
 //   server/src/main/java/org/elasticsearch/index/Index.java (hashCode, toString)
 //
 // The update index settings task over concrete indices. The registry here
@@ -62,6 +64,12 @@ enum Kind {
 fn kind(key: &str) -> Option<Kind> {
     match key {
         INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL | TIER_PREFERENCE => Some(Kind::Dynamic),
+        crate::time_series::INDEX_TIME_SERIES_END_TIME => Some(Kind::Dynamic),
+        // IndexSettings, IndexMetadata.INDEX_ROUTING_PARTITION_SIZE_SETTING: Property.Final
+        crate::time_series::INDEX_TIME_SERIES_START_TIME
+        | crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD
+        | crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
+        | crate::time_series::INDEX_ROUTING_PARTITION_SIZE => Some(Kind::Final),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
         k if crate::settings::is_search_limit(k) => Some(Kind::Dynamic),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
@@ -132,6 +140,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
         crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => crate::settings::parse_rebalance_enable(&text),
         k if crate::settings::is_search_limit(k) => crate::settings::parse_search_limit(k, &text).map(|_| ()),
+        crate::time_series::INDEX_TIME_SERIES_END_TIME => crate::time_series::parse_date_setting(key, &text).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -367,6 +376,7 @@ impl IndicesService {
                             || k == crate::settings::INDEX_AUTO_EXPAND_REPLICAS
                             || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
                             || crate::settings::is_search_limit(k)
+                            || k == crate::time_series::INDEX_TIME_SERIES_END_TIME
                             || BLOCK_SETTINGS.contains(&k.as_str())
                             || (k == INDEX_NUMBER_OF_REPLICAS && to_apply.contains_key(k));
                         if !kept && !modelled && !to_apply.contains_key(k) {
@@ -374,6 +384,13 @@ impl IndicesService {
                                 "a wildcard reset of index setting [{k}] is not supported yet"
                             )));
                         }
+                    }
+                    // indexScopedSettings.validate(finalSettings, true): the
+                    // end time's validator reads the start time
+                    let get = |k: &str| text_of(target.get(k));
+                    if let Some(text) = get(crate::time_series::INDEX_TIME_SERIES_END_TIME) {
+                        let end = crate::time_series::parse_date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, &text)?;
+                        crate::time_series::validate_end_time(end, &get)?;
                     }
                     metas[p].settings = target;
                     metas[p].version += 1;
@@ -397,6 +414,17 @@ impl IndicesService {
         }
         if !changed.contains(&true) {
             return Ok(false);
+        }
+        // verifyIndexMetadata(current, updated): a time_series index's
+        // settings update consumer takes the new end time
+        for (i, meta) in metas.iter().enumerate() {
+            let before = |k: &str| text_of(original[i].settings.get(k));
+            let after = |k: &str| text_of(meta.settings.get(k));
+            let key = crate::time_series::INDEX_TIME_SERIES_END_TIME;
+            if changed[i] && crate::settings::settings_index_mode(&before) == crate::settings::IndexMode::TimeSeries && before(key) != after(key) {
+                let current = crate::time_series::date_setting(key, &before)?;
+                crate::time_series::update_end_time(current, crate::time_series::date_setting(key, &after)?)?;
+            }
         }
         // the batch's reroute (the state changed): adaptAutoExpandReplicas
         // over the open and verified-closed indices, of which only those

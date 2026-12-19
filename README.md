@@ -99,8 +99,11 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The time_series, logsdb and columnar index modes, built on the time
-   series doc-values format (about 280 YAML tests wait on them).
+1. Documents of time_series indices: `_tsid`, the routing hash, the
+   synthetic `_id` and its postings format, `@timestamp` bounds and the
+   time-series index sort. The mode's settings and mappings are done.
+   Then the logsdb and columnar index modes (about 280 YAML tests wait on
+   these modes).
 2. Cluster state and nodes info APIs, then more aggregations.
 
 ## Repository layout

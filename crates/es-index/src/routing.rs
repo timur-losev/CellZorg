@@ -20,9 +20,12 @@
 // document lands on is a disk contract (other nodes look it up there), so
 // both functions are kept exactly, including Math.floorMod's sign rules.
 //
-// Scope: unpartitioned indices. Routing by source fields (index.routing_path,
-// time-series dimensions) and partitioned routing (index.routing_partition_size)
-// are refused when the index is opened, never routed approximately.
+// Scope: unpartitioned indices. Partitioned routing (an
+// index.routing_partition_size above 1) is refused when the index is
+// opened, never routed approximately. A time_series index routes its
+// documents by their dimensions (ExtractFromSource), which is not served
+// yet: its routing only says so, and its document operations are
+// refused (IndexService).
 
 use core_codec_lucene::string_helper::murmurhash3_x86_32;
 use es_codec::index_metadata::IndexMetadata;
@@ -75,24 +78,26 @@ impl RoutingFunction {
     }
 }
 
-/// IndexRouting.Unpartitioned: routing by _id or _routing only.
+/// IndexRouting.Unpartitioned: routing by _id or _routing only; or
+/// IndexRouting.ExtractFromSource for an index in the time_series mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexRouting {
     function: RoutingFunction,
+    /// ExtractFromSource: documents route by their dimensions
+    extract_from_source: bool,
 }
 
 impl IndexRouting {
     /// IndexRouting.fromIndexMetadata; the strategies this port does not
     /// implement are an error naming the setting that selects them.
     pub fn from_metadata(meta: &IndexMetadata) -> Result<IndexRouting, String> {
-        for key in ["index.routing_path", "index.routing_partition_size"] {
-            if meta.settings.contains_key(key) {
-                return Err(format!("index setting [{key}] is not supported yet"));
-            }
+        if let Some(size) = meta.setting("index.routing_partition_size").filter(|s| *s != "1") {
+            return Err(format!("index setting [index.routing_partition_size] set to [{size}] is not supported yet"));
         }
         // a time-series index routes by its dimensions (ExtractFromSource)
-        if meta.setting("index.mode") == Some("time_series") {
-            return Err("index setting [index.mode] = [time_series] is not supported yet".into());
+        let extract_from_source = meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series"));
+        if meta.settings.contains_key("index.routing_path") && !extract_from_source {
+            return Err("index setting [index.routing_path] is not supported yet outside the time_series index mode".into());
         }
         let shards = meta.number_of_shards() as i32;
         let created = meta.setting("index.version.created").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -102,12 +107,18 @@ impl IndexRouting {
             let routing_num_shards = if meta.routing_num_shards > 0 { meta.routing_num_shards } else { shards };
             RoutingFunction::Legacy { routing_num_shards, routing_factor: routing_num_shards / shards }
         };
-        Ok(IndexRouting { function })
+        Ok(IndexRouting { function, extract_from_source })
     }
 
     /// The routing of a new index created by this node (current version).
     pub fn for_new_index(number_of_shards: u32) -> IndexRouting {
-        IndexRouting { function: RoutingFunction::Modulo { number_of_shards: number_of_shards as i32 } }
+        IndexRouting { function: RoutingFunction::Modulo { number_of_shards: number_of_shards as i32 }, extract_from_source: false }
+    }
+
+    /// IndexRouting.ExtractFromSource: the index is in the time_series
+    /// mode.
+    pub fn is_extract_from_source(&self) -> bool {
+        self.extract_from_source
     }
 
     /// IdAndRoutingOnly.indexShard / deleteShard / getShard: the shard of a

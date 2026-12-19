@@ -34,6 +34,7 @@
 use core_codec_lucene::java_hash::JavaHashSet;
 use es_data::glob::{glob_match, is_match_all_pattern, is_simple_match_pattern};
 use es_index::blocks::BlockLevel;
+use es_codec::index_metadata::SettingValue;
 use es_index::errors::EsException;
 use serde_json::{Map, Value};
 
@@ -45,8 +46,9 @@ use crate::resolver::{concrete_index_names, Project};
 use crate::rest::RestRequest;
 
 /// IndicesModule.initBuiltInMetadataMappers, in registration order, for
-/// the index modes this node serves (standard, lookup): the time-series
-/// and slice mappers are absent there, _field_names comes last.
+/// the standard and lookup index modes: the time-series and slice mappers
+/// are absent there (a time_series index has the time-series ones,
+/// TIME_SERIES_METADATA_FIELDS, after _routing), _field_names comes last.
 pub(crate) const METADATA_FIELDS: &[&str] = &[
     "_ignored",
     "_id",
@@ -62,6 +64,10 @@ pub(crate) const METADATA_FIELDS: &[&str] = &[
     "_data_stream_timestamp",
     "_field_names",
 ];
+
+/// The metadata mappers only a time_series index has, registered after
+/// _routing.
+const TIME_SERIES_METADATA_FIELDS: &[&str] = &["_tsid", "_ts_routing_hash"];
 
 /// Object mapper types: their mappers are not field mappers.
 const OBJECT_TYPES: &[&str] = &["object", "nested", "passthrough"];
@@ -92,7 +98,8 @@ pub fn get_field_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsE
             continue;
         }
         order.insert(name);
-        by_index.insert(name.clone(), find_field_mappings(meta.mapping.as_ref(), &fields));
+        let time_series = matches!(meta.settings.get("index.mode"), Some(SettingValue::Str(m)) if m.eq_ignore_ascii_case("time_series"));
+        by_index.insert(name.clone(), find_field_mappings(meta.mapping.as_ref(), time_series, &fields));
     }
     let status = if by_index.is_empty() && !fields.is_empty() { 404 } else { 200 };
     let out: Vec<String> = order
@@ -119,8 +126,8 @@ pub fn get_field_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsE
 /// TransportGetFieldMappingsIndexAction.findFieldMappings: (the requested
 /// name or matched full path, the full path, the mapper's toXContent), in
 /// the order they enter the response's HashMap.
-fn find_field_mappings(mapping: Option<&Value>, fields: &[String]) -> Vec<(String, String, Value)> {
-    let mappers = field_mappers(mapping);
+fn find_field_mappings(mapping: Option<&Value>, time_series: bool, fields: &[String]) -> Vec<(String, String, Value)> {
+    let mappers = field_mappers(mapping, time_series);
     // MappingLookup.fieldMappers(): a HashMap's values, filled in
     // collection order
     let mut lookup = JavaHashSet::new();
@@ -155,7 +162,7 @@ fn find_field_mappings(mapping: Option<&Value>, fields: &[String]) -> Vec<(Strin
 /// MappingLookup.fromMapping: the metadata mappers, then the root's field
 /// mappers depth-first (a field before its multi-fields), each with its
 /// toXContent.
-fn field_mappers(mapping: Option<&Value>) -> Vec<(String, Value)> {
+fn field_mappers(mapping: Option<&Value>, time_series: bool) -> Vec<(String, Value)> {
     // an index without a mapping has MappingLookup.EMPTY: no mappers, not
     // even the metadata ones
     let root = match mapping {
@@ -166,7 +173,9 @@ fn field_mappers(mapping: Option<&Value>) -> Vec<(String, Value)> {
         _ => return Vec::new(),
     };
     let mut out = Vec::new();
-    for name in METADATA_FIELDS {
+    let time_series_fields: &[&str] = if time_series { TIME_SERIES_METADATA_FIELDS } else { &[] };
+    let (head, tail) = METADATA_FIELDS.split_at(3);
+    for name in head.iter().chain(time_series_fields).chain(tail) {
         // MetadataFieldMapper.toXContent writes nothing for default
         // parameters; the root serializes the others under their name
         let mut body = Map::new();
@@ -216,7 +225,7 @@ mod tests {
             "n": {"type": "nested", "properties": {"x": {"type": "long"}}},
             "e": {"type": "object"},
             "t": {"type": "text", "fields": {"raw": {"type": "keyword"}}}}}});
-        let found = find_field_mappings(Some(&m), &["t*".into(), "o.k".into(), "_routing".into(), "_id".into(), "o".into()]);
+        let found = find_field_mappings(Some(&m), false, &["t*".into(), "o.k".into(), "_routing".into(), "_id".into(), "o".into()]);
         let get = |f: &str| found.iter().find(|(k, _, _)| k == f).map(|(_, _, v)| v.clone());
         assert_eq!(get("t"), Some(json!({"t": {"type": "text", "fields": {"raw": {"type": "keyword"}}}})));
         assert_eq!(get("t.raw"), Some(json!({"raw": {"type": "keyword"}})));
@@ -225,10 +234,14 @@ mod tests {
         assert_eq!(get("_id"), Some(json!({})));
         assert_eq!(get("o"), None);
         assert_eq!(found.len(), 5);
-        let all = find_field_mappings(Some(&m), &["*".into()]);
+        let all = find_field_mappings(Some(&m), false, &["*".into()]);
         assert_eq!(all.len(), METADATA_FIELDS.len() + 4);
         assert!(all.iter().any(|(k, _, _)| k == "n.x"));
-        assert!(find_field_mappings(None, &["*".into()]).is_empty());
-        assert_eq!(find_field_mappings(Some(&json!({"_doc": {}})), &["_id".into()]).len(), 1);
+        assert!(find_field_mappings(None, false, &["*".into()]).is_empty());
+        // a time_series index's own metadata mappers come after _routing
+        let ts = field_mappers(Some(&m), true);
+        let names: Vec<&str> = ts.iter().take(6).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["_ignored", "_id", "_routing", "_tsid", "_ts_routing_hash", "_index"]);
+        assert_eq!(find_field_mappings(Some(&json!({"_doc": {}})), false, &["_id".into()]).len(), 1);
     }
 }

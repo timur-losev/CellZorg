@@ -349,7 +349,10 @@ fn setting_value_text(v: &SettingValue) -> String {
 /// throwaway index (shard and replica counts read with getAsInt, then
 /// checked by IndexMetadata.Builder.build, then the index's settings
 /// read), into which the mappings are merged.
-pub fn validate_template(settings: Option<&TemplateSettings>, mappings: Option<&[u8]>) -> Result<(), EsException> {
+pub fn validate_template(
+    settings: Option<&TemplateSettings>,
+    mappings: Option<&[u8]>,
+) -> Result<crate::settings::CreateIndexSettings, EsException> {
     let empty = TemplateSettings::new();
     let settings = settings.unwrap_or(&empty);
     let shards = get_as_int(settings, INDEX_NUMBER_OF_SHARDS, 1)?;
@@ -387,11 +390,13 @@ pub fn validate_template(settings: Option<&TemplateSettings>, mappings: Option<&
         // index: the source read in its own order
         let v: Value = serde_json::from_slice(m).map_err(|e| EsException::internal(format!("stored mapping is not JSON: {e}")))?;
         let mapping = Mapping::parse(&v).map_err(mapping_exception)?;
-        // DocumentMapper.validate
-        crate::indices::check_field_mappers(&mapping)?;
+        // DocumentMapper.validate, in the index mode of the settings
+        let mode = crate::indices::ModeContext::of(&dummy_settings);
+        crate::indices::check_new_mapping(&mode, dummy_settings.source.mode, &mapping)?;
         crate::index_sort::validate_sort_mapping(&dummy_settings.index_sort, &mapping)?;
+        crate::indices::check_metadata_supported(&mapping, mode.time_series())?;
     }
-    Ok(())
+    Ok(dummy_settings)
 }
 
 /// MetadataIndexTemplateService.validate(name, template, indexPatterns,

@@ -24,6 +24,7 @@ pub mod settings;
 pub mod shard;
 pub mod simulate_templates;
 pub mod templates;
+pub mod time_series;
 pub mod translog;
 pub mod uuids;
 pub mod version_type;

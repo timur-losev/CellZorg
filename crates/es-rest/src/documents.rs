@@ -628,6 +628,16 @@ pub fn execute_writes(
             outcomes.push(Some(fail(&item, EsException::not_supported(msg))));
             continue;
         }
+        // DocWriteRequest.process and route: a time_series index's
+        // IndexRouting.ExtractFromSource (updateShard, or a routing value)
+        let routed = match item.update {
+            Some(_) => svc.check_update_routing(),
+            None => svc.check_document_routing(routing.as_deref()),
+        };
+        if let Err(e) = routed {
+            outcomes.push(Some(fail(&item, e)));
+            continue;
+        }
         if let Err(e) = check_active_shards(wait_for_active_shards, &svc) {
             outcomes.push(Some(fail(&item, e)));
             continue;
@@ -1080,6 +1090,8 @@ pub(crate) fn shard_get(
     version_type: VersionType,
     stored_fields: bool,
 ) -> Result<Option<es_index::engine::GetResult>, EsException> {
+    // IndexRouting.getShard: a time_series index's ExtractFromSource
+    svc.check_document_routing(routing)?;
     let shard_id = svc.shard_for(id, routing);
     if refresh && !realtime {
         svc.refresh_shard(shard_id)?;

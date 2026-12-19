@@ -272,8 +272,11 @@ pub struct CreateIndexSettings {
     pub allocation_settings: Vec<(String, String)>,
     /// index.auto_expand_replicas resolved (None: disabled)
     pub auto_expand: Option<AutoExpandReplicas>,
-    /// index.mode as given (standard or lookup here)
+    /// index.mode as given (standard, lookup or time_series here)
     pub mode: Option<String>,
+    /// index.routing_path and the time_series settings given
+    /// (time_series::SETTINGS), as given
+    pub mode_settings: Vec<(String, SettingRaw)>,
     /// the search limits given (SEARCH_LIMIT_SETTINGS), as given
     pub limit_settings: Vec<(String, String)>,
     /// the codec settings given (index.codec, DOC_VALUES_FORMAT_SETTINGS),
@@ -540,7 +543,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 34] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 39] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -575,6 +578,11 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 34] = [
     DOC_VALUES_FORMAT_SETTINGS[3],
     DOC_VALUES_FORMAT_SETTINGS[4],
     INDEX_CODEC,
+    crate::time_series::SETTINGS[0],
+    crate::time_series::SETTINGS[1],
+    crate::time_series::SETTINGS[2],
+    crate::time_series::SETTINGS[3],
+    crate::time_series::SETTINGS[4],
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -651,9 +659,10 @@ fn parse_enum<T: Copy>(text: &str, class: &str, values: &[(&str, T)]) -> Result<
 }
 
 /// IndexSettings.INDEX_MAPPER_SOURCE_MODE_SETTING read and validated for
-/// a standard index (IndexMode.STANDARD.supportedSourceModes).
-fn parse_source_mode(text: &str) -> Result<SourceMode, EsException> {
-    // None: COLUMNAR_STORED, which the standard index mode refuses
+/// an index of the standard, lookup or time_series mode (named
+/// `index_mode`), whose supportedSourceModes leave COLUMNAR_STORED out.
+fn parse_source_mode(text: &str, index_mode: &str) -> Result<SourceMode, EsException> {
+    // None: COLUMNAR_STORED, which these index modes refuse
     let mode = parse_enum(
         text,
         "org.elasticsearch.index.mapper.SourceFieldMapper.Mode",
@@ -665,9 +674,9 @@ fn parse_source_mode(text: &str) -> Result<SourceMode, EsException> {
         ],
     )?;
     mode.ok_or_else(|| {
-        EsException::illegal_argument(
-            "unsupported source mode [COLUMNAR_STORED] for index mode [standard]; supported values: [DISABLED, STORED, SYNTHETIC]",
-        )
+        EsException::illegal_argument(format!(
+            "unsupported source mode [COLUMNAR_STORED] for index mode [{index_mode}]; supported values: [DISABLED, STORED, SYNTHETIC]"
+        ))
     })
 }
 
@@ -684,12 +693,33 @@ fn parse_source_keep(text: &str) -> Result<SourceKeepMode, EsException> {
     Ok(keep)
 }
 
+/// The index mode of settings (lenient: standard unless index.mode reads
+/// as another mode).
+pub fn settings_index_mode(get: &dyn Fn(&str) -> Option<String>) -> IndexMode {
+    get(INDEX_MODE).and_then(|t| parse_index_mode(&t).ok()).unwrap_or(IndexMode::Standard)
+}
+
+/// IndexMode.defaultSourceMode: SYNTHETIC for a time_series index, else
+/// STORED.
+fn default_source_mode(mode: IndexMode) -> SourceMode {
+    if mode == IndexMode::TimeSeries {
+        SourceMode::Synthetic
+    } else {
+        SourceMode::Stored
+    }
+}
+
 /// The source settings of an index's (valid) settings, defaults applied:
-/// the mode defaults to the standard index mode's STORED, the keep mode to
-/// none, synthetic recovery to whether the mode is synthetic (indices
-/// created on or after USE_SYNTHETIC_SOURCE_FOR_RECOVERY_BY_DEFAULT).
+/// the mode defaults to the index mode's (IndexMode.defaultSourceMode),
+/// the keep mode to none, synthetic recovery to whether the mode is
+/// synthetic (indices created on or after
+/// USE_SYNTHETIC_SOURCE_FOR_RECOVERY_BY_DEFAULT).
 pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfig, EsException> {
-    let mode = get(INDEX_MAPPING_SOURCE_MODE).map(|t| parse_source_mode(&t)).transpose()?.unwrap_or(SourceMode::Stored);
+    let index_mode = settings_index_mode(get);
+    let mode = get(INDEX_MAPPING_SOURCE_MODE)
+        .map(|t| parse_source_mode(&t, index_mode.name()))
+        .transpose()?
+        .unwrap_or(default_source_mode(index_mode));
     let keep =
         get(INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP).map(|t| parse_source_keep(&t)).transpose()?.unwrap_or(SourceKeepMode::None);
     let synthetic_recovery = match get(INDEX_RECOVERY_USE_SYNTHETIC_SOURCE) {
@@ -752,6 +782,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         allocation_settings: Vec::new(),
         auto_expand: None,
         mode: None,
+        mode_settings: Vec::new(),
         limit_settings: Vec::new(),
         codec_settings: Vec::new(),
     };
@@ -764,7 +795,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_ROUTING_PATH
             || is_search_limit(key)
             || DOC_VALUES_FORMAT_SETTINGS.contains(&key.as_str())
-            || key == INDEX_CODEC;
+            || key == INDEX_CODEC
+            || crate::time_series::SETTINGS.contains(&key.as_str());
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -786,6 +818,14 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     };
     let read_shards = || match &shards_text {
         Some(text) => parse_int_setting(text, 1, MAX_NUMBER_OF_SHARDS, INDEX_NUMBER_OF_SHARDS),
+        None => Ok(1),
+    };
+    let text_of = |k: &str| settings.get(k).and_then(SettingRaw::as_text);
+    // the index mode a validator depending on index.mode reads (parsed)
+    let read_mode = || text_of(INDEX_MODE).map(|t| parse_index_mode(&t)).transpose().map(|m| m.unwrap_or(IndexMode::Standard));
+    // INDEX_ROUTING_PARTITION_SIZE_SETTING: an int of at least 1, 1 by default
+    let read_partition = || match text_of(crate::time_series::INDEX_ROUTING_PARTITION_SIZE) {
+        Some(text) => parse_int_setting(&text, 1, i32::MAX as i64, crate::time_series::INDEX_ROUTING_PARTITION_SIZE),
         None => Ok(1),
     };
     let mut failures = Vec::new();
@@ -837,7 +877,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 }
                 INDEX_MAPPING_SOURCE_MODE => {
                     let text = raw.as_text().expect("not null");
-                    parse_source_mode(&text)?;
+                    // its validator reads the index mode
+                    parse_source_mode(&text, read_mode()?.name())?;
                     out.source_settings.push((key.clone(), text));
                 }
                 INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP => {
@@ -849,9 +890,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     let text = raw.as_text().expect("not null");
                     // its validator reads the source mode again
                     if parse_bool_setting(&text)? {
+                        let index_mode = read_mode()?;
                         let mode = match settings.get(INDEX_MAPPING_SOURCE_MODE).and_then(SettingRaw::as_text) {
-                            Some(t) => parse_source_mode(&t)?,
-                            None => SourceMode::Stored,
+                            Some(t) => parse_source_mode(&t, index_mode.name())?,
+                            None => default_source_mode(index_mode),
                         };
                         if mode != SourceMode::Synthetic {
                             return Err(EsException::illegal_argument(format!(
@@ -875,18 +917,50 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_MODE => {
                     let text = raw.as_text().expect("not null");
                     // the validator, with the settings it depends on
-                    if parse_index_mode(&text)? == IndexMode::Lookup {
-                        let shards = read_shards()?;
-                        if shards != 1 {
-                            return Err(EsException::illegal_argument(format!(
-                                "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
-                            )));
-                        }
+                    // (VALIDATE_WITH_SETTINGS), each read first
+                    let mode = parse_index_mode(&text)?;
+                    let shards = read_shards()?;
+                    let partition = read_partition()?;
+                    let get = |k: &str| text_of(k);
+                    crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_START_TIME, &get)?;
+                    crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, &get)?;
+                    if mode == IndexMode::Lookup && shards != 1 {
+                        return Err(EsException::illegal_argument(format!(
+                            "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
+                        )));
+                    }
+                    if matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries) {
+                        crate::time_series::validate_mode_settings(mode, settings, partition)?;
                     }
                     out.mode = Some(text);
                 }
                 // Setting.stringListSetting: no parse failure
-                INDEX_ROUTING_PATH => {}
+                INDEX_ROUTING_PATH => out.mode_settings.push((key.clone(), raw.clone())),
+                k if k == crate::time_series::INDEX_TIME_SERIES_START_TIME => {
+                    crate::time_series::parse_date_setting(k, &raw.as_text().expect("not null"))?;
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                k if k == crate::time_series::INDEX_TIME_SERIES_END_TIME => {
+                    let end = crate::time_series::parse_date_setting(k, &raw.as_text().expect("not null"))?;
+                    // the validator, which reads the start time
+                    crate::time_series::validate_end_time(end, &|k| text_of(k))?;
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                k if k == crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD => {
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                k if k == crate::time_series::INDEX_MAPPING_SYNTHETIC_ID => {
+                    // the validator, with the index mode and the codec as given
+                    if parse_bool_setting(&raw.as_text().expect("not null"))? {
+                        let codec = text_of(INDEX_CODEC).unwrap_or_else(|| "default".into());
+                        crate::time_series::validate_synthetic_id(read_mode()?, &codec)?;
+                    }
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                k if k == crate::time_series::INDEX_ROUTING_PARTITION_SIZE => {
+                    read_partition()?;
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
                 k if is_search_limit(k) => {
                     let text = raw.as_text().expect("not null");
                     parse_search_limit(k, &text)?;
@@ -918,11 +992,12 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         return Err(e);
     }
     // standard and lookup behave alike here (IndexModeSettingsProvider
-    // gives a lookup index the one shard it may have); the other modes
-    // change the mapping, the codec and the source
+    // gives a lookup index the one shard it may have); time_series indices
+    // are created, their documents refused (IndexService); the other
+    // modes change the mapping, the codec and the source
     if let Some(text) = &out.mode {
         let mode = parse_index_mode(text)?;
-        if !matches!(mode, IndexMode::Standard | IndexMode::Lookup) {
+        if !matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries) {
             return Err(EsException::not_supported(format!(
                 "index setting [{INDEX_MODE}] set to [{}] is not supported yet",
                 mode.name()
@@ -932,25 +1007,38 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     // the IndexSettings the index service is made with: IndexSettings.MODE
     // first, whose validator (the standard mode's included) reads the
     // routing path
-    if let Some(raw) = settings.get(INDEX_ROUTING_PATH) {
-        let empty = match raw {
-            SettingRaw::List(l) => l.is_empty(),
-            _ => false,
-        };
-        let mode = out.mode.as_deref().map(index_mode_from_string).transpose()?;
-        if !empty && matches!(mode, None | Some(IndexMode::Standard)) {
-            return Err(EsException::illegal_argument(format!(
-                "[{INDEX_ROUTING_PATH}] requires [{INDEX_MODE}=time_series]"
+    let mode = out.mode.as_deref().map(index_mode_from_string).transpose()?.unwrap_or(IndexMode::Standard);
+    if mode != IndexMode::TimeSeries {
+        if let Some(raw) = settings.get(INDEX_ROUTING_PATH) {
+            if mode == IndexMode::Standard && !crate::time_series::routing_paths(Some(raw)).is_empty() {
+                // the standard mode's validator (index.mode not given)
+                return Err(EsException::illegal_argument(format!(
+                    "[{INDEX_ROUTING_PATH}] requires [{INDEX_MODE}=time_series]"
+                )));
+            }
+            return Err(EsException::not_supported(format!(
+                "index setting [{INDEX_ROUTING_PATH}] is not supported yet outside the time_series index mode"
             )));
         }
-        return Err(EsException::not_supported(format!(
-            "index setting [{INDEX_ROUTING_PATH}] is not supported yet outside the time_series index mode"
-        )));
+        let partition = read_partition()?;
+        if partition != 1 {
+            return Err(EsException::not_supported(format!(
+                "index setting [{}] set to [{partition}] (partitioned routing) is not supported yet",
+                crate::time_series::INDEX_ROUTING_PARTITION_SIZE
+            )));
+        }
     }
-    out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
+    // a time_series index sorts by _tsid and @timestamp once its documents
+    // are written (the sort settings given must be those defaults)
+    if mode != IndexMode::TimeSeries {
+        out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
+    }
     out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
     if let Some(reason) = unsupported_source_config(&out.source) {
-        return Err(EsException::not_supported(reason));
+        // a disabled source fails a time_series index's mapping
+        if !(mode == IndexMode::TimeSeries && out.source.mode == SourceMode::Disabled) {
+            return Err(EsException::not_supported(reason));
+        }
     }
     // an explicit null leaves the metadata builder without a shard count
     // (sic: a 500, once the settings validated)
@@ -1101,6 +1189,14 @@ mod tests {
              [standard,time_series,logsdb,lookup,columnar,logsdb_columnar,vectordb_document,vectordb_columnar]"
         );
         let e = validate_create_settings(&flat(&[("mode", "time_series")])).unwrap_err();
+        assert_eq!(e.reason, "[index.mode=time_series] requires a non-empty [index.routing_path]");
+        let ok = validate_create_settings(&flat(&[("mode", "time_series"), ("routing_path", "m")])).unwrap();
+        assert_eq!(ok.source.mode, SourceMode::Synthetic);
+        assert!(ok.index_sort.is_empty());
+        let e = validate_create_settings(&flat(&[("mode", "time_series"), ("routing_path", "m"), ("routing_partition_size", "2")]))
+            .unwrap_err();
+        assert_eq!(e.reason, "[index.mode=time_series] is incompatible with [index.routing_partition_size]");
+        let e = validate_create_settings(&flat(&[("mode", "logsdb")])).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         // the standard mode's validator, with or without index.mode
         for pairs in [&[("routing_path", "foo")][..], &[("routing_path", "foo"), ("mode", "standard")][..]] {

@@ -63,7 +63,7 @@ fn java_split_comma(s: &str) -> Vec<&str> {
 
 /// Settings.getAsList(key, null): a list as given, a string split at its
 /// commas and trimmed; None when absent, or a string with no part.
-fn get_as_list(v: Option<RawSetting>) -> Option<Vec<String>> {
+pub(crate) fn get_as_list(v: Option<RawSetting>) -> Option<Vec<String>> {
     match v? {
         RawSetting::List(l) => Some(l.to_vec()),
         RawSetting::Str(s) => {

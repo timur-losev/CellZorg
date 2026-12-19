@@ -4,6 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
+//   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java,
+//   RoutingFieldMapper.java (the metadata mappers' parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (doXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (toXContent, serializeMappers)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (toXContent)
@@ -42,6 +44,14 @@ pub fn mapping_source(m: &Mapping) -> Value {
     object_header(&m.root, &mut body, true);
     if let Some(meta) = &m.meta {
         body.insert("_meta".into(), Value::Object(meta.clone()));
+    }
+    // the metadata mappers in name order, each with its configured
+    // parameters (the accepted _source parameters are its defaults)
+    if m.metadata.data_stream_timestamp_enabled() {
+        body.insert("_data_stream_timestamp".into(), serde_json::json!({"enabled": true}));
+    }
+    if m.metadata.routing_required() {
+        body.insert("_routing".into(), serde_json::json!({"required": true}));
     }
     // RootObjectMapper.doXContent: the explicit dynamic templates, each a
     // single-key object, then the explicit detection settings

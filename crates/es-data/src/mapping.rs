@@ -19,7 +19,11 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java ("Failed to parse mapping")
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (SourceKeepMode)
-//   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (config must be an object)
+//   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (config must be an object,
+//     Builder.parseMetadataField, FixedTypeParser)
+//   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java (Builder parameters)
+//   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (Builder parameters)
+//   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java (Builder)
 //   (FieldMapper.java also: the non-columnar doc_values parameter)
 //   server/src/main/java/org/elasticsearch/index/analysis/AnalysisRegistry.java (built-in analyzers)
 //   server/src/main/java/org/elasticsearch/indices/analysis/PreBuiltAnalyzers.java
@@ -433,6 +437,52 @@ pub struct Mapping {
     pub numeric_detection: Option<bool>,
     /// RootObjectMapper dynamic_templates when explicit, in order
     pub dynamic_templates: Option<Vec<dynamic_template::DynamicTemplate>>,
+    /// the configurable metadata field mappers the mapping sets
+    pub metadata: MetadataMappers,
+}
+
+/// The parameters a mapping gives the configurable metadata field mappers
+/// (MetadataFieldMapper.Builder; MappingParser keeps a builder for each
+/// metadata field the mapping names). A parameter is Some only when given
+/// (Parameter.isSet): a mapping update merges only those.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MetadataMappers {
+    /// RoutingFieldMapper `required`
+    pub routing_required: Option<bool>,
+    /// SourceFieldMapper's parameters, when `_source` is given
+    pub source: Option<SourceParams>,
+    /// DataStreamTimestampFieldMapper `enabled`
+    pub data_stream_timestamp: Option<bool>,
+}
+
+impl MetadataMappers {
+    /// RoutingFieldMapper.required(): false unless set
+    pub fn routing_required(&self) -> bool {
+        self.routing_required == Some(true)
+    }
+
+    /// MappingLookup.isDataStreamTimestampFieldEnabled: false unless set
+    pub fn data_stream_timestamp_enabled(&self) -> bool {
+        self.data_stream_timestamp == Some(true)
+    }
+}
+
+/// SourceFieldMapper.Builder's parameters as a mapping gives them (`mode`,
+/// deprecated and a no-op for indices of this version, is refused while
+/// parsing as not supported yet: its deprecation warning is not sent).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceParams {
+    /// `enabled` when given (Explicit<Boolean>)
+    pub enabled: Option<bool>,
+    pub includes: Vec<String>,
+    pub excludes: Vec<String>,
+}
+
+impl SourceParams {
+    /// Builder.isDefault: enabled, nothing included or excluded
+    pub fn is_default(&self) -> bool {
+        self.enabled != Some(false) && self.includes.is_empty() && self.excludes.is_empty()
+    }
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, MappingError> {
@@ -571,6 +621,10 @@ fn int_param(v: &Value) -> Result<i32, MappingError> {
 /// ObjectMapper.TypeParser.parseObjectOrDocumentTypeProperties: "strict" and
 /// "runtime" in any case, otherwise a boolean named [dynamic.dynamic].
 fn parse_dynamic(v: &Value) -> Result<Dynamic, MappingError> {
+    // fieldNode.toString()
+    if v.is_null() {
+        return Err(failed("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"fieldNode\" is null"));
+    }
     let text = java_class_and_text(v).1;
     if text.eq_ignore_ascii_case("strict") {
         return Ok(Dynamic::Strict);
@@ -610,6 +664,104 @@ fn source_keep_mode(v: &Value) -> Result<SourceKeepMode, MappingError> {
         "all" => Ok(SourceKeepMode::All),
         _ => Err(iae(format!("Unknown synthetic_source_keep value [{s}], accepted values are [none,arrays,all]"))),
     }
+}
+
+/// MetadataFieldMapper.Builder.parseMetadataField: a parameter the mapper
+/// does not have.
+fn unknown_metadata_param(name: &str, field: &str) -> MappingError {
+    mpe(format!("unknown parameter [{name}] on metadata field [{field}]"))
+}
+
+/// A metadata field's boolean parameter: Parameter.boolParam's parser
+/// (XContentMapValues.nodeBooleanValue), which parseMetadataField calls
+/// without the field mappers' null check.
+fn metadata_bool(v: &Value) -> Result<bool, MappingError> {
+    if v.is_null() {
+        return Err(failed("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"node\" is null"));
+    }
+    bool_param(v, "")
+}
+
+/// Parameter.stringArrayParam's parser: the value cast to a List, each
+/// item's toString.
+fn metadata_string_array(v: &Value) -> Result<Vec<String>, MappingError> {
+    match v {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    Err(failed("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"item\" is null"))
+                } else {
+                    Ok(java_text(item))
+                }
+            })
+            .collect(),
+        Value::Null => {
+            Err(failed("null_pointer_exception", "Cannot invoke \"java.util.List.iterator()\" because \"values\" is null"))
+        }
+        other => {
+            let class = java_class_name(other);
+            Err(failed(
+                "class_cast_exception",
+                format!(
+                    "class {class} cannot be cast to class java.util.List ({class} and java.util.List are in module java.base of loader 'bootstrap')"
+                ),
+            ))
+        }
+    }
+}
+
+/// RoutingFieldMapper.Builder's parameters: `required` as given (None:
+/// not set); `doc_values`, which only an index with index.slice.enabled
+/// turns on, is not supported yet unless false.
+fn parse_routing_params(params: &serde_json::Map<String, Value>, pending: &mut Pending) -> Result<Option<bool>, MappingError> {
+    let mut required = None;
+    for (name, v) in params {
+        match name.as_str() {
+            "required" => required = Some(metadata_bool(v)?),
+            "doc_values" => {
+                if metadata_bool(v)? {
+                    pending.unsupported("metadata field [_routing] parameter [doc_values] set to [true] is not supported yet");
+                }
+            }
+            _ => return Err(unknown_metadata_param(name, "_routing")),
+        }
+    }
+    Ok(required)
+}
+
+/// SourceFieldMapper.Builder's parameters, and its build-time check of
+/// `mode` beside `enabled` (the checks that read the index's settings run
+/// where the index is known).
+fn parse_source_params(params: &serde_json::Map<String, Value>, pending: &mut Pending) -> Result<SourceParams, MappingError> {
+    let mut p = SourceParams::default();
+    let mut mode = false;
+    for (name, v) in params {
+        match name.as_str() {
+            "enabled" => p.enabled = Some(metadata_bool(v)?),
+            "mode" => {
+                // Mode.valueOf(o.toString().toUpperCase(Locale.ROOT))
+                if v.is_null() {
+                    return Err(failed("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"o\" is null"));
+                }
+                let upper = java_text(v).to_uppercase();
+                if !["DISABLED", "STORED", "SYNTHETIC", "COLUMNAR_STORED"].contains(&upper.as_str()) {
+                    return Err(iae(format!("No enum constant org.elasticsearch.index.mapper.SourceFieldMapper.Mode.{upper}")));
+                }
+                mode = true;
+            }
+            "includes" => p.includes = metadata_string_array(v)?,
+            "excludes" => p.excludes = metadata_string_array(v)?,
+            _ => return Err(unknown_metadata_param(name, "_source")),
+        }
+    }
+    if mode {
+        if p.enabled.is_some() {
+            pending.build(mpe("Cannot set both [mode] and [enabled] parameters"));
+        }
+        pending.unsupported("metadata field [_source] parameter [mode] is not supported yet");
+    }
+    Ok(p)
 }
 
 /// MappingParser.getRemainingFields: " [key : value]" per entry, values
@@ -762,6 +914,7 @@ impl Mapping {
             date_detection: None,
             numeric_detection: None,
             dynamic_templates: None,
+            metadata: MetadataMappers::default(),
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
@@ -819,10 +972,29 @@ impl Mapping {
         let mut meta = None;
         for (k, val) in remaining {
             if METADATA_FIELDS.contains(&k.as_str()) {
-                if !val.is_object() {
+                let Some(params) = val.as_object() else {
                     return Err(iae(format!("[{k}] config must be an object")));
+                };
+                match k.as_str() {
+                    "_routing" => m.metadata.routing_required = parse_routing_params(params, &mut pending)?,
+                    "_source" => m.metadata.source = Some(parse_source_params(params, &mut pending)?),
+                    "_data_stream_timestamp" => {
+                        let mut enabled = None;
+                        for (name, v) in params {
+                            match name.as_str() {
+                                "enabled" => enabled = Some(metadata_bool(v)?),
+                                _ => return Err(unknown_metadata_param(name, k)),
+                            }
+                        }
+                        m.metadata.data_stream_timestamp = enabled;
+                    }
+                    // FixedTypeParser
+                    "_doc_count" | "_ignored" | "_ignored_source" | "_index" | "_index_mode" | "_nested_path"
+                    | "_seq_no" | "_tsid" | "_ts_routing_hash" | "_version" => {
+                        return Err(mpe(format!("{k} is not configurable")))
+                    }
+                    _ => pending.unsupported(root_unsupported(k)),
                 }
-                pending.unsupported(root_unsupported(k));
             } else if k == "_meta" {
                 meta = Some(val);
             } else {
@@ -979,6 +1151,45 @@ impl Mapping {
             }
         }
         Ok(merged)
+    }
+
+    /// The full path of every field mapper, multi-fields included, with
+    /// whether it is a dimension (the field types of MappingLookup, objects
+    /// aside), depth first in name order.
+    pub fn field_dimensions(&self) -> Vec<(&str, bool)> {
+        fn leaf<'m>(f: &'m FieldMapping, out: &mut Vec<(&'m str, bool)>) {
+            out.push((&f.full_path, f.time_series_dimension));
+            for sub in &f.multi_fields {
+                leaf(sub, out);
+            }
+        }
+        fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<(&'m str, bool)>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) => leaf(f, out),
+                    Mapper::Object(c) => walk(c, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
+    }
+
+    /// Every object mapper's full path, nested ones included
+    /// (MappingLookup.objectMappers), parents first.
+    pub fn object_paths(&self) -> Vec<&str> {
+        fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<&'m str>) {
+            for m in o.properties.values() {
+                if let Mapper::Object(c) = m {
+                    out.push(&c.full_path);
+                    walk(c, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
     }
 
     /// The mapper at a full dotted path, if mapped (multi-fields included).
@@ -2383,6 +2594,8 @@ mod tests {
         // an object parameter names itself, with the parse failure as cause
         let e = Mapping::parse(&json!({"dynamic": "TRUE"})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: Could not convert [dynamic.dynamic] to boolean");
+        let null = Mapping::parse(&json!({"dynamic": null})).unwrap_err();
+        assert_eq!(null.reason, "Failed to parse mapping: Cannot invoke \"Object.toString()\" because \"fieldNode\" is null");
         assert_eq!(
             e.nested,
             vec![("illegal_argument_exception", "Failed to parse value [TRUE] as only [true] or [false] are allowed.".into())]
