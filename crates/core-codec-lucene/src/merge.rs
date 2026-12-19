@@ -264,6 +264,7 @@ pub fn merge(
         fd.soft_deletes = fi.soft_deletes;
         fd.parent_field = fi.parent_field;
         fd.dv_kind = dv_kind(fi.doc_values);
+        fd.dv_skip_index = fi.doc_values_skip_index != 0;
         if fi.point_data_dims > 0 {
             if fi.point_data_dims != 1 || fi.point_index_dims != 1 {
                 return Err(not_supported(format!(

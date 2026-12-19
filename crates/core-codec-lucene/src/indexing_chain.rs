@@ -194,11 +194,22 @@ pub struct DocField {
     pub point_dims: usize,
     pub stored: Option<StoredW>,
     pub vector: Option<KnnVector>,
+    /// DocValuesSkipIndexType.RANGE: the doc values carry a skip index
+    pub dv_skip_index: bool,
 }
 
 impl DocField {
     pub fn new(name: impl Into<String>) -> Self {
-        DocField { name: name.into(), invert: None, doc_value: None, point: None, point_dims: 1, stored: None, vector: None }
+        DocField {
+            name: name.into(),
+            invert: None,
+            doc_value: None,
+            point: None,
+            point_dims: 1,
+            stored: None,
+            vector: None,
+            dv_skip_index: false,
+        }
     }
 }
 
@@ -243,6 +254,8 @@ pub struct FieldData {
     /// the writer's parent field (FieldInfo.isParentField)
     pub parent_field: bool,
     pub dv_kind: DocValuesKind,
+    /// DocValuesSkipIndexType.RANGE (the doc values carry a skip index)
+    pub dv_skip_index: bool,
     /// bytes per dimension of the points (0 = no points)
     pub point_bytes: usize,
     /// dimension count of the points (0 = no points)
@@ -277,6 +290,7 @@ impl FieldData {
             soft_deletes: false,
             parent_field: false,
             dv_kind: DocValuesKind::None,
+            dv_skip_index: false,
             point_bytes: 0,
             point_dims: 0,
             postings: BTreeMap::new(),
@@ -631,7 +645,7 @@ impl IndexingChain {
         // schema checks and per-doc accumulation (nothing is committed yet)
         let mut states: HashMap<usize, DocFieldState> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
-        let mut schema: HashMap<usize, (IndexOptions, bool, DocValuesKind, usize, usize)> = HashMap::new();
+        let mut schema: HashMap<usize, (IndexOptions, bool, DocValuesKind, usize, usize, bool)> = HashMap::new();
         let mut vector_schema: HashMap<usize, VectorSchema> = HashMap::new();
         let mut vector_new: Vec<usize> = Vec::new();
         let mut stored: Vec<(i32, StoredW)> = Vec::new();
@@ -642,7 +656,7 @@ impl IndexingChain {
                 let fd = &self.fields[fi];
                 let sch = schema
                     .entry(fi)
-                    .or_insert((fd.index_options, fd.omit_norms, fd.dv_kind, fd.point_bytes, fd.point_dims));
+                    .or_insert((fd.index_options, fd.omit_norms, fd.dv_kind, fd.point_bytes, fd.point_dims, fd.dv_skip_index));
                 let st = states.entry(fi).or_insert_with(|| {
                     order.push(fi);
                     DocFieldState::default()
@@ -673,10 +687,20 @@ impl IndexingChain {
                     };
                     if sch.2 == DocValuesKind::None {
                         sch.2 = kind;
+                        sch.5 = f.dv_skip_index;
                     } else if sch.2 != kind {
                         return Err(format!(
                             "cannot change field \"{}\" from doc values type={:?} to inconsistent doc values type={:?}",
                             f.name, sch.2, kind
+                        ));
+                    } else if sch.5 != f.dv_skip_index {
+                        // FieldInfo.verifySameDocValuesSkipIndex
+                        let name = |range: bool| if range { "RANGE" } else { "NONE" };
+                        return Err(format!(
+                            "cannot change field \"{}\" from docValuesSkipIndexType={} to inconsistent docValuesSkipIndexType={}",
+                            f.name,
+                            name(sch.5),
+                            name(f.dv_skip_index)
                         ));
                     }
                     let single = matches!(kind, DocValuesKind::Numeric | DocValuesKind::Binary | DocValuesKind::Sorted);
@@ -769,11 +793,12 @@ impl IndexingChain {
         }
 
         // commit: schema, postings, norms, doc values, points, stored fields
-        for (fi, (opts, omit_norms, dv, pb, pd)) in schema {
+        for (fi, (opts, omit_norms, dv, pb, pd, skip)) in schema {
             let fd = &mut self.fields[fi];
             fd.index_options = opts;
             fd.omit_norms = omit_norms;
             fd.dv_kind = dv;
+            fd.dv_skip_index = skip;
             fd.point_bytes = pb;
             fd.point_dims = pd;
         }

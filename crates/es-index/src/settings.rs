@@ -14,7 +14,7 @@
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
 //     (validate: every key, the first failure with the others suppressed)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (refresh_interval,
-//     index.mapping.source.mode, index.recovery.use_synthetic_source)
+//     index.mapping.source.mode, index.recovery.use_synthetic_source, USE_DOC_VALUES_SKIPPER)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (index.mapping.synthetic_source_keep)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (parseString)
 //   (the index.sort.* settings: index_sort.rs)
@@ -426,11 +426,16 @@ pub const INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE: &str =
 pub const INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE: &str =
     "index.use_time_series_doc_values_format_large_binary_block_size";
 pub const INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED: &str = "index.time_series.es87tsdb_codec.enabled";
-pub const DOC_VALUES_FORMAT_SETTINGS: [&str; 4] = [
+/// IndexSettings.USE_DOC_VALUES_SKIPPER: boolean, Property.IndexScope and
+/// Property.Final; defaults to false for the standard and lookup modes
+pub const INDEX_MAPPING_USE_DOC_VALUES_SKIPPER: &str = "index.mapping.use_doc_values_skipper";
+/// The boolean, Final settings that shape how doc values are written.
+pub const DOC_VALUES_FORMAT_SETTINGS: [&str; 5] = [
     INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT,
     INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BLOCK_SIZE,
     INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE,
     INDEX_TIME_SERIES_ES87TSDB_CODEC_ENABLED,
+    INDEX_MAPPING_USE_DOC_VALUES_SKIPPER,
 ];
 
 /// EngineConfig.INDEX_CODEC_SETTING (Property.IndexScope, not dynamic).
@@ -497,6 +502,12 @@ pub fn codec_options(get: &dyn Fn(&str) -> Option<String>) -> Result<es_codec::e
     })
 }
 
+/// IndexSettings.useDocValuesSkipper: index.mapping.use_doc_values_skipper,
+/// false unless given for the standard and lookup modes this node creates.
+pub fn doc_values_skipper(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
+    Ok(get(INDEX_MAPPING_USE_DOC_VALUES_SKIPPER).map(|t| parse_bool_setting(&t)).transpose()?.unwrap_or(false))
+}
+
 /// The time series doc-values format's options when an index's doc values
 /// use it (PerFieldFormatSupplier.useTSDBDocValuesFormat's index
 /// conditions; TSDBDocValuesFormatSelector's large numeric block and
@@ -529,7 +540,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 33] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 34] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -562,6 +573,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 33] = [
     DOC_VALUES_FORMAT_SETTINGS[1],
     DOC_VALUES_FORMAT_SETTINGS[2],
     DOC_VALUES_FORMAT_SETTINGS[3],
+    DOC_VALUES_FORMAT_SETTINGS[4],
     INDEX_CODEC,
 ];
 

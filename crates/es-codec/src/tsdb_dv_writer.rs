@@ -28,16 +28,19 @@
 // reverse index (core_codec_lucene::dv_writer), single-valued before the
 // ordinals, multi-valued after them.
 //
-// Binary fields take ZSTD-compressed blocks (tsdb_binary). Not covered here
-// (explicit errors at the caller): fields with a doc-values skip index and
-// the tsid prefix partitions of time_series indices. Merges write through
-// the flush path: the optimized merge's accumulators write the same bytes.
+// Binary fields take ZSTD-compressed blocks (tsdb_binary). A field with a
+// doc-values skip index has it written to .dvs right after its type byte
+// (writeSkipIndex, the same layout and interval as Lucene90's:
+// core_codec_lucene::dv_writer::write_skip_index). Not covered here: the
+// tsid prefix partitions of time_series indices. Merges write through the
+// flush path: the optimized merge's accumulators write the same bytes.
 // JVM artifact: the consumer's DocValuesProducer views, temp ByteBuffers
 // outputs and the terms-dict scratch buffer growth; the in-memory column is
 // read directly and the block index buffered in a local Output.
 
 use core_codec_lucene::codec_util::ID_LENGTH;
-use core_codec_lucene::dv_writer::{write_disi, write_terms_dict_pub, write_terms_index_pub, DvColumn};
+use core_codec_lucene::dv_writer::{write_disi, write_skip_index, write_terms_dict_pub, write_terms_index_pub, DvColumn};
+use core_codec_lucene::indexing_chain::{DocValuesKind, FieldData};
 use core_codec_lucene::output::{direct_monotonic_write, Output};
 
 use crate::tsdb_binary::{self, CompressedBinaryBlockWriter};
@@ -113,18 +116,55 @@ impl TsdbDvOutputs {
         }
     }
 
+    /// One field's doc values (add*Field by its type), with its skip index
+    /// when it has one.
+    pub fn add_field(&mut self, f: &FieldData) {
+        let skip = f.dv_skip_index;
+        match f.dv_kind {
+            DocValuesKind::None => {}
+            DocValuesKind::Numeric => self.numeric(f.number, &f.dv_numbers, skip),
+            DocValuesKind::SortedNumeric => self.sorted_numeric(f.number, &f.dv_numbers, skip),
+            DocValuesKind::Sorted => {
+                let (ords, terms) = f.ordinals();
+                self.sorted(f.number, &ords, &terms, skip)
+            }
+            DocValuesKind::SortedSet => {
+                let (ords, terms) = f.ordinals();
+                self.sorted_set(f.number, &ords, &terms, skip)
+            }
+            DocValuesKind::Binary => self.add_binary(f.number, &f.dv_binary),
+        }
+    }
+
+    /// writeSkipIndex, for a field with a skip index
+    fn skip_index(&mut self, skip: bool, col: &DvColumn) {
+        if skip {
+            write_skip_index(&mut self.meta, &mut self.skip, col);
+        }
+    }
+
     /// addNumericField
     pub fn add_numeric(&mut self, field: i32, col: &DvColumn) {
+        self.numeric(field, col, false)
+    }
+
+    fn numeric(&mut self, field: i32, col: &DvColumn, skip: bool) {
         self.meta.write_le_i32(field);
         self.meta.write_u8(NUMERIC);
+        self.skip_index(skip, col);
         self.write_field_entry(field, col, NO_MAX_ORD);
     }
 
     /// addSortedNumericField: the values entry, then per-doc addresses when a
     /// doc holds more than one value
     pub fn add_sorted_numeric(&mut self, field: i32, col: &DvColumn) {
+        self.sorted_numeric(field, col, false)
+    }
+
+    fn sorted_numeric(&mut self, field: i32, col: &DvColumn, skip: bool) {
         self.meta.write_le_i32(field);
         self.meta.write_u8(SORTED_NUMERIC);
+        self.skip_index(skip, col);
         self.write_field_entry(field, col, NO_MAX_ORD);
         self.write_addresses(col);
     }
@@ -156,20 +196,30 @@ impl TsdbDvOutputs {
 
     /// addSortedField
     pub fn add_sorted(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>]) {
+        self.sorted(field, ords, terms, false)
+    }
+
+    fn sorted(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>], skip: bool) {
         self.meta.write_le_i32(field);
         self.meta.write_u8(SORTED);
-        self.add_single_sorted(field, ords, terms, false);
+        self.add_single_sorted(field, ords, terms, false, skip);
     }
 
     /// addSortedSetField: a field whose docs all hold one ordinal is written
     /// as a sorted field behind a multiValued byte 0
     pub fn add_sorted_set(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>]) {
+        self.sorted_set(field, ords, terms, false)
+    }
+
+    fn sorted_set(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>], skip: bool) {
         self.meta.write_le_i32(field);
         self.meta.write_u8(SORTED_SET);
         if is_single_valued(ords) {
-            self.add_single_sorted(field, ords, terms, true);
+            self.add_single_sorted(field, ords, terms, true, skip);
             return;
         }
+        // writeSortedSetMultiValueField
+        self.skip_index(skip, ords);
         self.meta.write_u8(1); // multiValued
         self.write_field_entry(field, ords, terms.len() as i64);
         self.write_addresses(ords);
@@ -179,7 +229,8 @@ impl TsdbDvOutputs {
 
     /// doAddSortedField (the sorted-field observer is the no-op one: prefix
     /// partitions are only written for time_series indices)
-    fn add_single_sorted(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>], add_type_byte: bool) {
+    fn add_single_sorted(&mut self, field: i32, ords: &DvColumn, terms: &[Vec<u8>], add_type_byte: bool, skip: bool) {
+        self.skip_index(skip, ords);
         if add_type_byte {
             self.meta.write_u8(0); // multiValued = 0
         }

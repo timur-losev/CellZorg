@@ -293,22 +293,8 @@ fn write_segment(
     let tsdb_first = dv_fields.first().is_some_and(|f| tsdb_field(f));
     if dv_fields.iter().any(|f| !tsdb_field(f)) {
         let mut dv = dv_writer::DvOutputs::new(seg_id, DV_SUFFIX);
-        let (dvm, dvd) = (&mut dv.meta, &mut dv.data);
         for f in dv_fields.iter().filter(|f| !tsdb_field(f)) {
-            match f.dv_kind {
-                DocValuesKind::None => {}
-                DocValuesKind::Numeric => dv_writer::add_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
-                DocValuesKind::Binary => dv_writer::add_binary(dvm, dvd, f.number, max_doc, &f.dv_binary),
-                DocValuesKind::SortedNumeric => dv_writer::add_sorted_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
-                DocValuesKind::Sorted => {
-                    let (ords, terms) = f.ordinals();
-                    dv_writer::add_sorted(dvm, dvd, f.number, max_doc, &ords, &terms)
-                }
-                DocValuesKind::SortedSet => {
-                    let (ords, terms) = f.ordinals();
-                    dv_writer::add_sorted_set(dvm, dvd, f.number, max_doc, &ords, &terms)
-                }
-            }
+            dv.add_field(f, max_doc);
         }
         let (dvm, dvd, dvs) = dv.finish();
         files.push((format!("{seg}_{DV_SUFFIX}.dvm"), dvm));
@@ -319,20 +305,7 @@ fn write_segment(
         let primary_sort = primary_sort_field_number(seg_data);
         let mut dv = tsdb_dv_writer::TsdbDvOutputs::new(seg_id, TSDB_DV_SUFFIX, max_doc, format, primary_sort);
         for f in dv_fields.iter().filter(|f| tsdb_field(f)) {
-            match f.dv_kind {
-                DocValuesKind::None => {}
-                DocValuesKind::Numeric => dv.add_numeric(f.number, &f.dv_numbers),
-                DocValuesKind::SortedNumeric => dv.add_sorted_numeric(f.number, &f.dv_numbers),
-                DocValuesKind::Sorted => {
-                    let (ords, terms) = f.ordinals();
-                    dv.add_sorted(f.number, &ords, &terms)
-                }
-                DocValuesKind::SortedSet => {
-                    let (ords, terms) = f.ordinals();
-                    dv.add_sorted_set(f.number, &ords, &terms)
-                }
-                DocValuesKind::Binary => dv.add_binary(f.number, &f.dv_binary),
-            }
+            dv.add_field(f);
         }
         let (dvm, dvd, dvs) = dv.finish();
         files.push((format!("{seg}_{TSDB_DV_SUFFIX}.dvm"), dvm));
@@ -473,6 +446,7 @@ fn write_segment(
                 index_options: f.index_options.to_byte(),
                 bits: f.bits(),
                 dv_type: f.dv_kind.to_byte(),
+                dv_skip_index: f.dv_skip_index as u8,
                 points: (f.point_bytes > 0).then_some((f.point_dims as u32, f.point_dims as u32, f.point_bytes as u32)),
                 attrs,
                 dv_gen: -1,

@@ -37,6 +37,8 @@ pub struct FieldSpec {
     pub bits: u8,
     /// DocValuesType byte: 0 NONE, 1 NUMERIC, 4 SORTED_SET
     pub dv_type: u8,
+    /// DocValuesSkipIndexType byte: 0 NONE, 1 RANGE
+    pub dv_skip_index: u8,
     /// (data_dims, index_dims, bytes_per_dim) when the field has points
     pub points: Option<(u32, u32, u32)>,
     pub attrs: Vec<(String, String)>,
@@ -58,7 +60,7 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
         fnm.write_u8(f.bits);
         fnm.write_u8(f.index_options);
         fnm.write_u8(f.dv_type);
-        fnm.write_u8(0); // DocValuesSkipIndexType NONE
+        fnm.write_u8(f.dv_skip_index); // DocValuesSkipIndexType
         fnm.write_le_i64(f.dv_gen);
         // FieldInfo.attributes is a java.util.HashMap that putAttribute
         // copies for each put: written in its iteration order
@@ -1257,6 +1259,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                     DvKind::Numeric => 1,
                     DvKind::SortedSet => 4,
                 },
+                dv_skip_index: 0,
                 points: if f.has_points { Some((1, 1, 8)) } else { None },
                 attrs,
                 dv_gen: -1,

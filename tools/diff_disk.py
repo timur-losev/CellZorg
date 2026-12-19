@@ -898,6 +898,56 @@ SCENARIOS["tsdb_bin_sort"] = [
     ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# doc-values skip indexes (index.mapping.use_doc_values_skipper): every
+# field with doc values that is not indexed gets a RANGE skip index in
+# .dvs: 4096-doc intervals, extended over dense constant runs, in levels
+# of 8 (40000 docs reach the second level); sparse, multi-valued and
+# indexed (skipper-less) fields beside them; then the same on the time
+# series doc-values format
+MAPPINGS["skipper"] = {"properties": {
+    "k": {"type": "keyword", "index": False}, "n": {"type": "long", "index": False},
+    "d": {"type": "date", "index": False}, "f": {"type": "double", "index": False},
+    "b": {"type": "boolean", "index": False}, "ip": {"type": "ip", "index": False},
+    "c": {"type": "keyword", "index": False}, "m": {"type": "long", "index": False},
+    "t": {"type": "keyword", "index": False}, "s": {"type": "keyword"}, "x": {"type": "long"},
+}}
+SETTINGS["skipper"] = {"index.mapping.use_doc_values_skipper": True}
+
+
+def _skip_doc(i):
+    doc = {"k": "k%d" % (i % 97), "n": (i * 7919) % 100000 - 5000, "d": 1700000000000 + i * 1000,
+           "f": i / 3.0, "b": i % 3 == 0, "ip": "10.%d.%d.%d" % (i >> 16, (i >> 8) & 255, i & 255),
+           "c": "same", "m": [i, i * 2] if i % 5 == 0 else i, "s": "s%d" % (i % 10), "x": i}
+    if i % 7 == 0:
+        doc["t"] = "t%d" % (i % 3)
+    return doc
+
+
+def _skip_bulk(start, n):
+    return "".join('{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(_skip_doc(i))) for i in range(start, start + n))
+
+
+SCENARIOS["skipper"] = [
+    ("index 0..9999", "POST", "/_bulk", None, _skip_bulk(0, 10000)),
+    ("index 10000..19999", "POST", "/_bulk", None, _skip_bulk(10000, 10000)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 20000..29999", "POST", "/_bulk", None, _skip_bulk(20000, 10000)),
+    ("index 30000..39999", "POST", "/_bulk", None, _skip_bulk(30000, 10000)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("overwrite 4", "PUT", "/_doc/4", {"k": "z", "n": 1, "c": "other"}, None),
+    ("delete 6", "DELETE", "/_doc/6", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["skipper_flush"] = MAPPINGS["skipper"]
+SETTINGS["skipper_flush"] = SETTINGS["skipper"]
+SCENARIOS["skipper_flush"] = SCENARIOS["skipper"][:10]
+MAPPINGS["skipper_tsdb"] = MAPPINGS["skipper"]
+SETTINGS["skipper_tsdb"] = {"index.mapping.use_doc_values_skipper": True,
+                            "index.use_time_series_doc_values_format": True}
+SCENARIOS["skipper_tsdb"] = SCENARIOS["skipper"]
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
 FULL_LAYOUT = {"close", "close2"}

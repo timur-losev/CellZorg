@@ -414,6 +414,9 @@ pub struct Mapping {
     pub root: ObjectMapping,
     /// the index's source settings (not parsed from the mapping)
     pub source: SourceConfig,
+    /// IndexSettings.useDocValuesSkipper (index.mapping.use_doc_values_skipper,
+    /// not parsed from the mapping): doc-values-only fields carry a skip index
+    pub doc_values_skipper: bool,
     /// the root `_meta` object, if given
     pub meta: Option<serde_json::Map<String, Value>>,
     /// RootObjectMapper date_detection / numeric_detection when explicit
@@ -746,6 +749,7 @@ impl Mapping {
         let mut m = Mapping {
             root: root.clone(),
             source: SourceConfig::default(),
+            doc_values_skipper: false,
             meta: None,
             date_detection: None,
             numeric_detection: None,

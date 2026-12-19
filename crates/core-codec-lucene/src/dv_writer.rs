@@ -7,7 +7,8 @@
 // Method: direct-port
 //
 // Doc values writing (Lucene90, format version 2 = VERSION_SKIPPER_MAX_VALUE_COUNT,
-// which always creates the .dvs skip-index file): NUMERIC, BINARY, SORTED, SORTED_SET and
+// which always creates the .dvs skip-index file, filled for the fields with a
+// DocValuesSkipIndexType.RANGE skip index): NUMERIC, BINARY, SORTED, SORTED_SET and
 // SORTED_NUMERIC entries, dense or sparse (IndexedDISI), single- or
 // multi-valued (DirectMonotonic addresses). writeValues is ported in full —
 // GCD compression, the <=256-entry value table, and 16384-value blocks when
@@ -39,6 +40,28 @@ impl DvOutputs {
         let mut skip = Output::new();
         skip.write_index_header("Lucene90DocValuesSkipIndex", VERSION_CURRENT, seg_id, suffix);
         DvOutputs { meta, data, skip }
+    }
+
+    /// The doc values of one field (add*Field by its type), with its skip
+    /// index when the field has one.
+    pub fn add_field(&mut self, f: &crate::indexing_chain::FieldData, max_doc: i32) {
+        use crate::indexing_chain::DocValuesKind;
+        let skip = f.dv_skip_index.then_some(&mut self.skip);
+        let (meta, data) = (&mut self.meta, &mut self.data);
+        match f.dv_kind {
+            DocValuesKind::None => {}
+            DocValuesKind::Numeric => add_numeric_with_skip(meta, data, skip, f.number, max_doc, &f.dv_numbers),
+            DocValuesKind::Binary => add_binary(meta, data, f.number, max_doc, &f.dv_binary),
+            DocValuesKind::SortedNumeric => add_sorted_numeric_with_skip(meta, data, skip, f.number, max_doc, &f.dv_numbers),
+            DocValuesKind::Sorted => {
+                let (ords, terms) = f.ordinals();
+                add_sorted_with_skip(meta, data, skip, f.number, max_doc, &ords, &terms)
+            }
+            DocValuesKind::SortedSet => {
+                let (ords, terms) = f.ordinals();
+                add_sorted_set_with_skip(meta, data, skip, f.number, max_doc, &ords, &terms)
+            }
+        }
     }
 
     /// close(): EOF marker in the metadata, then the footers.
@@ -358,9 +381,24 @@ fn write_values_multiple_blocks(data: &mut Output, col: &DvColumn, gcd_v: i64) -
 
 /// addNumericField (single-valued column).
 pub fn add_numeric(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, col: &DvColumn) {
+    add_numeric_with_skip(meta, data, None, field, max_doc, col)
+}
+
+/// add_numeric, with the field's skip index when `skip` is given
+pub fn add_numeric_with_skip(
+    meta: &mut Output,
+    data: &mut Output,
+    skip: Option<&mut Output>,
+    field: i32,
+    max_doc: i32,
+    col: &DvColumn,
+) {
     assert!(col.is_single_valued(), "NUMERIC doc values allow one value per doc");
     meta.write_le_i32(field);
     meta.write_u8(NUMERIC);
+    if let Some(skip) = skip {
+        write_skip_index(meta, skip, col);
+    }
     write_values(meta, data, max_doc, col, false);
 }
 
@@ -425,16 +463,48 @@ fn do_add_sorted_numeric(meta: &mut Output, data: &mut Output, max_doc: i32, col
 
 /// addSortedNumericField: per-doc values sorted ascending (duplicates kept).
 pub fn add_sorted_numeric(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, col: &DvColumn) {
+    add_sorted_numeric_with_skip(meta, data, None, field, max_doc, col)
+}
+
+/// add_sorted_numeric, with the field's skip index when `skip` is given
+pub fn add_sorted_numeric_with_skip(
+    meta: &mut Output,
+    data: &mut Output,
+    skip: Option<&mut Output>,
+    field: i32,
+    max_doc: i32,
+    col: &DvColumn,
+) {
     meta.write_le_i32(field);
     meta.write_u8(SORTED_NUMERIC);
+    if let Some(skip) = skip {
+        write_skip_index(meta, skip, col);
+    }
     do_add_sorted_numeric(meta, data, max_doc, col, false);
 }
 
 /// addSortedField: one ordinal per doc into `terms` (sorted, unique).
 pub fn add_sorted(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, ords: &DvColumn, terms: &[Vec<u8>]) {
+    add_sorted_with_skip(meta, data, None, field, max_doc, ords, terms)
+}
+
+/// add_sorted, with the field's skip index (over the ordinals) when `skip`
+/// is given
+pub fn add_sorted_with_skip(
+    meta: &mut Output,
+    data: &mut Output,
+    skip: Option<&mut Output>,
+    field: i32,
+    max_doc: i32,
+    ords: &DvColumn,
+    terms: &[Vec<u8>],
+) {
     assert!(ords.is_single_valued(), "SORTED doc values allow one value per doc");
     meta.write_le_i32(field);
     meta.write_u8(SORTED);
+    if let Some(skip) = skip {
+        write_skip_index(meta, skip, ords);
+    }
     write_values(meta, data, max_doc, ords, true);
     write_terms_dict_pub(meta, data, terms);
     write_terms_index_pub(meta, data, terms);
@@ -443,8 +513,25 @@ pub fn add_sorted(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32
 /// addSortedSetField: per-doc ordinals sorted ascending and unique. A field
 /// whose docs all hold one value is written as a SORTED entry.
 pub fn add_sorted_set(meta: &mut Output, data: &mut Output, field: i32, max_doc: i32, ords: &DvColumn, terms: &[Vec<u8>]) {
+    add_sorted_set_with_skip(meta, data, None, field, max_doc, ords, terms)
+}
+
+/// add_sorted_set, with the field's skip index (over the ordinals, before
+/// the multiValued byte) when `skip` is given
+pub fn add_sorted_set_with_skip(
+    meta: &mut Output,
+    data: &mut Output,
+    skip: Option<&mut Output>,
+    field: i32,
+    max_doc: i32,
+    ords: &DvColumn,
+    terms: &[Vec<u8>],
+) {
     meta.write_le_i32(field);
     meta.write_u8(SORTED_SET);
+    if let Some(skip) = skip {
+        write_skip_index(meta, skip, ords);
+    }
     if ords.is_single_valued() {
         meta.write_u8(0); // multiValued = 0
         write_values(meta, data, max_doc, ords, true);
@@ -453,6 +540,159 @@ pub fn add_sorted_set(meta: &mut Output, data: &mut Output, field: i32, max_doc:
     }
     write_terms_dict_pub(meta, data, terms);
     write_terms_index_pub(meta, data, terms);
+}
+
+/// Lucene90DocValuesFormat.DEFAULT_SKIP_INDEX_INTERVAL_SIZE
+pub const SKIP_INDEX_INTERVAL_SIZE: i32 = 4096;
+/// Lucene90DocValuesFormat.SKIP_INDEX_LEVEL_SHIFT
+const SKIP_INDEX_LEVEL_SHIFT: u32 = 3;
+/// Lucene90DocValuesFormat.SKIP_INDEX_MAX_LEVEL
+const SKIP_INDEX_MAX_LEVEL: u32 = 4;
+
+/// SkipAccumulator: one interval of docs (or a merge of intervals)
+#[derive(Clone, Debug)]
+struct SkipAccumulator {
+    min_doc: i32,
+    max_doc: i32,
+    doc_count: i32,
+    min_value: i64,
+    max_value: i64,
+}
+
+impl SkipAccumulator {
+    fn new(doc: i32) -> Self {
+        SkipAccumulator { min_doc: doc, max_doc: doc, doc_count: 0, min_value: i64::MAX, max_value: i64::MIN }
+    }
+
+    /// isDone: past the interval size, an interval keeps taking docs while
+    /// it stays dense, single-valued and constant at the next doc's value
+    fn is_done(&self, interval: i32, value_count: usize, next_value: i64, next_doc: i32) -> bool {
+        if self.doc_count < interval {
+            return false;
+        }
+        value_count > 1 || self.min_value != self.max_value || self.min_value != next_value || self.doc_count != next_doc - self.min_doc
+    }
+
+    fn merge(list: &[SkipAccumulator]) -> SkipAccumulator {
+        let mut acc = SkipAccumulator::new(list[0].min_doc);
+        for other in list {
+            acc.max_doc = other.max_doc;
+            acc.min_value = acc.min_value.min(other.min_value);
+            acc.max_value = acc.max_value.max(other.max_value);
+            acc.doc_count += other.doc_count;
+        }
+        acc
+    }
+}
+
+/// writeSkipIndex: the field's intervals in the skip file (levels of
+/// 8^level intervals, the deepest written first), then in the metadata the
+/// skip slice and the field's global max, min, doc count, last doc and
+/// largest per-doc value count. `col` holds each doc's values in order
+/// (sorted for multi-valued fields; ordinals for sorted ones).
+pub fn write_skip_index(meta: &mut Output, skip: &mut Output, col: &DvColumn) {
+    write_skip_index_with(meta, skip, col, SKIP_INDEX_INTERVAL_SIZE)
+}
+
+/// write_skip_index with a given interval size (the formats built on
+/// Lucene90's, such as Elasticsearch's TSDB format, take it from their
+/// configuration).
+pub fn write_skip_index_with(meta: &mut Output, skip: &mut Output, col: &DvColumn, interval: i32) {
+    let start = skip.len();
+    let mut global_max = i64::MIN;
+    let mut global_min = i64::MAX;
+    let mut global_doc_count = 0i32;
+    let mut global_max_value_count = 0i32;
+    let mut max_doc_id = -1i32;
+    let mut accumulators: Vec<SkipAccumulator> = Vec::new();
+    let mut current: Option<usize> = None;
+    let max_accumulators = 1usize << (SKIP_INDEX_LEVEL_SHIFT * (SKIP_INDEX_MAX_LEVEL - 1));
+    for (doc, values) in col.iter() {
+        let value_count = values.len();
+        let first = values[0];
+        global_max_value_count = global_max_value_count.max(value_count as i32);
+        if let Some(i) = current {
+            if accumulators[i].is_done(interval, value_count, first, doc) {
+                let acc = &accumulators[i];
+                global_max = global_max.max(acc.max_value);
+                global_min = global_min.min(acc.min_value);
+                global_doc_count += acc.doc_count;
+                max_doc_id = acc.max_doc;
+                current = None;
+                if accumulators.len() == max_accumulators {
+                    write_skip_levels(skip, &accumulators);
+                    accumulators.clear();
+                }
+            }
+        }
+        let i = *current.get_or_insert_with(|| {
+            accumulators.push(SkipAccumulator::new(doc));
+            accumulators.len() - 1
+        });
+        let acc = &mut accumulators[i];
+        acc.max_doc = doc;
+        acc.doc_count += 1;
+        for &v in values {
+            acc.min_value = acc.min_value.min(v);
+            acc.max_value = acc.max_value.max(v);
+        }
+    }
+    if let Some(i) = current {
+        let acc = &accumulators[i];
+        global_max = global_max.max(acc.max_value);
+        global_min = global_min.min(acc.min_value);
+        global_doc_count += acc.doc_count;
+        max_doc_id = acc.max_doc;
+        write_skip_levels(skip, &accumulators);
+    }
+    meta.write_le_i64(start as i64);
+    meta.write_le_i64((skip.len() - start) as i64);
+    meta.write_le_i64(global_max);
+    meta.write_le_i64(global_min);
+    meta.write_le_i32(global_doc_count);
+    meta.write_le_i32(max_doc_id);
+    meta.write_le_i32(global_max_value_count);
+}
+
+/// writeLevels: per interval its level count, then from the highest level
+/// down the (maxDoc, minDoc, maxValue, minValue, docCount) of the interval
+/// group it starts
+fn write_skip_levels(skip: &mut Output, accumulators: &[SkipAccumulator]) {
+    let level_size = 1usize << SKIP_INDEX_LEVEL_SHIFT;
+    let mut levels: Vec<Vec<SkipAccumulator>> = vec![accumulators.to_vec()];
+    for i in 0..(SKIP_INDEX_MAX_LEVEL - 1) as usize {
+        // buildLevel: full groups of level_size only
+        let below = &levels[i];
+        let next: Vec<SkipAccumulator> = below.chunks_exact(level_size).map(SkipAccumulator::merge).collect();
+        levels.push(next);
+    }
+    let total = accumulators.len();
+    for index in 0..total {
+        let count = skip_levels_of(index, total);
+        skip.write_u8(count as u8);
+        for level in (0..count).rev() {
+            let acc = &levels[level][index >> (SKIP_INDEX_LEVEL_SHIFT as usize * level)];
+            skip.write_le_i32(acc.max_doc);
+            skip.write_le_i32(acc.min_doc);
+            skip.write_le_i64(acc.max_value);
+            skip.write_le_i64(acc.min_value);
+            skip.write_le_i32(acc.doc_count);
+        }
+    }
+}
+
+/// getLevels: how many levels start at interval `index` of `size`
+fn skip_levels_of(index: usize, size: usize) -> usize {
+    if index.trailing_zeros() >= SKIP_INDEX_LEVEL_SHIFT || index == 0 {
+        let left = size - index;
+        for level in (1..SKIP_INDEX_MAX_LEVEL as usize).rev() {
+            let intervals = 1usize << (SKIP_INDEX_LEVEL_SHIFT as usize * level);
+            if left >= intervals && index % intervals == 0 {
+                return level + 1;
+            }
+        }
+    }
+    1
 }
 
 /// addTermsDict: 64-term blocks — first term raw (vint len + bytes), the rest
@@ -679,5 +919,62 @@ mod tests {
         let v: Vec<(i32, Vec<i64>)> = c.iter().map(|(d, vs)| (d, vs.to_vec())).collect();
         assert_eq!(v, vec![(0, vec![1, 2]), (3, vec![5])]);
         assert!(!c.is_single_valued());
+    }
+
+    /// The skip file's intervals: (level count, entries) in write order.
+    fn skip_entries(skip: &[u8]) -> Vec<(u8, Vec<(i32, i32, i64, i64, i32)>)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < skip.len() {
+            let levels = skip[at];
+            at += 1;
+            let mut entries = Vec::new();
+            for _ in 0..levels {
+                let i32_at = |o: usize| i32::from_le_bytes(skip[o..o + 4].try_into().unwrap());
+                let i64_at = |o: usize| i64::from_le_bytes(skip[o..o + 8].try_into().unwrap());
+                entries.push((i32_at(at), i32_at(at + 4), i64_at(at + 8), i64_at(at + 16), i32_at(at + 24)));
+                at += 28;
+            }
+            out.push((levels, entries));
+        }
+        out
+    }
+
+    #[test]
+    fn skip_index_intervals_and_levels() {
+        // 9 full intervals of distinct values, then 10 docs: 10 intervals,
+        // the first one starting a level-2 group of 8
+        let n = 9 * SKIP_INDEX_INTERVAL_SIZE + 10;
+        let values: Vec<i64> = (0..n as i64).collect();
+        let (mut meta, mut skip) = (Output::new(), Output::new());
+        write_skip_index(&mut meta, &mut skip, &DvColumn::dense(&values));
+        let entries = skip_entries(&skip.buf);
+        assert_eq!(entries.len(), 10);
+        assert_eq!(entries[0].0, 2);
+        // level 1 (written first): docs 0..8*4096-1
+        assert_eq!(entries[0].1[0], (8 * 4096 - 1, 0, 8 * 4096 - 1, 0, 8 * 4096));
+        assert_eq!(entries[0].1[1], (4095, 0, 4095, 0, 4096));
+        assert!(entries[1..].iter().all(|(l, _)| *l == 1));
+        assert_eq!(entries[9].1[0], (n - 1, 9 * 4096, (n - 1) as i64, 9 * 4096, 10));
+        // meta: start, length, max, min, doc count, max doc, max value count
+        let m = &meta.buf;
+        assert_eq!(i64::from_le_bytes(m[8..16].try_into().unwrap()), skip.buf.len() as i64);
+        assert_eq!(i64::from_le_bytes(m[16..24].try_into().unwrap()), (n - 1) as i64);
+        assert_eq!(i32::from_le_bytes(m[32..36].try_into().unwrap()), n);
+        assert_eq!(i32::from_le_bytes(m[40..44].try_into().unwrap()), 1);
+    }
+
+    #[test]
+    fn skip_index_extends_dense_constant_runs() {
+        // a constant dense column stays one interval past the interval size;
+        // a gap (doc 9000 missing) closes it
+        let docs: Vec<i32> = (0..12000).filter(|&d| d != 9000).collect();
+        let values = vec![7i64; docs.len()];
+        let (mut meta, mut skip) = (Output::new(), Output::new());
+        write_skip_index(&mut meta, &mut skip, &DvColumn::single(&docs, &values));
+        let entries = skip_entries(&skip.buf);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].1[0], (8999, 0, 7, 7, 9000));
+        assert_eq!(entries[1].1[0], (11999, 9001, 7, 7, 2999));
     }
 }

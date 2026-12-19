@@ -24,6 +24,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parseCreateField, CustomBinaryDocValuesField)
 //   (NumberFieldMapper.java also: HALF_FLOAT parse, validateFiniteValue and addFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/IndexType.java (skippers; the mappers' standard-mode rule)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
 //   VersionFieldMapper.java, SeqNoFieldMapper.java, IgnoredFieldMapper.java, FieldNamesFieldMapper.java,
 //   RoutingFieldMapper.java
@@ -214,6 +215,8 @@ struct Ctx<'a> {
     synthetic: bool,
     /// IndexSettings.sourceKeepMode
     keep_default: SourceKeepMode,
+    /// IndexSettings.useDocValuesSkipper
+    skippers: bool,
     /// DocumentParserContext.recordedSource: the value being parsed is
     /// kept in _ignored_source already, nothing below it is captured again
     recorded: bool,
@@ -524,6 +527,14 @@ impl Ctx<'_> {
         }
     }
 
+    /// The doc values of a field carry a skip index (IndexType.skippers()):
+    /// with index.mapping.use_doc_values_skipper, a field with doc values
+    /// that is not indexed (the standard-mode rule of the keyword, number,
+    /// date, boolean and ip mappers).
+    fn skip_index(&self, f: &FieldMapping) -> bool {
+        self.skippers && f.doc_values && !f.index
+    }
+
     /// DocumentParserContext.addToFieldNames -> FieldNamesFieldMapper.addFieldNames
     fn add_to_field_names(&mut self, name: &str) {
         let mut f = DocField::new("_field_names");
@@ -602,6 +613,7 @@ pub fn parse_request_document(
         vectors: HashSet::new(),
         synthetic: mapping.source.mode == SourceMode::Synthetic,
         keep_default: mapping.source.keep,
+        skippers: mapping.doc_values_skipper,
         recorded: false,
         in_multi_field: false,
         ignored_source: Vec::new(),
@@ -2167,6 +2179,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedSet(bytes.clone()));
+                field.dv_skip_index = ctx.skip_index(f);
             }
             if f.store {
                 field.stored = Some(StoredW::Bin(bytes));
@@ -2276,6 +2289,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedNumeric(v));
+                field.dv_skip_index = ctx.skip_index(f);
             }
             if field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
@@ -2347,6 +2361,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedNumeric(sortable));
+                field.dv_skip_index = ctx.skip_index(f);
             }
             if field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
@@ -2397,6 +2412,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedNumeric(ts));
+                field.dv_skip_index = ctx.skip_index(f);
             }
             if field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
@@ -2437,6 +2453,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedSet(b.to_vec()));
+                field.dv_skip_index = ctx.skip_index(f);
             }
             if field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
@@ -2528,6 +2545,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.doc_values {
                 let mut field = DocField::new(name);
                 field.doc_value = Some(DocValue::SortedNumeric(i64::from(b)));
+                field.dv_skip_index = ctx.skip_index(f);
                 ctx.fields.push(field);
             } else {
                 ctx.add_to_field_names(name);

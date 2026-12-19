@@ -79,7 +79,7 @@ A single node with one copy of each shard (primaries only).
 
 | Area | Status | Details |
 |---|---|---|
-| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); ZSTD stored fields (`index.codec: best_compression`); merges. Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
+| Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; ZSTD stored fields (`index.codec: best_compression`); merges. Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
 | Shard engine | Done for one node | translog, refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
@@ -99,7 +99,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 1. The time_series, logsdb and columnar index modes, built on the time
    series doc-values format (about 280 YAML tests wait on them).
-2. The doc-values skip index of the time series doc-values format.
+2. Queries over doc-values-only (`index: false`) numeric, date, boolean and ip
+   fields.
 3. Cluster state and nodes info APIs, then more aggregations.
 
 ## Repository layout

@@ -1246,6 +1246,7 @@ impl IndicesService {
         let mut engine_settings = sorted_engine_settings(index_sort);
         let given = |k: &str| settings.codec_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         engine_settings.codec = crate::settings::codec_options(&given)?;
+        mapping.doc_values_skipper = crate::settings::doc_values_skipper(&given)?;
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -1646,6 +1647,7 @@ impl IndicesService {
             }
             .map_err(merge_exception)?;
             merged.source = svc.mapping().source;
+            merged.doc_values_skipper = svc.mapping().doc_values_skipper;
             check_synthetic_mapping(&merged)?;
             check_sort_mapping(&meta, &merged)?;
             let source = mapping_source_bytes(&merged);
@@ -2063,6 +2065,8 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     };
     let mut mapping = Mapping::parse(&v).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
     mapping.source = crate::settings::source_config(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.doc_values_skipper = crate::settings::doc_values_skipper(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     Ok(mapping)
 }

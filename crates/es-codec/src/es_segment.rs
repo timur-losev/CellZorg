@@ -231,6 +231,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             index_options: 1, // DOCS
             bits: 0x02,       // OMIT_NORMS
             dv_type: 0,
+            dv_skip_index: 0,
             points: None,
             attrs: vec![
                 ("PerFieldPostingsFormat.format".into(), "ES87BloomFilter".into()),
@@ -245,6 +246,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             index_options: 0,
             bits: 0,
             dv_type: 0,
+            dv_skip_index: 0,
             points: None,
             attrs: vec![],
             dv_gen: -1,
@@ -256,6 +258,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             index_options: 0,
             bits: 0,
             dv_type: 1, // NUMERIC
+            dv_skip_index: 0,
             points: None,
             attrs: vec![
                 ("PerFieldDocValuesFormat.format".into(), "Lucene90".into()),
@@ -272,6 +275,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             index_options: 1,
             bits: 0x02,
             dv_type: 4, // SORTED_SET
+            dv_skip_index: 0,
             points: None,
             attrs: vec![
                 ("PerFieldDocValuesFormat.format".into(), "Lucene90".into()),
@@ -293,6 +297,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             index_options: 0,
             bits: 0,
             dv_type: 1,
+            dv_skip_index: 0,
             points,
             attrs: vec![
                 ("PerFieldDocValuesFormat.format".into(), "Lucene90".into()),

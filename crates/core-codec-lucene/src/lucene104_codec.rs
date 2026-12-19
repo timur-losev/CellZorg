@@ -104,22 +104,8 @@ pub fn write_segment(
     // ---- doc values
     if fields.iter().any(|f| f.dv_kind != DocValuesKind::None) {
         let mut dv = dv_writer::DvOutputs::new(seg_id, DV_SUFFIX);
-        let (dvm, dvd) = (&mut dv.meta, &mut dv.data);
         for f in seg_data.flush_order.iter().map(|n| by_number[n]) {
-            match f.dv_kind {
-                DocValuesKind::None => {}
-                DocValuesKind::Numeric => dv_writer::add_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
-                DocValuesKind::Binary => dv_writer::add_binary(dvm, dvd, f.number, max_doc, &f.dv_binary),
-                DocValuesKind::SortedNumeric => dv_writer::add_sorted_numeric(dvm, dvd, f.number, max_doc, &f.dv_numbers),
-                DocValuesKind::Sorted => {
-                    let (ords, terms) = f.ordinals();
-                    dv_writer::add_sorted(dvm, dvd, f.number, max_doc, &ords, &terms)
-                }
-                DocValuesKind::SortedSet => {
-                    let (ords, terms) = f.ordinals();
-                    dv_writer::add_sorted_set(dvm, dvd, f.number, max_doc, &ords, &terms)
-                }
-            }
+            dv.add_field(f, max_doc);
         }
         let (dvm, dvd, dvs) = dv.finish();
         files.push((format!("{seg}_{DV_SUFFIX}.dvm"), dvm));
@@ -184,6 +170,7 @@ pub fn write_segment(
                 index_options: f.index_options.to_byte(),
                 bits: f.bits(),
                 dv_type: f.dv_kind.to_byte(),
+                dv_skip_index: f.dv_skip_index as u8,
                 points: (f.point_bytes > 0).then_some((f.point_dims as u32, f.point_dims as u32, f.point_bytes as u32)),
                 attrs,
                 dv_gen: -1,
