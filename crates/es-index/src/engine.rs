@@ -454,7 +454,7 @@ impl SegmentCodec for Es96Codec {
     }
 
     fn postings_resolver(&self) -> Option<core_codec_lucene::reader::PostingsResolver> {
-        Some(es_codec::bloom_filter::postings_resolver)
+        Some(es_codec::synthetic_id::postings_resolver)
     }
 
     fn knn_resolver(&self) -> Option<core_codec_lucene::reader::KnnResolver> {
@@ -944,7 +944,7 @@ impl Engine {
 
     pub fn open_reader(&self, scope: Scope) -> Result<IndexReader, BoxErr> {
         let mut reader = self.writer.open_reader(self.view(scope))?;
-        reader.set_postings_resolver(es_codec::bloom_filter::postings_resolver);
+        reader.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
         reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
         Ok(reader)
     }
@@ -2352,6 +2352,7 @@ mod tests {
                     true,
                 )),
                 zstd_stored_fields: false,
+                synthetic_id: None,
             },
             ..EngineSettings::default()
         };

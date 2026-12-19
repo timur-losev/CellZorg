@@ -25,6 +25,7 @@ pub mod settings_tree;
 pub mod smile;
 pub mod smile_gen;
 pub mod state_format;
+pub mod synthetic_id;
 pub mod translog;
 pub mod translog_ops;
 pub mod tsdb_binary;
@@ -37,7 +38,20 @@ pub mod zstd_stored_fields;
 /// Register the formats this codec family writes beside Lucene's with the
 /// segment reader (the format SPIs; once per process, idempotent).
 pub fn register_formats() {
+    core_codec_lucene::reader::register_dv_resolver(dv_resolver);
     tsdb_dv_reader::register();
     zstd_stored_fields::register();
+}
+
+/// The doc-values formats beside Lucene90 (PerFieldDocValuesFormat's
+/// lookup by name): the TSDB formats and the synthetic _id's bloom filter.
+fn dv_resolver(
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    info: &core_codec_lucene::field_infos::FieldInfo,
+) -> Result<Option<core_codec_lucene::reader::ResolvedDocValues>, core_codec_lucene::reader::BoxErr> {
+    match tsdb_dv_reader::dv_resolver(seg, info)? {
+        Some(values) => Ok(Some(values)),
+        None => es94_bloom_dv::dv_resolver(seg, info),
+    }
 }
 pub mod uid;

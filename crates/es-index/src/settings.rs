@@ -505,7 +505,28 @@ pub fn codec_options(get: &dyn Fn(&str) -> Option<String>) -> Result<es_codec::e
     Ok(es_codec::es_writer::CodecOptions {
         tsdb_doc_values: tsdb_doc_values(get)?,
         zstd_stored_fields: get(INDEX_CODEC).map(|c| parse_codec(&c)).transpose()?.unwrap_or(false),
+        synthetic_id: synthetic_id(get)?,
     })
+}
+
+/// IndexSettings.useTimeSeriesSyntheticId: index.mapping.synthetic_id,
+/// which defaults to true for a time_series index whose codec is default
+/// or best_compression (the indices this version creates), with the
+/// default bloom filter parameters of SyntheticIdBloomFilterSettings (its
+/// index.mapping.synthetic_id.bloom_filter.* settings are not taken at
+/// index creation yet).
+pub fn synthetic_id(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<es_codec::es94_bloom_dv::BloomParams>, EsException> {
+    let enabled = match get(crate::time_series::INDEX_MAPPING_SYNTHETIC_ID) {
+        Some(v) => parse_bool_setting(&v)?,
+        None => {
+            let codec = get(INDEX_CODEC).unwrap_or_else(|| "default".into());
+            settings_index_mode(get) == IndexMode::TimeSeries
+                && (codec.eq_ignore_ascii_case("default") || codec.eq_ignore_ascii_case("best_compression"))
+        }
+    };
+    Ok(enabled.then(es_codec::es94_bloom_dv::BloomParams::default))
 }
 
 /// IndexSettings.useDocValuesSkipper: index.mapping.use_doc_values_skipper,
@@ -1286,6 +1307,18 @@ mod tests {
         let es819 = pick(&[(INDEX_MODE, "time_series"), (INDEX_TIME_SERIES_ES95_CODEC_ENABLED, "false")]).unwrap();
         assert_eq!(es819.variant, TsdbVariant::Es819);
         assert_eq!(pick(&[(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT, "true")]).unwrap().variant, TsdbVariant::Es819);
+    }
+
+    #[test]
+    fn time_series_indices_default_to_a_synthetic_id() {
+        let on = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            synthetic_id(&|k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())).unwrap().is_some()
+        };
+        assert!(!on(&[]));
+        assert!(on(&[(INDEX_MODE, "time_series")]));
+        assert!(on(&[(INDEX_MODE, "time_series"), (INDEX_CODEC, "best_compression")]));
+        assert!(!on(&[(INDEX_MODE, "time_series"), (crate::time_series::INDEX_MAPPING_SYNTHETIC_ID, "false")]));
     }
 
     #[test]

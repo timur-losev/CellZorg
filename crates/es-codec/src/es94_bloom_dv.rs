@@ -200,6 +200,22 @@ pub fn write_files(
     (meta.buf, data.buf)
 }
 
+/// Reader.getBinary for the doc-values resolver: the field's
+/// BinaryDocValues is the filter (BloomFilterFieldReader), which iterates
+/// no document, so a reader of the field's values finds none.
+pub fn dv_resolver(
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    info: &core_codec_lucene::field_infos::FieldInfo,
+) -> std::result::Result<Option<core_codec_lucene::reader::ResolvedDocValues>, core_codec_lucene::reader::BoxErr> {
+    if info.attributes.get("PerFieldDocValuesFormat.format").map(String::as_str) != Some(FORMAT_NAME) {
+        return Ok(None);
+    }
+    if info.dv_gen != -1 {
+        return Err(format!("doc-values updates of field [{}] of format {FORMAT_NAME} are not supported yet", info.name).into());
+    }
+    Ok(Some(core_codec_lucene::reader::ResolvedDocValues::Binary(vec![None; seg.max_doc as usize])))
+}
+
 /// A segment's filter as Reader and BloomFilterFieldReader read it.
 #[derive(Clone, Debug)]
 pub struct BloomReader {

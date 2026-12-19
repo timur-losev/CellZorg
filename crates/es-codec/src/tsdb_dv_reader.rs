@@ -442,10 +442,10 @@ fn read_field_from(
     })
 }
 
-/// Register the TSDB doc-values formats with the segment reader (once per
-/// process; see core_codec_lucene::reader::register_dv_resolver).
+/// Register the TSDB doc-values formats' skippers with the segment reader
+/// (once per process; their values are read through crate::register_formats'
+/// doc-values resolver, which asks dv_resolver).
 pub fn register() {
-    core_codec_lucene::reader::register_dv_resolver(dv_resolver);
     core_codec_lucene::reader::register_skipper_resolver(skipper_resolver);
 }
 

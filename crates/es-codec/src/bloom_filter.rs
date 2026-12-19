@@ -270,7 +270,7 @@ pub fn build_bloom_files(
 pub fn postings_resolver(
     seg: &core_codec_lucene::reader::SegmentHandle,
     info: &core_codec_lucene::field_infos::FieldInfo,
-) -> std::result::Result<Option<String>, core_codec_lucene::reader::BoxErr> {
+) -> std::result::Result<Option<core_codec_lucene::reader::ResolvedPostings>, core_codec_lucene::reader::BoxErr> {
     let (Some(fmt), Some(sfx)) = (
         info.attributes.get("PerFieldPostingsFormat.format"),
         info.attributes.get("PerFieldPostingsFormat.suffix"),
@@ -287,7 +287,7 @@ pub fn postings_resolver(
         .groups
         .iter()
         .find(|g| g.postings_format == "Lucene104" && g.field_numbers.contains(&info.number))
-        .map(|g| g.suffix.clone()))
+        .map(|g| core_codec_lucene::reader::ResolvedPostings::Lucene104(g.suffix.clone())))
 }
 
 #[cfg(test)]

@@ -240,7 +240,7 @@ impl Target<'_> {
                 }
                 es_codec::register_formats();
                 let mut reader = IndexReader::open(dir, Some("__soft_deletes")).map_err(internal)?;
-                reader.set_postings_resolver(es_codec::bloom_filter::postings_resolver);
+                reader.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
                 reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
                 Ok(reader)
             }

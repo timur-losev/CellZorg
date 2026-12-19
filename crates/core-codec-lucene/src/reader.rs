@@ -53,10 +53,21 @@ pub struct FieldSearchData {
     pub sum_doc_freq: u64,
 }
 
-/// Resolves the Lucene104 file suffix behind a field whose per-field
-/// postings format wraps Lucene104 (a format of another codec); None when
-/// the format is unknown to the resolver.
-pub type PostingsResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<String>, BoxErr>;
+/// Where a field's postings are, as a PostingsResolver finds them for a
+/// per-field postings format other than Lucene104.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedPostings {
+    /// in the Lucene104 files of this suffix (a format wrapping Lucene104)
+    Lucene104(String),
+    /// nowhere: the format keeps no terms on disk (its reader derives them
+    /// from other data), so the segment's files hold none for the field
+    NoTerms,
+}
+
+/// Resolves where the postings of a field whose per-field postings format
+/// is not Lucene104 (a format of another codec) are; None when the format
+/// is unknown to the resolver.
+pub type PostingsResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<ResolvedPostings>, BoxErr>;
 
 /// Reads the raw vectors of a field written by a vectors format the codec
 /// layer above knows (PerFieldKnnVectorsFormat.FieldsReader dispatching to
@@ -342,20 +353,27 @@ impl SegmentHandle {
         Ok(Some(found.unwrap_or_else(|| (0..self.max_doc).collect())))
     }
 
-    /// Resolve the Lucene104 postings suffix of a field.
-    fn postings_suffix(&self, info: &FieldInfo) -> Result<String, BoxErr> {
+    /// Resolve the Lucene104 postings suffix of a field; None when its
+    /// format keeps no terms on disk.
+    fn postings_suffix(&self, info: &FieldInfo) -> Result<Option<String>, BoxErr> {
         let fmt = info
             .attributes
             .get("PerFieldPostingsFormat.format")
             .ok_or_else(|| format!("field {} has no postings format", info.name))?;
         let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
         match fmt.as_str() {
-            "Lucene104" => Ok(format!("{fmt}_{sfx}")),
+            "Lucene104" => Ok(Some(format!("{fmt}_{sfx}"))),
             other => match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
-                Some(suffix) => Ok(suffix),
+                Some(ResolvedPostings::Lucene104(suffix)) => Ok(Some(suffix)),
+                Some(ResolvedPostings::NoTerms) => Ok(None),
                 None => Err(format!("postings format {other} not supported by the search reader").into()),
             },
         }
+    }
+
+    /// The Lucene104 suffix of a field whose term states were read.
+    fn terms_suffix(&self, info: &FieldInfo) -> Result<String, BoxErr> {
+        self.postings_suffix(info)?.ok_or_else(|| format!("field {} keeps no postings", info.name).into())
     }
 
     pub fn set_postings_resolver(&mut self, resolver: PostingsResolver) {
@@ -434,7 +452,9 @@ impl SegmentHandle {
         if !info.attributes.contains_key("PerFieldPostingsFormat.format") {
             return Ok(None);
         }
-        let suffix = self.postings_suffix(&info)?;
+        let Some(suffix) = self.postings_suffix(&info)? else {
+            return Ok(None);
+        };
         let tmd = self.load(&format!("_{suffix}.tmd"))?;
         let tim = self.load(&format!("_{suffix}.tim"))?;
         let tip = self.load(&format!("_{suffix}.tip"))?;
@@ -474,7 +494,7 @@ impl SegmentHandle {
     /// Postings (doc, freq) for one term state of a field.
     pub fn postings(&mut self, name: &str, state: &IntBlockTermState) -> Result<Vec<(i32, i32)>, BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
-        let suffix = self.postings_suffix(&info)?;
+        let suffix = self.terms_suffix(&info)?;
         if !self.doc_file_cache.contains_key(&suffix) {
             let doc = self.load(&format!("_{suffix}.doc"))?;
             postings::check_doc_file(&doc, &self.seg_id, &suffix)?;
@@ -491,7 +511,7 @@ impl SegmentHandle {
         plist: &[(i32, i32)],
     ) -> Result<Vec<Vec<i32>>, BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
-        let suffix = self.postings_suffix(&info)?;
+        let suffix = self.terms_suffix(&info)?;
         if !self.pos_file_cache.contains_key(&suffix) {
             let pos = self.load(&format!("_{suffix}.pos"))?;
             positions::check_pos_file(&pos, &self.seg_id, &suffix)?;

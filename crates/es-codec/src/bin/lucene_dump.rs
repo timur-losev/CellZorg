@@ -231,6 +231,22 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     (Some(fmt), Some(_)) if tsdb_dv_reader::FORMAT_NAMES.contains(&fmt.as_str()) => {
                         tsdb_fields.push(f)
                     }
+                    (Some(fmt), Some(sfx)) if fmt == es_codec::es94_bloom_dv::FORMAT_NAME => {
+                        // the filter is the field's only content
+                        let suffix = format!("{fmt}_{sfx}");
+                        let meta = load_virtual_file(dir, &sci.name, &format!("_{suffix}.{}", es_codec::es94_bloom_dv::META_EXTENSION), si.is_compound_file, &sci.id)?;
+                        let data = load_virtual_file(dir, &sci.name, &format!("_{suffix}.{}", es_codec::es94_bloom_dv::DATA_EXTENSION), si.is_compound_file, &sci.id)?;
+                        let bloom = es_codec::es94_bloom_dv::BloomReader::read(&meta, &data, &sci.id, &suffix)?;
+                        let set: u32 = bloom.bytes.iter().map(|b| b.count_ones()).sum();
+                        println!(
+                            "  dv field {}: bloom filter of {} bytes, {} hash functions, {} bits set{}",
+                            f.name,
+                            bloom.bytes.len(),
+                            bloom.num_hash_functions,
+                            set,
+                            if bloom.always_matches { " (always matches)" } else { "" }
+                        );
+                    }
                     (Some(fmt), _) => println!(
                         "  (skipping dv field {}: format {} not implemented)",
                         f.name, fmt
@@ -309,6 +325,9 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 match fmt.as_str() {
                     "Lucene104" => {
                         work.entry(format!("{fmt}_{sfx}")).or_default().0.push(f);
+                    }
+                    es_codec::synthetic_id::FORMAT_NAME => {
+                        println!("  (field {}: postings format {} keeps no terms on disk)", f.name, fmt)
                     }
                     "ES87BloomFilter" => {
                         let key = format!("{fmt}_{sfx}");

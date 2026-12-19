@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/Elasticsearch96Codec.java
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesFormatSelector.java
@@ -8,8 +11,10 @@
 //   (per-field format attributes observed from real 9.6.0 segments)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java
 //     (getKnnVectorsFormatForField: a new format instance per field)
-// Origin license: AGPL-3.0-only (elected from triple license)
-// Method: direct-port
+//   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES94BloomFilterDocValuesFormat.java
+//     (Writer: addBinaryField, close)
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBSyntheticIdPostingsFormat.java (fieldsConsumer)
+//   server/src/main/java/org/elasticsearch/index/mapper/SyntheticIdField.java (its field type's attributes)
 //
 // Writes one Elasticsearch96-codec segment from an in-memory inverted
 // segment (core_codec_lucene::indexing_chain): `_id` postings go through the
@@ -17,7 +22,11 @@
 // field through Lucene104 (suffix "Lucene104_0"); doc values are Lucene90
 // ("Lucene90_0"), or the time series doc-values format (ES8193TSDB, or
 // ES95TSDB for time_series indices; suffix "<format>_0") for the fields
-// PerFieldFormatSupplier routes there when the index uses it (an ES95
+// PerFieldFormatSupplier routes there when the index uses it, and the
+// synthetic `_id` of a time_series index (CodecOptions.synthetic_id) has
+// no postings (TSDBSyntheticId writes none) and its doc values in
+// ES94BloomFilterDocValuesFormat ("ES94BloomFilterDocValuesFormat_0",
+// a bloom filter of the ids: .sfbfm and .sfbf) (an ES95
 // numeric field's pipeline follows from what its mapping says of it:
 // `field_context`); norms Lucene90, points Lucene90 (1D BKD), vectors the
 // formats of their dense_vector mappings (flat_vectors), stored fields
@@ -69,7 +78,7 @@ const DV_SUFFIX: &str = "Lucene90_0";
 /// What an index's settings choose inside the Elasticsearch96 codec: the
 /// stored-fields mode of its index.codec (CodecService) and the doc-values
 /// format of PerFieldFormatSupplier.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CodecOptions {
     /// the time series doc-values format's options when the index uses it
     /// (TSDBDocValuesFormatSelector), None: Lucene90 only
@@ -77,6 +86,10 @@ pub struct CodecOptions {
     /// ElasticsearchStoredFieldsFormat.Mode ZSTD_BEST_COMPRESSION (the
     /// best_compression codec), else LUCENE (default)
     pub zstd_stored_fields: bool,
+    /// IndexSettings.useTimeSeriesSyntheticId: the `_id` field is a
+    /// SyntheticIdField, its doc values go to ES94BloomFilterDocValuesFormat
+    /// sized by these parameters (index.mapping.synthetic_id.bloom_filter.*)
+    pub synthetic_id: Option<crate::es94_bloom_dv::BloomParams>,
 }
 
 impl CodecOptions {
@@ -201,6 +214,12 @@ pub fn write_es96_merged_segment(
 /// fields (their merge may carry the inputs' quantiles over instead of
 /// computing them anew; not ported yet).
 pub fn check_merged_segment(merged: &MergedSegment) -> Result<(), String> {
+    // a synthetic _id (the only _id with doc values): the merge of its
+    // bloom filters (ES94BloomFilterDocValuesFormat.Writer.merge, which
+    // folds the inputs' filters together) is not ported yet
+    if merged.segment.fields.iter().any(|f| f.name == ID_FIELD && f.dv_kind == DocValuesKind::Binary) {
+        return Err("merging segments that hold a synthetic _id is not supported yet".into());
+    }
     for f in &merged.segment.fields {
         let Some(schema) = &f.vector else { continue };
         let threshold = schema.format_options.iter().find(|(k, _)| k == "graph_threshold");
@@ -250,7 +269,10 @@ fn write_segment(
     // writes it: tools/diff_disk.py scenario `empty`)
     let mut id_group: Vec<(i32, FieldPostingsIn)> = Vec::new();
     let mut group: Vec<(i32, FieldPostingsIn)> = Vec::new();
-    for f in fields.iter().filter(|f| in_postings(f)) {
+    // PerFieldFormatSupplier.useTSDBSyntheticId: TSDBSyntheticId's
+    // consumer writes nothing
+    let synthetic_id = |f: &FieldData| options.synthetic_id.is_some() && f.name == ID_FIELD;
+    for f in fields.iter().filter(|f| in_postings(f) && !synthetic_id(f)) {
         if f.name == ID_FIELD {
             id_group.push((f.number, postings_input(f)));
         } else {
@@ -292,13 +314,26 @@ fn write_segment(
     // ---- doc values: PerFieldDocValuesFormat gives each format one consumer
     // (suffix 0 per format name), whose files are created when the flush, or
     // the merge in field-number order, first meets one of its fields
-    let tsdb_field = |f: &FieldData| tsdb_doc_values.is_some() && uses_tsdb_doc_values(&f.name);
+    let tsdb_field = |f: &FieldData| !synthetic_id(f) && tsdb_doc_values.is_some() && uses_tsdb_doc_values(&f.name);
+    let lucene90_field = |f: &FieldData| !synthetic_id(f) && !tsdb_field(f);
     let dv_fields: Vec<&FieldData> =
         seg_data.flush_order.iter().map(|n| by_number[n]).filter(|f| f.dv_kind != DocValuesKind::None).collect();
-    let tsdb_first = dv_fields.first().is_some_and(|f| tsdb_field(f));
-    if dv_fields.iter().any(|f| !tsdb_field(f)) {
+    // the formats' file prefixes in the order the flush (or merge) first
+    // meets one of their fields, which creates the format's consumer
+    let mut dv_formats: Vec<String> = Vec::new();
+    for f in &dv_fields {
+        let prefix = match tsdb_doc_values {
+            _ if synthetic_id(f) => format!("{}_0", crate::es94_bloom_dv::FORMAT_NAME),
+            Some(t) if tsdb_field(f) => format!("{}_0", t.variant.format_name()),
+            _ => DV_SUFFIX.to_string(),
+        };
+        if !dv_formats.contains(&prefix) {
+            dv_formats.push(prefix);
+        }
+    }
+    if dv_fields.iter().any(|f| lucene90_field(f)) {
         let mut dv = dv_writer::DvOutputs::new(seg_id, DV_SUFFIX);
-        for f in dv_fields.iter().filter(|f| !tsdb_field(f)) {
+        for f in dv_fields.iter().filter(|f| lucene90_field(f)) {
             dv.add_field(f, max_doc);
         }
         let (dvm, dvd, dvs) = dv.finish();
@@ -317,6 +352,21 @@ fn write_segment(
         files.push((format!("{seg}_{suffix}.dvm"), dvm));
         files.push((format!("{seg}_{suffix}.dvd"), dvd));
         files.push((format!("{seg}_{suffix}.dvs"), dvs));
+    }
+    if let (Some(params), Some(id)) = (options.synthetic_id, dv_fields.iter().find(|f| synthetic_id(f))) {
+        // ES94BloomFilterDocValuesFormat.Writer.addBinaryField: a filter
+        // sized by the segment's maxDoc, every id added (a merged segment
+        // is refused before it gets here: check_merged_segment)
+        let mut bits = crate::es94_bloom_dv::BloomBits::new(
+            params.size_for_new_segment(max_doc as i64).expect("the size is bounded by max_size_in_bytes"),
+        );
+        for (_, value) in &id.dv_binary {
+            bits.add(value, params.num_hash_functions);
+        }
+        let suffix = format!("{}_0", crate::es94_bloom_dv::FORMAT_NAME);
+        let (meta, data) = crate::es94_bloom_dv::write_files(seg_id, &suffix, Some(&bits), params.num_hash_functions);
+        files.push((format!("{seg}_{suffix}.{}", crate::es94_bloom_dv::META_EXTENSION), meta));
+        files.push((format!("{seg}_{suffix}.{}", crate::es94_bloom_dv::DATA_EXTENSION), data));
     }
 
     // ---- norms
@@ -432,15 +482,20 @@ fn write_segment(
         .iter()
         .map(|f| {
             let mut attrs: Vec<(String, String)> = Vec::new();
+            if synthetic_id(f) {
+                // put by the field's type as its FieldInfo is created
+                attrs.extend(crate::synthetic_id::FIELD_TYPE_ATTRIBUTES.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            }
             if f.dv_kind != DocValuesKind::None {
                 let format = match tsdb_doc_values {
+                    _ if synthetic_id(f) => crate::es94_bloom_dv::FORMAT_NAME,
                     Some(t) if tsdb_field(f) => t.variant.format_name(),
                     _ => "Lucene90",
                 };
                 attrs.push(("PerFieldDocValuesFormat.format".into(), format.into()));
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
-            if in_postings(f) {
+            if in_postings(f) && !synthetic_id(f) {
                 let format = if f.name == ID_FIELD { "ES87BloomFilter" } else { "Lucene104" };
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
@@ -466,8 +521,7 @@ fn write_segment(
     files.push((format!("{seg}.fnm"), build_fnm(&specs, seg_id)));
 
     // ---- seal: creation order, compound file, .si
-    // the ES95 files take the ES8193TSDB files' places
-    let rank_name = |name: &str| dv_creation_alias(&name[seg.len()..].replace("_ES95TSDB_0", "_ES8193TSDB_0"), tsdb_first);
+    let rank_name = |name: &str| dv_creation_alias(&name[seg.len()..], &dv_formats);
     if merge.is_some() {
         files.sort_by_key(|(name, _)| merge_creation_rank(&rank_name(name), &vector_files));
     } else {
@@ -489,17 +543,25 @@ fn write_segment(
     )
 }
 
-/// The creation ranks list the Lucene90 doc-values files before the
-/// ES8193TSDB ones; when the TSDB format met its first field before Lucene90
-/// did, its files take the first place (the two names are swapped).
-fn dv_creation_alias(file_suffix: &str, tsdb_first: bool) -> String {
-    if tsdb_first {
-        if let Some(ext) = file_suffix.strip_prefix("_ES8193TSDB_0") {
-            return format!("_Lucene90_0{ext}");
-        }
-        if let Some(ext) = file_suffix.strip_prefix("_Lucene90_0") {
-            return format!("_ES8193TSDB_0{ext}");
-        }
+/// The creation ranks list the doc-values files by format slot: a
+/// format's consumer, hence its files, is created when the flush (or the
+/// merge) first meets one of its fields, so its files take the slot of its
+/// place among `formats` (the formats' file prefixes in that order):
+/// `_DV<slot>.<n>`, n being the file's place in its consumer's creation
+/// order (data, meta, skipper for Lucene90 and the TSDB formats; meta,
+/// data for the bloom filter).
+fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
+    for (slot, format) in formats.iter().enumerate() {
+        let Some(ext) = file_suffix.strip_prefix('_').and_then(|s| s.strip_prefix(format.as_str())) else {
+            continue;
+        };
+        let n = match ext {
+            ".dvd" | ".sfbfm" => 0,
+            ".dvm" | ".sfbf" => 1,
+            ".dvs" => 2,
+            other => panic!("unexpected doc-values file {format}{other}"),
+        };
+        return format!("_DV{slot}.{n}");
     }
     file_suffix.to_string()
 }
@@ -509,7 +571,7 @@ fn dv_creation_alias(file_suffix: &str, tsdb_first: bool) -> String {
 /// points, the vector formats' files (`vector_files`, field number
 /// order), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 29] = [
+    const ORDER: [&str; 32] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -529,12 +591,15 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_0.tip",
         "_0.tmd",
         "_ES87BloomFilter_0.bfm",
-        "_Lucene90_0.dvd",
-        "_Lucene90_0.dvm",
-        "_Lucene90_0.dvs",
-        "_ES8193TSDB_0.dvd",
-        "_ES8193TSDB_0.dvm",
-        "_ES8193TSDB_0.dvs",
+        "_DV0.0",
+        "_DV0.1",
+        "_DV0.2",
+        "_DV1.0",
+        "_DV1.1",
+        "_DV1.2",
+        "_DV2.0",
+        "_DV2.1",
+        "_DV2.2",
         ".kdd",
         ".kdm",
         ".kdi",
@@ -586,15 +651,18 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 29] = [
+        const SORTED_ORDER: [&str; 32] = [
             ".nvd",
             ".nvm",
-            "_Lucene90_0.dvd",
-            "_Lucene90_0.dvm",
-            "_Lucene90_0.dvs",
-            "_ES8193TSDB_0.dvd",
-            "_ES8193TSDB_0.dvm",
-            "_ES8193TSDB_0.dvs",
+            "_DV0.0",
+            "_DV0.1",
+            "_DV0.2",
+            "_DV1.0",
+            "_DV1.1",
+            "_DV1.2",
+            "_DV2.0",
+            "_DV2.1",
+            "_DV2.2",
             ".kdd",
             ".kdm",
             ".kdi",
@@ -627,17 +695,20 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         return 2 + i;
     }
     let skip = |rank: usize| if rank >= 2 { rank + vector_files.len() } else { rank };
-    const ORDER: [&str; 29] = [
+    const ORDER: [&str; 32] = [
         ".fdm",
         ".fdt",
         ".nvd",
         ".nvm",
-        "_Lucene90_0.dvd",
-        "_Lucene90_0.dvm",
-        "_Lucene90_0.dvs",
-        "_ES8193TSDB_0.dvd",
-        "_ES8193TSDB_0.dvm",
-        "_ES8193TSDB_0.dvs",
+        "_DV0.0",
+        "_DV0.1",
+        "_DV0.2",
+        "_DV1.0",
+        "_DV1.1",
+        "_DV1.2",
+        "_DV2.0",
+        "_DV2.1",
+        "_DV2.2",
         ".kdd",
         ".kdm",
         ".kdi",
@@ -675,4 +746,56 @@ fn flush_diagnostics() -> Vec<(String, String)> {
         ("os.arch".into(), std::env::consts::ARCH.into()),
         ("timestamp".into(), timestamp.to_string()),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_codec_lucene::indexing_chain::{DocField, DocValue, IndexingChain, InvertValue};
+
+    /// A time_series index's synthetic _id: indexed with no tokens, its ids
+    /// only in the bloom filter, its attributes as a 9.6.0 node writes them.
+    #[test]
+    fn synthetic_ids_go_to_the_bloom_filter_only() {
+        let ids: Vec<Vec<u8>> = (0..3u8).map(|i| vec![b't', b's', i, 0xff]).collect();
+        let mut chain = IndexingChain::new();
+        for id in &ids {
+            let mut field = DocField::new(ID_FIELD);
+            let empty = InvertValue::Tokens {
+                tokens: Vec::new(),
+                final_offset: 0,
+                final_position_increment: 0,
+                position_increment_gap: 0,
+                offset_gap: 0,
+            };
+            field.invert = Some((IndexOptions::Docs, true, empty));
+            field.doc_value = Some(DocValue::Binary(id.clone()));
+            chain.add_document(&[field], &|_, _, _| 1).unwrap();
+        }
+        let segment = chain.finish();
+        let options = CodecOptions { synthetic_id: Some(Default::default()), ..Default::default() };
+        let seg_id = [7u8; ID_LENGTH];
+        let files = write_es96_segment(&segment, "_0", &seg_id, false, options, &|_| Default::default());
+        let file = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, b)| b.as_slice());
+        // no postings (TSDBSyntheticId writes none), no other doc values
+        assert!(!files.iter().any(|(n, _)| n.ends_with(".tim") || n.ends_with(".bfm") || n.ends_with(".dvd")));
+        let suffix = "ES94BloomFilterDocValuesFormat_0";
+        let bloom = crate::es94_bloom_dv::BloomReader::read(
+            file(&format!("_0_{suffix}.sfbfm")).unwrap(),
+            file(&format!("_0_{suffix}.sfbf")).unwrap(),
+            &seg_id,
+            suffix,
+        )
+        .unwrap();
+        // 3 docs at 128 bits each, rounded up to a power of two
+        assert_eq!(bloom.bytes.len(), 64);
+        assert!(ids.iter().all(|id| bloom.may_contain(id)));
+        // the field type's attributes, then the doc-values format's, in the
+        // order of the field infos of a segment a 9.6.0 node flushed
+        let fnm = file("_0.fnm").unwrap();
+        let attrs: &[u8] = b"\x1dPerFieldPostingsFormat.format\x0fTSDBSyntheticId\x1ePerFieldDocValuesFormat.format\
+            \x1eES94BloomFilterDocValuesFormat\x1dPerFieldPostingsFormat.suffix\x010\x1ePerFieldDocValuesFormat.suffix\x010\
+            \x18SyntheticIdField.enabled\x04true";
+        assert!(fnm.windows(attrs.len()).any(|w| w == attrs));
+    }
 }
