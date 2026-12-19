@@ -21,11 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-19, at commit 944da62 (YAML run 39), with the stored_fields and docvalue_fields options of search.*
+*Last updated 2026-12-19, at commit 09bcd8d (YAML run 40), with the stored_fields option of the get and mget APIs.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **797 of 2,595 (30.7%)**, run on 944da62 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **807 of 2,595 (31.1%)**, run on 09bcd8d against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 92,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -55,6 +55,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | external versioning, get field mapping | 769 (29.6%) |
 | 2026-12-19 | query boosts, constant_score, dis_max, named queries | 783 (30.2%) |
 | 2026-12-19 | search stored_fields and docvalue_fields | 797 (30.7%) |
+| 2026-12-19 | get and mget stored_fields | 807 (31.1%) |
 
 ## Milestones
 
