@@ -38,6 +38,7 @@ pub mod positions;
 pub mod postings;
 pub mod postings_writer;
 pub mod reader;
+pub mod rewrite;
 pub mod search;
 pub mod segment_info;
 pub mod stored_fields;

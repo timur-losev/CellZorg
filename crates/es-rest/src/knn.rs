@@ -48,8 +48,8 @@
 // approximate search over a segment written with a flat index type, a
 // filter on an hnsw field (Elasticsearch post-filters it with a
 // selectivity heuristic), query_vector_builder, rescore_vector,
-// inner_hits, _name, a flat knn query under another query, and read-only
-// indices (no mapping).
+// inner_hits, a flat knn query under another query, and read-only indices
+// (no mapping).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -125,6 +125,8 @@ pub(crate) struct KnnRequest {
     /// the filter queries, built against each index's mapping
     pub filters: Vec<Value>,
     pub boost: f32,
+    /// `_name`: the named query it registers (AbstractQueryBuilder)
+    pub name: Option<String>,
     /// a declared parameter not served (the first one given)
     unsupported: Option<&'static str>,
 }
@@ -230,6 +232,7 @@ fn parse_fields(node: &JNode, declared: &[&'static str]) -> Result<KnnRequest, E
         similarity: None,
         filters: Vec::new(),
         boost: 1.0,
+        name: None,
         unsupported: None,
     };
     let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
@@ -252,6 +255,10 @@ fn parse_fields(node: &JNode, declared: &[&'static str]) -> Result<KnnRequest, E
                 "visit_percentage" => r.visit_percentage = Some(float_value(v)?),
                 "similarity" => r.similarity = Some(float_value(v)?),
                 "boost" => r.boost = float_value(v)?,
+                "_name" => {
+                    let JVal::Str(s) = &v.val else { unreachable!("checked") };
+                    r.name = Some(s.clone());
+                }
                 "filter" => r.filters.extend(filter_values(v)?),
                 other => {
                     r.unsupported.get_or_insert(other);
@@ -664,16 +671,19 @@ pub(crate) fn dfs_top_k(plan: &KnnPlan, reader: &mut IndexReader, k: usize) -> R
     Ok(hits)
 }
 
-/// KnnScoreDocQuery: the given hits with their scores times `boost`.
+/// KnnScoreDocQuery under the BoostQuery AbstractQueryBuilder.toQuery
+/// wraps it in: the given hits, scoring their scores times the boost (the
+/// query's own times any boost its parents hand down, multiplied first,
+/// as createWeight does).
 pub(crate) fn doc_scores(reader: &IndexReader, hits: &[LeafHit], boost: f32) -> Query {
     let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
     for &(li, doc, score) in hits {
-        by_segment.entry(reader.leaves[li].seg.seg_name.clone()).or_default().push((doc, score * boost));
+        by_segment.entry(reader.leaves[li].seg.seg_name.clone()).or_default().push((doc, score));
     }
     for docs in by_segment.values_mut() {
         docs.sort_by_key(|&(doc, _)| doc);
     }
-    Query::DocScores(Arc::new(by_segment))
+    Query::boosted(Query::DocScores(Arc::new(by_segment)), boost)
 }
 
 /// The knn query as one shard runs it: its matches scored times `boost`.

@@ -1,0 +1,184 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-nqm",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nqm",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "t": {
+      "type": "text",
+      "analyzer": "stop"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nqm/_doc/1?refresh=true",
+  "body": {
+   "k": "a",
+   "n": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nqm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "bool": {
+        "filter": [
+         {
+          "match_none": {}
+         }
+        ],
+        "should": [
+         {
+          "term": {
+           "k": {
+            "value": "a",
+            "_name": "x"
+           }
+          }
+         }
+        ]
+       }
+      },
+      {
+       "match_all": {}
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nqm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "bool": {
+        "must_not": [
+         {
+          "match_all": {}
+         }
+        ],
+        "should": [
+         {
+          "term": {
+           "k": {
+            "value": "a",
+            "_name": "x"
+           }
+          }
+         }
+        ]
+       }
+      },
+      {
+       "match_all": {}
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nqm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "bool": {
+        "must": [
+         {
+          "term": {
+           "nope": "z"
+          }
+         }
+        ],
+        "should": [
+         {
+          "term": {
+           "k": {
+            "value": "a",
+            "_name": "x"
+           }
+          }
+         }
+        ]
+       }
+      },
+      {
+       "match_all": {}
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nqm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "bool": {
+        "filter": [
+         {
+          "terms": {
+           "k": []
+          }
+         }
+        ],
+        "should": [
+         {
+          "term": {
+           "k": {
+            "value": "a",
+            "_name": "x"
+           }
+          }
+         }
+        ]
+       }
+      },
+      {
+       "match_all": {}
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-nqm",
+  "compare": false
+ }
+]

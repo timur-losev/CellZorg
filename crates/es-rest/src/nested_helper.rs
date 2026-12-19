@@ -60,6 +60,7 @@ fn joins_to_root(parents: &Query) -> bool {
 pub fn might_match_nested_docs(query: &Query, types: &FieldTypes) -> bool {
     match query {
         Query::ConstantScore(inner) => might_match_nested_docs(inner, types),
+        Query::Boost { query, .. } => might_match_nested_docs(query, types),
         Query::MatchAll => true,
         Query::MatchNone => false,
         Query::Term { field, .. } => field_might_match_nested_docs(field, types),
@@ -98,6 +99,7 @@ fn field_might_match_nested_docs(field: &str, types: &FieldTypes) -> bool {
 pub fn might_match_non_nested_docs(query: &Query, nested_path: &str, types: &FieldTypes) -> bool {
     match query {
         Query::ConstantScore(inner) => might_match_non_nested_docs(inner, nested_path, types),
+        Query::Boost { query, .. } => might_match_non_nested_docs(query, nested_path, types),
         Query::MatchAll => true,
         Query::MatchNone => false,
         Query::Term { field, .. } => field_might_match_non_nested_docs(field, nested_path, types),

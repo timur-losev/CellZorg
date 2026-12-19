@@ -92,7 +92,7 @@ fn number_format(reason: impl Into<String>) -> DslError {
     DslError { kind: "number_format_exception", reason: reason.into() }
 }
 
-fn java_number_error(e: JavaNumberError) -> DslError {
+pub(crate) fn java_number_error(e: JavaNumberError) -> DslError {
     match e {
         JavaNumberError::Format(m) => number_format(m),
         JavaNumberError::Unsupported(m) => crate::dsl::unsupported(format!("{m} is not supported yet")),

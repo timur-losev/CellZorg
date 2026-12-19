@@ -56,6 +56,8 @@ pub struct SearchParams {
     pub sort: Option<String>,
     /// the `track_scores` URL parameter (replaces the body's)
     pub track_scores: Option<bool>,
+    /// include_named_queries_score: matched queries with their scores
+    pub named_queries_score: bool,
 }
 
 impl SearchParams {
@@ -317,9 +319,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         }
     }
     let nv = &mut p.not_yet;
-    let named_scores = req.has_param("include_named_queries_score");
-    req.param_as_bool("include_named_queries_score", false)?;
-    mark(nv, "include_named_queries_score", named_scores);
+    // validateSearchRequest consumes it; SearchHit renders with it
+    p.named_queries_score = req.param_as_bool("include_named_queries_score", false)?;
     // SearchParamsParser.parseCcsMinimizeRoundtrips: decides how remote
     // clusters are queried; a local-only search is the same either way.
     req.param_as_bool("ccs_minimize_roundtrips", true)?;

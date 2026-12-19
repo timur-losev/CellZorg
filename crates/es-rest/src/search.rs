@@ -18,6 +18,7 @@
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
+//   search/fetch/subphase/MatchedQueriesPhase.java (named queries: matches and scores per hit)
 //   search/lookup/{Source,SourceFilter}.java (filter: a source read as a map is filtered as one)
 //   search/fetch/FetchPhase.java (maybeExcludeVectorFields, the `fields` option: fetch_fields.rs)
 //   action/search/DfsQueryPhase.java (mergeKnnResults)
@@ -59,10 +60,10 @@
 use std::collections::{hash_map::Entry, BTreeSet, HashMap};
 use std::time::Instant;
 
-use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
+use core_codec_lucene::java_hash::{hash_code_order, string_hash_code, JavaHashSet};
 use core_codec_lucene::knn::merge_top_docs;
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{count, matching_docs, search_with, Hit, Query, Similarity};
+use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
@@ -382,6 +383,15 @@ struct Translated {
     /// the search_after values in the sort's types
     search_after: Option<Vec<SortValue>>,
     track_scores: bool,
+    /// the named queries (`_name`), in the order they were built
+    named: Vec<(String, Named)>,
+}
+
+/// A named query: one built from the request's query (its knn queries
+/// standing as Query::Rewrite(i)), or a knn section entry's.
+enum Named {
+    Query(Query),
+    Section(usize),
 }
 
 /// The request's query as an index runs it.
@@ -399,28 +409,61 @@ impl Translated {
     /// SearchSourceBuilder.query() after rewriteShardSearchRequest, then
     /// DefaultSearchContext.buildFilteredQuery: the request's query and
     /// each knn entry's hits on this shard as `should` clauses (one alone
-    /// as itself, none: match_all), filtered by the aliases.
-    fn shard_query(&self, reader: &mut IndexReader, knn_hits: &[Vec<Vec<LeafHit>>], shard: usize) -> Result<Query, EsException> {
+    /// as itself, none: match_all), filtered by the aliases; with the
+    /// named queries as this shard runs them (MatchedQueriesPhase: the
+    /// queries the builders registered, without the aliases' filter).
+    fn shard_queries(
+        &self,
+        reader: &mut IndexReader,
+        knn_hits: &[Vec<Vec<LeafHit>>],
+        shard: usize,
+    ) -> Result<(Query, Vec<(String, Query)>), EsException> {
         // the whole of what the shard runs: no alias filter and, on an index
         // with nested objects, no non-nested filter (a knn query might
         // match nested documents) wraps it
         let top_level = self.alias_filter.is_none() && self.knn.is_empty() && self.kinds.nested.is_empty();
         let mut clauses: Vec<Query> = Vec::with_capacity(1 + self.knn.len());
+        // the knn queries inside the query, each rewritten to its hits on
+        // the shard (AbstractKnnVectorQuery.rewrite)
+        let mut inner: Vec<Query> = Vec::new();
         match &self.main {
             MainPlan::None => {}
-            MainPlan::Query(q, nested) => clauses.push(rewrite_knn(q, nested, reader)?),
-            MainPlan::Knn(plan, boost) => clauses.push(crate::knn::shard_query(plan, reader, *boost, top_level)?),
+            MainPlan::Query(q, nested) => {
+                for (plan, boost) in nested {
+                    inner.push(crate::knn::shard_query(plan, reader, *boost, false)?);
+                }
+                clauses.push(substitute_knn(q, &inner));
+            }
+            MainPlan::Knn(plan, boost) => {
+                inner.push(crate::knn::shard_query(plan, reader, *boost, top_level)?);
+                clauses.push(inner[0].clone());
+            }
         }
-        for (i, (_, _, boost)) in self.knn.iter().enumerate() {
-            clauses.push(crate::knn::doc_scores(reader, &knn_hits[i][shard], *boost));
-        }
+        let section: Vec<Query> = self
+            .knn
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, boost))| crate::knn::doc_scores(reader, &knn_hits[i][shard], *boost))
+            .collect();
+        clauses.extend(section.iter().cloned());
         let combined = match clauses.len() {
             0 => Query::MatchAll,
             1 => clauses.pop().expect("one"),
             _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new() },
         };
         let types = dsl::FieldTypes::Mapping(&self.kinds);
-        Ok(crate::nested_helper::build_filtered_query(combined, self.alias_filter.clone(), &types))
+        let named = self
+            .named
+            .iter()
+            .map(|(name, which)| {
+                let q = match which {
+                    Named::Query(q) => substitute_knn(q, &inner),
+                    Named::Section(i) => section[*i].clone(),
+                };
+                (name.clone(), q)
+            })
+            .collect();
+        Ok((crate::nested_helper::build_filtered_query(combined, self.alias_filter.clone(), &types), named))
     }
 
     /// The request's query scores with term statistics, which a DFS phase
@@ -430,6 +473,9 @@ impl Translated {
             match q {
                 Query::Term { .. } | Query::Phrase { .. } => true,
                 Query::Bool { must, should, .. } => must.iter().chain(should).any(scored),
+                Query::Boost { query, .. } => scored(query),
+                Query::DisMax { disjuncts, .. } => disjuncts.iter().any(scored),
+                Query::ToParentBlockJoin { child, .. } => scored(child),
                 _ => false,
             }
         }
@@ -437,23 +483,26 @@ impl Translated {
     }
 }
 
-/// The knn queries inside a query as one shard runs them (each rewritten
-/// to its hits on the shard, AbstractKnnVectorQuery.rewrite).
-fn rewrite_knn(q: &Query, nested: &[(KnnPlan, f32)], reader: &mut IndexReader) -> Result<Query, EsException> {
-    Ok(match q {
-        Query::Rewrite(i) => {
-            let (plan, boost) = &nested[*i];
-            crate::knn::shard_query(plan, reader, *boost, false)?
-        }
+/// A query with its knn queries (Query::Rewrite(i)) replaced by what they
+/// rewrite to on the shard.
+fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
+    let all = |clauses: &[Query]| clauses.iter().map(|c| substitute_knn(c, inner)).collect::<Vec<_>>();
+    match q {
+        Query::Rewrite(i) => inner[*i].clone(),
         Query::Bool { must, should, must_not, filter } => {
-            let mut all = |clauses: &[Query]| -> Result<Vec<Query>, EsException> {
-                clauses.iter().map(|c| rewrite_knn(c, nested, reader)).collect()
-            };
-            Query::Bool { must: all(must)?, should: all(should)?, must_not: all(must_not)?, filter: all(filter)? }
+            Query::Bool { must: all(must), should: all(should), must_not: all(must_not), filter: all(filter) }
         }
-        Query::ConstantScore(inner) => Query::ConstantScore(Box::new(rewrite_knn(inner, nested, reader)?)),
+        Query::ConstantScore(q) => Query::ConstantScore(Box::new(substitute_knn(q, inner))),
+        // BoostQuery.rewrite: a boost over a rewritten boost multiplies in
+        Query::Boost { query, boost } => Query::boosted(substitute_knn(query, inner), *boost),
+        Query::DisMax { disjuncts, tie_breaker } => Query::DisMax { disjuncts: all(disjuncts), tie_breaker: *tie_breaker },
+        Query::ToParentBlockJoin { child, parents, score_mode } => Query::ToParentBlockJoin {
+            child: Box::new(substitute_knn(child, inner)),
+            parents: parents.clone(),
+            score_mode: *score_mode,
+        },
         other => other.clone(),
-    })
+    }
 }
 
 /// The request as each shard runs it.
@@ -522,24 +571,35 @@ impl ShardRequest {
             let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
             Ok((plan(request, k, num_candidates)?, request.boost))
         };
+        let mut named: Vec<(String, Named)> = Vec::new();
         let main = match &parsed.main {
             // a bool of one knn clause, which Lucene rewrites to the clause
-            MainQuery::Dsl(Query::Rewrite(0), nested) if parsed.has_query && nested.len() == 1 => {
+            MainQuery::Dsl(Query::Rewrite(0), nested, names) if parsed.has_query && nested.len() == 1 => {
+                named.extend(names.iter().map(|(n, q)| (n.clone(), Named::Query(q.clone()))));
                 let (plan, boost) = knn_query(&nested[0])?;
                 MainPlan::Knn(plan, boost)
             }
-            MainQuery::Dsl(q, nested) if parsed.has_query => {
+            MainQuery::Dsl(q, nested, names) if parsed.has_query => {
+                named.extend(names.iter().map(|(n, q)| (n.clone(), Named::Query(q.clone()))));
                 MainPlan::Query(q.clone(), nested.iter().map(knn_query).collect::<Result<_, _>>()?)
             }
             MainQuery::Dsl(..) => MainPlan::None,
             MainQuery::Knn(request) => {
+                if let Some(name) = &request.name {
+                    named.push((name.clone(), Named::Query(Query::Rewrite(0))));
+                }
                 let (plan, boost) = knn_query(request)?;
                 MainPlan::Knn(plan, boost)
             }
         };
+        // the knn section's entries join the query as should clauses
+        // (rewriteShardSearchRequest), so their names come after its
         let mut knn = Vec::with_capacity(parsed.knn.len());
-        for search in &parsed.knn {
+        for (i, search) in parsed.knn.iter().enumerate() {
             knn.push((plan(&search.request, search.k, search.num_candidates)?, search.k, search.request.boost));
+            if let Some(name) = &search.request.name {
+                named.push((name.clone(), Named::Section(i)));
+            }
         }
         // SearchService.parseSource: the sort, then the search_after values
         let sort = sort::build(&parsed.sort, mapping.as_deref(), &target.name, &uuid)?;
@@ -567,6 +627,7 @@ impl ShardRequest {
             sort,
             search_after,
             track_scores: parsed.track_scores,
+            named,
         })
     }
 
@@ -627,6 +688,8 @@ struct ShardResult {
     max_score: Option<f32>,
     aggs: Option<Vec<ShardAgg>>,
     reader: IndexReader,
+    /// each named query's matches on the shard: per leaf, doc -> score
+    named: Vec<(String, Vec<std::collections::BTreeMap<i32, f32>>)>,
 }
 
 /// A hit of the returned window: its shard, doc, score (None renders
@@ -664,6 +727,7 @@ impl Node {
             fetch_fields,
             sort: url_sort,
             track_scores: url_track_scores,
+            named_queries_score,
             ..
         } = params;
         let request = ShardRequest { q, size, from, body, is_search, url_sort, url_track_scores };
@@ -822,7 +886,8 @@ impl Node {
         for (s, (&(_, t), mut reader)) in shards.iter().zip(readers).enumerate() {
             let translated = tr(t);
             let kinds = &translated.kinds;
-            let query = &translated.shard_query(&mut reader, &knn_hits, s)?;
+            let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s)?;
+            let query = &query;
             let total = count(&mut reader, query).map_err(internal)?;
             let aggs = if specs.is_empty() {
                 None
@@ -844,7 +909,15 @@ impl Node {
                     None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?,
                 }
             }
-            results.push(ShardResult { total, hits, sorted, max_score, aggs, reader });
+            // MatchedQueriesPhase: each named query's weight over the shard
+            // (boost 1 around the query it registered)
+            let mut named_scores = Vec::new();
+            if is_search && from + size > 0 {
+                for (name, q) in &named {
+                    named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(internal)?));
+                }
+            }
+            results.push(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores });
         }
 
         // skipped shards count as successful; RestCountAction reports none
@@ -928,7 +1001,11 @@ impl Node {
                 Entry::Occupied(e) => Ok(&*e.into_mut()),
                 Entry::Vacant(v) => targets[t].fetch_plan(fetch_source.as_ref(), fetch_fields.as_deref()).map(|p| &*v.insert(p)),
             };
-            let hit = plan.and_then(|plan| fetch_hit(&results[i].reader, &mut stored, i, doc, w.score, w.sort.as_deref(), index, plan));
+            let matched = matched_queries(&results[i], doc, named_queries_score);
+            let hit = plan.and_then(|plan| {
+                let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref() };
+                fetch_hit(&results[i].reader, &mut stored, i, doc, w.score, extra, index, plan)
+            });
             hit_json.push(hit.map_err(|e| {
                 if shards.len() == 1 {
                     // the shard failed: its cause alone (DIVERGENCES D-0001)
@@ -1152,13 +1229,61 @@ impl SourcePhase {
 /// (the only multi-valued metadata field) before _routing, then _source,
 /// then the fetched fields, then the sort values.
 #[allow(clippy::too_many_arguments)]
+/// What a hit renders after its fields: its sort values, its matched
+/// queries (rendered).
+struct HitExtras<'a> {
+    sort_values: Option<&'a str>,
+    matched: Option<&'a str>,
+}
+
+/// MatchedQueriesPhase.process, then SearchHit's `matched_queries`: the
+/// named queries matching the hit, in the order of the map that holds
+/// their scorers (a java.util.HashMap keyed by name, holding the queries
+/// with a scorer on the hit's segment), each the last query registered
+/// under its name; their names, or an object of their scores with
+/// include_named_queries_score. None when none matches.
+fn matched_queries(result: &ShardResult, doc: i32, with_scores: bool) -> Option<String> {
+    if result.named.is_empty() {
+        return None;
+    }
+    let leaves = &result.reader.leaves;
+    let li = leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
+    let local = doc - leaves[li].doc_base;
+    // namedQueries: a later query of the same name replaces the earlier
+    let mut last: HashMap<&str, usize> = HashMap::new();
+    for (i, (name, _)) in result.named.iter().enumerate() {
+        last.insert(name.as_str(), i);
+    }
+    let all = JavaHashSet::from_collection(result.named.iter().map(|(n, _)| n.as_str()));
+    let mut with_scorer = JavaHashSet::new();
+    for name in all.iter() {
+        if !result.named[last[name]].1[li].is_empty() {
+            with_scorer.insert(name);
+        }
+    }
+    let matches: Vec<(&str, f32)> = with_scorer
+        .iter()
+        .filter_map(|name| result.named[last[name]].1[li].get(&local).map(|score| (name, *score)))
+        .collect();
+    if matches.is_empty() {
+        return None;
+    }
+    Some(if with_scores {
+        let members: Vec<String> = matches.iter().map(|(n, s)| format!("{}:{}", string(n), java_float(*s))).collect();
+        format!(r#""matched_queries":{{{}}}"#, members.join(","))
+    } else {
+        let names: Vec<String> = matches.iter().map(|(n, _)| string(n)).collect();
+        format!(r#""matched_queries":[{}]"#, names.join(","))
+    })
+}
+
 fn fetch_hit(
     reader: &IndexReader,
     stored: &mut HashMap<(usize, usize), LeafFetch>,
     shard: usize,
     doc: i32,
     score: Option<f32>,
-    sort_values: Option<&str>,
+    extra: HitExtras,
     index: &str,
     plan: &FetchPlan,
 ) -> Result<String, EsException> {
@@ -1252,9 +1377,13 @@ fn fetch_hit(
         let hit = HitData { id: &id, ignored: &ignored, version };
         crate::fetch_fields::render(&fetcher.fetch(&map, &hit)?, &mut one);
     }
-    if let Some(values) = sort_values {
+    if let Some(values) = extra.sort_values {
         one.push(',');
         one.push_str(values);
+    }
+    if let Some(matched) = extra.matched {
+        one.push(',');
+        one.push_str(matched);
     }
     one.push('}');
     Ok(one)
@@ -1294,8 +1423,8 @@ impl TotalHitsOptions {
 enum MainQuery {
     /// the body's or the URL's query (match_all when neither gives one),
     /// with the knn queries inside it (Query::Rewrite(i) stands for the
-    /// i-th)
-    Dsl(Query, Vec<KnnRequest>),
+    /// i-th) and its named queries
+    Dsl(Query, Vec<KnnRequest>, Vec<(String, Query)>),
     /// a knn query as the whole of the body's query
     Knn(KnnRequest),
 }
@@ -1369,12 +1498,12 @@ fn parse_request(
                         Some(inner) => MainQuery::Knn(crate::knn::parse_query(inner)?),
                         None => {
                             let value = crate::admin::to_value(node);
-                            let (q, count) = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
-                            let mut bodies = Vec::with_capacity(count);
+                            let parsed = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
+                            let mut bodies = Vec::with_capacity(parsed.knn_count);
                             nested_knn_bodies(node, &mut bodies);
-                            assert_eq!(bodies.len(), count, "the knn queries the DSL translator met");
+                            assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
                             let nested = bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
-                            MainQuery::Dsl(q, nested)
+                            MainQuery::Dsl(parsed.query, nested, parsed.named)
                         }
                     })
                 }
@@ -1413,7 +1542,7 @@ fn parse_request(
     let knn = crate::knn::build_section(knn_section, body_size.unwrap_or(-1))?;
     let mut has_query = main.is_some();
     if let Some(v) = q {
-        main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?, Vec::new()));
+        main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?, Vec::new(), Vec::new()));
         has_query = true;
     }
     // URL parameters take precedence over the body; the URL's sort
@@ -1426,7 +1555,7 @@ fn parse_request(
     }
     let request_size = size_param.or(body_size);
     Ok(Parsed {
-        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new())),
+        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new(), Vec::new())),
         has_query,
         size: request_size.map_or(10, |n| n as usize),
         from: from_param.or(body_from).map_or(0, |n| n as usize),
@@ -1448,23 +1577,39 @@ fn knn_query(node: &JNode) -> Option<&JNode> {
 }
 
 /// The bodies of the knn queries inside a query, in the order the DSL
-/// translator meets them (dsl::parse_search_query): through bool clauses,
-/// must, should, must_not then filter, each the last of its repeated keys
-/// as serde_json keeps it.
+/// translator meets them (dsl::parse_search_query): the clauses of a bool
+/// in document order, a nested query's query, a constant_score's filter,
+/// a dis_max's queries; a repeated key where serde_json keeps it (its
+/// first position, its last value).
 fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<&'a JNode>) {
     let JVal::Obj(fields) = &node.val else { return };
     let [(name, body)] = fields.as_slice() else { return };
+    let JVal::Obj(members) = &body.val else { return };
+    let mut keys: Vec<&str> = Vec::new();
+    for (k, _) in members {
+        if !keys.contains(&k.as_str()) {
+            keys.push(k);
+        }
+    }
+    let last = |key: &str| members.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v);
+    let queries = |v: &'a JNode, out: &mut Vec<&'a JNode>| match &v.val {
+        JVal::Arr(items) => items.iter().for_each(|q| nested_knn_bodies(q, out)),
+        JVal::Obj(_) => nested_knn_bodies(v, out),
+        _ => {}
+    };
     match name.as_str() {
         "knn" => out.push(body),
-        "bool" => {
-            let JVal::Obj(clauses) = &body.val else { return };
-            for key in ["must", "should", "must_not", "filter"] {
-                let Some((_, v)) = clauses.iter().rev().find(|(k, _)| k == key) else { continue };
-                match &v.val {
-                    JVal::Arr(items) => items.iter().for_each(|q| nested_knn_bodies(q, out)),
-                    JVal::Obj(_) => nested_knn_bodies(v, out),
-                    _ => {}
-                }
+        "bool" | "dis_max" => {
+            let containers: &[&str] =
+                if name == "bool" { &["must", "should", "must_not", "filter"] } else { &["queries"] };
+            for key in keys.into_iter().filter(|k| containers.contains(k)) {
+                queries(last(key).expect("a member"), out);
+            }
+        }
+        "nested" | "constant_score" => {
+            let key = if name == "nested" { "query" } else { "filter" };
+            if let Some(v) = last(key).filter(|v| matches!(v.val, JVal::Obj(_))) {
+                nested_knn_bodies(v, out);
             }
         }
         _ => {}

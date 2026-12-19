@@ -7,7 +7,8 @@
 //   action/search/TransportSearchAction.java (shouldPreFilterSearchShards, adjustSearchType)
 //   action/search/CanMatchPreFilterSearchPhase.java (getResult)
 //   index/query/{AbstractQueryBuilder,BoolQueryBuilder,TermQueryBuilder,TermsQueryBuilder,RangeQueryBuilder,
-//     ExistsQueryBuilder,IdsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,Rewriteable}.java,
+//     ExistsQueryBuilder,IdsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,ConstantScoreQueryBuilder,
+//     Rewriteable}.java,
 //     search/vectors/KnnVectorQueryBuilder.java (the rewrites), search/internal/ShardSearchRequest.java
 //     (RequestRewritable, parseAliasFilter), index/mapper/DateFieldMapper.java (isFieldWithinQuery)
 //
@@ -160,6 +161,12 @@ pub fn rewrite(query: &Value, ctx: &Context) -> Rewrite {
         "exists" => rewrite_exists(body, ctx),
         "ids" => Ok(rewrite_ids(body, ctx)),
         "knn" => rewrite_knn(body, ctx),
+        // ConstantScoreQueryBuilder.doRewrite: a filter that matches
+        // nothing is the query; anything else stays a constant_score
+        "constant_score" => Ok(match body.as_object().and_then(|o| o.get("filter")) {
+            Some(filter) if rewrite(filter, ctx)? == MatchNone => MatchNone,
+            _ => Other,
+        }),
         // match, match_phrase: a keyword analyzer turns them into a term
         // query, of a field that is then mapped; every other query keeps
         // AbstractQueryBuilder's rewrite to itself

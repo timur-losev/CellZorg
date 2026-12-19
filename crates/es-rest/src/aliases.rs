@@ -398,7 +398,7 @@ pub fn validate_alias_filter(meta: &IndexMetadata, alias: &str, filter: &[u8]) -
         EsException::illegal_argument(format!("failed to parse filter for alias [{alias}]")).with_cause(cause)
     };
     let query: Value = serde_json::from_slice(filter).map_err(|e| failed(EsException::java("json_parse_exception", e.to_string())))?;
-    match dsl::parse_query(&query, &dsl::FieldTypes::Mapping(&kinds)) {
+    match dsl::parse_alias_filter(&query, &dsl::FieldTypes::Mapping(&kinds)) {
         Ok(_) => Ok(()),
         // a query this port cannot run yet is not an invalid filter
         Err(e) if e.kind == "unsupported_query_exception" => Err(EsException::not_supported(format!(
@@ -423,7 +423,7 @@ pub fn alias_filter(project: &Project, index: &str, aliases: &[String], types: &
             return Ok(None);
         };
         let query: Value = serde_json::from_slice(filter).map_err(|e| EsException::internal(e.to_string()))?;
-        let parsed = dsl::parse_query(&query, types).map_err(|e| {
+        let parsed = dsl::parse_alias_filter(&query, types).map_err(|e| {
             EsException::new("alias_filter_parsing_exception", format!("[{alias}], Invalid alias filter"), 400)
                 .with_index(index, &meta.uuid)
                 .with_cause(crate::action::dsl_exception(e))

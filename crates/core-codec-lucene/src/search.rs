@@ -4,7 +4,8 @@
 //   lucene/core/src/java/org/apache/lucene/util/SmallFloat.java (byte4ToInt)
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
 //   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
-//   FieldExistsQuery,ConstantScoreQuery,PointInSetQuery}.java
+//   FieldExistsQuery,ConstantScoreQuery,PointInSetQuery,BoostQuery,
+//   DisjunctionMaxQuery,DisjunctionMaxScorer}.java
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -16,11 +17,18 @@
 // - LongRange, IntRange and PointRange (PointRangeQuery) and PointSet
 //   (PointInSetQuery) as constant-score (1.0) queries;
 // - FieldExists (norms, else doc values) and ConstantScore: score 1.0;
+// - BoostQuery: the boost is pushed down into the leaves' weights (times
+//   the boost the parent hands down): BM25's weight, a constant-score
+//   query's score, a kNN result's score;
+// - DisjunctionMaxQuery: the best clause score plus the tie breaker times
+//   the others' sum (in f64);
 // - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
 //   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
 //   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
 // - ToParentBlockJoinQuery: each child match joins the next parent of its
 //   block, the parent scoring its children per the ScoreMode.
+// Every entry point first rewrites the query (rewrite.rs), as IndexSearcher
+// does before it builds a weight.
 // Top-k by (score desc, global docID asc). Scores are bit-equal to Lucene.
 
 use std::collections::{BTreeMap, HashMap};
@@ -91,9 +99,10 @@ impl Bm25Scorer {
     }
 }
 
-/// Scoring configuration. `boost` is the query-level boost handed to
-/// BM25Similarity.scorer: 1.0 for plain Lucene; Elasticsearch's default
-/// LegacyBM25Similarity passes boost * (1 + k1) to keep pre-Lucene-8 scores.
+/// Scoring configuration. `boost` is the factor applied to the query's
+/// boost before BM25Similarity.scorer sees it: 1.0 for plain Lucene;
+/// Elasticsearch's default LegacyBM25Similarity passes boost * (1 + k1) to
+/// keep pre-Lucene-8 scores.
 #[derive(Clone, Copy, Debug)]
 pub struct Similarity {
     pub boost: f32,
@@ -145,6 +154,59 @@ pub enum Query {
     /// bit set: deleted documents included) that follow a match of `child`
     /// in their block, scored from those matches by `score_mode`
     ToParentBlockJoin { child: Box<Query>, parents: Box<Query>, score_mode: ScoreMode },
+    /// BoostQuery: the query's matches, its weight built with `boost` times
+    /// the boost handed down. Build it with `Query::boosted`, which
+    /// rewrites as BoostQuery.rewrite does.
+    Boost { query: Box<Query>, boost: f32 },
+    /// DisjunctionMaxQuery: the union of the disjuncts' matches, each doc
+    /// scoring its best disjunct's score plus `tie_breaker` times the sum
+    /// of the others'. Build it with `Query::dis_max` (the rewrite).
+    DisMax { disjuncts: Vec<Query>, tie_breaker: f32 },
+}
+
+impl Query {
+    /// `BoostQuery(query, boost)` after BoostQuery.rewrite, the query being
+    /// rewritten already: boost 1 is the query itself; a boosted query
+    /// takes the product of both boosts (outer times inner); a
+    /// MatchNoDocsQuery bubbles up; boost 0 scores through a
+    /// ConstantScoreQuery (scores are not needed).
+    pub fn boosted(query: Query, boost: f32) -> Query {
+        if boost == 1.0 {
+            return query;
+        }
+        match query {
+            Query::Boost { query, boost: inner } => Query::Boost { query, boost: boost * inner },
+            Query::MatchNone => Query::MatchNone,
+            q if boost == 0.0 && !matches!(q, Query::ConstantScore(_)) => {
+                Query::Boost { query: Box::new(Query::ConstantScore(Box::new(q))), boost: 0.0 }
+            }
+            q => Query::Boost { query: Box::new(q), boost },
+        }
+    }
+
+    /// `DisjunctionMaxQuery(disjuncts, tie_breaker)` after
+    /// DisjunctionMaxQuery.rewrite: none matches nothing; a single disjunct
+    /// is itself; a tie breaker of 1 sums the scores (a disjunction of
+    /// SHOULD clauses); disjuncts that match nothing drop out. The tie
+    /// breaker must be within [0, 1] (the constructor's check).
+    pub fn dis_max(disjuncts: Vec<Query>, tie_breaker: f32) -> Result<Query, String> {
+        if tie_breaker < 0.0 || tie_breaker > 1.0 {
+            return Err("tieBreakerMultiplier must be in [0, 1]".into());
+        }
+        let mut disjuncts = disjuncts;
+        if disjuncts.len() <= 1 {
+            return Ok(disjuncts.pop().unwrap_or(Query::MatchNone));
+        }
+        if tie_breaker == 1.0 {
+            return Ok(Query::Bool { must: vec![], should: disjuncts, must_not: vec![], filter: vec![] });
+        }
+        disjuncts.retain(|q| *q != Query::MatchNone);
+        Ok(match disjuncts.len() {
+            0 => Query::MatchNone,
+            1 => disjuncts.pop().expect("one"),
+            _ => Query::DisMax { disjuncts, tie_breaker },
+        })
+    }
 }
 
 /// org.apache.lucene.search.join.ScoreMode: how a parent scores its
@@ -199,18 +261,20 @@ pub struct Hit {
 
 /// local docID -> score
 type Matches = BTreeMap<i32, f32>;
-type ScorerMap = HashMap<(String, Vec<u8>), Option<Bm25Scorer>>;
+/// Keyed by (field, term or phrase key, boost bits): the same term under
+/// another boost has another weight.
+type ScorerMap = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
 
 /// Phrase scorers are keyed by (field, PHRASE_KEY_MARK + length-prefixed terms).
 const PHRASE_KEY_MARK: u8 = 0xFF;
 
-fn phrase_key(field: &str, terms: &[Vec<u8>]) -> (String, Vec<u8>) {
+fn phrase_key(field: &str, terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
     let mut k = vec![PHRASE_KEY_MARK];
     for t in terms {
         k.extend_from_slice(&(t.len() as u32).to_le_bytes());
         k.extend_from_slice(t);
     }
-    (field.to_string(), k)
+    (field.to_string(), k, boost.to_bits())
 }
 
 /// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field.
@@ -235,28 +299,30 @@ fn field_term_stats(
 }
 
 /// Corpus-wide BM25 scorers for every term in the query (IndexSearcher's
-/// collectionStatistics + TermStates.build, summed over leaves).
+/// collectionStatistics + TermStates.build, summed over leaves), each
+/// built with the boost its parents hand down (createWeight's boost).
 fn build_scorers(
     reader: &mut IndexReader,
     q: &Query,
     sim: Similarity,
+    boost: f32,
     out: &mut ScorerMap,
 ) -> Result<(), BoxErr> {
     match q {
         Query::Term { field, term } => {
-            let key = (field.clone(), term.clone());
+            let key = (field.clone(), term.clone(), boost.to_bits());
             if out.contains_key(&key) {
                 return Ok(());
             }
             let (dfs, doc_count, sum_ttf) =
                 field_term_stats(reader, field, std::slice::from_ref(term))?;
             let df = dfs[0];
-            let scorer =
-                (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(sim.boost, df, doc_count, sum_ttf));
+            let scorer = (df > 0 && doc_count > 0)
+                .then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
         Query::Phrase { field, terms, .. } => {
-            let key = phrase_key(field, terms);
+            let key = phrase_key(field, terms, boost);
             if out.contains_key(&key) {
                 return Ok(());
             }
@@ -271,7 +337,7 @@ fn build_scorers(
                 } else {
                     present.iter().map(|df| Bm25Scorer::idf(*df, doc_count) as f64).sum::<f64>() as f32
                 };
-                Bm25Scorer::with_idf(sim.boost, idf, doc_count, sum_ttf)
+                Bm25Scorer::with_idf(boost * sim.boost, idf, doc_count, sum_ttf)
             });
             out.insert(key, scorer);
         }
@@ -285,15 +351,21 @@ fn build_scorers(
         | Query::FieldExists { .. }
         | Query::DocScores(_)
         | Query::Rewrite(_) => {}
-        Query::ConstantScore(inner) => build_scorers(reader, inner, sim, out)?,
+        Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
-                build_scorers(reader, sub, sim, out)?;
+                build_scorers(reader, sub, sim, boost, out)?;
             }
         }
         Query::ToParentBlockJoin { child, parents, .. } => {
-            build_scorers(reader, child, sim, out)?;
-            build_scorers(reader, parents, sim, out)?;
+            build_scorers(reader, child, sim, boost, out)?;
+            build_scorers(reader, parents, sim, boost, out)?;
+        }
+        Query::Boost { query, boost: b } => build_scorers(reader, query, sim, b * boost, out)?,
+        Query::DisMax { disjuncts, .. } => {
+            for sub in disjuncts {
+                build_scorers(reader, sub, sim, boost, out)?;
+            }
         }
     }
     Ok(())
@@ -324,28 +396,32 @@ fn range_matches(
     field: &str,
     lo: &[u8],
     hi: &[u8],
+    boost: f32,
 ) -> Result<Matches, BoxErr> {
     let mut out = Matches::new();
     check_point_width(seg, field, lo.len())?;
     if let Some(points) = seg.points(field)? {
         for (value, doc) in points {
             if value.as_slice() >= lo && value.as_slice() <= hi {
-                out.insert(doc, 1.0f32);
+                out.insert(doc, boost);
             }
         }
     }
     Ok(out)
 }
 
+/// The query's matches in one segment, scored with the boost its parents
+/// hand down (a constant-score query scores the boost itself).
 fn eval_leaf(
     seg: &mut crate::reader::SegmentHandle,
     q: &Query,
     scorers: &ScorerMap,
+    boost: f32,
 ) -> Result<Matches, BoxErr> {
     match q {
         Query::Term { field, term } => {
             let mut out = Matches::new();
-            let Some(Some(scorer)) = scorers.get(&(field.clone(), term.clone())) else {
+            let Some(Some(scorer)) = scorers.get(&(field.clone(), term.clone(), boost.to_bits())) else {
                 return Ok(out);
             };
             let state = match seg.field_data(field)? {
@@ -364,7 +440,7 @@ fn eval_leaf(
         }
         Query::Phrase { field, terms, positions } => {
             let mut out = Matches::new();
-            let Some(Some(scorer)) = scorers.get(&phrase_key(field, terms)) else {
+            let Some(Some(scorer)) = scorers.get(&phrase_key(field, terms, boost)) else {
                 return Ok(out);
             };
             // every term must exist in this segment
@@ -414,27 +490,54 @@ fn eval_leaf(
             }
             Ok(out)
         }
-        Query::MatchAll => Ok((0..seg.max_doc).map(|d| (d, 1.0f32)).collect()),
+        Query::MatchAll => Ok((0..seg.max_doc).map(|d| (d, boost)).collect()),
         Query::FieldExists { field } => {
-            Ok(seg.field_exists_docs(field)?.into_iter().flatten().map(|d| (d, 1.0f32)).collect())
+            Ok(seg.field_exists_docs(field)?.into_iter().flatten().map(|d| (d, boost)).collect())
         }
-        Query::ConstantScore(inner) => Ok(eval_leaf(seg, inner, scorers)?.into_keys().map(|d| (d, 1.0f32)).collect()),
+        // ConstantScoreWeight: the inner query's matches, scoring the boost
+        Query::ConstantScore(inner) => {
+            Ok(eval_leaf(seg, inner, scorers, 1.0)?.into_keys().map(|d| (d, boost)).collect())
+        }
         Query::MatchNone => Ok(Matches::new()),
-        Query::DocScores(by_segment) => {
-            Ok(by_segment.get(&seg.seg_name).map(|docs| docs.iter().copied().collect()).unwrap_or_default())
+        // KnnScoreDocQuery / DocAndScoreQuery: score times the boost
+        Query::DocScores(by_segment) => Ok(by_segment
+            .get(&seg.seg_name)
+            .map(|docs| docs.iter().map(|&(d, s)| (d, s * boost)).collect())
+            .unwrap_or_default()),
+        Query::Boost { query, boost: b } => eval_leaf(seg, query, scorers, b * boost),
+        Query::DisMax { disjuncts, tie_breaker } => {
+            // DisjunctionMaxScorer.score: the disjuncts on the doc in turn;
+            // a score at least the best so far takes its place, the
+            // previous best joining the others' sum
+            let mut per_doc: BTreeMap<i32, (f32, f64)> = BTreeMap::new();
+            for sub in disjuncts {
+                for (d, s) in eval_leaf(seg, sub, scorers, boost)? {
+                    let (max, others) = per_doc.entry(d).or_insert((0.0, 0.0));
+                    if s >= *max {
+                        *others += *max as f64;
+                        *max = s;
+                    } else {
+                        *others += s as f64;
+                    }
+                }
+            }
+            Ok(per_doc
+                .into_iter()
+                .map(|(d, (max, others))| (d, (max as f64 + others * *tie_breaker as f64) as f32))
+                .collect())
         }
         Query::Rewrite(i) => Err(format!("query {i} was not rewritten before the search").into()),
         Query::ToParentBlockJoin { child, parents, score_mode } => {
             // BlockJoinScorer / BlockJoinBulkScorer: the children in docID
             // order, each joining parents.nextSetBit(child); children after
             // the last parent join none
-            let parents: Vec<i32> = eval_leaf(seg, parents, scorers)?.into_keys().collect();
+            let parents: Vec<i32> = eval_leaf(seg, parents, scorers, boost)?.into_keys().collect();
             let mut out = Matches::new();
             if parents.is_empty() {
                 return Ok(out);
             }
             let mut current: Option<(i32, ParentScore)> = None;
-            for (doc, score) in eval_leaf(seg, child, scorers)? {
+            for (doc, score) in eval_leaf(seg, child, scorers, boost)? {
                 let next = parents.partition_point(|&p| p < doc);
                 let Some(&parent) = parents.get(next) else { break };
                 if parent == doc {
@@ -466,16 +569,16 @@ fn eval_leaf(
             };
             for st in states {
                 for (doc, _) in seg.postings(field, &st)? {
-                    out.insert(doc, 1.0f32);
+                    out.insert(doc, boost);
                 }
             }
             Ok(out)
         }
-        Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi)),
+        Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi), boost),
         Query::IntRange { field, lo, hi } => {
-            range_matches(seg, field, &sortable_int(*lo), &sortable_int(*hi))
+            range_matches(seg, field, &sortable_int(*lo), &sortable_int(*hi), boost)
         }
-        Query::PointRange { field, lower, upper } => range_matches(seg, field, lower, upper),
+        Query::PointRange { field, lower, upper } => range_matches(seg, field, lower, upper, boost),
         Query::PointSet { field, points } => {
             let mut out = Matches::new();
             let Some(first) = points.first() else {
@@ -486,7 +589,7 @@ fn eval_leaf(
             if let Some(values) = seg.points(field)? {
                 for (value, doc) in values {
                     if set.contains(value.as_slice()) {
-                        out.insert(doc, 1.0f32);
+                        out.insert(doc, boost);
                     }
                 }
             }
@@ -496,7 +599,7 @@ fn eval_leaf(
             // required part: MUST (scored) and FILTER (unscored), summed in f64
             let mut req: Option<BTreeMap<i32, f64>> = None;
             for (sub, scored) in must.iter().map(|q| (q, true)).chain(filter.iter().map(|q| (q, false))) {
-                let m = eval_leaf(seg, sub, scorers)?;
+                let m = eval_leaf(seg, sub, scorers, boost)?;
                 req = Some(match req {
                     None => m.into_iter().map(|(d, s)| (d, if scored { s as f64 } else { 0.0 })).collect(),
                     Some(prev) => prev
@@ -510,7 +613,7 @@ fn eval_leaf(
             // optional part: SHOULD disjunction summed in f64
             let mut opt: BTreeMap<i32, f64> = BTreeMap::new();
             for sub in should {
-                for (d, s) in eval_leaf(seg, sub, scorers)? {
+                for (d, s) in eval_leaf(seg, sub, scorers, boost)? {
                     *opt.entry(d).or_insert(0.0) += s as f64;
                 }
             }
@@ -529,7 +632,7 @@ fn eval_leaf(
                 None => opt.into_iter().map(|(d, s)| (d, s as f32)).collect(),
             };
             for sub in must_not {
-                for d in eval_leaf(seg, sub, scorers)?.keys() {
+                for d in eval_leaf(seg, sub, scorers, boost)?.keys() {
                     result.remove(d);
                 }
             }
@@ -550,11 +653,12 @@ pub fn search_with(
     k: usize,
     sim: Similarity,
 ) -> Result<Vec<Hit>, BoxErr> {
+    let q = &crate::rewrite::rewrite(q);
     let mut scorers = ScorerMap::new();
-    build_scorers(reader, q, sim, &mut scorers)?;
+    build_scorers(reader, q, sim, 1.0, &mut scorers)?;
     let mut hits: Vec<Hit> = Vec::new();
     for leaf in reader.leaves.iter_mut() {
-        let matches = eval_leaf(&mut leaf.seg, q, &scorers)?;
+        let matches = eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?;
         for (doc, score) in matches {
             if leaf.live.as_ref().is_some_and(|bits| !bits[doc as usize]) {
                 continue;
@@ -569,13 +673,28 @@ pub fn search_with(
     Ok(hits)
 }
 
-/// Live matching local docIDs per leaf (aggregations run over these).
-pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
+/// Each leaf's matches with their scores, deleted documents included (a
+/// Weight's scorer over each leaf, as MatchedQueriesPhase runs a named
+/// query against the hits).
+pub fn scores_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity) -> Result<Vec<BTreeMap<i32, f32>>, BoxErr> {
+    let q = &crate::rewrite::rewrite(q);
     let mut scorers = ScorerMap::new();
-    build_scorers(reader, q, Similarity::LUCENE_BM25, &mut scorers)?;
+    build_scorers(reader, q, sim, 1.0, &mut scorers)?;
     let mut out = Vec::with_capacity(reader.leaves.len());
     for leaf in reader.leaves.iter_mut() {
-        let docs: Vec<i32> = eval_leaf(&mut leaf.seg, q, &scorers)?
+        out.push(eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?);
+    }
+    Ok(out)
+}
+
+/// Live matching local docIDs per leaf (aggregations run over these).
+pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
+    let q = &crate::rewrite::rewrite(q);
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
+    let mut out = Vec::with_capacity(reader.leaves.len());
+    for leaf in reader.leaves.iter_mut() {
+        let docs: Vec<i32> = eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?
             .into_keys()
             .filter(|d| leaf.live.as_ref().is_none_or(|bits| bits[*d as usize]))
             .collect();
@@ -587,22 +706,24 @@ pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>
 /// The matching local docIDs per leaf, deleted documents included (what a
 /// Weight's iterator yields; live docs are applied by the caller).
 pub fn matching_docs_with_deleted(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
+    let q = &crate::rewrite::rewrite(q);
     let mut scorers = ScorerMap::new();
-    build_scorers(reader, q, Similarity::LUCENE_BM25, &mut scorers)?;
+    build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
     let mut out = Vec::with_capacity(reader.leaves.len());
     for leaf in reader.leaves.iter_mut() {
-        out.push(eval_leaf(&mut leaf.seg, q, &scorers)?.into_keys().collect());
+        out.push(eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?.into_keys().collect());
     }
     Ok(out)
 }
 
 /// Number of live docs matching the query (like IndexSearcher.count).
 pub fn count(reader: &mut IndexReader, q: &Query) -> Result<usize, BoxErr> {
+    let q = &crate::rewrite::rewrite(q);
     let mut scorers = ScorerMap::new();
-    build_scorers(reader, q, Similarity::LUCENE_BM25, &mut scorers)?;
+    build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
     let mut n = 0usize;
     for leaf in reader.leaves.iter_mut() {
-        for doc in eval_leaf(&mut leaf.seg, q, &scorers)?.keys() {
+        for doc in eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?.keys() {
             if leaf.live.as_ref().is_none_or(|bits| bits[*doc as usize]) {
                 n += 1;
             }

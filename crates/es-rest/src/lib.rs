@@ -36,6 +36,7 @@ pub mod number_query;
 pub mod path_trie;
 pub mod put_mapping;
 pub mod put_settings;
+pub mod query_builder_json;
 pub mod resolver;
 pub mod rest;
 mod rest_api_routes;
