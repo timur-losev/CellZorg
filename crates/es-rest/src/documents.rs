@@ -557,6 +557,11 @@ fn auto_create_missing(node: &Node, items: &[WriteItem]) -> Vec<(String, EsExcep
     let mut failures = Vec::new();
     for i in hash_map_order(&names) {
         let (name, require_data_stream) = &to_create[i];
+        // AutoCreateAction builds a system index from its descriptor
+        if crate::features::is_system_name(name) {
+            failures.push((name.clone(), crate::features::system_index_creation_unsupported(name)));
+            continue;
+        }
         // AutoCreateAction, against the composable template that matches
         let check = |template: Option<(&str, &ComposableIndexTemplate)>| -> Result<(), EsException> {
             if let Some((t_name, t)) = template.filter(|(_, t)| t.data_stream.is_some()) {

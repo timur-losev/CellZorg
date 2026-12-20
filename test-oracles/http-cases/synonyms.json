@@ -1,0 +1,1069 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/.synonyms-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn-idx",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn-idx2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "compare": false,
+  "body": {
+   "persistent": {
+    "*": null
+   },
+   "transient": {
+    "*": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?from=1&size=2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=5"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r1?refresh=false"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": "a, b"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1?refresh=false",
+  "body": {
+   "synonyms": "a, b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_features/_reset?master_timeout=bogus"
+ },
+ {
+  "method": "POST",
+  "path": "/_features/_reset?bogus=1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": {
+    "synonyms": "a, b"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r1"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": ""
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "  "
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a => b => c"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "=> b"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a =>"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a, b",
+     "bogus": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": [
+      "a",
+      "b"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a, b",
+     "id": 7
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a, b"
+    }
+   ],
+   "bogus": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    "a, b"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": []
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    1,
+    2
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    []
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a, b"
+    },
+    "x"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    null
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    true,
+    false
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    "x",
+    [
+     1
+    ]
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    "x",
+    {
+     "synonyms": ""
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "raw": "\"x\""
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1?refresh=bogus",
+  "body": {
+   "synonyms_set": []
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1?append=bogus",
+  "body": {
+   "synonyms_set": []
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1?bogus=1",
+  "body": {
+   "synonyms_set": []
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": ""
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": "a => b => c"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": "a, b",
+   "id": "r1"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": "a, b",
+   "bogus": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": {
+   "synonyms": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "body": []
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "raw": "\"x\""
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1?refresh=bogus",
+  "body": {
+   "synonyms": "a, b"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=0"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=10001"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=10001"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=9999&size=2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=1&search_after=r1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?size=10001"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?from=-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?from=9999&size=2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?bogus=1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r1?bogus=1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r1?refresh=bogus"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r2",
+     "synonyms": "c => d"
+    },
+    {
+     "synonyms": "a, b",
+     "id": "r1"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r9"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=1&search_after=r1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?size=1&search_after=r2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1?from=5"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r3",
+  "body": {
+   "synonyms": "e, f"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r3",
+  "body": {
+   "synonyms": "e, g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r3"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r4?refresh=false",
+  "body": {
+   "synonyms": "h, i"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r4"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r9"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r4"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r4?refresh=false"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r3?refresh=false"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-2",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "x, y"
+    },
+    {
+     "synonyms": "y, z"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?from=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms?size=1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-8",
+  "body": {
+   "synonyms_set": [
+    "x",
+    {
+     "id": "y",
+     "synonyms": "a, b"
+    },
+    7,
+    {
+     "id": "z",
+     "synonyms": "c, d"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-8"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1?append=true",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r5",
+     "synonyms": "j, k"
+    },
+    {
+     "id": "r1",
+     "synonyms": "a, z"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-3?append=true",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r1",
+     "synonyms": "l, m"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-3"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1?append=true&refresh=false",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r6",
+     "synonyms": "n, o"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1/r6"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r7",
+     "synonyms": "p, q"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-4",
+  "body": {
+   "synonyms_set": []
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-4"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-4/r1",
+  "body": {
+   "synonyms": "r, s"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-4"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-4?refresh=false",
+  "body": {
+   "synonyms_set": []
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 2
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-5",
+  "body": {
+   "synonyms_set": [
+    {
+     "synonyms": "a, b"
+    },
+    {
+     "synonyms": "c, d"
+    },
+    {
+     "synonyms": "e, f"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-5",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r1",
+     "synonyms": "a, b"
+    },
+    {
+     "id": "r2",
+     "synonyms": "c, d"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-5/r3",
+  "body": {
+   "synonyms": "e, f"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-5/r2",
+  "body": {
+   "synonyms": "e, f"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-5?append=true",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r3",
+     "synonyms": "g, h"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-5?append=true",
+  "body": {
+   "synonyms_set": [
+    {
+     "id": "r1",
+     "synonyms": "g, h"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-5"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn-idx",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r8",
+  "body": {
+   "synonyms": "t, u"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn-idx2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r8",
+  "body": {
+   "synonyms": "t, v"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1/r8"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-6",
+  "body": {
+   "synonyms_set": []
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn-idx2/_close"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-6/r1",
+  "body": {
+   "synonyms": "w, x"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms-2/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/_alias/.synonyms"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms-2/_alias"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms-2/_settings/index.hidden,index.format,index.number_of_*,index.auto_expand_replicas,index.provided_name"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms-2/_doc/zz-syn-1"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms-2/_doc/zz-syn-1%7Cr7"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms/_doc/zz-syn-4%7Cr1"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms-2/_count"
+ },
+ {
+  "method": "GET",
+  "path": "/.synonyms/_count?q=type:synonym_set"
+ },
+ {
+  "method": "POST",
+  "path": "/.synonyms/_search",
+  "body": {
+   "query": {
+    "term": {
+     "synonyms_set": "zz-syn-1"
+    }
+   },
+   "sort": [
+    "id"
+   ],
+   "_source": [
+    "id",
+    "synonyms"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/.synonyms-2/_doc/zz-x",
+  "body": {
+   "bogus": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/.synonyms/_doc/zz-x",
+  "body": {
+   "synonyms_set": "zz-syn-7",
+   "type": "synonym_set"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-7"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-3"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms/zz-syn-3"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-3"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-4"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-2"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-5"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-6"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-7"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_synonyms/zz-syn-8"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/.synonyms-2"
+ },
+ {
+  "method": "GET",
+  "path": "/_synonyms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn-idx",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn-idx2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "compare": false,
+  "body": {
+   "persistent": {
+    "*": null
+   },
+   "transient": {
+    "*": null
+   }
+  }
+ }
+]

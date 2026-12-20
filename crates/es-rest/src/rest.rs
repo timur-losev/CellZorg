@@ -156,6 +156,10 @@ pub struct RestRequest {
     /// the headers failed in a way that escapes the HTTP layer: the
     /// connection is closed without a response
     pub close_connection: bool,
+    /// the origin of a request a node service sends itself
+    /// (ThreadContext.ACTION_ORIGIN_TRANSIENT_NAME, e.g. "synonyms"): such
+    /// a request may reach system indices. HTTP requests have none.
+    pub origin: Option<&'static str>,
 }
 
 /// AbstractHttpServerTransport.handleIncomingRequest's retries: a header
@@ -222,7 +226,36 @@ impl RestRequest {
             media,
             bad_request,
             close_connection,
+            origin: None,
         })
+    }
+
+    /// A request a node service sends itself on behalf of `origin`
+    /// (OriginSettingClient): a JSON body, if any, the URI's query
+    /// parameters, read as a channel reads them, and the path parameters
+    /// the route would bind.
+    pub(crate) fn internal(
+        method: &str,
+        uri: &str,
+        path_params: &[(&str, &str)],
+        body: Option<String>,
+        origin: &'static str,
+    ) -> RestRequest {
+        let headers = if body.is_some() { vec![("content-type".to_string(), "application/json".to_string())] } else { Vec::new() };
+        let mut req = RestRequest::from_http(crate::http::Request {
+            method: method.into(),
+            raw_uri: uri.into(),
+            headers,
+            body: body.map(String::into_bytes).unwrap_or_default(),
+        })
+        .expect("an internal request parses");
+        req.read_channel_params().expect("an internal request has valid channel parameters");
+        // what the router binds from the path
+        for (k, v) in path_params {
+            req.set_path_param(k, v);
+        }
+        req.origin = Some(origin);
+        req
     }
 
     /// AbstractRestChannel.newBuilder: the response's XContent type (the

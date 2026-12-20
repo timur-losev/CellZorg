@@ -470,7 +470,7 @@ pub fn validate(name: &str, template: &Template, index_patterns: &[String]) -> R
 }
 
 /// IndexMetadata.SETTING_INDEX_HIDDEN
-pub const INDEX_HIDDEN: &str = "index.hidden";
+pub use crate::settings::INDEX_HIDDEN;
 
 /// InvalidIndexTemplateException
 pub fn invalid_index_template(name: &str, cause: &str) -> EsException {

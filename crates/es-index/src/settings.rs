@@ -381,6 +381,26 @@ pub const INDEX_AUTO_EXPAND_REPLICAS: &str = "index.auto_expand_replicas";
 /// (dynamic). Rebalancing moves started shards between nodes; a single
 /// node never rebalances, whatever the value.
 pub const INDEX_ROUTING_REBALANCE_ENABLE: &str = "index.routing.rebalance.enable";
+/// IndexMetadata.INDEX_HIDDEN_SETTING: a boolean, false by default,
+/// Dynamic. A hidden index is left out of wildcard expressions unless they
+/// expand hidden indices (system indices are always hidden).
+pub const INDEX_HIDDEN: &str = "index.hidden";
+/// IndexMetadata.INDEX_FORMAT_SETTING: an int, 0 by default, Final. A
+/// managed system index records its descriptor's format in it.
+pub const INDEX_FORMAT: &str = "index.format";
+/// The index metadata settings above, carried into the index's settings as
+/// given once they parse.
+pub const METADATA_SETTINGS: [&str; 2] = [INDEX_HIDDEN, INDEX_FORMAT];
+
+/// Setting.get for a metadata setting's text: INDEX_HIDDEN_SETTING's
+/// boolean, INDEX_FORMAT_SETTING's int (Setting.intSetting without bounds).
+pub fn parse_metadata_setting(key: &str, text: &str) -> Result<(), EsException> {
+    match key {
+        INDEX_HIDDEN => parse_bool_setting(text).map(|_| ()),
+        INDEX_FORMAT => parse_int_setting(text, i32::MIN as i64, i32::MAX as i64, key).map(|_| ()),
+        _ => unreachable!("a metadata setting"),
+    }
+}
 /// IndexSettings.MODE (final)
 pub const INDEX_MODE: &str = "index.mode";
 
@@ -1182,6 +1202,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
+            || METADATA_SETTINGS.contains(&key.as_str())
             || is_translog_setting(key);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
@@ -1369,6 +1390,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if is_translog_setting(k) => {
                     let text = raw.as_text().expect("not null");
                     crate::translog_settings::validate_setting(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                k if METADATA_SETTINGS.contains(&k) => {
+                    let text = raw.as_text().expect("not null");
+                    parse_metadata_setting(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if CODEC_FORMAT_SETTINGS.contains(&k) => {

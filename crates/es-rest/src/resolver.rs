@@ -87,6 +87,14 @@ pub struct Project {
     pub data_streams: BTreeMap<String, DataStreamInfo>,
     /// index aliases and data stream aliases
     pub aliases: BTreeMap<String, AliasInfo>,
+    /// the request comes from a node service with an origin
+    /// (RestRequest::origin), which may access system indices
+    /// (SystemIndexAccessLevel.ALL). An HTTP request (level NONE) reaches
+    /// the historic system indices the server's descriptors define (in ES
+    /// with a deprecation warning, DIVERGENCES D-0006); system data streams
+    /// and net-new system indices, which no descriptor here creates, are
+    /// refused
+    pub system_access: bool,
 }
 
 fn setting_is_true(settings: &Settings, key: &str) -> bool {
@@ -325,7 +333,13 @@ fn no_write_index(alias: &str) -> EsException {
 }
 
 fn system_not_supported(name: &str) -> EsException {
-    EsException::not_supported(format!("[{name}] is a system index or data stream; system indices are not supported yet"))
+    EsException::not_supported(format!("[{name}] is a system data stream; system data streams are not supported yet"))
+}
+
+/// SystemResourceAccess: a system index that belongs to a data stream, which
+/// an HTTP request may not reach (the historic ones it may)
+fn is_system_data_stream_index(meta: &IndexMeta) -> bool {
+    meta.system && meta.data_stream.is_some()
 }
 
 /// IndexComponentSelector
@@ -550,7 +564,7 @@ pub fn concrete_index_names(
         return Err(not_found(expressions));
     }
     // SystemResourceAccess.checkSystemIndexAccess
-    if let Some(system) = result.iter().find(|n| project.indices.get(*n).is_some_and(|m| m.system)) {
+    if let Some(system) = result.iter().find(|n| !project.system_access && project.indices.get(*n).is_some_and(is_system_data_stream_index)) {
         return Err(system_not_supported(system));
     }
     Ok(result)
@@ -709,7 +723,7 @@ fn resolve_all(ctx: &Context, selector: Option<Selector>) -> Result<Vec<Resolved
         for meta in ctx.project.indices.values() {
             let state_ok = if meta.open { o.match_open } else { o.match_closed };
             if state_ok && (o.include_hidden || !meta.hidden) {
-                if meta.system && meta.name.starts_with('.') {
+                if is_system_data_stream_index(meta) && meta.name.starts_with('.') && !ctx.project.system_access {
                     return Err(system_not_supported(&meta.name));
                 }
                 resolved.push((meta.name.clone(), ctx.default_selector()));
@@ -733,7 +747,7 @@ fn resolve_all(ctx: &Context, selector: Option<Selector>) -> Result<Vec<Resolved
         if !candidate {
             continue;
         }
-        if a.is_system() {
+        if a.is_system() && matches!(a, Abstraction::DataStream(_)) && !ctx.project.system_access {
             return Err(system_not_supported(a.name()));
         }
         for r in expand_to_open_closed(ctx, a, selector)? {
@@ -784,7 +798,9 @@ fn should_expand_to_index_abstraction(ctx: &Context, pattern: &str, a: Abstracti
             return Ok(false);
         }
     }
-    if a.is_system() {
+    // shouldExpandToSystemIndexAbstraction: a historic system index or alias
+    // expands
+    if a.is_system() && matches!(a, Abstraction::DataStream(_)) && !ctx.project.system_access {
         return Err(system_not_supported(a.name()));
     }
     Ok(true)
@@ -1047,7 +1063,7 @@ pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: 
         }
     };
     // SystemResourceAccess.checkSystemIndexAccess
-    if project.indices.get(&write_index).is_some_and(|m| m.system) {
+    if !project.system_access && project.indices.get(&write_index).is_some_and(is_system_data_stream_index) {
         return Err(system_not_supported(&write_index));
     }
     Ok(write_index)

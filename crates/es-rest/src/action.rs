@@ -270,7 +270,9 @@ const SERVED_APIS: &[&str] = &[
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
-    "field_caps", "cluster.get_settings", "cluster.put_settings",
+    "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
+    "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
+    "synonyms.delete_synonym_rule", "features.reset_features",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -499,6 +501,36 @@ impl Node {
             }
             ("PUT", ["_cluster", "settings"]) => {
                 ("cluster.put_settings", Box::new(|r| crate::cluster_settings::put_cluster_settings(self, r)))
+            }
+            // the synonyms REST actions (rest/action/synonyms)
+            ("GET", ["_synonyms"]) => ("synonyms.get_synonyms_sets", Box::new(|r| crate::synonyms::get_synonyms_sets(self, r))),
+            ("PUT", ["_synonyms", id]) => {
+                bind(r, &[("id", id)]);
+                ("synonyms.put_synonym", Box::new(|r| crate::synonyms::put_synonym(self, r)))
+            }
+            ("GET", ["_synonyms", id]) => {
+                bind(r, &[("id", id)]);
+                ("synonyms.get_synonym", Box::new(|r| crate::synonyms::get_synonym(self, r)))
+            }
+            ("DELETE", ["_synonyms", id]) => {
+                bind(r, &[("id", id)]);
+                ("synonyms.delete_synonym", Box::new(|r| crate::synonyms::delete_synonym(self, r)))
+            }
+            ("PUT", ["_synonyms", set_id, rule_id]) => {
+                bind(r, &[("set_id", set_id), ("rule_id", rule_id)]);
+                ("synonyms.put_synonym_rule", Box::new(|r| crate::synonyms::put_synonym_rule(self, r)))
+            }
+            ("GET", ["_synonyms", set_id, rule_id]) => {
+                bind(r, &[("set_id", set_id), ("rule_id", rule_id)]);
+                ("synonyms.get_synonym_rule", Box::new(|r| crate::synonyms::get_synonym_rule(self, r)))
+            }
+            ("DELETE", ["_synonyms", set_id, rule_id]) => {
+                bind(r, &[("set_id", set_id), ("rule_id", rule_id)]);
+                ("synonyms.delete_synonym_rule", Box::new(|r| crate::synonyms::delete_synonym_rule(self, r)))
+            }
+            // RestResetFeatureStateAction
+            ("POST", ["_features", "_reset"]) => {
+                ("features.reset_features", Box::new(|r| crate::features::reset_features(self, r)))
             }
             // RestUpdateDesiredNodesAction, RestGetDesiredNodesAction,
             // RestDeleteDesiredNodesAction

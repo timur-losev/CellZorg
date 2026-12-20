@@ -1,0 +1,27 @@
+[
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "raw": "not json"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "raw": "{\"synonyms_set\": ["
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1",
+  "raw": "{\"synonyms_set\": [{\"synonyms\": \"a, b\"}"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "raw": "not json"
+ },
+ {
+  "method": "PUT",
+  "path": "/_synonyms/zz-syn-1/r1",
+  "raw": "{\"synonyms\": \"a, b\""
+ }
+]

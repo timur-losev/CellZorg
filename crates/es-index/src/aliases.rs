@@ -130,8 +130,8 @@ pub fn validate_alias(alias: &str, index: &str, index_routing: Option<&str>, tak
 /// SystemIndices.isSystemName for the server's own descriptors
 /// (TaskResultsService: `.tasks*`; SynonymsManagementAPIService:
 /// `.synonyms-*` and its alias `.synonyms`). Aliases with such names are
-/// made hidden by Elasticsearch; this node, which has no system index
-/// support, refuses them.
+/// made hidden by Elasticsearch; this node gives them only to the system
+/// indices its descriptors create, and refuses them elsewhere.
 pub fn check_not_system_name(alias: &str) -> Result<(), EsException> {
     if alias.starts_with(".tasks") || alias == ".synonyms" || alias.starts_with(".synonyms-") {
         return Err(EsException::not_supported(format!("[{alias}] is a system index name; system aliases are not supported yet")));

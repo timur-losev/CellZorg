@@ -79,6 +79,9 @@ fn kind(key: &str) -> Option<Kind> {
         // IndexSettings.INDEX_SOFT_DELETES_SETTING: Property.Final
         crate::translog_settings::INDEX_SOFT_DELETES_ENABLED => Some(Kind::Final),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
+        // IndexMetadata.INDEX_HIDDEN_SETTING: Dynamic; INDEX_FORMAT_SETTING: Final
+        crate::settings::INDEX_HIDDEN => Some(Kind::Dynamic),
+        crate::settings::INDEX_FORMAT => Some(Kind::Final),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
         // IndexSortConfig, IndexSettings.MODE: Property.Final
         k if crate::index_sort::SORT_SETTINGS.contains(&k) => Some(Kind::Final),
@@ -146,6 +149,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         INDEX_NUMBER_OF_REPLICAS => parse_int_setting(&text, 0, i32::MAX as i64, key).map(|_| ()),
         INDEX_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
+        k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
         crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => crate::settings::parse_rebalance_enable(&text),
         k if crate::settings::is_search_limit(k) => crate::settings::parse_search_limit(k, &text).map(|_| ()),

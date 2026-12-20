@@ -112,7 +112,7 @@ fn resolve_names<'n>(node: &'n Node, expr: Option<&str>) -> Result<Vec<Resolved<
 /// mapping MappingParser walks has every object's keys in the order a
 /// HashMap filled in document order iterates (which error a mapping with
 /// several problems reports depends on it).
-fn java_hash_map_order(v: Value) -> Value {
+pub(crate) fn java_hash_map_order(v: Value) -> Value {
     match v {
         Value::Object(map) => {
             let mut entries: Vec<Option<(String, Value)>> = map.into_iter().map(Some).collect();
@@ -198,6 +198,9 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     // resolveAndValidateAliases resolves date math in alias names
     for (alias, _) in create.aliases.iter_mut() {
         *alias = crate::resolver::resolve_date_math(alias)?;
+    }
+    if crate::features::is_system_name(&create.name) {
+        return Err(crate::features::system_index_creation_unsupported(&create.name));
     }
     let indices = node.indices_service()?;
     let started = std::time::Instant::now();

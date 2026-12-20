@@ -876,7 +876,7 @@ impl Node {
                 return Err(failure);
             }
         }
-        let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref())?;
+        let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), req.origin.is_some())?;
         // TransportSearchAction rewrites the source once the indices are
         // resolved: a retriever extracts itself into it
         if is_search {
@@ -1285,7 +1285,12 @@ impl Node {
     /// expressions (search's default indices options; none = all), with
     /// the aliases whose filters apply (buildIndexAliasFilter) and the
     /// routing values of each (resolveSearchRouting).
-    fn search_targets(&self, index: Option<&str>, routing: Option<&str>) -> Result<(Option<Project>, Vec<Target<'_>>), EsException> {
+    fn search_targets(
+        &self,
+        index: Option<&str>,
+        routing: Option<&str>,
+        system_access: bool,
+    ) -> Result<(Option<Project>, Vec<Target<'_>>), EsException> {
         let expressions = split_string_by_comma(index.unwrap_or(""));
         if self.indices.is_none() {
             // indices given as name=dir: exact names, no aliases
@@ -1305,7 +1310,8 @@ impl Node {
             }
             return Ok((None, targets));
         }
-        let project = Project::from_node(self)?;
+        let mut project = Project::from_node(self)?;
+        project.system_access = system_access;
         let concrete = concrete_index_names(
             &project,
             IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED,

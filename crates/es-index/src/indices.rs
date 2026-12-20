@@ -1075,6 +1075,11 @@ pub struct CreateIndexRequest {
     /// the request's ack timeout in milliseconds (None: the default), which
     /// also bounds the wait for active shards
     pub ack_timeout: Option<i64>,
+    /// a system index created from its descriptor
+    /// (CreateIndexClusterStateUpdateRequest.systemIndexDescriptor): no
+    /// template applies (the descriptor does not allow templates) and the
+    /// index metadata is flagged system
+    pub system: bool,
 }
 
 /// AutoCreateAction's decision for an index to create, given the composable
@@ -1470,7 +1475,9 @@ impl IndicesService {
         let request_settings = crate::settings::normalize_index_prefix(req.settings.clone());
         let mut settings = validate_create_settings(&request_settings)?;
         // findV2Template, else findV1Templates
-        let creation = creation_templates(&gateway, &req.name)?;
+        // applyCreateIndexRequestForSystemIndex: a descriptor that does not
+        // allow templates ignores them all
+        let creation = if req.system { CreationTemplates::None } else { creation_templates(&gateway, &req.name)? };
         if let Some(check) = auto_create {
             check(creation.composable())?;
         }
@@ -1661,7 +1668,7 @@ impl IndicesService {
             primary_terms: vec![1; number_of_shards as usize],
             in_sync_allocations: (0..number_of_shards as i32).map(|s| (s, Vec::new())).collect(),
             mappings_updated_version: INDEX_VERSION_CURRENT,
-            system: false,
+            system: req.system,
         };
         // the creation's reroute adapts the replicas before it assigns
         // the primaries
@@ -1669,7 +1676,10 @@ impl IndicesService {
         // resolveAndValidateAliases: the request's aliases, then the
         // templates' (validated against the index with its mapping)
         for (alias, alias_meta) in &req.aliases {
-            check_not_system_name(alias)?;
+            // a system index's descriptor names its own alias
+            if !req.system {
+                check_not_system_name(alias)?;
+            }
             validate_alias(alias, &req.name, alias_meta.index_routing.as_deref(), |n| self.name_taken(n, &streams))?;
             if let Some(filter) = alias_meta.filter.as_deref().filter(|f| !f.is_empty()) {
                 validate_filter(&meta, alias, filter)?;
@@ -2673,6 +2683,7 @@ mod tests {
             aliases: Vec::new(),
             wait_for_active_shards: None,
             ack_timeout: None,
+            system: false,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -2740,6 +2751,7 @@ mod tests {
             aliases: Vec::new(),
             wait_for_active_shards: None,
             ack_timeout: None,
+            system: false,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -2989,6 +3001,7 @@ mod tests {
             aliases: Vec::new(),
             wait_for_active_shards: None,
             ack_timeout: None,
+            system: false,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);
