@@ -154,16 +154,16 @@ fn resolve_flags(flags: &str) -> Result<i32, DslError> {
 /// XContentParser.text() of an item of `fields`: no text for null, an
 /// object or an array (DIVERGENCES D-0001: the message without the
 /// token's location).
-fn item_text(v: &Value) -> Result<String, DslError> {
+pub(crate) fn item_text(query: &str, v: &Value) -> Result<String, DslError> {
     match v {
-        Value::String(_) | Value::Number(_) | Value::Bool(_) => text(NAME, "fields", v),
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => text(query, "fields", v),
         other => Err(illegal(format!("Expected text but found {}", token_name(other)))),
     }
 }
 
 /// A Jackson JsonParseException the content parser rethrows (D-0001:
 /// without its location).
-fn json_parse(message: String) -> DslError {
+pub(crate) fn json_parse(message: String) -> DslError {
     DslError {
         kind: "x_content_parse_exception",
         reason: message.clone(),
@@ -188,35 +188,35 @@ fn jackson_token(v: &Value) -> &'static str {
 }
 
 /// Jackson's refusal of a numeric accessor on a token that is no number.
-fn not_numeric(v: &Value) -> DslError {
+pub(crate) fn not_numeric(v: &Value) -> DslError {
     json_parse(format!("Current token ({}) not numeric, can not use numeric value accessors", jackson_token(v)))
 }
 
 /// XContentParser.intValue (with coercion), whose failure fromXContent
 /// throws as it is.
-fn int_param(v: &Value) -> Result<i32, DslError> {
+pub(crate) fn int_param(query: &str, v: &Value) -> Result<i32, DslError> {
     crate::aggs::x_content_int(v).map_err(|e| match e {
         IntFailure::Chain(mut causes) => {
             let (kind, reason) = causes.remove(0);
             DslError { kind, reason, to_query_cause: None, caused_by: causes }
         }
-        IntFailure::Unserved(m) => unsupported(format!("[{NAME}] a number given as a {m} is not supported yet")),
+        IntFailure::Unserved(m) => unsupported(format!("[{query}] a number given as a {m} is not supported yet")),
         IntFailure::Token(_) => not_numeric(v),
     })
 }
 
 /// XContentParser.booleanValue: a string as Booleans.parseBoolean reads
 /// it (blank: false), else the token's own boolean.
-fn bool_param(k: &str, v: &Value) -> Result<bool, DslError> {
+pub(crate) fn bool_param(query: &str, k: &str, v: &Value) -> Result<bool, DslError> {
     match v {
         Value::Number(_) => Err(json_parse(format!("Current token ({}) not of boolean type", jackson_token(v)))),
-        _ => boolean_value(NAME, k, v),
+        _ => boolean_value(query, k, v),
     }
 }
 
 /// AbstractQueryBuilder.checkNegativeBoost: below zero by Float.compare
 /// (-0.0 among them, NaN not).
-fn is_negative(boost: f32) -> bool {
+pub(crate) fn is_negative(boost: f32) -> bool {
     boost < 0.0 || (boost == 0.0 && boost.is_sign_negative())
 }
 
@@ -248,7 +248,7 @@ fn parse(body: &Value) -> Result<SimpleQueryString, DslError> {
                 if k != "fields" {
                     return Err(parsing(format!("[{NAME}] query does not support [{k}]")));
                 }
-                let texts = items.iter().map(item_text).collect::<Result<Vec<_>, _>>()?;
+                let texts = items.iter().map(|v| item_text(NAME, v)).collect::<Result<Vec<_>, _>>()?;
                 fields = Some(parse_fields_and_weights(&texts)?);
             }
             // no value token (Token.isValue)
@@ -265,7 +265,7 @@ fn parse(body: &Value) -> Result<SimpleQueryString, DslError> {
                 "flags" => {
                     flags = match v {
                         Value::Number(_) => {
-                            let f = int_param(v)?;
+                            let f = int_param(NAME, v)?;
                             if f < 0 {
                                 ALL_FLAGS
                             } else {
@@ -275,15 +275,15 @@ fn parse(body: &Value) -> Result<SimpleQueryString, DslError> {
                         _ => resolve_flags(&text(NAME, k, v)?)?,
                     }
                 }
-                "lenient" => lenient = Some(bool_param(k, v)?),
-                "analyze_wildcard" => analyze_wildcard = bool_param(k, v)?,
+                "lenient" => lenient = Some(bool_param(NAME, k, v)?),
+                "analyze_wildcard" => analyze_wildcard = bool_param(NAME, k, v)?,
                 "_name" => query_name = Some(name_text(NAME, v)?),
                 "minimum_should_match" => minimum_should_match = text_or_null(NAME, k, v)?,
                 "quote_field_suffix" => quote_field_suffix = text_or_null(NAME, k, v)?,
-                "auto_generate_synonyms_phrase_query" => auto_generate = bool_param(k, v)?,
-                "fuzzy_prefix_length" => fuzzy_prefix_length = int_param(v)?,
-                "fuzzy_max_expansions" => fuzzy_max_expansions = int_param(v)?,
-                "fuzzy_transpositions" => fuzzy_transpositions = bool_param(k, v)?,
+                "auto_generate_synonyms_phrase_query" => auto_generate = bool_param(NAME, k, v)?,
+                "fuzzy_prefix_length" => fuzzy_prefix_length = int_param(NAME, v)?,
+                "fuzzy_max_expansions" => fuzzy_max_expansions = int_param(NAME, v)?,
+                "fuzzy_transpositions" => fuzzy_transpositions = bool_param(NAME, k, v)?,
                 "type" => kind = MultiMatchType::parse(&text(NAME, k, v)?)?,
                 _ => return Err(parsing(format!("[{NAME}] unsupported field [{k}]"))),
             },
@@ -363,13 +363,13 @@ impl From<TooManyClauses> for Failure {
 }
 
 /// IndexSearcher.TooManyClauses, as BooleanQuery.Builder.add throws it.
-fn too_many_clauses(e: TooManyClauses) -> DslError {
+pub(crate) fn too_many_clauses(e: TooManyClauses) -> DslError {
     err("too_many_clauses", format!("maxClauseCount is set to {}", e.max_clause_count))
 }
 
 /// Strings.cleanTruncate: the first `length` UTF-16 units, one fewer
 /// where the cut would split a surrogate pair.
-fn clean_truncate(s: &str, length: usize) -> &str {
+pub(crate) fn clean_truncate(s: &str, length: usize) -> &str {
     let mut units = 0;
     for (i, c) in s.char_indices() {
         if units + c.len_utf16() > length {

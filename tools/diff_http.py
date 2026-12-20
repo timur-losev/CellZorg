@@ -40,6 +40,12 @@ A case is an object:
                          shards failed"), this node the shards' failure
                          itself (DIVERGENCES D-0001); the status and the
                          root_cause member are compared, byte for byte
+  shard_reason           root_cause_only, and further, when this node's error
+                         names its causes, its error (without root_cause)
+                         against the reason of ES's first failed shard, the
+                         CRLF line separators of ES on Windows read as LF
+                         (DIVERGENCES D-0048): the causes of a query_string
+                         parse failure
   delay                  seconds to wait before sending the case to either
                          node: for effects ES applies asynchronously after
                          acknowledging the previous request (the refresh
@@ -246,6 +252,35 @@ def root_causes(body):
         return body
 
 
+def shard_reasons(es_body, cz_body):
+    """A failed search as its root causes and, when this node reports the
+    causes of its failure, ES's first failed shard's reason against this
+    node's error (DIVERGENCES D-0001: this node answers a query that fails
+    on every shard with the shard's failure alone); the line separators of
+    Lucene's parse messages as on Linux (D-0048)."""
+    def load(body):
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            return None
+        err = doc.get("error") if isinstance(doc, dict) else None
+        return err if isinstance(err, dict) else None
+
+    es, cz = load(es_body), load(cz_body)
+    if es is None or cz is None:
+        return es_body, cz_body
+
+    def enc(v):
+        return json.dumps(v, separators=(",", ":"), ensure_ascii=False).replace("\\r\\n", "\\n")
+
+    es_out, cz_out = enc(es.get("root_cause")), enc(cz.get("root_cause"))
+    if "caused_by" in cz:
+        es_reason = es["failed_shards"][0]["reason"] if es.get("type") == "search_phase_execution_exception" and es.get("failed_shards") else es
+        es_out += " " + enc({k: v for k, v in es_reason.items() if k != "root_cause"})
+        cz_out += " " + enc({k: v for k, v in cz.items() if k != "root_cause"})
+    return es_out, cz_out
+
+
 def run(path):
     expect_diff = os.path.basename(path).startswith("known-divergent-")
     cases = json.load(open(path, encoding="utf-8"))
@@ -270,7 +305,9 @@ def run(path):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         if c.get("unordered_elements"):
             es_body, cz_body = sort_elements(es_body, c["unordered_elements"]), sort_elements(cz_body, c["unordered_elements"])
-        if c.get("root_cause_only"):
+        if c.get("shard_reason"):
+            es_body, cz_body = shard_reasons(es_body, cz_body)
+        elif c.get("root_cause_only"):
             es_body, cz_body = root_causes(es_body), root_causes(cz_body)
         # text Elasticsearch prints differently from one JVM to the next
         # (DIVERGENCES): each regex match is compared as "<masked>"

@@ -941,6 +941,16 @@ pub const INDEX_STORE_STATS_REFRESH_INTERVAL: &str = "index.store.stats_refresh_
 /// The setting's default (TimeValue.timeValueSeconds(10)).
 pub const DEFAULT_STORE_STATS_REFRESH_INTERVAL_MS: TimeMillis = 10_000;
 
+/// IndexSettings.QUERY_STRING_LENIENT_SETTING (Property.IndexScope): a
+/// boolean, false by default; whether the query_string query is lenient
+/// when it names no `lenient` of its own and does not search every field.
+pub const INDEX_QUERY_STRING_LENIENT: &str = "index.query_string.lenient";
+
+/// Setting.get of index.query_string.lenient (validated when it was set).
+pub fn query_string_lenient(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(INDEX_QUERY_STRING_LENIENT).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(false)
+}
+
 /// Setting.get of index.store.stats_refresh_interval (a plain
 /// Setting.timeSetting: TimeValue.parseTimeValue, -1 allowed).
 pub fn store_stats_refresh_interval(get: &dyn Fn(&str) -> Option<String>) -> Result<TimeMillis, EsException> {
@@ -1035,7 +1045,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 57] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 58] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1093,6 +1103,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 57] = [
     crate::translog_settings::TRANSLOG_SETTINGS[6],
     crate::translog_settings::INDEX_SOFT_DELETES_ENABLED,
     INDEX_STORE_STATS_REFRESH_INTERVAL,
+    INDEX_QUERY_STRING_LENIENT,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1318,6 +1329,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || METADATA_SETTINGS.contains(&key.as_str())
             || is_translog_setting(key)
             || key == INDEX_STORE_STATS_REFRESH_INTERVAL
+            || key == INDEX_QUERY_STRING_LENIENT
             || key.starts_with(INDEX_ANALYSIS_PREFIX);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
@@ -1510,6 +1522,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_STORE_STATS_REFRESH_INTERVAL => {
                     let text = raw.as_text().expect("not null");
                     parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                INDEX_QUERY_STRING_LENIENT => {
+                    let text = raw.as_text().expect("not null");
+                    parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if METADATA_SETTINGS.contains(&k) => {

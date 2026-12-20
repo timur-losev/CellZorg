@@ -35,6 +35,7 @@ pub(crate) mod fuzziness;
 pub(crate) mod intervals_query;
 pub(crate) mod blended_term_query;
 pub(crate) mod combined_fields;
+pub(crate) mod query_string;
 pub(crate) mod simple_query_string;
 pub(crate) mod match_builders;
 pub(crate) mod multi_match;

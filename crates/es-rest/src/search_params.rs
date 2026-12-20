@@ -35,7 +35,9 @@ use crate::source_filter::FetchSourceContext;
 /// The URL parameters a search or count request carries.
 #[derive(Debug, Default)]
 pub struct SearchParams {
-    pub q: Option<String>,
+    /// the query_string query the URL's `q` and its parameters build, as
+    /// its builder's body
+    pub q: Option<serde_json::Value>,
     pub size: Option<i32>,
     pub from: Option<i32>,
     /// SearchSourceBuilder.trackTotalHitsUpTo set from the URL (None: unset,
@@ -123,8 +125,10 @@ fn opt_bool(req: &RestRequest, key: &str) -> Result<bool, EsException> {
     Ok(req.param_as_opt_bool(key)?.is_some())
 }
 
-/// RestActions.urlParamsToQueryBuilder
-fn url_query(req: &RestRequest, not_yet: &mut Vec<&'static str>) -> Result<Option<String>, EsException> {
+/// RestActions.urlParamsToQueryBuilder: the query_string query of `q`
+/// (its default field, analyzer, analyze_wildcard, lenient and default
+/// operator from the URL), as the body of its builder.
+fn url_query(req: &RestRequest) -> Result<Option<serde_json::Value>, EsException> {
     let q = req.param("q");
     if q.is_none() {
         let given: Vec<&str> = QUERY_STRING_PARAMS.iter().copied().filter(|k| req.param(k).is_some()).collect();
@@ -137,17 +141,23 @@ fn url_query(req: &RestRequest, not_yet: &mut Vec<&'static str>) -> Result<Optio
         }
         return Ok(None);
     }
-    mark(not_yet, "df", req.param("df").is_some());
-    mark(not_yet, "analyzer", req.param("analyzer").is_some());
-    let analyze_wildcard = req.has_param("analyze_wildcard");
-    req.param_as_bool("analyze_wildcard", false)?;
-    mark(not_yet, "analyze_wildcard", analyze_wildcard);
-    mark(not_yet, "lenient", opt_bool(req, "lenient")?);
+    let mut body = serde_json::Map::new();
+    body.insert("query".into(), q.into());
+    if let Some(df) = req.param("df") {
+        body.insert("default_field".into(), df.into());
+    }
+    if let Some(analyzer) = req.param("analyzer") {
+        body.insert("analyzer".into(), analyzer.into());
+    }
+    body.insert("analyze_wildcard".into(), req.param_as_bool("analyze_wildcard", false)?.into());
+    if let Some(lenient) = req.param_as_opt_bool("lenient")? {
+        body.insert("lenient".into(), lenient.into());
+    }
     if let Some(op) = req.param("default_operator") {
         enum_value_of("org.elasticsearch.index.query.Operator", &["OR", "AND"], &op)?;
-        not_yet.push("default_operator");
+        body.insert("default_operator".into(), op.into());
     }
-    Ok(q)
+    Ok(Some(serde_json::Value::Object(body)))
 }
 
 /// IndicesOptions.fromRequest (the values are validated when the options
@@ -233,7 +243,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         nv.push("search_type");
     }
     // parseSearchSource
-    p.q = url_query(req, nv)?;
+    p.q = url_query(req)?;
     let nv = &mut p.not_yet;
     if req.has_param("from") {
         let from = req.param_as_int("from")?.unwrap_or(0);
@@ -468,7 +478,7 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
         }
     }
     if !req.has_content() && !req.has_param("source") {
-        p.q = url_query(req, &mut p.not_yet)?;
+        p.q = url_query(req)?;
     }
     p.routing = search_routing(req)?;
     let nv = &mut p.not_yet;
@@ -498,7 +508,7 @@ pub fn read_cat_count_params(req: &RestRequest) -> Result<SearchParams, EsExcept
         }
     }
     if !req.has_content() && !req.has_param("source") {
-        p.q = url_query(req, &mut p.not_yet)?;
+        p.q = url_query(req)?;
     }
     Ok(p)
 }
@@ -619,7 +629,8 @@ mod tests {
         let r = req("GET", "/i/_search?q=a&size=3&from=1&routing=r&ccs_minimize_roundtrips=false", b"");
         let p = read_search_params(&r).unwrap();
         r.finish_prepare().unwrap();
-        assert_eq!((p.q.as_deref(), p.size, p.from, p.routing.as_deref()), (Some("a"), Some(3), Some(1), Some("r")));
+        assert_eq!(p.q, Some(serde_json::json!({"query": "a", "analyze_wildcard": false})));
+        assert_eq!((p.size, p.from, p.routing.as_deref()), (Some(3), Some(1), Some("r")));
         p.check_supported("_search").unwrap();
 
         let r = req("GET", "/i/_search?sort=a&explain=true&track_scores=true", b"");

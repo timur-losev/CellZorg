@@ -352,17 +352,119 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
 /// prefix query under the default rewrite (the index.max_regex_length
 /// check is PrefixQueryBuilder's, not the field type's).
 pub(crate) fn field_prefix_query(field: &str, value: &str, types: &FieldTypes) -> Result<Query, DslError> {
+    field_prefix_query_with(field, value, RewriteMethod::ConstantScoreBlended, types)
+}
+
+/// MappedFieldType.prefixQuery(value, method, false, context): the
+/// field's prefix query under the rewrite method given. A key of a
+/// flattened field takes the constant-score methods only.
+pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteMethod, types: &FieldTypes) -> Result<Query, DslError> {
     if let Some(keyed) = types.flattened_key(field) {
-        return keyed.prefix(value, false);
+        let q = keyed.prefix(value, false)?;
+        if keyed.indexed && !is_constant_score(method) {
+            return Err(unsupported("a prefix query under a scoring rewrite on a key of a flattened field is not supported yet"));
+        }
+        return Ok(q);
     }
     let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
     let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
-    Ok(automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, RewriteMethod::ConstantScoreBlended))
+    Ok(automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method))
+}
+
+/// MappedFieldType.normalizedWildcardQuery(value, method, context): the
+/// pattern's literal runs normalized by the field's search analyzer (a
+/// text field's analyzer, a keyword field's normalizer; the keyword
+/// analyzer leaves what the pattern matches as it is), then
+/// StringFieldType's WildcardQuery (the default determinization limit),
+/// over the terms or a keyword field's doc values. A key of a flattened
+/// field refuses wildcards.
+pub(crate) fn normalized_wildcard_query(field: &str, value: &str, method: RewriteMethod, types: &FieldTypes) -> Result<Query, DslError> {
+    if types.flattened_key(field).is_some() {
+        return Err(crate::flattened_query::unsupported_on_keyed("wildcard"));
+    }
+    let lookup = multi_term_lookup(MultiTerm::Wildcard, field, types)?;
+    let normalizer = match types.kind(field) {
+        FieldKind::Text => types.mapped(field).and_then(|m| m.search_named.clone()),
+        _ => types.mapped(field).and_then(|m| m.keyword_search.clone()),
+    };
+    let pattern = match normalizer {
+        Some(a) => normalize_wildcard_pattern(value, &a),
+        None => value.to_string(),
+    };
+    let automaton = ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_error)?;
+    Ok(automaton_query(field, lookup, automaton, false, method))
+}
+
+/// MappedFieldType.regexpQuery(value, syntaxFlags, 0, maxDeterminizedStates,
+/// method, context) of a mapped field: StringFieldType's RegexpQuery of
+/// the value as indexedValueForSearch gives it. A key of a flattened field
+/// refuses regular expressions.
+pub(crate) fn field_regexp_query(
+    field: &str,
+    value: &str,
+    syntax_flags: i32,
+    max_determinized_states: i32,
+    method: RewriteMethod,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    if types.flattened_key(field).is_some() {
+        return Err(crate::flattened_query::unsupported_on_keyed("regexp"));
+    }
+    let lookup = multi_term_lookup(MultiTerm::Regexp, field, types)?;
+    let pattern = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
+    let automaton = regexp::regexp_automaton(&pattern, syntax_flags, 0, max_determinized_states).map_err(automaton_error)?;
+    Ok(automaton_query(field, lookup, automaton, false, method))
+}
+
+/// StringFieldType.rangeQuery (KeywordFieldType's over doc values when
+/// the field indexes no terms): a TermRangeQuery over the bounds as
+/// indexedValueForSearch gives them (a keyword field's normalizer), an
+/// open bound inclusive. A text field that indexes no terms fails
+/// (failIfNotIndexed).
+pub(crate) fn string_range_query(
+    field: &str,
+    lower: Option<&str>,
+    upper: Option<&str>,
+    include_lower: bool,
+    include_upper: bool,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    let lookup = match types.kind(field) {
+        FieldKind::Text if types.mapped(field).is_some_and(|m| !m.indexed) => {
+            return Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")));
+        }
+        FieldKind::Text => Lookup::Terms,
+        _ => field_lookup(field, types)?,
+    };
+    let lower = lower.map(|l| crate::dsl::indexed_value_for_search(field, l.to_string(), types));
+    let upper = upper.map(|u| crate::dsl::indexed_value_for_search(field, u.to_string(), types));
+    Ok(term_range_query(
+        field,
+        lookup,
+        lower.as_deref().map(str::as_bytes),
+        upper.as_deref().map(str::as_bytes),
+        include_lower,
+        include_upper,
+    ))
+}
+
+/// A TermRangeQuery (its constant-score blended rewrite) over the field's
+/// terms, or the slow doc values query over the same range.
+pub(crate) fn term_range_query(
+    field: &str,
+    lookup: Lookup,
+    lower: Option<&[u8]>,
+    upper: Option<&[u8]>,
+    include_lower: bool,
+    include_upper: bool,
+) -> Query {
+    let automaton = ops::term_range_automaton(lower, upper, include_lower, include_upper);
+    automaton_query(field, lookup, automaton, true, RewriteMethod::ConstantScoreBlended)
 }
 
 /// The automaton query over the field's terms, rewritten by its method,
 /// or over its doc values (where the method is read and not used).
-fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton, binary: bool, method: RewriteMethod) -> Query {
+pub(crate) fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton, binary: bool, method: RewriteMethod) -> Query {
     let automaton = Arc::new(automaton);
     match lookup {
         Lookup::Terms if is_constant_score(method) => Query::Automaton { field: field.into(), automaton, binary },
@@ -549,7 +651,7 @@ fn case_insensitive_prefix(s: &str) -> Result<Automaton, AutomatonError> {
 /// AutomatonQueries.collapseConsecutiveQuantifiers: a run of `+`, `*` and
 /// `?` outside escapes, character classes and quoted strings becomes one
 /// operator of the same language (the same operator, else `*`).
-fn collapse_consecutive_quantifiers(pattern: &str) -> String {
+pub(crate) fn collapse_consecutive_quantifiers(pattern: &str) -> String {
     let mut out = String::with_capacity(pattern.len());
     let (mut in_char_class, mut in_quoted_string, mut prev_was_quantifier) = (false, false, false);
     let mut chars = pattern.chars().peekable();

@@ -9,8 +9,8 @@
 //   server/src/main/java/org/elasticsearch/index/query/{BaseTermQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   MatchPhrasePrefixQueryBuilder,MatchBoolPrefixQueryBuilder,MultiMatchQueryBuilder,FuzzyQueryBuilder,
-//   CombinedFieldsQueryBuilder and SimpleQueryStringBuilder (printed by
-//   combined_fields.rs and simple_query_string.rs),
+//   CombinedFieldsQueryBuilder, SimpleQueryStringBuilder and QueryStringQueryBuilder (printed by
+//   combined_fields.rs, simple_query_string.rs and query_string.rs),
 //   RangeQueryBuilder,ExistsQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,BoolQueryBuilder,NestedQueryBuilder,ConstantScoreQueryBuilder,
 //   DisMaxQueryBuilder,PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder}.java
@@ -87,6 +87,7 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         // its builder checks its own boost; printed here as an inner query
         "combined_fields" if stage == Stage::Built => crate::combined_fields::printed_body(body)?,
         "simple_query_string" if stage == Stage::Built => crate::simple_query_string::printed_body(body)?,
+        "query_string" if stage == Stage::Built => crate::query_string::printed_body(body)?,
         "fuzzy" => fuzzy(body, stage)?,
         "range" => range(body, stage)?,
         "exists" => exists(body, stage)?,

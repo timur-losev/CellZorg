@@ -27,7 +27,7 @@ impl Fuzziness {
     pub(crate) const AUTO: Fuzziness = Fuzziness::Auto { low: DEFAULT_LOW_DISTANCE, high: DEFAULT_HIGH_DISTANCE };
 
     /// Fuzziness.fromEdits
-    fn from_edits(edits: i64) -> Result<Fuzziness, DslError> {
+    pub(crate) fn from_edits(edits: i64) -> Result<Fuzziness, DslError> {
         match edits {
             0..=2 => Ok(Fuzziness::Edits(edits as i32)),
             _ => Err(err("illegal_argument_exception", format!("Valid edit distances are [0, 1, 2] but was [{edits}]"))),
@@ -35,7 +35,7 @@ impl Fuzziness {
     }
 
     /// Fuzziness.fromString
-    fn from_string(text: &str) -> Result<Fuzziness, DslError> {
+    pub(crate) fn from_string(text: &str) -> Result<Fuzziness, DslError> {
         if text.is_empty() {
             return Err(err("illegal_argument_exception", "fuzziness cannot be null or empty."));
         }
@@ -56,7 +56,11 @@ impl Fuzziness {
                 }
                 Self::from_edits(f as i32 as i64)
             }
-            Err(_) => Err(err("illegal_argument_exception", format!("fuzziness cannot be [{text}]."))),
+            Err(es_data::java_fmt::JavaNumberError::Format(m)) => Err(DslError {
+                caused_by: vec![("number_format_exception", m)],
+                ..err("illegal_argument_exception", format!("fuzziness cannot be [{text}]."))
+            }),
+            Err(es_data::java_fmt::JavaNumberError::Unsupported(m)) => Err(unsupported(m)),
         }
     }
 

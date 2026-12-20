@@ -94,6 +94,8 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_CODEC => Some(Kind::Static),
         // Store.INDEX_STORE_STATS_REFRESH_INTERVAL_SETTING: IndexScope only
         crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => Some(Kind::Static),
+        // IndexSettings.QUERY_STRING_LENIENT_SETTING: IndexScope only
+        crate::settings::INDEX_QUERY_STRING_LENIENT => Some(Kind::Static),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
         // IndexScopedSettings: Setting.groupSetting("index.analysis.",
         // Property.IndexScope)
@@ -154,6 +156,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         INDEX_NUMBER_OF_REPLICAS => parse_int_setting(&text, 0, i32::MAX as i64, key).map(|_| ()),
         INDEX_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
+        crate::settings::INDEX_QUERY_STRING_LENIENT => parse_bool_setting(&text).map(|_| ()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
         k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
@@ -374,7 +377,12 @@ impl IndicesService {
         // ones all of them
         for (positions, to_apply, only_dynamic) in [(&open, &open_settings, true), (&closed, &closed_settings, false)] {
             for p in index_set_order(&metas, positions) {
-                if !only_dynamic && to_apply.iter().any(|(k, v)| kind(k) == Some(Kind::Static) && *v != SettingRaw::Null) {
+                // a closed index takes its static settings when it opens
+                // again; index.query_string.lenient is read from the
+                // metadata at each search, so the open index sees it as
+                // Elasticsearch's reopened one does
+                let reopen_needed = |k: &str| kind(k) == Some(Kind::Static) && k != crate::settings::INDEX_QUERY_STRING_LENIENT;
+                if !only_dynamic && to_apply.iter().any(|(k, v)| reopen_needed(k) && *v != SettingRaw::Null) {
                     return Err(EsException::not_supported(format!(
                         "updating static index settings {} is not supported yet",
                         set_string(&non_final_skipped)
@@ -397,6 +405,7 @@ impl IndicesService {
                             || k == TIER_PREFERENCE
                             || k == crate::settings::INDEX_AUTO_EXPAND_REPLICAS
                             || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
+                            || k == crate::settings::INDEX_QUERY_STRING_LENIENT
                             || crate::settings::is_search_limit(k)
                             || crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k.as_str())
                             || crate::translog_settings::TRANSLOG_SETTINGS.contains(&k.as_str())

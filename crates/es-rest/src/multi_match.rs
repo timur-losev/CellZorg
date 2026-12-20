@@ -134,7 +134,7 @@ impl MultiMatchType {
     }
 
     /// tieBreaker: the type's default
-    fn tie_breaker(self) -> f32 {
+    pub(crate) fn tie_breaker(self) -> f32 {
         match self {
             MultiMatchType::MostFields | MultiMatchType::BoolPrefix => 1.0,
             _ => 0.0,
@@ -475,8 +475,24 @@ pub(crate) fn resolve_mapping_fields(
             resolved.put(&field, boost);
         }
     }
-    check_for_too_many_fields(resolved.boosts.len())?;
+    check_for_too_many_fields(resolved.boosts.len(), None)?;
     Ok(resolved.entries())
+}
+
+/// QueryParserHelper.resolveMappingField of one field or pattern: its
+/// fields with the weight, in the HashMap's iteration order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_one_mapping_field(
+    query: &str,
+    types: &FieldTypes,
+    pattern: &str,
+    weight: f32,
+    accept_all_types: bool,
+    accept_metadata_field: bool,
+    suffix: Option<&str>,
+    in_index: &dyn Fn(&str) -> bool,
+) -> Result<Vec<(String, f32)>, DslError> {
+    Ok(resolve_mapping_field(query, types, pattern, weight, accept_all_types, accept_metadata_field, suffix, in_index)?.entries())
 }
 
 /// QueryParserHelper.resolveMappingField: the fields a name or pattern
@@ -540,11 +556,13 @@ fn may_exist_in_index(field: &str, types: &FieldTypes, in_index: &dyn Fn(&str) -
 }
 
 /// QueryParserHelper.checkForTooManyFields (IndexSearcher
-/// .getMaxClauseCount, DIVERGENCES D-0045).
-fn check_for_too_many_fields(number_of_fields: usize) -> Result<(), DslError> {
+/// .getMaxClauseCount, DIVERGENCES D-0045), naming the pattern expanded
+/// when there is one.
+pub(crate) fn check_for_too_many_fields(number_of_fields: usize, input_pattern: Option<&str>) -> Result<(), DslError> {
     let limit = core_codec_lucene::intervals::max_clause_count();
     if number_of_fields > limit {
-        return Err(illegal(format!("field expansion matches too many fields, limit: {limit}, got: {number_of_fields}")));
+        let pattern = input_pattern.map(|p| format!("for [{p}] ")).unwrap_or_default();
+        return Err(illegal(format!("field expansion {pattern}matches too many fields, limit: {limit}, got: {number_of_fields}")));
     }
     Ok(())
 }

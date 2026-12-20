@@ -195,6 +195,10 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
     if let Some(d) = e.downcast_ref::<crate::dsl::DslError>() {
         return Some(crate::action::dsl_exception(d.clone()));
     }
+    // one such query's failure built whole (query_string's parse failure)
+    if let Some(x) = e.downcast_ref::<EsException>() {
+        return Some(x.clone());
+    }
     if let Some(m) = e.downcast_ref::<core_codec_lucene::search::MultiTermError>() {
         return Some(match m {
             core_codec_lucene::search::MultiTermError::IllegalArgument(reason) => EsException::illegal_argument(reason.clone()),
@@ -425,6 +429,7 @@ impl Target<'_> {
                     max_terms_count: search_limit(&get, INDEX_MAX_TERMS_COUNT) as usize,
                     max_docvalue_fields: search_limit(&get, "index.max_docvalue_fields_search") as usize,
                     max_regex_length: search_limit(&get, "index.max_regex_length") as usize,
+                    query_string_lenient: es_index::settings::query_string_lenient(&get),
                 };
                 Ok(kinds)
             }
@@ -652,7 +657,7 @@ fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
 
 /// The request as each shard runs it.
 struct ShardRequest {
-    q: Option<String>,
+    q: Option<Value>,
     size: Option<i32>,
     from: Option<i32>,
     body: Vec<u8>,
@@ -1885,7 +1890,7 @@ struct UrlParams<'a> {
 /// the body's. The knn section takes its default k from the body's size
 /// (KnnSearchBuilder.Builder.build runs inside the body's parse).
 fn parse_request(
-    q: Option<String>,
+    q: Option<Value>,
     size_param: Option<i32>,
     from_param: Option<i32>,
     url: UrlParams,
@@ -1995,7 +2000,8 @@ fn parse_request(
     let knn = crate::knn::build_section(knn_section, body_size.unwrap_or(-1))?;
     let mut has_query = main.is_some();
     if let Some(v) = q {
-        main = Some(MainQuery::Dsl(dsl::parse_uri_query(&v, types).map_err(dsl_exception)?, Vec::new(), Vec::new()));
+        let query = dsl::parse_query(&serde_json::json!({ "query_string": v }), types).map_err(dsl_exception)?;
+        main = Some(MainQuery::Dsl(query, Vec::new(), Vec::new()));
         has_query = true;
     }
     // URL parameters take precedence over the body; the URL's sort
@@ -2172,7 +2178,7 @@ mod tests {
     #[test]
     fn match_all_cannot_rewrite_to_match_none() {
         let r = |q: Option<&str>, body: &str| ShardRequest {
-            q: q.map(str::to_string),
+            q: q.map(|q| serde_json::json!({ "query": q })),
             size: None,
             from: None,
             body: body.as_bytes().to_vec(),

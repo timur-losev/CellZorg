@@ -289,12 +289,20 @@ pub struct QueryLimits {
     pub max_docvalue_fields: usize,
     /// index.max_regex_length
     pub max_regex_length: usize,
+    /// index.query_string.lenient
+    pub query_string_lenient: bool,
 }
 
 impl Default for QueryLimits {
     /// IndexSettings' defaults
     fn default() -> Self {
-        QueryLimits { max_result_window: 10_000, max_terms_count: 65_536, max_docvalue_fields: 100, max_regex_length: 1_000 }
+        QueryLimits {
+            max_result_window: 10_000,
+            max_terms_count: 65_536,
+            max_docvalue_fields: 100,
+            max_regex_length: 1_000,
+            query_string_lenient: false,
+        }
     }
 }
 
@@ -524,7 +532,7 @@ fn parse_exists(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
 /// ExistsQueryBuilder.newFilter: the mapped fields the pattern names (as
 /// an object path when it names no field); none rewrites to match_none,
 /// one is that field's exists query, more are their disjunction.
-fn exists_query(pattern: &str, types: &FieldTypes) -> Result<Query, DslError> {
+pub(crate) fn exists_query(pattern: &str, types: &FieldTypes) -> Result<Query, DslError> {
     let mut fields = types.matching_field_names(pattern)?;
     if fields.is_empty() {
         fields = types.matching_field_names(&format!("{pattern}.*"))?;
@@ -1173,6 +1181,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let (q, name) = crate::simple_query_string::simple_query_string_query(body, types)?;
             named(cx, "simple_query_string", name, q)
         }
+        "query_string" => {
+            let (q, name) = crate::query_string::query_string_query(body, types)?;
+            named(cx, "query_string", name, q)
+        }
         "range" => {
             let (field, spec) = single_field("range", body)?;
             let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
@@ -1180,6 +1192,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let (boost, name) = standard_fields("range", o, body)?;
             let forced = range_format(o)?;
             let kind = types.kind(field);
+            let unbounded = {
+                let bounds = range_bounds(o);
+                bounds.from.is_none() && bounds.to.is_none()
+            };
             let q = match kind {
                 // the shard's rewrite first (DateFieldType.isFieldWithinQuery):
                 // a field with neither points nor doc values is disjoint
@@ -1187,9 +1203,14 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                 FieldKind::Date(..) if types.mapped(field).is_some_and(|m| !m.indexed && !m.doc_values) => {
                     Query::MatchNone
                 }
+                FieldKind::Unmapped => Query::MatchNone,
+                // RangeQueryBuilder.doToQuery: a range without bounds is
+                // the exists query of the field (the _field_names field is
+                // enabled on every index this node serves)
+                _ if unbounded => exists_query(field, types)?,
                 FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
-                    date_range(field, o, formatter, resolution, forced.as_ref(), lookup)?
+                    date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), lookup)?
                 }
                 FieldKind::Number(t) => {
                     let points = field_lookup(field, types)? == Lookup::Terms;
@@ -1201,7 +1222,18 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     let bounds = range_bounds(o);
                     crate::ip_query::range_query(field, bounds.from, bounds.to, points).map_err(to_query_failure)?
                 }
-                FieldKind::Unmapped => Query::MatchNone,
+                FieldKind::Boolean => {
+                    let bounds = range_bounds(o);
+                    boolean_range_query(
+                        field,
+                        bounds.from.map(|(v, _)| v),
+                        bounds.to.map(|(v, _)| v),
+                        bounds.from.is_some_and(|(_, incl)| incl),
+                        bounds.to.is_some_and(|(_, incl)| incl),
+                        types,
+                    )
+                    .map_err(to_query_failure)?
+                }
                 // RangeQueryBuilder.doToQuery: no bound is an exists query;
                 // else the key's or the root's TermRangeQuery
                 FieldKind::FlattenedKeyed => {
@@ -1236,11 +1268,30 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                         )?,
                     }
                 }
+                // StringFieldType.rangeQuery: a TermRangeQuery over the
+                // bounds' text
+                FieldKind::Keyword | FieldKind::Text => {
+                    let bounds = range_bounds(o);
+                    let from = bounds.from.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
+                    let to = bounds.to.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
+                    crate::multi_term::string_range_query(
+                        field,
+                        from.as_ref().map(|(s, _)| s.as_str()),
+                        to.as_ref().map(|(s, _)| s.as_str()),
+                        from.as_ref().is_none_or(|(_, incl)| *incl),
+                        to.as_ref().is_none_or(|(_, incl)| *incl),
+                        types,
+                    )
+                    .map_err(to_query_failure)?
+                }
                 // SimpleMappedFieldType.rangeQuery's default (the _id field
                 // type's), an IllegalArgumentException
                 // SearchExecutionContext.toQuery wraps
                 FieldKind::Id => {
                     return Err(err("query_shard_exception", "failed to create query: Field [_id] of type [_id] does not support range queries"))
+                }
+                FieldKind::Unsupported if no_range_queries(field, types).is_some() => {
+                    return Err(to_query_failure(no_range_queries(field, types).expect("a failure")))
                 }
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             };
@@ -1740,29 +1791,6 @@ pub(crate) fn default_terms_query(
     Ok(Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 })))
 }
 
-/// URI search `q=field:value` (a single query_string clause).
-pub fn parse_uri_query(q: &str, types: &FieldTypes) -> Result<Query, DslError> {
-    let (field, value) = q
-        .split_once(':')
-        .ok_or_else(|| unsupported(format!("query_string [{q}]: only field:value is supported yet")))?;
-    if value.contains(' ') || field.contains(' ') {
-        return Err(unsupported(format!("query_string [{q}]: only a single field:value clause is supported yet")));
-    }
-    // the classic query parser's syntax (operators, groups, ranges, boosts,
-    // fuzziness, wildcards, regular expressions, escapes, _exists_), which
-    // a single term or match query does not model
-    const SYNTAX: &[char] = &['!', '(', ')', ':', '^', '[', ']', '"', '{', '}', '~', '*', '?', '\\', '/'];
-    let syntax = |s: &str| s.is_empty() || s.contains(SYNTAX) || s.starts_with(['+', '-']);
-    if syntax(field) || syntax(value) || field == "_exists_" || matches!(value, "AND" | "OR" | "NOT" | "&&" | "||") {
-        return Err(unsupported(format!("query_string [{q}]: only a plain field:value term is supported yet")));
-    }
-    let body = serde_json::json!({ field: value });
-    match types.kind(field) {
-        FieldKind::Text => parse_query(&serde_json::json!({ "match": body }), types),
-        _ => parse_query(&serde_json::json!({ "term": body }), types),
-    }
-}
-
 /// A range query's bounds as RangeQueryBuilder.fromXContent keeps them:
 /// `gt` and `gte` set the lower bound, `lt` and `lte` the upper one, the
 /// last of each pair in the body winning; a null bound is unbounded.
@@ -1870,13 +1898,12 @@ pub(crate) fn parse_date_in(
 /// (then -1 if exclusive), in Java's wrapping long arithmetic.
 fn date_range(
     field: &str,
-    o: &serde_json::Map<String, Value>,
+    bounds: RangeBounds,
     formatter: &es_data::date::DateFormatter,
     resolution: es_data::date::Resolution,
     forced: Option<&es_data::date::DateFormatter>,
     lookup: Lookup,
 ) -> Result<Query, DslError> {
-    let bounds = range_bounds(o);
     let parser = date_math_parser(formatter, forced, bounds.has_number());
     let mut lo = i64::MIN;
     let mut hi = i64::MAX;
@@ -1899,6 +1926,111 @@ fn date_range(
         Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
         Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo, hi },
     })
+}
+
+/// MappedFieldType.rangeQuery(lower, upper, includeLower, includeUpper,
+/// null, null, null, context) of a field over bounds given as text, as
+/// the query_string query's ranges call it (an open bound is None): the
+/// date, numeric and ip types parse the text, the string types take it as
+/// a term (a flattened key refuses two open bounds), the types without
+/// ranges fail.
+pub(crate) fn text_range_query(
+    field: &str,
+    lower: Option<&str>,
+    upper: Option<&str>,
+    include_lower: bool,
+    include_upper: bool,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    let lower_value = lower.map(|t| Value::String(t.to_string()));
+    let upper_value = upper.map(|t| Value::String(t.to_string()));
+    let bounds = RangeBounds {
+        from: lower_value.as_ref().map(|v| (v, include_lower)),
+        to: upper_value.as_ref().map(|v| (v, include_upper)),
+    };
+    match types.kind(field) {
+        FieldKind::Date(formatter, resolution) => {
+            let lookup = field_lookup(field, types)?;
+            date_range(field, bounds, formatter, resolution, None, lookup)
+        }
+        FieldKind::Number(t) => {
+            let points = field_lookup(field, types)? == Lookup::Terms;
+            crate::number_query::range_query(t, field, bounds.from, bounds.to, points)
+        }
+        FieldKind::Ip => {
+            let points = field_lookup(field, types)? == Lookup::Terms;
+            crate::ip_query::range_query(field, bounds.from, bounds.to, points)
+        }
+        FieldKind::FlattenedKeyed => {
+            let keyed = types.flattened_key(field).expect("a key");
+            keyed.range(lower, upper, include_lower, include_upper)
+        }
+        FieldKind::Keyword if types.mapped(field).is_some_and(|m| m.type_name == "flattened") => {
+            let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+            crate::flattened_query::root_range(field, indexed, lower, upper, include_lower || lower.is_none(), include_upper || upper.is_none())
+        }
+        FieldKind::Keyword | FieldKind::Text => {
+            crate::multi_term::string_range_query(field, lower, upper, include_lower, include_upper, types)
+        }
+        FieldKind::Boolean => {
+            boolean_range_query(field, lower_value.as_ref(), upper_value.as_ref(), include_lower, include_upper, types)
+        }
+        FieldKind::Id => Err(err("illegal_argument_exception", "Field [_id] of type [_id] does not support range queries")),
+        FieldKind::Unsupported if no_range_queries(field, types).is_some() => Err(no_range_queries(field, types).expect("a failure")),
+        k => Err(unsupported(format!("[query_string] ranges on {k:?} fields are not supported yet"))),
+    }
+}
+
+/// MappedFieldType.rangeQuery's default, an IllegalArgumentException, for
+/// the served field types that keep it (binary, geo_point and
+/// dense_vector fields).
+fn no_range_queries(field: &str, types: &FieldTypes) -> Option<DslError> {
+    let ty = types.mapped(field).map(|m| m.type_name).filter(|t| matches!(*t, "binary" | "geo_point" | "dense_vector"))?;
+    Some(err("illegal_argument_exception", format!("Field [{field}] of type [{ty}] does not support range queries")))
+}
+
+/// BooleanFieldType.rangeQuery: a TermRangeQuery over the indexed values
+/// (F and T); without terms, the slow doc values range over 0 and 1,
+/// whose bounds keep Elasticsearch's arithmetic, an exclusive upper bound
+/// moving the lower one (`lt: true` matches false and true alike).
+pub(crate) fn boolean_range_query(
+    field: &str,
+    lower: Option<&Value>,
+    upper: Option<&Value>,
+    include_lower: bool,
+    include_upper: bool,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    match field_lookup(field, types)? {
+        Lookup::Terms => {
+            let lower = lower.map(boolean_value).transpose()?.map(boolean_term);
+            let upper = upper.map(boolean_value).transpose()?.map(boolean_term);
+            Ok(crate::multi_term::term_range_query(
+                field,
+                Lookup::Terms,
+                lower.as_deref(),
+                upper.as_deref(),
+                include_lower,
+                include_upper,
+            ))
+        }
+        Lookup::DocValues => {
+            let (mut l, mut u) = (0i64, 1i64);
+            if let Some(v) = lower {
+                l = boolean_value(v)? as i64;
+                if !include_lower {
+                    l = (l + 1).max(1);
+                }
+            }
+            if let Some(v) = upper {
+                u = boolean_value(v)? as i64;
+                if !include_upper {
+                    l = (l - 1).min(0);
+                }
+            }
+            Ok(if l > u { Query::MatchNone } else { Query::SortedNumericRange { field: field.into(), lo: l, hi: u } })
+        }
+    }
 }
 
 /// MappedFieldType.Relation: how a shard's values of a field relate to a
@@ -2004,11 +2136,6 @@ mod tests {
         assert!(matches!(parse_query(&json!({"terms": {"u": ["a", "b", "c"]}}), &types), Ok(Query::MatchNone)));
         let e = parse_query(&json!({"ids": {"values": ["1", "2", "3"]}}), &types).unwrap_err();
         assert_eq!(e.reason, "failed to create query: Too many ids specified, allowed max result window is [2]");
-        // query string syntax beyond a plain term
-        for q in ["k:a*", "k:/a.*/", "k:a~", "k:-a", "_exists_:k", "k:", "k:(a)", "k:a^2"] {
-            assert_eq!(parse_uri_query(q, &types).unwrap_err().kind, "unsupported_query_exception", "{q}");
-        }
-        assert!(parse_uri_query("k:a-b", &types).is_ok());
     }
 
     #[test]
