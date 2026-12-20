@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 56af567 (YAML run 57), with the desired nodes APIs (`_internal/desired_nodes`): updates checked as Elasticsearch checks them (roles, processors, memory and storage sizes, history ids and versions), dry runs, the status of each node, and deletes, all kept in the cluster state across restarts.*
+*Last updated 2026-12-20, at commit 56af567 (YAML run 57), with the desired nodes APIs (`_internal/desired_nodes`): updates checked as Elasticsearch checks them (roles, processors, memory and storage sizes, history ids and versions), dry runs, the status of each node, and deletes, all kept in the cluster state across restarts. Since then, the field capabilities API (`_field_caps`) is in as well; run 58 will count it.*
 
 | Measure | Value |
 |---|---|
@@ -97,7 +97,7 @@ A single node with one copy of each shard (primaries only).
 | Lucene index format | Done for the default formats | postings, positions, stored fields, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges); logsdb indices (ES812 postings, ES819 doc values, the `@timestamp` sort with its skip index). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
 | Shard engine | Done for one node | translog, refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
-| Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
+| Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, `_source` filtering, routing, optimistic concurrency; documents of time_series indices (routing from `routing_path`, `_tsid`, the synthetic `_id`) |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, date_nanos, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
@@ -112,7 +112,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The field capabilities API (`_field_caps`, about 40 failing YAML
+1. Term vectors: the `term_vector` mapping parameter, the Lucene90 term
+   vectors files, and the term vectors APIs (about 40 failing YAML
    tests).
 2. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
