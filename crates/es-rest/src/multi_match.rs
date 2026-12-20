@@ -547,9 +547,13 @@ fn resolve_mapping_field(
 /// boolean types ask the field infos (fieldExistsInIndex); the others may.
 fn may_exist_in_index(field: &str, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> bool {
     match types.kind(field) {
-        FieldKind::Text | FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip => {
-            in_index(field)
-        }
+        FieldKind::Text
+        | FieldKind::Keyword
+        | FieldKind::Number(_)
+        | FieldKind::Date(..)
+        | FieldKind::Boolean
+        | FieldKind::Ip
+        | FieldKind::Range(..) => in_index(field),
         FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == "text") => in_index(field),
         _ => true,
     }
@@ -772,7 +776,9 @@ pub(crate) fn search_analyzer(field: &str, types: &FieldTypes, refusal: &dyn Fn(
                 None => SearchAnalyzer::Keyword,
             }
         }
-        FieldKind::Id | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip => SearchAnalyzer::Keyword,
+        FieldKind::Id | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip | FieldKind::Range(..) => {
+            SearchAnalyzer::Keyword
+        }
         _ if no_text_search(field, types) => SearchAnalyzer::Forbidden,
         _ => return Err(unsupported(refusal())),
     })

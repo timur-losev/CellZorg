@@ -207,6 +207,11 @@ enum SourceParse {
     /// RootFlattenedFieldType.valueFetcher: a non-empty map without the
     /// values ignore_above ignores, a string unless ignored
     FlattenedRoot { ignore_above: Option<usize> },
+    /// RangeFieldType.valueFetcher: each bound of a map through
+    /// RangeType.parseValue (a date with the field's formatter) and
+    /// formatValue (a date by `printer`, at UTC), into a HashMap; anything
+    /// else read as a CIDR and printed back
+    Range { ty: es_data::range::RangeType, coerce: bool, field: &'static DateFormatter, printer: Cow<'static, DateFormatter> },
 }
 
 #[derive(Debug)]
@@ -542,6 +547,20 @@ fn value_fetcher(
             no_format(true)?;
             source(None, SourceParse::FlattenedRoot { ignore_above: fl.ignore_above })
         }
+        LeafKind::Range { ty: rt, coerce, formatter, locale, .. } => {
+            let printer = match (format, *rt) {
+                (None, _) => Cow::Borrowed(*formatter),
+                (Some(f), es_data::range::RangeType::Date) => Cow::Owned(custom_date_formatter(f, *locale)?),
+                // the field type has no date formatter whose locale the
+                // requested format would take
+                (Some(_), _) => {
+                    return Err(BuildError::NotSupported(format!(
+                        "a [format] for the [{ty}] field [{name}] in [fields] is not supported yet"
+                    )))
+                }
+            };
+            source(None, SourceParse::Range { ty: *rt, coerce: *coerce, field: formatter, printer })
+        }
     })
 }
 
@@ -789,6 +808,54 @@ impl SourceParse {
             SourceParse::Ip => {
                 let addr = es_data::inet::for_string(&java_to_string(v)).map_err(|_| Bad::Ignore)?;
                 Fetched::Str(es_data::inet::to_addr_string(addr))
+            }
+            SourceParse::Range { ty, coerce, field, printer } => {
+                use es_data::range::RangeType;
+                let Value::Map(m) = v else {
+                    // InetAddresses.parseCidr, then toCidrString
+                    let (addr, prefix) = es_data::inet::parse_cidr(&java_to_string(v)).map_err(|_| Bad::Ignore)?;
+                    return Ok(Some(Fetched::Str(format!("{}/{prefix}", es_data::inet::to_addr_string(addr)))));
+                };
+                let mut entries = Vec::with_capacity(m.entries.len());
+                for (key, bound) in &m.entries {
+                    // a null bound fails parseValue (and so the value)
+                    if matches!(bound, Value::Null) {
+                        return Err(Bad::Ignore);
+                    }
+                    let formatted = match ty {
+                        RangeType::Integer => Value::Integer((parse_integer(bound, NumberType::Integer, *coerce)? as i32).to_string()),
+                        RangeType::Long => Value::Integer(parse_integer(bound, NumberType::Long, *coerce)?.to_string()),
+                        RangeType::Float => Value::Raw(es_data::java_fmt::java_float(parse_float(bound, FloatType::Float)?)),
+                        RangeType::Double => {
+                            let d = object_to_double(bound)?;
+                            if !d.is_finite() {
+                                return Err(Bad::Ignore);
+                            }
+                            Value::Double(d)
+                        }
+                        RangeType::Ip => {
+                            let addr = es_data::inet::for_string(&java_to_string(bound)).map_err(|_| Bad::Ignore)?;
+                            Value::Str(es_data::inet::to_addr_string(addr))
+                        }
+                        RangeType::Date => {
+                            let ms = field
+                                .parse_date_math_now(
+                                    &java_to_string(bound),
+                                    es_data::date::Now::Indexing,
+                                    false,
+                                    es_data::date::Resolution::Milliseconds,
+                                    0,
+                                )
+                                .map_err(|e| match e {
+                                    es_data::date::DateMathError::Unsupported(m) => Bad::NotSupported(m),
+                                    _ => Bad::Ignore,
+                                })?;
+                            Value::Str(printer.format_millis(ms).map_err(|_| Bad::Ignore)?)
+                        }
+                    };
+                    entries.push((key.clone(), formatted));
+                }
+                Fetched::Source(Value::Map(crate::update::JMap { entries, hashed: true }))
             }
         }))
     }

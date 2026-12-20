@@ -45,6 +45,7 @@ pub mod numeric_points;
 pub mod points;
 pub mod points_writer;
 pub mod priority_queue;
+pub mod range_field;
 mod points_writer_nd;
 pub mod output;
 pub mod positions;

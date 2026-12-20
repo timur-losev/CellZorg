@@ -243,6 +243,63 @@ impl<'a> JavaObject<'a> {
     }
 }
 
+/// NumberType.parse(value, coerce = false) of the numeric range field
+/// types (RangeType.parseValue): INTEGER, LONG, FLOAT and DOUBLE.
+pub(crate) fn range_type_bound(ty: es_data::range::RangeType, v: &Value) -> Result<es_data::range::Bound, DslError> {
+    use es_data::range::{Bound, RangeType};
+    let o = JavaObject::of(v)?;
+    let decimal = |d: f64| -> Result<(), DslError> {
+        if d % 1.0 != 0.0 {
+            return Err(illegal_argument(format!("Value [{}] has a decimal part", o.display())));
+        }
+        Ok(())
+    };
+    Ok(match ty {
+        RangeType::Integer => {
+            let d = o.to_double()?;
+            if d < i32::MIN as f64 || d > i32::MAX as f64 {
+                return Err(illegal_argument(format!("Value [{}] is out of range for an integer", o.display())));
+            }
+            decimal(d)?;
+            Bound::Int(match o {
+                // Number.intValue
+                Integer(i) => i,
+                Long(l) => l as i32,
+                BigInteger(u) => u as i32,
+                _ => d as i32,
+            })
+        }
+        // objectToLong(value, false)
+        RangeType::Long => Bound::Long(match o {
+            Long(l) => l,
+            Integer(i) => i64::from(i),
+            _ => {
+                let d = o.to_double()?;
+                if d < i64::MIN as f64 || d > i64::MAX as f64 {
+                    return Err(illegal_argument(format!("Value [{}] is out of range for a long", o.display())));
+                }
+                decimal(d)?;
+                numbers_to_long(&o.string_value())?
+            }
+        }),
+        RangeType::Float => {
+            let f = o.to_float()?;
+            if !f.is_finite() {
+                return Err(illegal_argument(format!("[float] supports only finite values, but got [{}]", java_float(f))));
+            }
+            Bound::Float(f)
+        }
+        RangeType::Double => {
+            let d = o.to_double()?;
+            if !d.is_finite() {
+                return Err(illegal_argument(format!("[double] supports only finite values, but got [{}]", java_double(d))));
+            }
+            Bound::Double(d)
+        }
+        RangeType::Date | RangeType::Ip => unreachable!("not a numeric range type"),
+    })
+}
+
 /// Numbers.newBigDecimal: BigDecimal(String) of at most 1000 characters.
 fn new_big_decimal(s: &str) -> Result<JavaDecimal, DslError> {
     if s.chars().count() > 1000 {

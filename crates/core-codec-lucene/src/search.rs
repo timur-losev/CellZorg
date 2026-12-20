@@ -183,6 +183,10 @@ pub enum Query {
     /// PointRangeQuery over 1D points of any width: packed lower and upper
     /// values (sortable bytes), inclusive; constant score 1.0
     PointRange { field: String, lower: Vec<u8>, upper: Vec<u8> },
+    /// RangeFieldQuery over the ranges of a range field (one dimension:
+    /// points of two dimensions): `range` is the query's packed [min,
+    /// max]; the docs with a range in `relation` to it; constant score 1.0
+    RangeField { field: String, range: Vec<u8>, relation: crate::range_field::RangeRelation },
     /// PointInSetQuery over 1D points: the docs with a point equal to one
     /// of the packed values; constant score 1.0
     PointSet { field: String, points: Vec<Vec<u8>> },
@@ -704,6 +708,7 @@ fn build_scorers(
         Query::LongRange { .. }
         | Query::IntRange { .. }
         | Query::PointRange { .. }
+        | Query::RangeField { .. }
         | Query::PointSet { .. }
         | Query::MatchAll
         | Query::MatchNone
@@ -1264,6 +1269,18 @@ fn eval_leaf(
             range_matches(seg, field, &sortable_int(*lo), &sortable_int(*hi), boost)
         }
         Query::PointRange { field, lower, upper } => range_matches(seg, field, lower, upper, boost),
+        Query::RangeField { field, range, relation } => {
+            let mut out = Matches::new();
+            check_point_width(seg, field, range.len() / 2)?;
+            if let Some(points) = seg.points(field)? {
+                for (value, doc) in points {
+                    if crate::range_field::range_matches(*relation, range, &value) {
+                        out.insert(doc, boost);
+                    }
+                }
+            }
+            Ok(out)
+        }
         Query::PointSet { field, points } => {
             let mut out = Matches::new();
             let Some(first) = points.first() else {

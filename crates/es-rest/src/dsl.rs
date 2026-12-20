@@ -181,6 +181,9 @@ pub enum FieldKind {
     /// a key of a flattened field (`root.key`, KeyedFlattenedFieldType):
     /// queries run against the root's keyed field (flattened_query.rs)
     FlattenedKeyed,
+    /// the range field types (RangeFieldType, range_query.rs) and a
+    /// date_range's formatter (the default one for the other types)
+    Range(es_data::range::RangeType, &'static es_data::date::DateFormatter),
     Unmapped,
     Unsupported,
 }
@@ -248,7 +251,8 @@ impl MappedField {
 /// The names of the field types a mapping served here holds.
 const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
-    "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened",
+    "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
+    "double_range", "date_range", "ip_range",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -649,7 +653,10 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             }
             continue;
         }
-        if !matches!(f.kind, FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip) {
+        if !matches!(
+            f.kind,
+            FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip | FieldKind::Range(..)
+        ) {
             continue;
         }
         if let Some(m) = mapping.lookup(path) {
@@ -673,10 +680,28 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
         "boolean" => FieldKind::Boolean,
         "date" | "date_nanos" => date_kind(ty, def),
         "ip" => FieldKind::Ip,
-        other => match NumberType::from_name(other) {
-            Some(t) => FieldKind::Number(t),
+        other => match (NumberType::from_name(other), es_data::range::RangeType::from_name(other)) {
+            (Some(t), _) => FieldKind::Number(t),
+            (_, Some(r)) => range_kind(r, def),
             _ => FieldKind::Unsupported,
         },
+    }
+}
+
+/// A range field's kind: a date_range's formatter from the `format` and
+/// `locale` its mapping source shows (the defaults when absent).
+fn range_kind(ty: es_data::range::RangeType, def: &Value) -> FieldKind {
+    if ty != es_data::range::RangeType::Date {
+        return FieldKind::Range(ty, es_data::date::default_formatter());
+    }
+    let format = def.get("format").and_then(Value::as_str).unwrap_or(es_data::date::DEFAULT_FORMAT);
+    let locale = match def.get("locale").and_then(Value::as_str) {
+        None => Some(es_data::java_time::Locale::English),
+        Some(l) => es_data::date::parse_locale(l),
+    };
+    match locale.map(|l| es_data::date::mapped_formatter(format, l)) {
+        Some(Ok(f)) => FieldKind::Range(ty, f),
+        _ => FieldKind::Unsupported,
     }
 }
 
@@ -1368,6 +1393,11 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     let points = field_lookup(field, types)? == Lookup::Terms;
                     crate::ip_query::terms_query(field, arr, points).map_err(to_query_failure)?
                 }
+                // MappedFieldType.termsQuery: the termQuery of each value
+                FieldKind::Range(rt, formatter) => {
+                    let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+                    default_terms_query(arr, |v| crate::range_query::term_query(field, rt, indexed, formatter, v))?
+                }
                 FieldKind::Unmapped => Query::MatchNone,
                 // MappedFieldType.termsQuery: the termQuery of each value,
                 // which these two refuse
@@ -1416,8 +1446,17 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             let (field, spec) = single_field("range", body)?;
             let field = types.resolve(field);
             let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
-            check_keys("range", o, KeyStyle::Manual, &["gte", "gt", "lte", "lt", "format", "boost", "_name"], &["time_zone", "relation"])?;
+            check_keys(
+                "range",
+                o,
+                KeyStyle::Manual,
+                &["gte", "gt", "lte", "lt", "format", "boost", "_name", "relation"],
+                &["time_zone"],
+            )?;
             let (boost, name) = standard_fields("range", o, body)?;
+            // RangeQueryBuilder.relation: checked as the query is parsed;
+            // only the range field types read it
+            let relation = o.get("relation").map(crate::range_query::parse_relation).transpose()?;
             let forced = range_format(o)?;
             let kind = types.kind(field);
             let unbounded = {
@@ -1449,6 +1488,24 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     let points = field_lookup(field, types)? == Lookup::Terms;
                     let bounds = range_bounds(o);
                     crate::ip_query::range_query(field, bounds.from, bounds.to, points).map_err(to_query_failure)?
+                }
+                // RangeFieldType.rangeQuery: an end's inclusion is kept
+                // whether or not it has a value; the query's format, else
+                // the field's, reads a date
+                FieldKind::Range(rt, formatter) => {
+                    let (mut from, mut to): (crate::range_query::RangeEnd, crate::range_query::RangeEnd) = ((None, true), (None, true));
+                    for (key, v) in o {
+                        let value = (!v.is_null()).then_some(v);
+                        match key.as_str() {
+                            "gt" | "gte" => from = (value, key == "gte"),
+                            "lt" | "lte" => to = (value, key == "lte"),
+                            _ => {}
+                        }
+                    }
+                    let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+                    let parser = forced.as_ref().unwrap_or(formatter);
+                    let relation = relation.unwrap_or(core_codec_lucene::range_field::RangeRelation::Intersects);
+                    crate::range_query::range_query(field, rt, indexed, parser, from, to, relation)?
                 }
                 FieldKind::Boolean => {
                     let bounds = range_bounds(o);
@@ -1965,6 +2022,10 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             let points = field_lookup(field, types)? == Lookup::Terms;
             crate::ip_query::term_query(field, value, points).map_err(to_query_failure)
         }
+        FieldKind::Range(rt, formatter) => {
+            let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+            crate::range_query::term_query(field, rt, indexed, formatter, value)
+        }
         FieldKind::Unmapped => Ok(Query::MatchNone),
         // TimeSeriesIdFieldType and TimeSeriesRoutingHashFieldType.termQuery
         // (an IllegalArgumentException SearchExecutionContext.toQuery wraps)
@@ -2152,10 +2213,11 @@ fn date_bound(
     parse_date_in(parser, &text, round_up, resolution)
 }
 
-/// JavaDateMathParser.parse, then Resolution.convert: a date without math
-/// (date math, "now" or "||", is not ported yet), its failure a
-/// parse_exception that repeats the formatter's message, an instant beyond
-/// a long (or outside the nanosecond range) an illegal_argument_exception.
+/// JavaDateMathParser.parse, then Resolution.convert: a date and its date
+/// math ("now" is not served: the request's fixed current time is not
+/// kept yet), its failure a parse_exception that repeats the formatter's
+/// message, an instant beyond a long (or outside the nanosecond range) an
+/// illegal_argument_exception.
 pub(crate) fn parse_date_in(
     parser: &es_data::date::DateFormatter,
     text: &str,
@@ -2163,10 +2225,7 @@ pub(crate) fn parse_date_in(
     resolution: es_data::date::Resolution,
 ) -> Result<i64, DslError> {
     use es_data::date::DateMathError;
-    if text.starts_with("now") || text.contains("||") {
-        return Err(unsupported(format!("date math [{text}] is not supported yet")));
-    }
-    parser.parse_date_math(text, round_up, resolution).map_err(|e| match e {
+    parser.parse_date_math_now(text, es_data::date::Now::Unsupported, round_up, resolution, 0).map_err(|e| match e {
         DateMathError::Parse(reason, _) => err("parse_exception", reason),
         DateMathError::Convert(e) => err("illegal_argument_exception", e.message()),
         DateMathError::Unsupported(m) => unsupported(m),
@@ -2244,6 +2303,19 @@ pub(crate) fn text_range_query(
         FieldKind::FlattenedKeyed => {
             let keyed = types.flattened_key(field).expect("a key");
             keyed.range(lower, upper, include_lower, include_upper)
+        }
+        // a null relation: RangeType.createRangeQuery's intersects
+        FieldKind::Range(rt, formatter) => {
+            let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+            crate::range_query::range_query(
+                field,
+                rt,
+                indexed,
+                formatter,
+                (lower_value.as_ref(), include_lower),
+                (upper_value.as_ref(), include_upper),
+                core_codec_lucene::range_field::RangeRelation::Intersects,
+            )
         }
         FieldKind::Keyword if types.mapped(field).is_some_and(|m| m.type_name == "flattened") => {
             let indexed = types.mapped(field).is_some_and(|m| m.indexed);

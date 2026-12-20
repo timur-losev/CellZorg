@@ -19,6 +19,7 @@ pub mod java_codec;
 pub mod java_fmt;
 pub mod java_time;
 pub mod json;
+pub mod range;
 pub mod mapping;
 pub mod mapping_merge;
 pub mod mapping_source;

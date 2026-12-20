@@ -22,6 +22,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parameters, defaults, null_value)
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (parameters, validators)
+//   server/src/main/java/org/elasticsearch/index/mapper/RangeFieldMapper.java (parameters, setupFieldType)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java (lenient values)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (root parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
@@ -228,6 +229,17 @@ pub enum LeafKind {
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
     GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
     DenseVector(Box<dense_vector::DenseVector>),
+    /// RangeFieldMapper: `coerce` (explicit, else index.mapping.coerce);
+    /// `format` and `locale` as given (a date_range's formatter built from
+    /// both; other range types only refuse a format other than the
+    /// default)
+    Range {
+        ty: crate::range::RangeType,
+        coerce: bool,
+        format: String,
+        locale: Locale,
+        formatter: &'static DateFormatter,
+    },
     /// FlattenedFieldMapper: the leaf values of an object, indexed as
     /// keywords under the field's name and, prefixed with their key, under
     /// `<name>._keyed`
@@ -298,6 +310,7 @@ impl LeafKind {
             LeafKind::Binary => "binary",
             LeafKind::MatchOnlyText => "match_only_text",
             LeafKind::GeoPoint { .. } => "geo_point",
+            LeafKind::Range { ty, .. } => ty.name(),
             LeafKind::DenseVector(_) => "dense_vector",
             LeafKind::Flattened(_) => "flattened",
         }
@@ -1243,6 +1256,12 @@ impl Mapping {
                     if !given {
                         *ignore_malformed = d.ignore_malformed;
                     }
+                    if !coerce_given {
+                        *coerce = d.coerce;
+                    }
+                }
+                // RangeFieldMapper.COERCE_SETTING
+                LeafKind::Range { coerce, .. } => {
                     if !coerce_given {
                         *coerce = d.coerce;
                     }
@@ -2355,7 +2374,8 @@ pub(crate) fn template_mapper(
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
-    "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened",
+    "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened", "integer_range", "long_range",
+    "float_range", "double_range", "date_range", "ip_range",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -2614,6 +2634,10 @@ const IP_PARAMS: &[&str] = &[
     "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "null_value", "script",
     "on_script_error", "meta", "time_series_dimension",
 ];
+/// RangeFieldMapper.Builder.getParameters
+const RANGE_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "coerce", "format", "locale", "meta",
+];
 const BINARY_PARAMS: &[&str] = &["meta", "store", "doc_values", "multi_value", "nullability", "on_failure"];
 /// FlattenedFieldMapper.Builder.getParameters
 const FLATTENED_PARAMS: &[&str] = &[
@@ -2742,6 +2766,13 @@ fn parse_leaf(
             "match_only_text" => LeafKind::MatchOnlyText,
             "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true },
             "flattened" => LeafKind::Flattened(Box::default()),
+            "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => LeafKind::Range {
+                ty: crate::range::RangeType::from_name(ty).expect("a range type"),
+                coerce: true,
+                format: crate::date::DEFAULT_FORMAT.to_string(),
+                locale: Locale::English,
+                formatter: crate::date::default_formatter(),
+            },
             _ => return unknown_type(ty, name),
         },
         index: ty != "binary",
@@ -2764,6 +2795,7 @@ fn parse_leaf(
         "geo_point" => GEO_POINT_PARAMS,
         "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
         "flattened" => FLATTENED_PARAMS,
+        "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => RANGE_PARAMS,
         _ => NUMBER_PARAMS,
     };
     let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet");
@@ -3004,7 +3036,7 @@ fn parse_leaf(
                 }
             }
             // explicit parameters: given = configured
-            ("coerce", LeafKind::Number { coerce, .. } | LeafKind::FloatingPoint { coerce, .. }) => {
+            ("coerce", LeafKind::Number { coerce, .. } | LeafKind::FloatingPoint { coerce, .. } | LeafKind::Range { coerce, .. }) => {
                 *coerce = bool_param(v, k)?;
                 f.echo.explicit_coerce = true;
                 configured.push("coerce");
@@ -3055,10 +3087,10 @@ fn parse_leaf(
                 }
             }
             // Parameter.stringParam: the formatter is built with the locale
-            ("format", LeafKind::Date { format, .. }) => *format = java_text(v),
+            ("format", LeafKind::Date { format, .. } | LeafKind::Range { format, .. }) => *format = java_text(v),
             // LocaleUtils.parse: "" and "root" are Locale.ROOT, "en" the
             // default ENGLISH; the others need texts this port lacks
-            ("locale", LeafKind::Date { locale, .. }) => match crate::date::parse_locale(&java_text(v)) {
+            ("locale", LeafKind::Date { locale, .. } | LeafKind::Range { locale, .. }) => match crate::date::parse_locale(&java_text(v)) {
                 Some(l) => *locale = l,
                 None => {
                     format_supported = false;
@@ -3260,6 +3292,28 @@ fn parse_leaf(
             }
         }
     }
+    if let (LeafKind::Range { ty, format, locale, formatter, .. }, true) = (&mut f.kind, format_supported) {
+        // RangeFieldMapper.Builder.setupFieldType: a configured format
+        // (other than the default) is a date_range's only (the message
+        // prints the RangeType enum's name)
+        if format != crate::date::DEFAULT_FORMAT {
+            if *ty != crate::range::RangeType::Date {
+                pending.build(iae(format!(
+                    "field [{name}] of type [range] should not define a dateTimeFormatter unless it is a DATE type"
+                )));
+            } else {
+                // DateFormatter.forPattern(format).withLocale(locale)
+                match crate::date::mapped_formatter(format, *locale) {
+                    Ok(built) => *formatter = built,
+                    Err(FormatError::Unsupported(m)) => pending.unsupported(m),
+                    Err(FormatError::Invalid(m, cause)) => {
+                        let nested = cause.map(|c| ("illegal_argument_exception", c)).into_iter().collect();
+                        pending.build(MappingError { nested, ..MappingError::parse_iae(format!("Failed to parse mapping: {m}")) });
+                    }
+                }
+            }
+        }
+    }
     if let (LeafKind::Ip { null_value, .. }, Some(t)) = (&mut f.kind, f.echo.null_value_text.clone()) {
         // IpFieldMapper.Builder.parseNullValue
         match crate::inet::for_string(&t) {
@@ -3341,7 +3395,8 @@ fn parse_flattened_properties(
             return Err(mpe(format!("[fields] (multi-fields) is not supported on properties of flattened field [{name}]")));
         }
         let sub_full = format!("{full}.{key}");
-        if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
+        // a range sub-field of a flattened field is not served yet
+        if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) && crate::range::RangeType::from_name(&ty).is_none() {
             out.push(parse_leaf(&sub_full, key, &ty, def, false, pending)?);
         } else {
             pending.unsupported(format!("field type [{ty}] on field [{sub_full}] is not supported yet"));

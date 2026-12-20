@@ -416,6 +416,10 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                     "can't sort on geo_point or point field without using specific sorting feature, like geo_distance",
                 ))
             }
+            // RangeFieldType.fielddataBuilder's sortField
+            LeafKind::Range { .. } => {
+                return Err(EsException::illegal_argument(format!("Sorting by range field [{field}] is not supported")))
+            }
             LeafKind::DenseVector(_) => {
                 return Err(EsException::illegal_argument(format!(
                     "Field [{field}] of type [dense_vector] doesn't support sort"

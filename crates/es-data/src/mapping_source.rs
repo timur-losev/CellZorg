@@ -386,6 +386,29 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
             time_series(f, &mut put);
         }
+        // RangeFieldMapper.Builder: format and locale never serialized but
+        // for a date_range
+        LeafKind::Range { ty, coerce, format, locale, .. } => {
+            put_index(m, f, &mut put);
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if f.store {
+                put("store", true.into());
+            }
+            if e.explicit_coerce {
+                put("coerce", (*coerce).into());
+            }
+            if *ty == crate::range::RangeType::Date {
+                if format != crate::date::DEFAULT_FORMAT {
+                    put("format", format.clone().into());
+                }
+                if *locale != crate::java_time::Locale::English {
+                    put("locale", crate::date::locale_string(*locale).into());
+                }
+            }
+            meta(e, &mut put);
+        }
         // FieldMapper.Builder.toXContent: the configured parameters in
         // getParameters order
         LeafKind::MatchOnlyText => {

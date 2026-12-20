@@ -395,12 +395,23 @@ enum FieldLoader {
     /// the values ignore_above left out when it may leave any out, and
     /// the loaders of its mapped sub-fields (each named by its key)
     Flattened { leaf: String, full: String, ignored: Option<String>, subs: Vec<FieldLoader> },
+    /// RangeFieldMapper's BinaryDocValuesSyntheticFieldLoader: the
+    /// ranges of the field's one binary doc value, each Range.toXContent
+    Range {
+        leaf: String,
+        full: String,
+        ty: crate::range::RangeType,
+        formatter: &'static crate::date::DateFormatter,
+    },
 }
 
 impl FieldLoader {
     fn full(&self) -> &str {
         match self {
-            FieldLoader::Composite { full, .. } | FieldLoader::CustomBinary { full, .. } | FieldLoader::Flattened { full, .. } => full,
+            FieldLoader::Composite { full, .. }
+            | FieldLoader::CustomBinary { full, .. }
+            | FieldLoader::Flattened { full, .. }
+            | FieldLoader::Range { full, .. } => full,
         }
     }
 
@@ -408,9 +419,10 @@ impl FieldLoader {
     /// leaf name is its key, dots and all).
     fn with_leaf(mut self, name: &str) -> FieldLoader {
         match &mut self {
-            FieldLoader::Composite { leaf, .. } | FieldLoader::CustomBinary { leaf, .. } | FieldLoader::Flattened { leaf, .. } => {
-                *leaf = name.to_string()
-            }
+            FieldLoader::Composite { leaf, .. }
+            | FieldLoader::CustomBinary { leaf, .. }
+            | FieldLoader::Flattened { leaf, .. }
+            | FieldLoader::Range { leaf, .. } => *leaf = name.to_string(),
         }
         self
     }
@@ -419,7 +431,7 @@ impl FieldLoader {
     /// binary field names).
     fn doc_values_fields(&self, out: &mut (Vec<String>, Vec<String>, Vec<String>)) {
         match self {
-            FieldLoader::CustomBinary { full, .. } => out.2.push(full.clone()),
+            FieldLoader::CustomBinary { full, .. } | FieldLoader::Range { full, .. } => out.2.push(full.clone()),
             FieldLoader::Flattened { full, subs, .. } => {
                 out.1.push(format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX));
                 for sub in subs {
@@ -476,6 +488,18 @@ impl FieldLoader {
                     let bytes = raw.get(pos..pos + len).ok_or_else(corrupt)?;
                     pos += len;
                     values.push(json::string(&xcontent_data::base64(bytes)));
+                }
+                let count = values.len();
+                (leaf, values, count)
+            }
+            FieldLoader::Range { leaf, full, ty, formatter } => {
+                let Some(raw) = doc.binary.get(full) else {
+                    return Ok(None);
+                };
+                let ranges = crate::range::decode_ranges(*ty, raw).map_err(SynthError::Corrupt)?;
+                let mut values = Vec::with_capacity(ranges.len());
+                for r in &ranges {
+                    values.push(r.to_xcontent(*ty, Some(formatter)).map_err(SynthError::Unsupported)?);
                 }
                 let count = values.len();
                 (leaf, values, count)
@@ -845,6 +869,15 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         LeafKind::Binary => {
             if f.doc_values {
                 Ok(Support::Native(FieldLoader::CustomBinary { leaf, full }))
+            } else {
+                Ok(Support::Fallback)
+            }
+        }
+        // RangeFieldMapper.syntheticSourceSupport: native over the doc
+        // values, else a fallback
+        LeafKind::Range { ty, formatter, .. } => {
+            if f.doc_values {
+                Ok(Support::Native(FieldLoader::Range { leaf, full, ty: *ty, formatter }))
             } else {
                 Ok(Support::Fallback)
             }

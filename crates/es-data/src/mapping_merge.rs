@@ -244,6 +244,17 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             dimension,
             metric,
         ],
+        // RangeFieldMapper.Builder: coerce is updateable, the date
+        // formatter's format and locale are not
+        LeafKind::Range { format, locale, .. } => vec![
+            index,
+            Param::flag("doc_values", Equal, f.doc_values),
+            store,
+            Param::updateable("coerce"),
+            Param::new("format", Equal, format.as_str()),
+            Param::new("locale", Equal, crate::date::locale_string(*locale)),
+            Param::updateable("meta"),
+        ],
         // merged by dense_vector::merge
         LeafKind::DenseVector(_) => Vec::new(),
         // FlattenedFieldMapper.Builder: Parameter.docValuesParam is a plain

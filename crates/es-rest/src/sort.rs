@@ -765,6 +765,8 @@ enum Kind {
     Date { formatter: &'static DateFormatter, locale: Locale, resolution: Resolution },
     Boolean,
     Binary,
+    /// RangeFieldType (BinaryIndexFieldData with a sortField that refuses)
+    Range,
     /// MatchOnlyTextFieldType without doc values
     MatchOnlyText,
     GeoPoint,
@@ -790,6 +792,7 @@ impl Kind {
             LeafKind::Boolean { .. } => Kind::Boolean,
             LeafKind::Ip { .. } => Kind::Ip,
             LeafKind::Binary => Kind::Binary,
+            LeafKind::Range { .. } => Kind::Range,
             LeafKind::MatchOnlyText => Kind::MatchOnlyText,
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
@@ -846,6 +849,7 @@ fn anonymous(ty: &str) -> Result<Resolved, EsException> {
         "boolean" => (Kind::Boolean, true),
         "ip" => (Kind::Ip, true),
         "binary" => (Kind::Binary, false),
+        "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => (Kind::Range, true),
         "match_only_text" => (Kind::MatchOnlyText, false),
         "geo_point" => (Kind::GeoPoint, true),
         "dense_vector" => (Kind::DenseVector, false),
@@ -1036,6 +1040,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     // fieldData.sortField: the comparator source
     let (ty, source) = match &resolved.kind {
         Kind::Binary => return Err(EsException::illegal_argument("can't sort on binary field")),
+        Kind::Range => return Err(EsException::illegal_argument(format!("Sorting by range field [{name}] is not supported"))),
         Kind::GeoPoint => {
             return Err(EsException::illegal_argument(
                 "can't sort on geo_point or point field without using specific sorting feature, like geo_distance",

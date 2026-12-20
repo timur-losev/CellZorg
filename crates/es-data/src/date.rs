@@ -6,6 +6,7 @@
 //     DecimalSeparator,TimezonePresence,ParseResult}.java
 //   server/src/main/java/org/elasticsearch/common/time/DateUtils.java (toLongMillis, toLong, toInstant,
 //     toMilliSeconds, toNanoSeconds), and index/mapper/DateFieldMapper.java (Resolution)
+//   server/src/main/java/org/elasticsearch/common/time/JavaDateMathParser.java (parse, parseMath)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -1422,13 +1423,61 @@ impl DateFormatter {
         resolution: Resolution,
         offset: i32,
     ) -> Result<i64, DateMathError> {
+        let (seconds, nano) = self.parse_instant_at(text, round_up, offset)?;
+        resolution.of_instant(seconds, nano).map_err(DateMathError::Convert)
+    }
+
+    /// JavaDateMathParser.parse: "now" and what follows it, a date and the
+    /// math after its "||", or a date alone (parse_date_math_at); the math
+    /// applied at the fixed offset `offset` (UTC when the parser has no
+    /// time zone), then Resolution.convert.
+    pub fn parse_date_math_now(
+        &self,
+        text: &str,
+        now: Now,
+        round_up: bool,
+        resolution: Resolution,
+        offset: i32,
+    ) -> Result<i64, DateMathError> {
+        let (seconds, nano, math) = if text.starts_with("now") {
+            match now {
+                // the supplier throws; parse wraps what it throws
+                Now::Indexing => {
+                    return Err(DateMathError::Parse(
+                        "could not read the current timestamp".into(),
+                        Some(DateParseError::IllegalArgument("now is not used at indexing time".into())),
+                    ));
+                }
+                Now::Unsupported => {
+                    return Err(DateMathError::Unsupported(format!(
+                        "date math [{}] is not supported yet",
+                        truncate_for_error(text)
+                    )));
+                }
+            }
+        } else {
+            match text.find("||") {
+                None => return self.parse_date_math_at(text, round_up, resolution, offset),
+                Some(i) => {
+                    let (seconds, nano) = self.parse_instant_at(&text[..i], false, offset)?;
+                    (seconds, nano, &text[i + 2..])
+                }
+            }
+        };
+        let (seconds, nano) = date_math(math, seconds, nano, round_up, offset)?;
+        resolution.of_instant(seconds, nano).map_err(DateMathError::Convert)
+    }
+
+    /// JavaDateMathParser.parseDateTime: the instant (epoch second, nano)
+    /// of a date without math.
+    fn parse_instant_at(&self, text: &str, round_up: bool, offset: i32) -> Result<(i64, i64), DateMathError> {
         if text.is_empty() {
             return Err(DateMathError::Parse("cannot parse empty datetime".into(), None));
         }
         let parsed = if round_up { self.round_up_parse(text) } else { self.parse(text) };
         let zoned = parsed.and_then(|a| date_formatters::from(&a, Locale::Root, &Zone::offset(offset)));
         match zoned {
-            Ok(z) => z.to_value(resolution).map_err(DateMathError::Convert),
+            Ok(z) => Ok((z.epoch_second(), z.time.nano as i64)),
             Err(DateParseError::Unsupported(m)) => Err(DateMathError::Unsupported(m)),
             Err(e) => Err(DateMathError::Parse(
                 format!(
@@ -1444,6 +1493,179 @@ impl DateFormatter {
 }
 
 /// Why JavaDateMathParser rejected a date.
+/// What "now" reads in date math (JavaDateMathParser.parse's LongSupplier).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    /// a mapper parsing a document: its supplier throws "now is not used
+    /// at indexing time"
+    Indexing,
+    /// a request whose fixed current time this port does not hold yet
+    Unsupported,
+}
+
+/// JavaDateMathParser.parseMath at a fixed offset: each operation (`+`n
+/// unit, `-`n unit, `/`unit) applied in turn to the date-time at that
+/// offset; a rounding that rounds up ends one millisecond before the next
+/// unit. Years and months keep the day of month where the month allows
+/// it (LocalDate.plusMonths' resolvePreviousValid); the other units move
+/// the instant.
+fn date_math(math: &str, seconds: i64, nano: i64, round_up: bool, offset: i32) -> Result<(i64, i64), DateMathError> {
+    let quoted = truncate_for_error(math);
+    let parse_error = |m: String| DateMathError::Parse(m, None);
+    let chars: Vec<char> = math.chars().collect();
+    let local = seconds + offset as i64;
+    let mut day = local.div_euclid(86_400);
+    let mut second_of_day = local.rem_euclid(86_400);
+    let mut nano = nano;
+    // LocalDate's year range: beyond it java.time throws DateTimeException
+    let in_range = |day: i64| (-999_999_999..=999_999_999).contains(&Date::of_epoch_day(day).year);
+    let beyond = || DateMathError::Unsupported(format!("date math [{quoted}] beyond the year range is not supported yet"));
+    let plus_months = |day: i64, months: i64| -> Result<i64, DateMathError> {
+        let d = Date::of_epoch_day(day);
+        let total = (d.year * 12 + d.month as i64 - 1).checked_add(months).ok_or_else(beyond)?;
+        let (year, month) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
+        if !(-999_999_999..=999_999_999).contains(&year) {
+            return Err(beyond());
+        }
+        let dom = d.day.min(crate::java_time::days_in_month(year, month));
+        Ok(crate::java_time::epoch_day(year, month, dom))
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        let (round, sign) = match c {
+            '/' => (true, 1i64),
+            '+' => (false, 1),
+            '-' => (false, -1),
+            _ => return Err(parse_error(format!("operator not supported for date math [{quoted}]"))),
+        };
+        if i >= chars.len() {
+            return Err(parse_error(format!("truncated date math [{quoted}]")));
+        }
+        // Character.isDigit and Integer.parseInt also read the decimal
+        // digits of other scripts; ASCII digits only here (FEATURE_MATRIX)
+        let num: i64 = if !chars[i].is_ascii_digit() {
+            1
+        } else {
+            let from = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i >= chars.len() {
+                return Err(parse_error(format!("truncated date math [{quoted}]")));
+            }
+            let digits: String = chars[from..i].iter().collect();
+            match digits.parse::<i32>() {
+                Ok(n) => n as i64,
+                Err(_) => return Err(parse_error(format!("invalid number in date math [{quoted}]"))),
+            }
+        };
+        if round && num != 1 {
+            return Err(parse_error(format!("rounding `/` can only be used on single unit types [{quoted}]")));
+        }
+        let unit = chars[i];
+        i += 1;
+        let n = sign * num;
+        match unit {
+            'y' => {
+                if round {
+                    let d = Date::of_epoch_day(day);
+                    day = crate::java_time::epoch_day(d.year, 1, 1);
+                    (second_of_day, nano) = (0, 0);
+                    if round_up {
+                        day = plus_months(day, 12)?;
+                    }
+                } else {
+                    day = plus_months(day, n.checked_mul(12).ok_or_else(beyond)?)?;
+                }
+            }
+            'M' => {
+                if round {
+                    let d = Date::of_epoch_day(day);
+                    day = crate::java_time::epoch_day(d.year, d.month, 1);
+                    (second_of_day, nano) = (0, 0);
+                    if round_up {
+                        day = plus_months(day, 1)?;
+                    }
+                } else {
+                    day = plus_months(day, n)?;
+                }
+            }
+            'w' => {
+                if round {
+                    // TemporalAdjusters.previousOrSame(MONDAY)
+                    day -= Date::of_epoch_day(day).day_of_week() - 1;
+                    (second_of_day, nano) = (0, 0);
+                    if round_up {
+                        day += 7;
+                    }
+                } else {
+                    day += n * 7;
+                }
+            }
+            'd' => {
+                if round {
+                    (second_of_day, nano) = (0, 0);
+                    if round_up {
+                        day += 1;
+                    }
+                } else {
+                    day += n;
+                }
+            }
+            'h' | 'H' => {
+                if round {
+                    second_of_day -= second_of_day % 3_600;
+                    nano = 0;
+                    if round_up {
+                        second_of_day += 3_600;
+                    }
+                } else {
+                    second_of_day += n * 3_600;
+                }
+            }
+            'm' => {
+                if round {
+                    second_of_day -= second_of_day % 60;
+                    nano = 0;
+                    if round_up {
+                        second_of_day += 60;
+                    }
+                } else {
+                    second_of_day += n * 60;
+                }
+            }
+            's' => {
+                if round {
+                    nano = 0;
+                    if round_up {
+                        second_of_day += 1;
+                    }
+                } else {
+                    second_of_day += n;
+                }
+            }
+            _ => {
+                return Err(parse_error(format!("unit [{unit}] not supported for date math [{quoted}]")));
+            }
+        }
+        if round && round_up {
+            // minus one millisecond: the largest inclusive value
+            nano -= 1_000_000;
+        }
+        // normalize the time of day into the date
+        second_of_day += nano.div_euclid(1_000_000_000);
+        nano = nano.rem_euclid(1_000_000_000);
+        day += second_of_day.div_euclid(86_400);
+        second_of_day = second_of_day.rem_euclid(86_400);
+        if !in_range(day) {
+            return Err(beyond());
+        }
+    }
+    Ok((day * 86_400 + second_of_day - offset as i64, nano))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DateMathError {
     /// ElasticsearchParseException (parse_exception): its reason and the
@@ -1525,6 +1747,63 @@ pub fn locale_string(l: Locale) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    /// JavaDateMathParserTests (testBasicMath, testMultipleAdjustments,
+    /// testRounding at UTC and fixed offsets, testIllegalMathFormat)
+    #[test]
+    fn date_math_applies_its_operations() {
+        let f = DateFormatter::for_pattern("strict_date_optional_time||epoch_millis").unwrap();
+        let at = |text: &str, round_up: bool, offset: i32| {
+            f.parse_date_math_now(text, Now::Indexing, round_up, Resolution::Milliseconds, offset).unwrap()
+        };
+        let millis = |text: &str| f.parse_date_math(text, false, Resolution::Milliseconds).unwrap();
+        for (math, expected) in [
+            ("2014-11-18||+y", "2015-11-18"),
+            ("2014-11-18||-2y", "2012-11-18"),
+            ("2014-11-18||+3M", "2015-02-18"),
+            ("2014-11-18||-M", "2014-10-18"),
+            ("2014-11-18||+1w", "2014-11-25"),
+            ("2014-11-18||-3w", "2014-10-28"),
+            ("2014-11-18||+22d", "2014-12-10"),
+            ("2014-11-18||-423d", "2013-09-21"),
+            ("2014-11-18T14:27:32||+60s", "2014-11-18T14:28:32"),
+            ("2014-11-18T14:27:32||-3600s", "2014-11-18T13:27:32"),
+            ("2014-11-18||+1M-1M", "2014-11-18"),
+            ("2014-11-18||+1M-1m", "2014-12-17T23:59"),
+            ("2014-11-18||-1m+1M", "2014-12-17T23:59"),
+            ("2014-11-18||+1M/M", "2014-12-01"),
+            ("2014-11-18||+1M/M+1h", "2014-12-01T01"),
+            ("2014-01-31||+1M", "2014-02-28"),
+            ("2016-02-29||+1y", "2017-02-28"),
+        ] {
+            assert_eq!(at(math, false, 0), millis(expected), "{math}");
+        }
+        for (math, down, up) in [
+            ("2014-11-18||/y", "2014-01-01", "2014-12-31T23:59:59.999"),
+            ("2014-11-18||/M", "2014-11-01", "2014-11-30T23:59:59.999"),
+            ("2014-11-18||/w", "2014-11-17", "2014-11-23T23:59:59.999"),
+            ("2014-11-18||/d", "2014-11-18", "2014-11-18T23:59:59.999"),
+            ("2014-11-18T14:27:32||/m", "2014-11-18T14:27", "2014-11-18T14:27:59.999"),
+            ("2014-11-18T14:27:32||/s", "2014-11-18T14:27:32", "2014-11-18T14:27:32.999"),
+        ] {
+            assert_eq!(at(math, false, 0), millis(down), "{math}");
+            assert_eq!(at(math, true, 0), millis(up), "{math}");
+        }
+        // the rounding happens at the parser's offset
+        assert_eq!(at("2014-11-18||/w", false, 3_600), millis("2014-11-16T23:00:00.000Z"));
+        assert_eq!(at("2014-11-18||/w", false, -3_600), millis("2014-11-17T01:00:00.000Z"));
+        let fail = |text: &str| match f.parse_date_math_now(text, Now::Indexing, false, Resolution::Milliseconds, 0) {
+            Err(DateMathError::Parse(m, _)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(fail("2014-11-18||*5"), "operator not supported for date math [*5]");
+        assert_eq!(fail("2014-11-18||/2m"), "rounding `/` can only be used on single unit types [/2m]");
+        assert_eq!(fail("2014-11-18||+2a"), "unit [a] not supported for date math [+2a]");
+        assert_eq!(fail("2014-11-18||+12"), "truncated date math [+12]");
+        assert_eq!(fail("2014-11-18||-"), "truncated date math [-]");
+        assert_eq!(fail("2014-11-18||+99999999999d"), "invalid number in date math [+99999999999d]");
+        assert_eq!(fail("now+1d"), "could not read the current timestamp");
+    }
     use super::*;
 
     fn f(p: &str) -> DateFormatter {

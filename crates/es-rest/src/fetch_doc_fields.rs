@@ -215,6 +215,10 @@ enum DocValue {
     /// KeyedFlattenedFieldData: the SORTED_SET values of a flattened
     /// field's keyed field under one key (`key\0`), the key stripped
     Keyed { field: String, prefix: Vec<u8> },
+    /// RangeFormattedDocValues: the ranges of a range field's BINARY doc
+    /// value, each Range.toDocValueMap (a date_range's bounds printed by
+    /// DocValueFormat.DateTime in milliseconds at UTC)
+    Range { field: String, ty: es_data::range::RangeType, printer: Option<DateFormatter> },
 }
 
 /// One leaf's doc values of a field, by document.
@@ -317,7 +321,9 @@ impl DocFieldsPlan {
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
-                    DocValue::Binary(field) => LeafColumn::Binary(seg.binary_dv_by_doc(field).map_err(internal)?),
+                    DocValue::Binary(field) | DocValue::Range { field, .. } => {
+                        LeafColumn::Binary(seg.binary_dv_by_doc(field).map_err(internal)?)
+                    }
                     DocValue::Index(_) => LeafColumn::Constant,
                 })
             })
@@ -388,7 +394,12 @@ pub(crate) fn check_doc_value_limit(count: usize, max: usize) -> Result<(), EsEx
 fn display(fm: &FieldMapping) -> Result<Display, EsException> {
     Ok(match &fm.kind {
         // a flattened field stores nothing
-        LeafKind::Text { .. } | LeafKind::Keyword { .. } | LeafKind::MatchOnlyText | LeafKind::Flattened(_) => Display::Text,
+        // a range stores Range.toString
+        LeafKind::Text { .. }
+        | LeafKind::Keyword { .. }
+        | LeafKind::MatchOnlyText
+        | LeafKind::Flattened(_)
+        | LeafKind::Range { .. } => Display::Text,
         LeafKind::Number { .. } => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
@@ -492,6 +503,15 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             BuildError::Invalid(m) => EsException::illegal_argument(m),
             BuildError::NotSupported(m) => EsException::not_supported(m),
         })?),
+        // RangeFieldType.docValueFormat: a date_range's formatter, or the
+        // requested format with its locale
+        (LeafKind::Range { ty: es_data::range::RangeType::Date, formatter, .. }, None) => Some((*formatter).clone()),
+        (LeafKind::Range { ty: es_data::range::RangeType::Date, locale, .. }, Some(custom)) => {
+            Some(custom_date_formatter(custom, *locale).map_err(|e| match e {
+                BuildError::Invalid(m) => EsException::illegal_argument(m),
+                BuildError::NotSupported(m) => EsException::not_supported(m),
+            })?)
+        }
         (LeafKind::Number { .. } | LeafKind::FloatingPoint { .. }, Some(_)) => {
             // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
             return Err(EsException::not_supported(format!(
@@ -524,6 +544,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             DocValue::Date { field, printer: date_printer.expect("a date printer"), resolution: *resolution }
         }
         LeafKind::Binary => DocValue::Binary(field),
+        LeafKind::Range { ty, .. } => DocValue::Range { field, ty: *ty, printer: date_printer },
         // the root's own doc values, written when it indexes terms
         // (hasRootDocValues); else RootFlattenedFromKeyedFieldData
         LeafKind::Flattened(_) if fm.index => DocValue::Terms { field, ip: false },
@@ -610,6 +631,38 @@ impl DocValue {
                     _ => Vec::new(),
                 }
             }
+            (DocValue::Range { ty, printer, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
+                Some(bytes) => {
+                    use crate::update::{JMap, Value};
+                    use es_data::range::Bound;
+                    let ranges = es_data::range::decode_ranges(*ty, bytes).map_err(EsException::internal)?;
+                    let bound = |b: Bound| -> Result<Value, EsException> {
+                        Ok(match b {
+                            Bound::Long(v) if *ty == es_data::range::RangeType::Date => {
+                                let p = printer.as_ref().expect("a date_range printer");
+                                Value::Str(
+                                    crate::aggs::date_value_string_in(p, v, Resolution::Milliseconds)
+                                        .map_err(crate::action::dsl_exception)?,
+                                )
+                            }
+                            Bound::Int(v) => Value::Integer(v.to_string()),
+                            Bound::Long(v) => Value::Integer(v.to_string()),
+                            Bound::Float(f) => Value::Raw(es_data::java_fmt::java_float(f)),
+                            Bound::Double(d) => Value::Double(d),
+                            Bound::Ip(b) => Value::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(&b))),
+                        })
+                    };
+                    let mut out = Vec::with_capacity(ranges.len());
+                    for r in ranges {
+                        let gte = if r.from == ty.min_value() { Value::Null } else { bound(r.from)? };
+                        let lte = if r.to == ty.max_value() { Value::Null } else { bound(r.to)? };
+                        let entries = vec![("gte".to_string(), gte), ("lte".to_string(), lte)];
+                        out.push(Fetched::Source(Value::Map(JMap { entries, hashed: false })));
+                    }
+                    out
+                }
+                None => Vec::new(),
+            },
             (DocValue::Binary(_), LeafColumn::Binary(Some(values))) => match &values[doc] {
                 Some(bytes) => binary_values(bytes)?
                     .into_iter()

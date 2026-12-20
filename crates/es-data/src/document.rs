@@ -44,6 +44,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldParser.java (parse, parseObject,
 //     parseFieldValue, addField, addNull: mapped sub-fields), FlattenedFieldMapper.java (parseCreateField)
 //   server/src/main/java/org/elasticsearch/index/mapper/FallbackPostMapper.java (parseField)
+//   server/src/main/java/org/elasticsearch/index/mapper/RangeFieldMapper.java (parseCreateField, parseRange,
+//     BinaryRangesDocValuesField), RangeType.java (parseFrom, parseTo, createFields)
 //   (NumberFieldMapper.java also: HALF_FLOAT parse, validateFiniteValue and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/IndexType.java (skippers; the mappers' standard-mode rule)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
@@ -249,6 +251,9 @@ struct BinaryDv {
     slot: usize,
     count_slot: Option<usize>,
     values: Vec<Vec<u8>>,
+    /// RangeFieldMapper.BinaryRangesDocValuesField: the ranges of a range
+    /// field (`values` unused)
+    ranges: Option<(crate::range::RangeType, Vec<crate::range::Range>)>,
 }
 
 struct Ctx<'a> {
@@ -702,7 +707,7 @@ impl Ctx<'_> {
         let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
         count.dv_skip_index = true;
         self.fields.push(count);
-        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value] });
+        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ranges: None });
     }
 
     fn add_ignored(&mut self, name: &str) {
@@ -772,11 +777,30 @@ impl Ctx<'_> {
     /// BinaryFieldMapper.indexValue: the first value adds the field (its
     /// place in the document), later values join it.
     fn add_binary_doc_value(&mut self, name: &str, value: Vec<u8>) {
-        if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_none() && self.fields[dv.slot].name == name) {
+        if let Some(dv) = self
+            .binary_dv
+            .iter_mut()
+            .find(|dv| dv.count_slot.is_none() && dv.ranges.is_none() && self.fields[dv.slot].name == name)
+        {
             dv.values.push(value);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value] });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ranges: None });
+        self.fields.push(DocField::new(name));
+    }
+
+    /// RangeType.createFields' doc value: the document's
+    /// BinaryRangesDocValuesField of the field (getByKey), added where the
+    /// first range stands; later ranges join its set.
+    fn add_range_doc_value(&mut self, name: &str, ty: crate::range::RangeType, range: crate::range::Range) {
+        let fields = &self.fields;
+        if let Some((_, ranges)) =
+            self.binary_dv.iter_mut().find(|dv| dv.ranges.is_some() && fields[dv.slot].name == name).and_then(|dv| dv.ranges.as_mut())
+        {
+            ranges.push(range);
+            return;
+        }
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ranges: Some((ty, vec![range])) });
         self.fields.push(DocField::new(name));
     }
 
@@ -1236,6 +1260,10 @@ fn time_series_post_parse(
 /// Lucene document gathered.
 fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<BinaryDv>) {
     for dv in binary_dv {
+        if let Some((ty, ranges)) = &dv.ranges {
+            fields[dv.slot].doc_value = Some(DocValue::Binary(crate::range::encode_ranges(*ty, ranges)));
+            continue;
+        }
         match dv.count_slot {
             None => fields[dv.slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(dv.values))),
             Some(count_slot) => {
@@ -1849,7 +1877,7 @@ fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynam
 /// FieldMapper.supportsParsingObject: the field types that take an object
 /// as a value.
 fn parses_object(f: &FieldMapping) -> bool {
-    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::Flattened(_))
+    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::Flattened(_) | LeafKind::Range { .. })
 }
 
 /// ObjectMapper.hasMappedFieldsWithPrefix: a field of the object is named
@@ -2503,7 +2531,17 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     // a flattened value fails at the token its parser stands on (the
     // object past the depth limit, the leaf value)
     let mut node = node;
+    // the parser stands on a range's closing bracket: the preview reads
+    // nothing ("null")
+    let mut at_end = false;
     let result = match &f.kind {
+        LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, at)| {
+            match at {
+                Some(n) => node = n,
+                None => at_end = true,
+            }
+            cause
+        }),
         LeafKind::Flattened(fl) => match parse_flattened(ctx, f, fl, node) {
             // what this port does not serve is not a parse failure (a
             // mapped sub-field's failure is wrapped like any other: the
@@ -2518,11 +2556,14 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     };
     result.map_err(|cause| {
         let shown = match (&f.kind, &node.val) {
+            _ if at_end => "null".to_string(),
             // Jackson hands out the number as the type last read from it: a
             // float field read a decimal token as a float
-            (LeafKind::FloatingPoint { ty: FloatType::Float, .. }, JVal::Num { raw, is_int: false }) => {
-                crate::java_fmt::java_float(raw.parse::<f32>().expect("a JSON number"))
-            }
+            (
+                LeafKind::FloatingPoint { ty: FloatType::Float, .. }
+                | LeafKind::Range { ty: crate::range::RangeType::Float, .. },
+                JVal::Num { raw, is_int: false },
+            ) => crate::java_fmt::java_float(raw.parse::<f32>().expect("a JSON number")),
             (_, v) => preview(v),
         };
         let mut e = DocError::parsing(
@@ -2969,6 +3010,191 @@ fn text_of(node: &Node) -> Result<String, DocError> {
     })
 }
 
+/// RangeType.parseFrom (`from`) or parseTo of one bound: NumberType.parse
+/// with the field's coerce, a date through the field's date math parser
+/// (rounding up an exclusive `from` and an inclusive `to`; "now" refused),
+/// an address; an exclusive bound moved in by one step.
+fn parse_range_bound(
+    ty: crate::range::RangeType,
+    coerce: bool,
+    formatter: &crate::date::DateFormatter,
+    node: &Node,
+    from: bool,
+    included: bool,
+) -> Result<crate::range::Bound, DocError> {
+    use crate::range::{Bound, RangeType};
+    // Jackson's numeric accessors on a token that is not a number
+    let not_numeric = |node: &Node| {
+        let token = match &node.val {
+            JVal::Bool(true) => "VALUE_TRUE",
+            JVal::Bool(false) => "VALUE_FALSE",
+            v => v.token_name(),
+        };
+        DocError::new(
+            "x_content_parse_exception",
+            format!("[{}] Current token ({token}) not numeric, can not use numeric value accessors", node.location()),
+        )
+    };
+    let value = match ty {
+        RangeType::Integer | RangeType::Long => {
+            let nt = if ty == RangeType::Integer { NumberType::Integer } else { NumberType::Long };
+            let v = match &node.val {
+                JVal::Str(s) => integer_from_string(s, coerce, nt)?,
+                JVal::Num { raw, is_int } => integer_from_number(raw, *is_int, coerce, nt, &node.location())?,
+                _ => return Err(not_numeric(node)),
+            };
+            if ty == RangeType::Integer {
+                Bound::Int(v as i32)
+            } else {
+                Bound::Long(v)
+            }
+        }
+        RangeType::Float | RangeType::Double => {
+            let ft = if ty == RangeType::Float { FloatType::Float } else { FloatType::Double };
+            let v = match &node.val {
+                JVal::Str(s) => floating_from_string(s, coerce, ft)?,
+                JVal::Num { raw, .. } => floating_from_number(raw, ft),
+                _ => return Err(not_numeric(node)),
+            };
+            let v = validate_finite(v, ft)?;
+            if ty == RangeType::Float {
+                Bound::Float(v as f32)
+            } else {
+                Bound::Double(v)
+            }
+        }
+        RangeType::Date => {
+            let text = text_of(node)?;
+            let round_up = if from { !included } else { included };
+            let ms = formatter
+                .parse_date_math_now(&text, crate::date::Now::Indexing, round_up, crate::date::Resolution::Milliseconds, 0)
+                .map_err(|e| match e {
+                    crate::date::DateMathError::Parse(reason, cause) => {
+                        let mut out = DocError::new("parse_exception", reason);
+                        out.caused_by = cause.map(|c| Box::new(date_error(&c)));
+                        out
+                    }
+                    crate::date::DateMathError::Convert(c) => date_error(&c),
+                    crate::date::DateMathError::Unsupported(m) => DocError::new("feature_not_supported", m),
+                })?;
+            Bound::Long(ms)
+        }
+        RangeType::Ip => {
+            let text = text_of(node)?;
+            Bound::Ip(crate::inet::for_string(&text).map_err(DocError::iae)?.encode())
+        }
+    };
+    let moved = match (included, from) {
+        (true, _) => Ok(value),
+        (false, true) => ty.next_up(value),
+        (false, false) => ty.next_down(value),
+    };
+    moved.map_err(|(t, m)| DocError::new(t, m))
+}
+
+/// RangeFieldMapper.parseCreateField: a range (an object of gt/gte/lt/lte,
+/// or an ip_range's CIDR string), then RangeType.createFields: the range
+/// as a two-dimension point (Lucene's checks failing the document), its
+/// doc value, its stored Range.toString. A failure comes with the node
+/// the parser stood on (None: the range's closing bracket).
+fn parse_range_field<'n>(ctx: &mut Ctx, f: &FieldMapping, node: &'n Node) -> Result<(), (DocError, Option<&'n Node>)> {
+    use crate::range::{Bound, Range, RangeType};
+    let LeafKind::Range { ty, coerce, formatter, .. } = &f.kind else {
+        unreachable!("a range field")
+    };
+    let (ty, coerce) = (*ty, *coerce);
+    let name = f.full_path.as_str();
+    let range = match &node.val {
+        JVal::Null => return Ok(()),
+        // parseIpRangeFromCidr
+        JVal::Str(s) if ty == RangeType::Ip => {
+            let (lower, upper) = crate::inet::ip_range_from_cidr(s).map_err(|(t, m)| (DocError::new(t, m), Some(node)))?;
+            Range { from: Bound::Ip(lower.encode()), to: Bound::Ip(upper.encode()), include_from: true, include_to: true }
+        }
+        JVal::Obj(entries) => {
+            let (mut parsed_from, mut parsed_to) = (None, None);
+            let (mut include_from, mut include_to) = (true, true);
+            for (k, v) in entries {
+                match k.as_str() {
+                    "gt" | "gte" => {
+                        include_from = k == "gte";
+                        if !matches!(v.val, JVal::Null) {
+                            let b = parse_range_bound(ty, coerce, formatter, v, true, include_from).map_err(|e| (e, Some(v)))?;
+                            parsed_from = Some(b);
+                        }
+                    }
+                    "lt" | "lte" => {
+                        include_to = k == "lte";
+                        if !matches!(v.val, JVal::Null) {
+                            let b = parse_range_bound(ty, coerce, formatter, v, false, include_to).map_err(|e| (e, Some(v)))?;
+                            parsed_to = Some(b);
+                        }
+                    }
+                    _ => {
+                        return Err((
+                            DocError::parsing(&v.location(), format!("error parsing field [{name}], with unknown parameter [{k}]")),
+                            Some(v),
+                        ))
+                    }
+                }
+            }
+            let ends = |e: (&str, String)| (DocError::new(e.0, e.1), None);
+            let from = match parsed_from {
+                Some(b) => b,
+                None => ty.default_from(include_from).map_err(ends)?,
+            };
+            let to = match parsed_to {
+                Some(b) => b,
+                None => ty.default_to(include_to).map_err(ends)?,
+            };
+            Range { from, to, include_from, include_to }
+        }
+        _ => {
+            // parser.currentName(): the value's field name, none for an
+            // array element
+            let current = if ctx.array_parent { "null" } else { name.rsplit('.').next().unwrap_or(name) };
+            return Err((
+                DocError::parsing(&node.location(), format!("error parsing field [{name}], expected an object but got {current}")),
+                Some(node),
+            ));
+        }
+    };
+    // getRangeField: LongRange, IntRange, FloatRange, DoubleRange,
+    // InetAddressRange (their verifyAndEncode)
+    let point = if f.index {
+        use core_codec_lucene::range_field as rf;
+        let encoded = match (range.from, range.to) {
+            (Bound::Int(a), Bound::Int(b)) => rf::encode_int_range(a, b),
+            (Bound::Long(a), Bound::Long(b)) => rf::encode_long_range(a, b),
+            (Bound::Float(a), Bound::Float(b)) => rf::encode_float_range(a, b, crate::java_fmt::java_float),
+            (Bound::Double(a), Bound::Double(b)) => rf::encode_double_range(a, b, crate::java_fmt::java_double),
+            (Bound::Ip(a), Bound::Ip(b)) => rf::encode_inet_range(&a, &b),
+            _ => unreachable!("bounds of one type"),
+        };
+        Some(encoded.map_err(|m| (DocError::iae(m), None))?)
+    } else {
+        None
+    };
+    if f.doc_values {
+        ctx.add_range_doc_value(name, ty, range);
+    }
+    if let Some(p) = point {
+        let mut field = DocField::new(name);
+        field.point = Some(p);
+        field.point_dims = 2;
+        ctx.fields.push(field);
+    }
+    if f.store {
+        let mut stored = DocField::new(name);
+        stored.stored = Some(StoredW::Str(range.to_java_string(ty)));
+        ctx.fields.push(stored);
+    }
+    if !f.doc_values && (f.index || f.store) {
+        ctx.add_to_field_names(name);
+    }
+    Ok(())
+}
+
 /// FlattenedFieldMapper.parseCreateField; a failure comes with the node
 /// the parser stood on (FieldMapper.parse previews the value read from
 /// there).
@@ -3298,6 +3524,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
     let name = f.full_path.as_str();
     match &f.kind {
         LeafKind::Flattened(fl) => parse_flattened(ctx, f, fl, node).map_err(|(cause, _)| cause)?,
+        LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, _)| cause)?,
         LeafKind::Keyword { ignore_above, null_value, norms, index_options, normalizer, .. } => {
             let value = match &node.val {
                 JVal::Null => null_value.clone(),
