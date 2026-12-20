@@ -217,6 +217,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-20 | every option of `match`, `match_bool_prefix`, the fuzzy query, `minimum_should_match` and `adjust_pure_negative`, sloppy phrases, multi-term rewrites against the reader (deac28a) | 1389 (53.5%): no regressions; 7 new passes, six in `search/310_match_bool_prefix` and the doc-values fuzzy query of `search/390_doc_values_search` |
 | 2026-12-20 | `match_phrase_prefix`: prefixes expanded against the reader, `max_expansions`, `slop`, zero-term and synonym handling (7f67862) | 1389 (53.5%): no regressions and no new passes; the suites do not test `match_phrase_prefix` beyond what passed before, and the HTTP cases (`match-phrase-prefix.json`) compare 145 of 145 |
 | 2026-12-20 | `multi_match`: every type, fields and patterns with boosts, `cross_fields` groups by analyzer, `tie_breaker`, the builder's checks and messages (195440a) | 1398 (53.9%): no regressions, 9 new passes (the `multi_match` tests of search/310_match_bool_prefix); the HTTP cases (`multi-match.json`) compare 233 of 233 |
+| 2026-12-20 | `combined_fields`: BM25F over the fields, the fields' analyzers and similarities checked, synonyms and token graphs, `zero_terms_query`, the builder's checks and messages (e42d5ed) | 1399 (53.9%): no regressions, 1 new pass (search/360_combined_fields) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
