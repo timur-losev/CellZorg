@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 2634854 (YAML run 59), with term vectors: the `term_vector` mapping parameter, the Lucene90 term vectors files (byte-identical to Elasticsearch's at flush, merge and index sort), and the `_termvectors` and `_mtermvectors` APIs.*
+*Last updated 2026-12-20, at commit 2634854 (YAML run 59), with term vectors: the `term_vector` mapping parameter, the Lucene90 term vectors files (byte-identical to Elasticsearch's at flush, merge and index sort), and the `_termvectors` and `_mtermvectors` APIs. Since then, index creation and document writes wait for active shard copies as Elasticsearch does on one node; run 60 will count it.*
 
 | Measure | Value |
 |---|---|
@@ -114,10 +114,9 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Waiting for active shard copies (`wait_for_active_shards` above one
-   copy: a single node waits out the timeout and answers
-   `shards_acknowledged: false`, as Elasticsearch does) and required
-   routing (`_routing.required`).
+1. Required routing (`_routing.required`) and the translog index
+   settings (`index.translog.*`: durability, sync interval, flush and
+   generation thresholds, retention).
 2. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
