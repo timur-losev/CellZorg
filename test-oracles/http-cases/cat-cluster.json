@@ -1,0 +1,336 @@
+[
+ {
+  "method": "GET",
+  "path": "/_cat/master",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?v",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?help",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?format=json",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?h=ip,host&v",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?h=h,n&v",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?local=true&v",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?s=node:desc,ip&v",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?h=*&v",
+  "mask": [
+   "[A-Za-z0-9_\\-]{22}",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?local=nope"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?master_timeout=bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/master?bogus=1"
+ },
+ {
+  "method": "POST",
+  "path": "/_cat/master"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?format=json",
+  "mask": [
+   ",?\\{[^{}]*\"attr\":\"(transform\\.config_version|ml\\.config_version|xpack\\.installed)\"[^{}]*\\}",
+   "^\\[(<masked>)*,?",
+   "(<masked>)*\\]$",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?format=json&h=*",
+  "mask": [
+   ",?\\{[^{}]*\"attr\":\"(transform\\.config_version|ml\\.config_version|xpack\\.installed)\"[^{}]*\\}",
+   "^\\[(<masked>)*,?",
+   "(<masked>)*\\]$",
+   "yaml-node|spike-node",
+   "\"id\":\"[^\"]*\"",
+   "\"pid\":\"\\d+\"",
+   "\"port\":\"\\d+\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?format=json&h=attr.name,attr.value",
+  "mask": [
+   ",?\\{[^{}]*\"attr\\.name\":\"(transform\\.config_version|ml\\.config_version|xpack\\.installed)\"[^{}]*\\}",
+   "^\\[(<masked>)*,?",
+   "(<masked>)*\\]$"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?format=json&h=name,i,h,attr&local=true",
+  "mask": [
+   ",?\\{[^{}]*\"attr\":\"(transform\\.config_version|ml\\.config_version|xpack\\.installed)\"[^{}]*\\}",
+   "^\\[(<masked>)*,?",
+   "(<masked>)*\\]$",
+   "yaml-node|spike-node"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?full_id=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/nodeattrs?local=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?v&h=*"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?include_bootstrap=true&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?format=json"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?s=component&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?h=n,c,v,d&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?local=false&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?include_bootstrap=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/plugins?s=nope"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?format=json"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?local=true&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?h=o,t,p,s&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?local=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/pending_tasks?master_timeout=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/pending_tasks"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/pending_tasks?local=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/pending_tasks?local=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/pending_tasks?master_timeout=1s"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/pending_tasks?pretty"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/pending_tasks?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?format=json"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?local=true&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?h=repoId,t&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?local=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/_all?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/_ALL?format=json"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/*?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-*?v&h=*"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-repo"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-a,zz-b*,zz-c,-zz-d"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/-zz-x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-*,-zz-x?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/,"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-r?ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots?ignore_unavailable=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-a,zz-b"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-r,?v"
+ }
+]

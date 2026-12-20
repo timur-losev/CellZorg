@@ -274,7 +274,8 @@ const SERVED_APIS: &[&str] = &[
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
-    "cat.shards", "cat.segments",
+    "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
+    "cat.repositories", "cat.snapshots", "cluster.pending_tasks",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -561,6 +562,9 @@ impl Node {
                 ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))
             }
             ("GET", ["_cluster", "health"]) => ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r))),
+            ("GET", ["_cluster", "pending_tasks"]) => {
+                ("cluster.pending_tasks", Box::new(|r| crate::cat_cluster::pending_tasks(self, r)))
+            }
             ("GET", ["_cluster", "health", index]) => {
                 bind(r, &[("index", index)]);
                 ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r)))
@@ -788,6 +792,20 @@ impl Node {
                 ("cat.segments", Box::new(|r| crate::cat_segments::cat_segments(self, r)))
             }
             ("GET", ["_cat", "health"]) => ("cat.health", Box::new(|r| crate::cat_actions::health(self, r))),
+            ("GET", ["_cat", "master"]) => ("cat.master", Box::new(|r| crate::cat_cluster::master(self, r))),
+            ("GET", ["_cat", "nodeattrs"]) => ("cat.nodeattrs", Box::new(|r| crate::cat_cluster::nodeattrs(self, r))),
+            ("GET", ["_cat", "plugins"]) => ("cat.plugins", Box::new(|r| crate::cat_cluster::plugins(self, r))),
+            ("GET", ["_cat", "pending_tasks"]) => {
+                ("cat.pending_tasks", Box::new(|r| crate::cat_cluster::cat_pending_tasks(self, r)))
+            }
+            ("GET", ["_cat", "repositories"]) => {
+                ("cat.repositories", Box::new(|r| crate::cat_cluster::repositories(self, r)))
+            }
+            ("GET", ["_cat", "snapshots"]) => ("cat.snapshots", Box::new(|r| crate::cat_cluster::snapshots(self, r))),
+            ("GET", ["_cat", "snapshots", repository]) => {
+                bind(r, &[("repository", repository)]);
+                ("cat.snapshots", Box::new(|r| crate::cat_cluster::snapshots(self, r)))
+            }
             ("GET", ["_cat", "templates"]) => ("cat.templates", Box::new(|r| crate::cat_actions::templates(self, r))),
             ("GET", ["_cat", "templates", name]) => {
                 bind(r, &[("name", name)]);
