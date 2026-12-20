@@ -197,6 +197,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-20 | histogram and date_histogram (4e221ca) | 1002 (38.6%): no regressions; 1 new pass: `search/240_date_nanos` 'date histogram aggregation with date and date_nanos mapping'. The histogram tests themselves sit in the aggregations module's corpus (54 of 641, from 46) |
 | 2026-12-20 | cluster state and nodes info (3a505eb) | 1029 (39.7%): no regressions; 27 new passes: `cluster.state` 10_basic (2), 20_filtering (10) and 30_expand_wildcards (3), `nodes.info` 10_basic (2), 30_settings (1) and 50_metrics (9). The 7 nodes.info tests still failing read the JVM, thread pool and transport sections (DIVERGENCES D-0034) |
 | 2026-12-20 | desired nodes (88a4151) | 1072 (41.3%): no regressions; 43 new passes: `cluster.desired_nodes` 10_basic (40) and 20_dry_run (3). The 11 tests of 11_old_format and one of 20_dry_run are skipped by their prerequisites |
+| 2026-12-20 | field capabilities (7ac17f8) | 1096 (42.2%): no regressions; 24 new passes: `field_caps` 10_basic (14), 20_meta, 30_index_filter, 40_time_series (2), 60_non_empty_fields and 70_index_mode, and `tsdb` 05_dimension_and_metric_in_non_tsdb_index (1) and 110_field_caps (3). The 13 field_caps tests still failing create indices with runtime mappings (50_fieldtype_filter) or passthrough objects (80_passthrough), which are not supported yet |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
