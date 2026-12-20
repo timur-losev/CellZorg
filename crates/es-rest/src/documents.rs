@@ -835,6 +835,7 @@ pub fn execute_writes(
         }
         let total = 1 + svc.number_of_replicas();
         let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
+        let bulk_started = std::time::Instant::now();
         // TransportShardBulkAction: the items in order, an update item
         // translated against the shard as the items before it left it
         let mut results: Vec<Result<(WriteResult, Option<String>), EsException>> = Vec::with_capacity(list.len());
@@ -871,6 +872,19 @@ pub fn execute_writes(
             for r in results.iter_mut() {
                 *r = Err(e.clone());
             }
+        }
+        // ShardBulkStats.afterBulk: BulkShardRequest.totalSizeInBytes
+        // counts index sources and update items' partial documents
+        let size: usize = list
+            .iter()
+            .map(|(_, item, _, _)| match &item.update {
+                Some(u) => u.doc_size_in_bytes(),
+                None if item.delete => 0,
+                None => item.source.len(),
+            })
+            .sum();
+        if let Ok(m) = svc.shard_metrics(shard) {
+            m.after_bulk(size as i64, bulk_started.elapsed());
         }
         // the last operation written (a noop writes none)
         let max_seq_no = results
@@ -957,6 +971,7 @@ fn execute_update(
     loop {
         match prepare(&update, svc)? {
             Prepared::Noop { version, seq_no, primary_term, get } => {
+                svc.shard_metrics(shard)?.noop_update();
                 return Ok((WriteResult { id: update.id.clone(), version, seq_no, primary_term, result: DocResult::Noop }, get));
             }
             Prepared::Index(translated) => {
@@ -1265,19 +1280,28 @@ pub(crate) fn shard_get(
     if refresh && !realtime {
         svc.refresh_shard(shard_id)?;
     }
-    let found = {
-        let mut shard = svc.shard(shard_id)?;
-        let r = if realtime { shard.engine.get_with(id, stored_fields) } else { shard.engine.get_from_searcher(id) };
-        r.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id))?
-    };
+    let mut shard = svc.shard(shard_id)?;
+    // ShardGetService.doGet: a get that fails (a version conflict) counts
+    // only while it runs
+    let metrics = shard.engine.metrics().clone();
+    metrics.get.current.inc(1);
+    let started = std::time::Instant::now();
+    let found = if realtime { shard.engine.get_with(id, stored_fields) } else { shard.engine.get_from_searcher(id) };
+    drop(shard);
+    let found = found.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id));
     // the engine checks a document it found
-    if let Some(g) = &found {
-        if version_type.is_version_conflict_for_reads(g.version, version) {
+    let checked = found.and_then(|found| match &found {
+        Some(g) if version_type.is_version_conflict_for_reads(g.version, version) => {
             let reason = format!("[{id}]: version conflict, {}", version_type.explain_conflict_for_reads(g.version, version));
-            return Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard_id));
+            Err(EsException::from_engine(EngineError::VersionConflict { reason }, svc.name(), svc.uuid(), shard_id))
         }
+        _ => Ok(found),
+    });
+    if let Ok(found) = &checked {
+        metrics.get_done(started, found.is_some());
     }
-    Ok(found)
+    metrics.get.current.dec(1);
+    checked
 }
 
 /// GetResult.toXContent; `source` is the source fetched (None: not

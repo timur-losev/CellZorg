@@ -71,6 +71,16 @@ pub struct Translog {
     local_checkpoint_of_safe_commit: i64,
 }
 
+/// TranslogStats' figures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranslogFigures {
+    pub operations: i64,
+    pub size_in_bytes: i64,
+    pub uncommitted_operations: i64,
+    pub uncommitted_size_in_bytes: i64,
+    pub earliest_last_modified_age: i64,
+}
+
 /// Location of an appended operation (generation, offset, size).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Location {
@@ -348,7 +358,48 @@ impl Translog {
     }
 
     pub fn total_operations(&self) -> i64 {
-        self.readers.iter().map(|r| r.checkpoint.num_ops as i64).sum::<i64>() + self.current.num_ops as i64
+        self.total_operations_by_min_gen(-1)
+    }
+
+    /// Translog.totalOperationsByMinGen
+    pub fn total_operations_by_min_gen(&self, min_gen: i64) -> i64 {
+        let mut ops: i64 = self.readers.iter().filter(|r| r.generation >= min_gen).map(|r| r.checkpoint.num_ops as i64).sum();
+        if self.current.generation >= min_gen {
+            ops += self.current.num_ops as i64;
+        }
+        ops
+    }
+
+    /// Translog.stats: operations and bytes in all, and from the
+    /// generation recovery from the safe commit needs on (uncommitted), and
+    /// the age of the oldest file.
+    pub fn stats(&self) -> TranslogFigures {
+        let uncommitted_gen = self.min_generation_for_seq_no(self.local_checkpoint_of_safe_commit + 1);
+        TranslogFigures {
+            operations: self.total_operations_by_min_gen(-1),
+            size_in_bytes: self.size_in_bytes_by_min_gen(-1),
+            uncommitted_operations: self.total_operations_by_min_gen(uncommitted_gen),
+            uncommitted_size_in_bytes: self.size_in_bytes_by_min_gen(uncommitted_gen),
+            earliest_last_modified_age: self.earliest_last_modified_age(),
+        }
+    }
+
+    /// Translog.findEarliestLastModifiedAge: now less the earliest
+    /// modification time of the generation files, never negative.
+    fn earliest_last_modified_age(&self) -> i64 {
+        let now = crate::shard::now_millis();
+        let modified = |generation: i64| -> i64 {
+            std::fs::metadata(self.dir.join(translog_file_name(generation)))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(now, |d| d.as_millis() as i64)
+        };
+        let mut earliest = now;
+        for r in &self.readers {
+            earliest = earliest.min(modified(r.generation));
+        }
+        (now - earliest.min(modified(self.current.generation))).max(0)
     }
 
     /// Operations with seq_no in [from, to], newest generation's copy of a

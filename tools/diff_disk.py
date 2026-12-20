@@ -535,6 +535,22 @@ SCENARIOS["merge"] = [
     ("forcemerge no flush", "POST", "/_forcemerge?max_num_segments=1&flush=false", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# fields new to the index after a segment was written (`x`, `s`, then the
+# soft-deletes field of the delete's tombstone): the overwrite of 1 brings
+# the soft-deletes field to the first segment's doc-values update
+# generation under that segment's next number, which `x` holds in the
+# index; the merged segment numbers every field as the index does
+SCENARIOS["merge_gen_fields"] = [
+    ("index 1", "PUT", "/_doc/1", {"n": 1, "t": "a"}, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("index 2,3, delete 9", "POST", "/_bulk", None,
+     '{"index":{"_id":"2"}}\n{"x":1}\n{"index":{"_id":"3"}}\n{"s":"three"}\n{"delete":{"_id":"9"}}\n'),
+    ("overwrite 1", "PUT", "/_doc/1", {"n": 10, "t": "b"}, None),
+    ("delete 2", "DELETE", "/_doc/2", None, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
 # many segments: max_num_segments above one packs the smallest segments
 # into merges (bin packing by size), merges cascade until the count fits
 SCENARIOS["merge_tiers"] = [

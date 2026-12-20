@@ -463,10 +463,16 @@ pub fn suggestions<'c>(unknown: &str, candidates: impl Iterator<Item = &'c str>)
     scored
 }
 
-/// BaseRestHandler.unrecognized
+/// BaseRestHandler.unrecognized for parameters.
 fn unrecognized(path: &str, invalids: &BTreeSet<&String>, candidates: &BTreeSet<&str>) -> String {
+    unrecognized_names(path, invalids, candidates, "parameter")
+}
+
+/// BaseRestHandler.unrecognized: `detail` names what was not recognized
+/// (a parameter, a metric).
+pub fn unrecognized_names(path: &str, invalids: &BTreeSet<&String>, candidates: &BTreeSet<&str>, detail: &str) -> String {
     let mut message = format!(
-        "request [{path}] contains unrecognized parameter{}: ",
+        "request [{path}] contains unrecognized {detail}{}: ",
         if invalids.len() > 1 { "s" } else { "" }
     );
     let parts: Vec<String> = invalids

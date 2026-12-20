@@ -1,0 +1,704 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-st",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-st2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-stc",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-st",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0,
+    "refresh_interval": "-1"
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-st2",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 1,
+    "refresh_interval": "-1",
+    "store.stats_refresh_interval": "0"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-stc",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": "-1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-st,zz-st2,zz-stc?wait_for_status=yellow&timeout=10s",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st2/_stats?level=shards",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st*/_stats?level=cluster",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st,zz-st2,zz-stc/_stats/docs",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats?level=CLUSTER",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/_all?level=indices",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/%20docs%20,%20",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_bulk",
+  "compare": false,
+  "raw": "{\"index\":{\"_id\":\"1\"}}\n{\"k\":\"v1\",\"n\":1,\"t\":\"text 1\"}\n{\"index\":{\"_id\":\"2\"}}\n{\"k\":\"v0\",\"n\":2,\"t\":\"text 2\"}\n{\"index\":{\"_id\":\"3\"}}\n{\"k\":\"v1\",\"n\":3,\"t\":\"text 3\"}\n{\"index\":{\"_id\":\"4\"}}\n{\"k\":\"v0\",\"n\":4,\"t\":\"text 4\"}\n{\"index\":{\"_id\":\"5\"}}\n{\"k\":\"v1\",\"n\":5,\"t\":\"text 5\"}\n"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-st/_doc/1",
+  "compare": false,
+  "body": {
+   "k": "w",
+   "n": 10
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-st/_doc/2",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_update/3",
+  "compare": false,
+  "body": {
+   "doc": {
+    "n": 3
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_update/4",
+  "compare": false,
+  "body": {
+   "doc": {
+    "n": 40
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-st/_create/5",
+  "compare": false,
+  "body": {
+   "k": "x"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_doc/1",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_doc/9",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-st2/_doc/1",
+  "compare": false,
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/indexing,get,refresh,warmer,flush,translog,docs,bulk?level=shards",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"total_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st2/_stats/translog,indexing,store",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_search",
+  "compare": false,
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "stats": [
+    "g1",
+    "g2"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_search",
+  "compare": false,
+  "body": {
+   "query": {
+    "term": {
+     "k": "v1"
+    }
+   },
+   "stats": [
+    "g1"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_search",
+  "compare": false,
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "stats": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/search?groups=g1,g2",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/search?groups=*&level=shards",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/search?groups=_all",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/search?groups=g*,nope",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_flush",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats?level=shards",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_forcemerge?max_num_segments=1",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/merge,segments,docs?include_segment_file_sizes=true",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/segments?include_unloaded_segments=true&level=shards",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/fielddata,completion?fields=k",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/fielddata?fielddata_fields=k&completion_fields=x",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/completion?completion_fields=*",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/docs,store,refresh,flush,translog?human",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+",
+   "\"[a-z_]*(time|age)[a-z_]*\":\"[^\"]*\"",
+   "\"earliest_last_modified_age\":\"[^\"]*\"",
+   "\"(size|total_size|total_data_set_size|total_auto_throttle)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats/dense_vector,sparse_vector,shard_stats",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_stats/doc,storee"
+ },
+ {
+  "method": "GET",
+  "path": "/_stats/docs?include_segment_file_sizes=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_stats/docs?fields=a"
+ },
+ {
+  "method": "GET",
+  "path": "/_stats?level=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_stats?levl=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_stats/_all,docs"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st/_stats?expand_wildcards=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope/_stats"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope*/_stats"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope/_stats?ignore_unavailable=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-st/_stats"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-stc/_doc/1",
+  "compare": false,
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-stc/_doc/2",
+  "compare": false,
+  "body": {
+   "a": 2
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-stc/_doc/1",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-stc/_close",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-stc/_stats"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-stc/_stats?forbid_closed_indices=false",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-stc/_stats/segments,docs,translog?forbid_closed_indices=false&include_unloaded_segments=true",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st*/_stats/docs",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-st*/_stats/docs?expand_wildcards=all&forbid_closed_indices=false",
+  "mask": [
+   "\"[a-z_]*_in_millis\":\\d+",
+   "\"(write_load|recent_write_load|peak_write_load|recent_search_load)\":[-0-9.E]+",
+   "\"earliest_last_modified_age\":\\d+",
+   "\"(uuid|index_uuid|history_uuid|translog_uuid|force_merge_uuid|node|id|state_path|data_path)\":\"[^\"]*\"",
+   "\"user_data\":\\{[^}]*\\}",
+   "\"timestamp\":\\d+",
+   "\"search_idle_time\":\\d+",
+   "\"store\":\\{[^}]*\\}",
+   "\"total_auto_throttle_in_bytes\":\\d+",
+   "\"version_map_memory_in_bytes\":\\d+",
+   "\"(min_|max_|average_|total_)?size_in_bytes\":\\d+",
+   "\"total_data_set_size_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-st",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-st2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-stc",
+  "compare": false
+ }
+]

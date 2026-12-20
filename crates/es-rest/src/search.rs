@@ -75,6 +75,7 @@ use crate::fetch_doc_fields::{DocFieldsPlan, LeafColumn, SourceRequest, StoredFi
 use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
+use es_index::shard_metrics::ShardMetrics;
 use es_index::settings::{search_limit, INDEX_MAX_RESULT_WINDOW, INDEX_MAX_TERMS_COUNT};
 use es_data::json::{JVal, Node as JNode};
 use es_data::synthetic::{SegmentColumns, SynthError, SyntheticSource};
@@ -128,6 +129,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "retriever",
     "terminate_after",
     "min_score",
+    "stats",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -244,6 +246,15 @@ impl Target<'_> {
                 reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
                 Ok(reader)
             }
+        }
+    }
+
+    /// The statistics counters of one shard of a managed index (a
+    /// read-only index keeps none).
+    fn metrics(&self, shard: u32) -> Option<std::sync::Arc<ShardMetrics>> {
+        match &self.source {
+            Resolved::Managed(svc) => svc.shard_metrics(shard).ok(),
+            Resolved::Static(_) => None,
         }
     }
 
@@ -587,6 +598,8 @@ struct ShardRequest {
     url_min_score: Option<f32>,
     /// docvalue_fields (FetchDocValuesContext is built with the query)
     docvalue_fields: Option<Vec<FieldAndFormat>>,
+    /// the `stats` URL parameter's groups
+    url_stats: Option<Vec<String>>,
 }
 
 impl ShardRequest {
@@ -838,6 +851,7 @@ impl Node {
             stored_fields,
             docvalue_fields,
             sort: url_sort,
+            stats: url_stats,
             track_scores: url_track_scores,
             named_queries_score,
             terminate_after: url_terminate_after,
@@ -860,6 +874,7 @@ impl Node {
             url_terminate_after,
             url_min_score,
             docvalue_fields: docvalue_fields.clone(),
+            url_stats,
         };
         // RestSearchAction / RestCountAction parse the body
         // (SearchSourceBuilder), then ActionRequest.validate runs, before
@@ -1103,12 +1118,35 @@ impl Node {
         // cannot convert, say) is a shard failure beside the others
         let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
         let mut shard_failures: Vec<EsException> = Vec::new();
+        // SearchOperationListener (ShardSearchStats) around each shard's
+        // query phase, for the shard and the request's stats groups
+        let groups = request.url_stats.clone().unwrap_or_else(|| body_stats_groups(&request.body));
+        let metrics: Vec<Option<std::sync::Arc<ShardMetrics>>> =
+            shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect();
         for (s, (&(_, t), reader)) in shards.iter().zip(readers).enumerate() {
-            match query_phase(s, t, reader) {
+            if let Some(m) = &metrics[s] {
+                m.pre_query(&groups, false);
+            }
+            let query_started = Instant::now();
+            let result = query_phase(s, t, reader);
+            if let Some(m) = &metrics[s] {
+                m.post_query(&groups, false, query_started.elapsed(), result.is_err());
+            }
+            match result {
                 Ok(r) => results.push(r),
                 Err(e) => shard_failures.push(e),
             }
         }
+        // SearchService.executeQueryPhase: the only shard of a search
+        // (without knn, which takes the DFS path) fetches right after its
+        // query, whether or not it has hits to fetch
+        let fetch_with_query = total_shards == 1 && shards.len() == 1 && knn_count == 0;
+        let record_fetch = |s: usize, took: std::time::Duration, failed: bool| {
+            if let Some(m) = &metrics[s] {
+                m.pre_fetch(&groups);
+                m.post_fetch(&groups, took, failed);
+            }
+        };
         if let Some(first) = shard_failures.first() {
             // (a skipped shard counts as successful)
             if shard_failures.len() == shards.len() && skipped == 0 {
@@ -1142,6 +1180,9 @@ impl Node {
                 _ if shards.is_empty() => r#""terminated_early":null,"#.to_string(),
                 _ => format!(r#""terminated_early":{},"#, terminated.unwrap_or(false)),
             };
+            if fetch_with_query {
+                record_fetch(0, std::time::Duration::ZERO, false);
+            }
             return Ok(Response::json(200, format!(r#"{{{terminated_json}"count":{total},{shards_json}}}"#)));
         }
 
@@ -1211,8 +1252,12 @@ impl Node {
         // and, chunked (search.fetch_phase_chunked_enabled, true by
         // default), sends its hits to the coordinating code serialized
         let serialized = total_shards > 1 || body_has_knn(&request.body);
+        // FetchSearchPhase fetches from the shards with hits in the window
+        let mut fetch_took: Vec<Option<std::time::Duration>> =
+            vec![fetch_with_query.then_some(std::time::Duration::ZERO); shards.len()];
         for w in &window {
             let (i, doc) = (w.shard, w.doc);
+            let fetch_started = Instant::now();
             let t = shards[i].1;
             let index = &targets[t].name;
             let plan = match plans.entry(t) {
@@ -1226,6 +1271,12 @@ impl Node {
                 let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref(), serialized };
                 fetch_hit(&results[i].reader, &mut stored, i, doc, w.score, extra, index, plan)
             });
+            let took = fetch_took[i].unwrap_or_default() + fetch_started.elapsed();
+            if hit.is_err() {
+                record_fetch(i, took, true);
+            } else {
+                fetch_took[i] = Some(took);
+            }
             hit_json.push(hit.map_err(|e| {
                 if shards.len() == 1 {
                     // the shard failed: its cause alone (DIVERGENCES D-0001)
@@ -1237,6 +1288,12 @@ impl Node {
                     ))
                 }
             })?);
+        }
+
+        for (s, took) in fetch_took.into_iter().enumerate() {
+            if let Some(took) = took {
+                record_fetch(s, took, false);
+            }
         }
 
         let total_hits = TotalHitsOptions {
@@ -1837,6 +1894,19 @@ fn parse_request(
                     sort_given = true;
                 }
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
+                // the stats groups the shards count the search in (read
+                // again by body_stats_groups): strings only
+                "stats" => {
+                    if let JVal::Arr(items) = &node.val {
+                        if let Some(bad) = items.iter().find(|i| !matches!(i.val, JVal::Str(_))) {
+                            return Err(EsException::parsing(
+                                bad.line,
+                                bad.column,
+                                format!("Expected [VALUE_STRING] in [stats] but found [{}]", bad.val.token_name()),
+                            ));
+                        }
+                    }
+                }
                 "search_after" => search_after = Some(sort::parse_search_after(node)?),
                 // AggregatorFactories.parseAggregators, in the body's order
                 // (body_aggs keeps the result); _source, fields and
@@ -1963,6 +2033,25 @@ fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<&'a JNode>) {
     }
 }
 
+/// The request's stats groups (SearchSourceBuilder's `stats` strings).
+fn body_stats_groups(body: &[u8]) -> Vec<String> {
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let Ok(JNode { val: JVal::Obj(fields), .. }) = body_node(body) else {
+        return Vec::new();
+    };
+    let mut groups = Vec::new();
+    for (k, v) in &fields {
+        if k == "stats" {
+            if let JVal::Arr(items) = &v.val {
+                groups = items.iter().filter_map(|i| if let JVal::Str(g) = &i.val { Some(g.clone()) } else { None }).collect();
+            }
+        }
+    }
+    groups
+}
+
 /// The body has a knn section.
 fn body_has_knn(body: &[u8]) -> bool {
     matches!(body_node(body), Ok(JNode { val: JVal::Obj(fields), .. }) if fields.iter().any(|(k, _)| k == "knn"))
@@ -2019,6 +2108,7 @@ mod tests {
             url_terminate_after: None,
             url_min_score: None,
             docvalue_fields: None,
+            url_stats: None,
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();

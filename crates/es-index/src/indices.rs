@@ -111,6 +111,8 @@ mod update_settings;
 pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
 pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
+use crate::shard_metrics::ShardMetrics;
+use crate::stats::{CommonStatsFlags, ShardStats};
 use crate::uuids::random_base64_uuid;
 
 /// MetadataCreateIndexService.MAX_INDEX_NAME_BYTES
@@ -375,6 +377,9 @@ pub struct IndexService {
     closed: AtomicBool,
     /// the copies of a closed index (NoOpEngine), by shard id
     closed_shards: Mutex<Vec<ClosedShard>>,
+    /// each shard's Store size cache, by shard id (the service is built
+    /// anew whenever its copies are, at creation, recovery, close and open)
+    store_sizes: Vec<crate::shard_stats::StoreSizeCache>,
     timers: Mutex<Timers>,
     /// why each replica copy is unassigned, by copy (every shard alike)
     unassigned: Mutex<Vec<UnassignedReplica>>,
@@ -494,6 +499,10 @@ impl IndexService {
         // state (creation, close and open replace it)
         let recovered = UnassignedReplica::now("CLUSTER_RECOVERED", "UNASSIGNED_UNEXPECTED");
         let unassigned = Mutex::new(vec![recovered; metadata.number_of_replicas() as usize]);
+        let store_interval = crate::settings::store_stats_refresh_interval(&|k| metadata.setting(k).map(str::to_string))
+            .map_err(|e| e.reason)?;
+        let store_sizes =
+            (0..metadata.number_of_shards()).map(|_| crate::shard_stats::StoreSizeCache::new(store_interval)).collect();
         Ok(IndexService {
             name: metadata.name.clone(),
             uuid: metadata.uuid().to_string(),
@@ -505,6 +514,7 @@ impl IndexService {
             shards,
             closed: AtomicBool::new(!closed_shards.is_empty()),
             closed_shards: Mutex::new(closed_shards),
+            store_sizes,
             timers: Mutex::new(Timers {
                 refresh_interval,
                 explicit_refresh,
@@ -870,11 +880,40 @@ impl IndexService {
         Ok(())
     }
 
+    /// TransportIndicesStatsAction.shardOperation on each copy this node
+    /// holds, by shard id: the started copies of an open index, the
+    /// NoOpEngine copies of a closed one.
+    pub fn shard_stats(&self, flags: &CommonStatsFlags) -> Result<Vec<(u32, ShardStats)>, EsException> {
+        if self.is_closed() {
+            let copies = self.closed_shards.lock().unwrap();
+            return copies
+                .iter()
+                .enumerate()
+                .map(|(id, c)| Ok((id as u32, crate::shard_stats::closed_shard_stats(c, &self.store_sizes[id], flags)?)))
+                .collect();
+        }
+        let mut out = Vec::with_capacity(self.shards.len());
+        for (id, cell) in self.shards.iter().enumerate() {
+            let guard = cell.shard.lock().unwrap();
+            if let Some(shard) = guard.as_ref() {
+                // RefreshListeners.pendingCount
+                let listeners = cell.waiters.load(Ordering::SeqCst) as i32;
+                out.push((id as u32, crate::shard_stats::shard_stats(shard, &self.store_sizes[id], flags, listeners)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The statistics counters of one shard.
+    pub fn shard_metrics(&self, id: u32) -> Result<Arc<ShardMetrics>, EsException> {
+        Ok(self.shard(id)?.engine.metrics().clone())
+    }
+
     /// The flush API on every shard (wait_if_ongoing=true).
     pub fn flush(&self, force: bool) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
             let mut shard = self.shard(id)?;
-            shard.engine.flush(force).map_err(|e| self.engine_error(id, e))?;
+            shard.flush(force).map_err(|e| self.engine_error(id, e))?;
             // TransportShardFlushAction, a replication action:
             // updateCheckPoints
             shard.engine.update_global_checkpoint_on_primary();
@@ -2121,7 +2160,7 @@ impl IndicesService {
                 // global checkpoint up to the max seq_no
                 shard.engine.sync_translog().map_err(|e| svc.engine_error(id as u32, e))?;
                 shard.engine.update_global_checkpoint_on_primary();
-                shard.engine.flush(true).map_err(|e| svc.engine_error(id as u32, e))?;
+                shard.flush(true).map_err(|e| svc.engine_error(id as u32, e))?;
                 guards.push(guard);
             }
             locked.push(guards);

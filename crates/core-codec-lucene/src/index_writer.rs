@@ -192,6 +192,16 @@ pub struct MergeRemap {
     pub new_ord: Option<u64>,
 }
 
+/// A merge this writer ran: OneMerge.totalNumDocs (the merged segments'
+/// maxDoc) and totalBytesSize (their SegmentCommitInfo.sizeInBytes), and
+/// how long it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRecord {
+    pub total_num_docs: i64,
+    pub total_bytes_size: i64,
+    pub took: std::time::Duration,
+}
+
 /// A document of this writer: segment ordinal (the counter value its
 /// segment name was made from) and docID within the segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -298,6 +308,20 @@ impl WriterSegment {
         }
     }
 
+    /// The files SegmentCommitInfo.files() adds to the SegmentInfo's, in
+    /// the order it adds them: live docs, doc values updates, field infos.
+    fn generation_files(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        if self.del_gen != -1 {
+            files.push(format!("{}_{}.liv", self.name, to_base36(self.del_gen as u64)));
+        }
+        for (_, fs) in &self.dv_update_files {
+            files.extend(fs.iter().cloned());
+        }
+        files.extend(self.field_infos_files.iter().cloned());
+        files
+    }
+
     /// SegmentCommitInfo.files()
     pub fn files(&self) -> Vec<String> {
         let mut files = self.base_files.clone();
@@ -336,6 +360,39 @@ pub struct View {
     pub segments: Vec<SegmentRef>,
     pub num_docs: i64,
     files: Vec<String>,
+    /// each segment's document counts and files as the view saw them
+    pub segment_figures: Vec<SegmentFigures>,
+}
+
+/// One segment of a view as an NRT SegmentReader reports it: maxDoc, the
+/// documents its live docs hide (hard and soft deletes), and the files of
+/// SegmentCommitInfo.files(): the SegmentInfo's own, then the live docs,
+/// doc values update and field infos files, in the order that method adds
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentFigures {
+    pub name: String,
+    pub max_doc: i32,
+    pub deleted: i32,
+    pub info_files: Vec<String>,
+    pub generation_files: Vec<String>,
+}
+
+impl SegmentFigures {
+    /// SegmentCommitInfo.files() in its iteration order: a HashSet copy of
+    /// SegmentInfo.files() (itself a HashSet filled in .si order) with the
+    /// generation files added.
+    pub fn files_in_iteration_order(&self) -> Vec<String> {
+        let mut info = crate::java_hash::JavaHashSet::new();
+        for f in &self.info_files {
+            info.insert(f);
+        }
+        let mut files = crate::java_hash::JavaHashSet::from_collection(info.iter());
+        for f in &self.generation_files {
+            files.insert(f);
+        }
+        files.iter().map(str::to_string).collect()
+    }
 }
 
 pub struct IndexWriter {
@@ -359,6 +416,9 @@ pub struct IndexWriter {
     /// how sorted flushes renumbered their documents, not yet handed to
     /// the caller (MergeRemap with the flushed segment as its own target)
     flush_remaps: Vec<MergeRemap>,
+    /// the merges run since the last take_merge_records, for the merge
+    /// scheduler's statistics
+    merge_records: Vec<MergeRecord>,
     counter: u64,
     version: i64,
     generation: u64,
@@ -549,6 +609,7 @@ impl IndexWriter {
                     merge_pending: false,
                     refused: HashSet::new(),
                     flush_remaps: Vec::new(),
+                    merge_records: Vec::new(),
                     counter: (max_segment_name + 1) as u64,
                     version: 0,
                     generation: 0,
@@ -670,6 +731,7 @@ impl IndexWriter {
             merge_pending: false,
             refused: HashSet::new(),
             flush_remaps: Vec::new(),
+            merge_records: Vec::new(),
             counter,
             version: commit.version,
             generation,
@@ -1119,6 +1181,17 @@ impl IndexWriter {
             segments: self.segments.iter().map(WriterSegment::segment_ref).collect(),
             num_docs: self.segments.iter().map(WriterSegment::num_docs).sum(),
             files: self.segments.iter().flat_map(WriterSegment::files).collect(),
+            segment_figures: self
+                .segments
+                .iter()
+                .map(|s| SegmentFigures {
+                    name: s.name.clone(),
+                    max_doc: s.max_doc,
+                    deleted: s.del_count + s.soft_del_count,
+                    info_files: s.base_files.clone(),
+                    generation_files: s.generation_files(),
+                })
+                .collect(),
         });
         self.views.push(Arc::downgrade(&view));
         view
@@ -1295,6 +1368,11 @@ impl IndexWriter {
         std::mem::take(&mut self.flush_remaps)
     }
 
+    /// The merges run since the last call, oldest first.
+    pub fn take_merge_records(&mut self) -> Vec<MergeRecord> {
+        std::mem::take(&mut self.merge_records)
+    }
+
     /// Whether a reader open or a commit asked for merges since the last
     /// call (IndexWriter.maybeMerge.getAndSet(false)); the caller then runs
     /// maybe_merge with its policy.
@@ -1462,6 +1540,16 @@ impl IndexWriter {
             .iter()
             .map(|n| self.segments.iter().position(|s| &s.name == n).expect("checked"))
             .collect();
+        // OneMerge.totalNumDocs and totalBytesSize, taken as the merge starts
+        let started = std::time::Instant::now();
+        let mut record = MergeRecord { total_num_docs: 0, total_bytes_size: 0, took: Default::default() };
+        for &i in &idx {
+            let s = &self.segments[i];
+            record.total_num_docs += s.max_doc as i64;
+            for f in s.files() {
+                record.total_bytes_size += std::fs::metadata(self.dir.join(&f)).map_or(0, |m| m.len() as i64);
+            }
+        }
 
         // mergeMiddle: each reader wrapped for the merge
         let mut handles = Vec::with_capacity(idx.len());
@@ -1521,7 +1609,13 @@ impl IndexWriter {
             .map(|(((seg, live), postings_filter), numeric_dv_filter)| MergeInput { seg, live, postings_filter, numeric_dv_filter })
             .collect();
         let stored_mode = self.codec.stored_fields_mode();
-        let merged = crate::merge::merge(&mut inputs, vector_schema, &self.config.index_sort, &stored_mode)?;
+        let merged = crate::merge::merge(
+            &mut inputs,
+            vector_schema,
+            &self.config.index_sort,
+            &stored_mode,
+            self.buffer.field_numbers_mut(),
+        )?;
         drop(inputs);
         drop(handles);
         self.codec.check_merged(&merged)?;
@@ -1541,6 +1635,7 @@ impl IndexWriter {
             self.checkpoint();
             self.delete_unreferenced_files();
             remaps.push(MergeRemap { merged: merged_ords, doc_maps: merged.doc_maps, new_ord: None });
+            self.merge_records.push(MergeRecord { took: started.elapsed(), ..record });
             return Ok(None);
         }
 
@@ -1606,6 +1701,7 @@ impl IndexWriter {
         self.checkpoint();
         self.delete_unreferenced_files();
         remaps.push(MergeRemap { merged: merged_ords, doc_maps: merged.doc_maps, new_ord: (!dropped).then_some(ord) });
+        self.merge_records.push(MergeRecord { took: started.elapsed(), ..record });
         Ok((!dropped).then_some(name))
     }
 

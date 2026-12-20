@@ -92,6 +92,8 @@ fn kind(key: &str) -> Option<Kind> {
         // EngineConfig.INDEX_CODEC_SETTING, the mapping parameter defaults:
         // IndexScope, neither dynamic nor final
         crate::settings::INDEX_CODEC => Some(Kind::Static),
+        // Store.INDEX_STORE_STATS_REFRESH_INTERVAL_SETTING: IndexScope only
+        crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => Some(Kind::Static),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
         "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE | VERIFIED_READ_ONLY => {
             Some(Kind::Private { is_final: false })
@@ -148,6 +150,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
     match key {
         INDEX_NUMBER_OF_REPLICAS => parse_int_setting(&text, 0, i32::MAX as i64, key).map(|_| ()),
         INDEX_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
+        crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
         k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),

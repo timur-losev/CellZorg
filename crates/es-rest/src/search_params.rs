@@ -59,6 +59,8 @@ pub struct SearchParams {
     pub docvalue_fields: Option<Vec<FieldAndFormat>>,
     /// the `sort` URL parameter (appended to the body's sort entries)
     pub sort: Option<String>,
+    /// the `stats` URL parameter (replaces the body's stats groups)
+    pub stats: Option<Vec<String>>,
     /// the `track_scores` URL parameter (replaces the body's)
     pub track_scores: Option<bool>,
     /// include_named_queries_score: matched queries with their scores
@@ -301,7 +303,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         });
     }
     p.sort = req.param("sort");
-    mark(nv, "stats", req.param("stats").is_some());
+    // RestSearchAction: the source's stats groups, from the comma list
+    p.stats = req.param("stats").map(|s| crate::indices_options::split_string_by_comma(&s));
     // parseSuggestUrlParameters
     if req.param("suggest_field").is_some() {
         req.param("suggest_text");
@@ -472,7 +475,8 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     // paramAsFloat("min_score", -1f): -1 is none
     p.min_score = req.param_as_float("min_score")?.filter(|s| *s != -1.0);
     mark(nv, "preference", req.param("preference").is_some());
-    mark(nv, "stats", req.param("stats").is_some());
+    // RestCountAction: the source's stats groups, as a search's
+    p.stats = req.param("stats").map(|s| crate::indices_options::split_string_by_comma(&s));
     p.terminate_after = Some(terminate_after(req.param_as_int("terminate_after")?.unwrap_or(0))?);
     Ok(p)
 }

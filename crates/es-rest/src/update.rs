@@ -550,6 +550,14 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
     Ok(Prepared::Index(item))
 }
 
+impl UpdateRequest {
+    /// The partial document's length (UpdateRequest.doc's source), which
+    /// a shard bulk request's size counts.
+    pub(crate) fn doc_size_in_bytes(&self) -> usize {
+        self.doc.as_ref().map_or(0, |(bytes, _)| bytes.len())
+    }
+}
+
 /// TransportUpdateAction.shardOperation: UpdateHelper.prepare, then the
 /// single-item bulk.
 fn shard_operation(
@@ -561,6 +569,8 @@ fn shard_operation(
 ) -> Result<Response, Failure> {
     match prepare(r, svc).map_err(Failure::Get)? {
         Prepared::Noop { version, seq_no, primary_term, get } => {
+            let shard = svc.id_shard(&r.id, r.routing.as_deref()).map_err(Failure::Get)?;
+            svc.shard_metrics(shard).map_err(Failure::Get)?.noop_update();
             // a noop's UpdateResponse has an empty ShardInfo
             let mut body = format!(
                 r#"{{"_index":{},"_id":{},"_version":{version},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{seq_no},"_primary_term":{primary_term}"#,

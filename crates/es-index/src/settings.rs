@@ -123,7 +123,7 @@ pub fn time_value_string(value: &str, setting: &str) -> Result<String, EsExcepti
 
 /// TimeValue.toHumanReadableString(1) of `duration` units of
 /// `nanos_per_unit` nanoseconds each.
-fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
+pub(crate) fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
     if duration < 0 {
         return duration.to_string();
     }
@@ -920,13 +920,30 @@ pub fn param_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::m
 /// take a routing path (IndexMode.LOGSDB.validateWithOtherSettings).
 pub const INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS: &str = "index.logsdb.route_on_sort_fields";
 
+/// Store.INDEX_STORE_STATS_REFRESH_INTERVAL_SETTING (Property.IndexScope):
+/// how long a shard's store size is reused before the directory is
+/// measured again, 10s by default.
+pub const INDEX_STORE_STATS_REFRESH_INTERVAL: &str = "index.store.stats_refresh_interval";
+
+/// The setting's default (TimeValue.timeValueSeconds(10)).
+pub const DEFAULT_STORE_STATS_REFRESH_INTERVAL_MS: TimeMillis = 10_000;
+
+/// Setting.get of index.store.stats_refresh_interval (a plain
+/// Setting.timeSetting: TimeValue.parseTimeValue, -1 allowed).
+pub fn store_stats_refresh_interval(get: &dyn Fn(&str) -> Option<String>) -> Result<TimeMillis, EsException> {
+    match get(INDEX_STORE_STATS_REFRESH_INTERVAL) {
+        Some(v) => parse_time_value(&v, INDEX_STORE_STATS_REFRESH_INTERVAL),
+        None => Ok(DEFAULT_STORE_STATS_REFRESH_INTERVAL_MS),
+    }
+}
+
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 54] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 55] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -981,6 +998,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 54] = [
     crate::translog_settings::TRANSLOG_SETTINGS[5],
     crate::translog_settings::TRANSLOG_SETTINGS[6],
     crate::translog_settings::INDEX_SOFT_DELETES_ENABLED,
+    INDEX_STORE_STATS_REFRESH_INTERVAL,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1203,7 +1221,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
             || METADATA_SETTINGS.contains(&key.as_str())
-            || is_translog_setting(key);
+            || is_translog_setting(key)
+            || key == INDEX_STORE_STATS_REFRESH_INTERVAL;
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -1390,6 +1409,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if is_translog_setting(k) => {
                     let text = raw.as_text().expect("not null");
                     crate::translog_settings::validate_setting(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                INDEX_STORE_STATS_REFRESH_INTERVAL => {
+                    let text = raw.as_text().expect("not null");
+                    parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if METADATA_SETTINGS.contains(&k) => {

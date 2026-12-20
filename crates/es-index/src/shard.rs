@@ -48,7 +48,28 @@ use crate::engine::{
     lock_index_dir, BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope, WriteOp, WriteResult,
     INDEX_DIR, LOCAL_CHECKPOINT_KEY, TRANSLOG_DIR, TRANSLOG_UUID_KEY,
 };
+use crate::shard_metrics::{OpOutcome, ShardMetrics};
 use crate::translog::Translog;
+
+/// IndexingOperationListener.postIndex / postDelete for an operation on
+/// the primary (operations replayed from the translog never come here:
+/// their recovery origin is not counted). The time runs from before the
+/// document's parse, as from Engine.Operation.startTime.
+fn record_write(metrics: &ShardMetrics, delete: bool, took: Duration, result: Result<(), &EngineError>) {
+    if delete {
+        metrics.post_delete(took, result.is_ok());
+        return;
+    }
+    match result {
+        Ok(()) => metrics.post_index(took, OpOutcome::Success),
+        Err(EngineError::VersionConflict { .. }) => metrics.post_index(took, OpOutcome::Failure { version_conflict: true }),
+        Err(EngineError::Internal(_)) => metrics.post_index(took, OpOutcome::Failure { version_conflict: false }),
+        // IndexShard.applyIndexOperation returns before index(engine, op)
+        // when the parse fails or asks for a mapping update: no listener
+        // sees the operation
+        Err(_) => metrics.indexing.index_current.dec(1),
+    }
+}
 
 /// IndexSettings.INDEX_SEARCH_IDLE_AFTER default
 pub const SEARCH_IDLE_AFTER: Duration = Duration::from_secs(30);
@@ -151,11 +172,15 @@ impl IndexShard {
     /// merged away. This node takes that order every time.
     fn finish_recovery(&mut self, merge_after_recovery: bool) -> Result<(), EngineError> {
         self.publish_leases_to_engine();
+        // IndexShard.finalizeRecovery ("recovery_finalization")
+        self.engine.refresh(Scope::External)?;
         self.post_recovery()?;
         if merge_after_recovery {
             self.trigger_pending_merges();
         }
         self.activate_primary_mode();
+        // the copy is started: load metrics count from here
+        self.engine.metrics().shard_started();
         Ok(())
     }
 
@@ -180,6 +205,22 @@ impl IndexShard {
             active: true,
             last_write: now,
         }
+    }
+
+    /// The shard's directory (ShardPath.getDataPath).
+    pub fn path(&self) -> &Path {
+        &self.shard_path
+    }
+
+    /// The id of the node holding the copy.
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    /// IndexShard.searchIdleTime: milliseconds since a searcher was last
+    /// acquired.
+    pub fn search_idle_time_millis(&self) -> i64 {
+        self.last_searcher_access.elapsed().as_millis() as i64
     }
 
     pub fn allocation_id(&self) -> &str {
@@ -231,25 +272,50 @@ impl IndexShard {
     pub fn index(&mut self, op: &IndexOp) -> Result<IndexResult, EngineError> {
         self.active = true;
         self.last_write = Instant::now();
-        self.engine.index(op)
+        let metrics = self.engine.metrics().clone();
+        metrics.pre_index();
+        let started = Instant::now();
+        let result = self.engine.index(op);
+        record_write(&metrics, false, started.elapsed(), result.as_ref().map(|_| ()));
+        result
     }
 
     /// One bulk item on the primary; marks the shard active.
     pub fn write(&mut self, op: &WriteOp) -> Result<WriteResult, EngineError> {
         self.active = true;
         self.last_write = Instant::now();
-        self.engine.write(op)
+        let metrics = self.engine.metrics().clone();
+        let delete = matches!(op, WriteOp::Delete(_));
+        if delete {
+            metrics.pre_delete();
+        } else {
+            metrics.pre_index();
+        }
+        let started = Instant::now();
+        let result = self.engine.write(op);
+        record_write(&metrics, delete, started.elapsed(), result.as_ref().map(|_| ()));
+        result
     }
 
     /// IndexShard.afterWriteOperation (run inline instead of on the flush
     /// pool).
     pub fn after_write_operation(&mut self) -> Result<(), EngineError> {
         if self.engine.should_periodically_flush() {
-            self.engine.flush(false)?;
+            self.flush(false)?;
+            self.engine.metrics().periodic_flush.inc(1);
         } else if self.engine.should_roll_translog_generation() {
             self.engine.roll_translog_generation()?;
         }
         Ok(())
+    }
+
+    /// IndexShard.flush: every request counts in the flush statistics,
+    /// whether or not it committed anything.
+    pub fn flush(&mut self, force: bool) -> Result<bool, EngineError> {
+        let started = Instant::now();
+        let flushed = self.engine.flush(force);
+        self.engine.metrics().flushed(started.elapsed());
+        flushed
     }
 
     /// IndexShard.isSearchIdle
@@ -312,7 +378,8 @@ impl IndexShard {
     pub fn flush_on_idle(&mut self, inactive_time: Duration) -> Result<(), EngineError> {
         if self.last_write.elapsed() >= inactive_time && self.active {
             self.active = false;
-            self.engine.flush(false)?;
+            self.flush(false)?;
+            self.engine.metrics().periodic_flush.inc(1);
         }
         Ok(())
     }
@@ -456,6 +523,11 @@ pub struct ClosedShard {
     persisted_leases: RetentionLeases,
     /// translogStats: the translog holds bytes besides its uncommitted ones
     trimmable: bool,
+    /// ReadOnlyEngine.translogStats, taken when the translog was opened
+    translog_stats: crate::translog::TranslogFigures,
+    /// when the copy was assigned (IndexShard's lastSearcherAccess starts
+    /// then)
+    created: Instant,
     _lock: std::fs::File,
 }
 
@@ -481,6 +553,7 @@ impl ClosedShard {
         let local_checkpoint: i64 = get(LOCAL_CHECKPOINT_KEY)?.parse()?;
         let translog = Translog::open(&shard_path.join(TRANSLOG_DIR), &translog_uuid, primary_term, local_checkpoint)?;
         let trimmable = translog.size_in_bytes_by_min_gen(i64::MIN) > translog.uncommitted_size_in_bytes();
+        let translog_stats = translog.stats();
         drop(translog);
         let mut leases = load_leases(shard_path)?;
         let persisted_leases = leases.clone();
@@ -494,8 +567,41 @@ impl ClosedShard {
             leases,
             persisted_leases,
             trimmable,
+            translog_stats,
+            created: Instant::now(),
             _lock: lock,
         })
+    }
+
+    /// The shard's directory.
+    pub fn path(&self) -> &Path {
+        &self.shard_path
+    }
+
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn retention_leases(&self) -> &RetentionLeases {
+        &self.leases
+    }
+
+    /// The commit's local checkpoint, which a verified close left equal to
+    /// the max seq_no and the global checkpoint.
+    pub fn local_checkpoint(&self) -> i64 {
+        self.local_checkpoint
+    }
+
+    /// ReadOnlyEngine.getTranslogStats: the figures of the translog as the
+    /// engine opened it.
+    pub fn translog_stats(&self) -> crate::translog::TranslogFigures {
+        self.translog_stats
+    }
+
+    /// IndexShard.searchIdleTime: no searcher has been acquired since the
+    /// copy was assigned.
+    pub fn search_idle_time_millis(&self) -> i64 {
+        self.created.elapsed().as_millis() as i64
     }
 
     /// IndexShard.syncRetentionLeases (the background sync carries no

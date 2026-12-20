@@ -272,7 +272,7 @@ const SERVED_APIS: &[&str] = &[
     "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
-    "synonyms.delete_synonym_rule", "features.reset_features",
+    "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -756,6 +756,19 @@ impl Node {
             ("GET", [index, "_settings" | "_setting", name]) => {
                 bind(r, &[("index", index), ("name", name)]);
                 ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r)))
+            }
+            ("GET", ["_stats"]) => ("indices.stats", Box::new(|r| crate::indices_stats::indices_stats(self, r))),
+            ("GET", ["_stats", metric]) => {
+                bind(r, &[("metric", metric)]);
+                ("indices.stats", Box::new(|r| crate::indices_stats::indices_stats(self, r)))
+            }
+            ("GET", [index, "_stats"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.stats", Box::new(|r| crate::indices_stats::indices_stats(self, r)))
+            }
+            ("GET", [index, "_stats", metric]) => {
+                bind(r, &[("index", index), ("metric", metric)]);
+                ("indices.stats", Box::new(|r| crate::indices_stats::indices_stats(self, r)))
             }
             ("GET" | "HEAD", [index]) => {
                 bind(r, &[("index", index)]);

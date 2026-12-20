@@ -24,7 +24,8 @@
 // take at a flush, so a merged segment goes through the same writers. Where
 // a merge visits fields differently from a flush, the result records it:
 // doc values, points and vectors in field number order (the merged
-// FieldInfos), every field of the merged field infos present (an entry with
+// FieldInfos, numbered by the writer's global field numbers: a field takes
+// its index-wide number, not the one a reader's segment gave it), every field of the merged field infos present (an entry with
 // no documents left is still written), and the postings format receiving
 // every field one of the readers has postings for. Stored fields follow
 // the writer's merge strategy per reader: BULK (no deletions, same chunk
@@ -56,6 +57,7 @@
 use std::collections::BTreeMap;
 
 use crate::field_infos::{DocValuesType, FieldInfo, IndexOptions as FiOptions};
+use crate::field_numbers::FieldNumbers;
 use crate::index_sort::{is_congruent_sort, merge_doc_maps, sort_to_string, MergeSortInput, SortField};
 use crate::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment, VectorSchema};
 use crate::postings_writer::Posting;
@@ -238,6 +240,7 @@ pub fn merge(
     vector_schema: &dyn Fn(&str) -> Option<VectorSchema>,
     index_sort: &[SortField],
     stored_mode: &StoredFieldsMode,
+    numbers: &mut FieldNumbers,
 ) -> Result<MergedSegment, BoxErr> {
     // MergeState.buildDeletionDocMaps
     let mut doc_maps = Vec::with_capacity(inputs.len());
@@ -271,7 +274,12 @@ pub fn merge(
         }
     }
 
-    // SegmentMerger.mergeFieldInfos: each reader's field infos in turn
+    // SegmentMerger.mergeFieldInfos: each reader's field infos in turn,
+    // through a FieldInfos.Builder over the writer's global field numbers
+    // (Builder.add: a name met first takes globalFieldNumbers.addOrGet,
+    // the number the index gave the field, which a segment written before
+    // the field got it may not carry: a doc-values update generation
+    // numbers a field new to its segment after the segment's own)
     let mut merged: Vec<FieldInfo> = Vec::new();
     for input in inputs.iter() {
         for fi in &input.seg.fields {
@@ -280,7 +288,11 @@ pub fn merge(
             }
             match merged.iter().find(|m| m.name == fi.name) {
                 Some(m) => verify_same_schema(m, fi)?,
-                None => merged.push(fi.clone()),
+                None => {
+                    let mut fi = fi.clone();
+                    fi.number = numbers.add_or_get(&fi.name, fi.number);
+                    merged.push(fi);
+                }
             }
         }
     }

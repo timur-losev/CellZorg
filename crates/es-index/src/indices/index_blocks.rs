@@ -123,7 +123,7 @@ impl IndicesService {
                         Some(shard) => shard
                             .engine
                             .sync_translog()
-                            .and_then(|()| if write_level { shard.engine.flush(true).map(|_| ()) } else { Ok(()) })
+                            .and_then(|()| if write_level { shard.flush(true).map(|_| ()) } else { Ok(()) })
                             .map_err(|e| svc.engine_error(id as u32, e)),
                         None => Err(EsException::index_not_found(svc.name())),
                     };

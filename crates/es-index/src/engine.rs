@@ -94,6 +94,7 @@ use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
 use es_data::synthetic::{DocView, SegmentColumns, SynthError, SyntheticSource};
 use es_data::vector_value::VectorsError;
 
+use crate::shard_metrics::ShardMetrics;
 use crate::translog::{Location, Translog};
 
 pub const SOFT_DELETES_FIELD: &str = "__soft_deletes";
@@ -698,6 +699,11 @@ pub struct Engine {
     /// the force_merge_uuid of the last forced merge, carried into every
     /// later commit
     force_merge_uuid: Option<String>,
+    /// the shard's statistics counters (IndexShard's metrics, shared with
+    /// the shard and the actions that time operations)
+    metrics: Arc<ShardMetrics>,
+    /// ExternalReaderManager.isWarmedUp
+    warmed_up: bool,
 }
 
 /// Commit user data in the order Lucene writes it: IndexWriter copies the
@@ -866,6 +872,8 @@ impl Engine {
             seg_cache: HashMap::new(),
             live_cache: HashMap::new(),
             force_merge_uuid,
+            metrics: Arc::new(ShardMetrics::default()),
+            warmed_up: false,
         };
         engine.load_versions()?;
         engine.recover_from_translog()?;
@@ -979,6 +987,33 @@ impl Engine {
         self.flush(false)?;
         self.translog.trim_unreferenced_readers()?;
         Ok(())
+    }
+
+    /// The shard's statistics counters.
+    pub fn metrics(&self) -> &Arc<ShardMetrics> {
+        &self.metrics
+    }
+
+    /// The mapping the engine indexes with.
+    pub fn mapping(&self) -> &Arc<Mapping> {
+        &self.mapping
+    }
+
+    /// The views of the internal and the external reader managers, which
+    /// the statistics read (docStats and segmentsStats).
+    pub fn reader_views(&self) -> (&Arc<View>, &Arc<View>) {
+        (&self.internal_view, &self.external_view)
+    }
+
+    /// Translog.stats
+    pub fn translog_stats(&self) -> crate::translog::TranslogFigures {
+        self.translog.stats()
+    }
+
+    /// InternalEngine's maxUnsafeAutoIdTimestamp, as segmentsStats reports
+    /// it.
+    pub fn max_unsafe_auto_id_timestamp(&self) -> i64 {
+        self.max_unsafe_auto_id_timestamp
     }
 
     pub fn shard_path(&self) -> &Path {
@@ -1416,6 +1451,15 @@ impl Engine {
     /// InternalEngine.refresh(source, scope). Returns whether the scope's
     /// reader changed.
     pub fn refresh(&mut self, scope: Scope) -> Result<bool, EngineError> {
+        // RefreshMetricUpdater: beforeRefresh takes the time, afterRefresh
+        // counts the refresh whether or not it opened a reader or failed
+        let started = Instant::now();
+        let result = self.refresh_readers(scope);
+        self.metrics.refreshed(started.elapsed(), scope == Scope::External);
+        result
+    }
+
+    fn refresh_readers(&mut self, scope: Scope) -> Result<bool, EngineError> {
         let pending_checkpoint = self.processed_checkpoint;
         let mut changed = false;
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
@@ -1434,6 +1478,13 @@ impl Engine {
         self.run_pending_merges();
         if scope == Scope::External {
             changed = !Arc::ptr_eq(&self.external_view, &self.internal_view);
+            if changed || !self.warmed_up {
+                // ExternalReaderManager hands a new reader (or the first
+                // one) to the warmer; no warmer listener has work for the
+                // mappings this node serves, so warming takes no time
+                self.warmed_up = true;
+                self.metrics.warmed(std::time::Duration::ZERO);
+            }
             self.external_view = self.internal_view.clone();
             self.external_refreshed_checkpoint = self.external_refreshed_checkpoint.max(pending_checkpoint);
         }
@@ -1542,6 +1593,15 @@ impl Engine {
 
     /// InternalEngine.flushHoldingLock. Returns whether a commit was made.
     pub fn flush(&mut self, force: bool) -> Result<bool, EngineError> {
+        // InternalEngine.totalFlushTimeExcludingWaitingOnLock: the time
+        // under the flush lock, flushed or not
+        let started = Instant::now();
+        let flushed = self.flush_holding_lock(force);
+        self.metrics.flush_excluding_lock.inc(started.elapsed().as_nanos() as i64);
+        flushed
+    }
+
+    fn flush_holding_lock(&mut self, force: bool) -> Result<bool, EngineError> {
         if !(self.writer.has_uncommitted_changes()
             || force
             || self.should_periodically_flush()
@@ -1644,6 +1704,10 @@ impl Engine {
     /// one after the other: a merged segment can be merged again, and a
     /// sorted flush renumbers a segment in place.
     fn apply_merge_remaps(&mut self, remaps: &[MergeRemap]) {
+        // MergeTracking, as each merge finished
+        for m in self.writer.take_merge_records() {
+            self.metrics.merged(m.total_num_docs, m.total_bytes_size, m.took);
+        }
         let flushed = self.writer.take_flush_remaps();
         for r in flushed.iter().chain(remaps) {
             let moved: HashMap<u64, &Vec<i32>> = r.merged.iter().copied().zip(&r.doc_maps).collect();
@@ -2395,6 +2459,37 @@ mod tests {
         drop(reader);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("3").unwrap().unwrap().source, br#"{"n":3}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn merged_fields_take_their_index_wide_numbers() {
+        let shard = temp_shard("mergenum");
+        let m = Mapping::parse(&serde_json::json!({"properties": {"foo": {"type": "keyword"}, "a": {"type": "long"}}})).unwrap();
+        let mut e = Engine::create(&shard, 1, Arc::new(m), EngineSettings::default()).unwrap();
+        // the soft-deleted copy stays (the first segment, and its field
+        // infos, would be dropped otherwise)
+        e.set_min_lease_retaining_seq_no(0);
+        e.index(&op("1", br#"{"foo": "bar"}"#)).unwrap();
+        e.flush(false).unwrap();
+        // `a`, then the soft-deletes field, take the next numbers of the
+        // index; the update generation of the first segment numbers the
+        // soft-deletes field after that segment's own fields, as `a` is
+        e.index(&op("2", br#"{"a": 1}"#)).unwrap();
+        e.index(&op("1", br#"{"foo": "baz"}"#)).unwrap();
+        e.flush(false).unwrap();
+        e.force_merge(true, 1, false, "u").unwrap();
+        let reader = e.open_reader(Scope::Internal).unwrap();
+        assert_eq!(reader.leaves.len(), 1);
+        let numbers: Vec<(String, i32)> = reader.leaves[0].seg.fields.iter().map(|f| (f.name.clone(), f.number)).collect();
+        let a = numbers.iter().find(|(n, _)| n == "a").unwrap().1;
+        let soft = numbers.iter().find(|(n, _)| n == "__soft_deletes").unwrap().1;
+        assert_eq!(soft, a + 1, "{numbers:?}");
+        let mut unique: Vec<i32> = numbers.iter().map(|(_, n)| *n).collect();
+        unique.dedup();
+        assert_eq!(unique.len(), numbers.len(), "{numbers:?}");
+        drop(reader);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }
