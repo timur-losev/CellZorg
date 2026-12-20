@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit a779e85 (YAML run 64), with the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) and the synonyms management APIs (synonym sets and rules kept in the `.synonyms` system index, and the feature state reset).*
+*Last updated 2026-12-20, at commit a779e85 (YAML run 64), with the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) and the synonyms management APIs (synonym sets and rules kept in the `.synonyms` system index, and the feature state reset). Since then, index statistics (`GET /_stats`: the shards' indexing, get, search, refresh, flush, merge and bulk counters, and their document, segment, store and translog figures, per shard, index and cluster) are in, which run 65 will count.*
 
 
 
@@ -29,7 +29,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 |---|---|
 | Elasticsearch YAML REST tests passed | **1,166 of 2,595 (44.9%)**, run on d19faf2 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 122,000 lines of Rust |
+| Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -106,7 +106,7 @@ A single node with one copy of each shard (primaries only).
 | Lucene index format | Done for the default formats | postings, positions, stored fields, term vectors, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges); logsdb indices (ES812 postings, ES819 doc values, the `@timestamp` sort with its skip index). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
 | Shard engine | Done for one node | translog (request or async durability, flush and roll thresholds), refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
-| Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
+| Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs, index statistics (`_stats`; no request or query cache yet, so their counters stay at zero) |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, term vectors and multi term vectors, `_source` filtering, routing (also a required `_routing`), optimistic concurrency; documents of time_series indices (routing from `routing_path`, `_tsid`, the synthetic `_id`) |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, date_nanos, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16), match_only_text (not queryable yet). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
@@ -121,12 +121,11 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Index statistics (`_stats`, about 80 failing YAML tests): document,
-   store, indexing, search, merge, refresh and flush counters per shard,
-   index and node.
-2. Custom analyzers from index settings (`index.analysis.*`, about 40
+1. Custom analyzers from index settings (`index.analysis.*`, about 40
    failing YAML tests), the synonym filters that read synonym sets
    included.
+2. Node and cluster statistics (`_nodes/stats`, `_cluster/stats`) on top
+   of the index statistics, and the shard request cache.
 3. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
