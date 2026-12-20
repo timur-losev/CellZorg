@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit bd2ce87 (YAML run 68), with node statistics (`GET /_nodes/stats`).*
+*Last updated 2026-12-20, at commit bd2ce87 (YAML run 68), with node statistics (`GET /_nodes/stats`). Since then, custom analyzers from index settings and the `_analyze` API are in, which run 69 will count.*
 
 
 
@@ -115,7 +115,7 @@ A single node with one copy of each shard (primaries only).
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, date_nanos, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16), match_only_text (not queryable yet). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
-| Analysis | Partial | the standard tokenizer, pre-built analyzers; the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: custom analyzers from index settings, so synonym filters do not read the sets yet |
+| Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace and letter and the token filters lowercase, uppercase, asciifolding, stop and trim; the built-in analyzers; `default`, `default_search` and `default_search_quoted`; the `_analyze` API (also with `explain`); the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: char filters, the other filters and tokenizers, language analyzers, keyword normalizers in mappings, synonym filters |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation. Missing: nodes, thread pools, field data, circuit breakers, tasks |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
@@ -126,9 +126,9 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Custom analyzers from index settings (`index.analysis.*`, about 25
-   failing YAML tests, most of them synonyms tests), the synonym filters
-   that read synonym sets included.
+1. Keyword normalizers in mappings, then the synonym and synonym_graph
+   filters that read synonym sets (most of the remaining analysis YAML
+   failures), with their reload and the graph queries they need.
 2. Cluster statistics (`_cluster/stats`) on top of the node statistics,
    and the shard request cache.
 3. The remaining cat APIs (nodes, thread pools, field data, circuit
