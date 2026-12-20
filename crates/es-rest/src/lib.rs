@@ -21,6 +21,7 @@ pub mod documents;
 pub mod dsl;
 pub mod fetch_doc_fields;
 pub mod fetch_fields;
+pub mod field_caps;
 pub mod get_field_mapping;
 pub mod get_index;
 pub use es_index::glob;

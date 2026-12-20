@@ -235,6 +235,12 @@ pub struct FieldMap {
     /// a time_series index: only its mappings hold the _tsid and
     /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
     pub time_series: bool,
+    /// a query is parsed only, not built against an index: every field,
+    /// metadata ones included, reads as unmapped, so that only what
+    /// QueryBuilder.fromXContent rejects fails (the field caps index
+    /// filter, which Elasticsearch parses on the coordinator and only
+    /// rewrites)
+    pub parse_only: bool,
 }
 
 /// The search limits of an index (index.max_result_window,
@@ -283,6 +289,10 @@ pub enum FieldTypes<'a> {
 
 impl FieldTypes<'_> {
     pub fn kind(&self, field: &str) -> FieldKind {
+        let FieldTypes::Mapping(m) = self;
+        if m.parse_only {
+            return FieldKind::Unmapped;
+        }
         if field == "_id" {
             return FieldKind::Id;
         }
@@ -308,7 +318,9 @@ impl FieldTypes<'_> {
     /// A metadata field type of this index: _tsid and _ts_routing_hash
     /// exist only in time_series indices (elsewhere they are unmapped).
     pub(crate) fn is_metadata(&self, field: &str) -> bool {
-        METADATA_FIELDS.contains(&field)
+        let FieldTypes::Mapping(m) = self;
+        !m.parse_only
+            && METADATA_FIELDS.contains(&field)
             && (self.time_series()
                 || (field != es_data::document::TSID_FIELD && field != es_data::document::TS_ROUTING_HASH_FIELD))
     }

@@ -11,6 +11,8 @@
 //     PrefixQueryBuilder,WildcardQueryBuilder,Rewriteable}.java,
 //     search/vectors/KnnVectorQueryBuilder.java (the rewrites), search/internal/ShardSearchRequest.java
 //     (RequestRewritable, parseAliasFilter), index/mapper/DateFieldMapper.java (isFieldWithinQuery)
+//   index/mapper/{ConstantFieldType,IndexFieldMapper,IndexModeFieldMapper}.java (matches),
+//     index/query/SearchIndexNameMatcher.java, transport/RemoteClusterAware.java (splitIndexName)
 //
 // The can_match pre-filter. Before the query phase, the coordinator asks
 // each shard whether the request can match anything there, and leaves out
@@ -37,7 +39,9 @@
 // `terms`, `prefix`, `wildcard` and `exists` on a field it does not have
 // (match_none; `match`
 // and `match_phrase` turn into a term query only under a keyword
-// analyzer, which leaves a mapped field mapped); against a searcher,
+// analyzer, which leaves a mapped field mapped), and the same four term
+// queries on the constant fields `_index` and `_index_mode` (match_all
+// or match_none, by the index's name or mode); against a searcher,
 // `range` on an unmapped field or on a date field whose values on the
 // shard (its points) lie outside the range, and `ids` on an index with no
 // mapping at all. Each QueryBuilder.doRewrite rewrites its clauses
@@ -52,9 +56,12 @@
 
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::segment_writer::sortable_bytes_to_long;
+use es_data::glob::glob_match;
 use serde_json::Value;
 
 use crate::dsl::{self, FieldKind, FieldTypes, Relation};
+use crate::indices_options::IndicesOptions;
+use crate::resolver::{concrete_index_names, Project};
 
 /// What a query rewrites to, as far as can_match reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +88,23 @@ pub struct IndexContext<'a> {
     pub mapping: &'a es_data::mapping::Mapping,
     /// MappingLookup.hasMappings: the index has a mapping at all
     pub has_mappings: bool,
+    /// what the constant field types match (None: they stay as they are)
+    pub constants: Option<Constants<'a>>,
+}
+
+/// The values of an index's constant field types (ConstantFieldType):
+/// `_index` matches its name, resolving a pattern as an index expression
+/// over the project; `_index_mode` matches its mode's name.
+pub struct Constants<'a> {
+    pub index: &'a str,
+    pub mode: &'static str,
+    pub project: &'a Project,
+}
+
+/// IndexMode.getName of an index's `index.mode` setting (standard when
+/// unset).
+pub fn index_mode_name(setting: Option<String>) -> &'static str {
+    setting.and_then(|m| es_index::settings::index_mode_from_string(&m).ok()).map_or("standard", |m| m.name())
 }
 
 /// The QueryRewriteContext a rewrite runs in, by what it converts to
@@ -158,7 +182,17 @@ pub fn rewrite(query: &Value, ctx: &Context) -> Rewrite {
         "bool" => rewrite_bool(body, ctx),
         // TermQueryBuilder, PrefixQueryBuilder, WildcardQueryBuilder
         // .doIndexMetadataRewrite
-        "term" | "prefix" | "wildcard" => Ok(single_entry(body).map_or(Other, |(field, _)| unmapped_to_none(field, ctx))),
+        "term" | "prefix" | "wildcard" => {
+            let Some((field, spec)) = single_entry(body) else {
+                return Ok(Other);
+            };
+            if let Some((pattern, case_insensitive)) = constant_pattern(name, spec) {
+                if let Some(matches) = constant_matches(field, &pattern, case_insensitive, ctx)? {
+                    return Ok(if matches { MatchAll } else { MatchNone });
+                }
+            }
+            Ok(unmapped_to_none(field, ctx))
+        }
         "terms" => rewrite_terms(body, ctx),
         "range" => rewrite_range(body, ctx),
         "exists" => rewrite_exists(body, ctx),
@@ -218,10 +252,81 @@ fn rewrite_bool(body: &Value, ctx: &Context) -> Rewrite {
     Ok(Other)
 }
 
+/// The pattern a term-level query hands a constant field type: the term
+/// (ConstantFieldType.internalTermQuery), the prefix followed by `*`
+/// (prefixQuery) or the wildcard pattern (wildcardQuery), each as Java's
+/// toString prints the value, with the query's case_insensitive flag.
+fn constant_pattern(query: &str, spec: &Value) -> Option<(String, bool)> {
+    let (value, case_insensitive) = match spec {
+        Value::Object(o) => {
+            let value = match query {
+                "wildcard" => o.get("value").or_else(|| o.get("wildcard")),
+                _ => o.get("value"),
+            };
+            (value?, o.get("case_insensitive").and_then(Value::as_bool).unwrap_or(false))
+        }
+        v => (v, false),
+    };
+    let text = java_to_string(value)?;
+    Some(if query == "prefix" { (format!("{text}*"), case_insensitive) } else { (text, case_insensitive) })
+}
+
+/// Object.toString of a parsed term value: a string, a number or a
+/// boolean.
+fn java_to_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) if n.is_f64() => n.as_f64().map(es_data::java_fmt::java_double),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// The field is a constant field type the context can evaluate.
+fn is_constant(field: &str, ctx: &Context) -> bool {
+    (field == "_index" || field == "_index_mode") && ctx.index().is_some_and(|i| i.constants.is_some())
+}
+
+/// ConstantFieldType.matches, for the index the context describes:
+/// IndexFieldType lower-cases a case-insensitive pattern and resolves it
+/// as an index expression (SearchIndexNameMatcher), IndexModeFieldType
+/// simple-matches the mode's name. None when the field is no constant
+/// field or the context has no index; a pattern that fails to resolve is
+/// a failed rewrite.
+fn constant_matches(field: &str, pattern: &str, case_insensitive: bool, ctx: &Context) -> Result<Option<bool>, Failed> {
+    let Some(c) = ctx.index().and_then(|i| i.constants.as_ref()) else {
+        return Ok(None);
+    };
+    match field {
+        "_index" if case_insensitive => index_name_matches(c, &pattern.to_ascii_lowercase()).map(Some),
+        "_index" => index_name_matches(c, pattern).map(Some),
+        "_index_mode" if case_insensitive => Ok(Some(glob_match(&pattern.to_lowercase(), &c.mode.to_lowercase()))),
+        "_index_mode" => Ok(Some(glob_match(pattern, c.mode))),
+        _ => Ok(None),
+    }
+}
+
+/// SearchIndexNameMatcher.test on the local cluster: a pattern naming a
+/// remote cluster (RemoteClusterAware.splitIndexName: a colon that is not
+/// a `::` selector, outside date math) matches no local index; the others
+/// resolve with lenientExpandOpen, and match when they reach this index.
+fn index_name_matches(c: &Constants, pattern: &str) -> Result<bool, Failed> {
+    if !(pattern.is_empty() || pattern.starts_with('<') || pattern.starts_with("-<")) {
+        match pattern.find(':') {
+            // "the remote part is empty"
+            Some(0) => return Err(Failed),
+            Some(i) if !pattern[i..].starts_with("::") => return Ok(false),
+            _ => {}
+        }
+    }
+    let names = concrete_index_names(c.project, IndicesOptions::LENIENT_EXPAND_OPEN, true, &[pattern.to_string()])
+        .map_err(|_| Failed)?;
+    Ok(names.iter().any(|n| glob_match(n, c.index)))
+}
+
 /// TermQueryBuilder / TermsQueryBuilder.doIndexMetadataRewrite: a field the
-/// mapping does not have matches nothing. (Constant fields such as `_index`
-/// rewrite by their value; term queries on them are refused when the query
-/// is built, so they stay as they are here.)
+/// mapping does not have matches nothing.
 fn unmapped_to_none(field: &str, ctx: &Context) -> Rewritten {
     match ctx.index() {
         Some(index) if index.types.kind(field) == FieldKind::Unmapped => MatchNone,
@@ -240,6 +345,19 @@ fn rewrite_terms(body: &Value, ctx: &Context) -> Rewrite {
         return Ok(Other);
     };
     if values.as_array().is_some_and(|v| v.is_empty()) {
+        return Ok(MatchNone);
+    }
+    // ConstantFieldType.innerTermsQuery: one matching value is enough (a
+    // terms lookup has no values yet)
+    if let (Value::Array(values), true) = (values, is_constant(field, ctx)) {
+        for v in values {
+            let Some(text) = java_to_string(v) else {
+                return Ok(Other);
+            };
+            if constant_matches(field, &text, false, ctx)? == Some(true) {
+                return Ok(MatchAll);
+            }
+        }
         return Ok(MatchNone);
     }
     Ok(unmapped_to_none(field, ctx))
@@ -366,7 +484,7 @@ mod tests {
         let m = kinds();
         let types = FieldTypes::Mapping(&m);
         let mapping = es_data::mapping::Mapping::parse(&json!({})).unwrap();
-        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: true };
+        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: true, constants: None };
         rewrite(&q, &Context::IndexMetadata(&index)).unwrap()
     }
 
@@ -420,7 +538,7 @@ mod tests {
         let m = kinds();
         let types = FieldTypes::Mapping(&m);
         let mapping = es_data::mapping::Mapping::parse(&json!({})).unwrap();
-        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: true };
+        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: true, constants: None };
         let ctx = Context::IndexMetadata(&index);
         let none = json!({"term": {"nope": "x"}});
         let some = json!({"term": {"k": "x"}});

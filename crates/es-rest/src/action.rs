@@ -260,6 +260,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
+    "field_caps",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -515,6 +516,11 @@ impl Node {
             ("PUT" | "POST", [index, "_bulk"]) => {
                 bind(r, &[("index", index)]);
                 ("bulk", Box::new(|r| crate::documents::bulk(self, r)))
+            }
+            ("GET" | "POST", ["_field_caps"]) => ("field_caps", Box::new(|r| crate::field_caps::field_caps(self, r))),
+            ("GET" | "POST", [index, "_field_caps"]) => {
+                bind(r, &[("index", index)]);
+                ("field_caps", Box::new(|r| crate::field_caps::field_caps(self, r)))
             }
             ("GET" | "POST", ["_refresh"]) => ("indices.refresh", Box::new(|r| crate::admin::refresh_or_flush(self, r, false))),
             ("GET" | "POST", [index, "_refresh"]) => {

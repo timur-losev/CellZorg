@@ -82,7 +82,7 @@ use serde_json::Value;
 
 use crate::action::{dsl_exception, Node, Resolved};
 use crate::aggs::{AggSpec, ShardAgg};
-use crate::can_match::{self, Context, IndexContext, SourceQuery};
+use crate::can_match::{self, Constants, Context, IndexContext, SourceQuery};
 use crate::dsl::{self, DslError};
 use crate::fetch_fields::{FieldAndFormat, FieldFetcher, HitData};
 use crate::http::Response;
@@ -407,7 +407,12 @@ impl Target<'_> {
         let kinds = self.kinds()?;
         let types = dsl::FieldTypes::Mapping(&kinds);
         let mapping = svc.mapping();
-        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: svc.mapping_source().is_some() };
+        let constants = project.map(|project| Constants {
+            index: &self.name,
+            mode: can_match::index_mode_name(svc.setting_text("index.mode")),
+            project,
+        });
+        let index = IndexContext { types: &types, mapping: &mapping, has_mappings: svc.mapping_source().is_some(), constants };
         match can_match::query_still_matches(query, alias_filters.as_deref(), &Context::IndexMetadata(&index)) {
             Ok(false) => return Ok(false),
             Ok(true) => {}
