@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 190e56e (YAML run 67), with the cat APIs for the master, node attributes, plugins, pending tasks, repositories, snapshots, recovery and allocation, and the shard recovery APIs. Since then, node statistics (`GET /_nodes/stats`) are in, which run 68 will count.*
+*Last updated 2026-12-20, at commit bd2ce87 (YAML run 68), with node statistics (`GET /_nodes/stats`).*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,287 of 2,595 (49.6%)**, run on 86ddb6f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,312 of 2,595 (50.6%)**, run on 2b1d901 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -85,6 +85,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | index statistics | 1210 (46.6%) |
 | 2026-12-20 | cat APIs | 1259 (48.5%) |
 | 2026-12-20 | cat cluster APIs, recoveries, allocation | 1287 (49.6%) |
+| 2026-12-20 | node statistics | 1312 (50.6%) |
 
 ## Milestones
 
