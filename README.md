@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 13e251f (YAML run 82), with span queries. Since then, the flattened field's mapped sub-fields, synthetic source and key aggregations are in, which run 83 will count.*
+*Last updated 2026-12-20, at commit f8f76da (YAML run 83), with the flattened field's mapped sub-fields, synthetic source and key aggregations.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,411 of 2,595 (54.4%)**, run on 82f3fa3 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,423 of 2,595 (54.8%)**, run on 90f4f2c against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -100,6 +100,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | query_string | 1411 (54.4%) |
 | 2026-12-20 | query parse checks | 1411 (54.4%) |
 | 2026-12-20 | span queries | 1411 (54.4%) |
+| 2026-12-20 | flattened mapped sub-fields and synthetic source | 1423 (54.8%) |
 
 ## Milestones
 
