@@ -140,13 +140,13 @@
  {
   "method": "POST",
   "path": "/_bulk?refresh=true",
-  "body": "{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"1\"}}\n{\"title\": \"The quick brown fox\", \"body\": \"jumps over the lazy dog\", \"tags\": \"Fox quick\", \"stop\": \"the quick fox\", \"stop2\": \"a lazy fox\", \"kw\": \"quick\", \"num\": 1, \"name\": {\"first\": \"John\", \"last\": \"Smith\"}, \"syn\": \"the quick red car\", \"syn2\": \"fast\", \"graph\": \"new york city\", \"graph2\": \"ny\", \"graphnp\": \"new york\", \"nopos\": \"quick fox\", \"nonorms\": \"quick quick fox\", \"nonorms2\": \"brown\", \"std\": \"quick fox\", \"noidx\": \"quick\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"2\"}}\n{\"title\": \"Brown dogs\", \"body\": \"the quick fox and the quick dog\", \"tags\": \"dog brown\", \"kw\": \"brown\", \"num\": 2, \"name\": {\"first\": \"Will\", \"last\": \"Smith\"}, \"syn\": \"a fast auto\", \"graph\": \"ny is big\", \"nopos\": \"brown\", \"nonorms\": \"fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"3\"}}\n{\"title\": \"quick quick quick\", \"body\": \"nothing\", \"kw\": \"fox\", \"num\": 3, \"name\": {\"first\": \"Smith\", \"last\": \"Jones\"}, \"stop\": \"the\", \"graph2\": \"york new\", \"nonorms2\": \"quick fox fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"4\"}}\n{\"title\": \"\", \"body\": \"quick\", \"name\": {\"first\": \"\", \"last\": \"Quick\"}}\n",
+  "raw": "{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"1\"}}\n{\"title\": \"The quick brown fox\", \"body\": \"jumps over the lazy dog\", \"tags\": \"Fox quick\", \"stop\": \"the quick fox\", \"stop2\": \"a lazy fox\", \"kw\": \"quick\", \"num\": 1, \"name\": {\"first\": \"John\", \"last\": \"Smith\"}, \"syn\": \"the quick red car\", \"syn2\": \"fast\", \"graph\": \"new york city\", \"graph2\": \"ny\", \"graphnp\": \"new york\", \"nopos\": \"quick fox\", \"nonorms\": \"quick quick fox\", \"nonorms2\": \"brown\", \"std\": \"quick fox\", \"noidx\": \"quick\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"2\"}}\n{\"title\": \"Brown dogs\", \"body\": \"the quick fox and the quick dog\", \"tags\": \"dog brown\", \"kw\": \"brown\", \"num\": 2, \"name\": {\"first\": \"Will\", \"last\": \"Smith\"}, \"syn\": \"a fast auto\", \"graph\": \"ny is big\", \"nopos\": \"brown\", \"nonorms\": \"fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"3\"}}\n{\"title\": \"quick quick quick\", \"body\": \"nothing\", \"kw\": \"fox\", \"num\": 3, \"name\": {\"first\": \"Smith\", \"last\": \"Jones\"}, \"stop\": \"the\", \"graph2\": \"york new\", \"nonorms2\": \"quick fox fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"4\"}}\n{\"title\": \"\", \"body\": \"quick\", \"name\": {\"first\": \"\", \"last\": \"Quick\"}}\n",
   "compare": false
  },
  {
   "method": "POST",
   "path": "/_bulk?refresh=true",
-  "body": "{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"5\"}}\n{\"title\": \"lazy dog sleeps\", \"body\": \"brown fox runs quickly\", \"tags\": \"lazy\", \"num\": 4, \"name\": {\"first\": \"John\", \"last\": \"Doe\"}, \"late\": \"quick brown\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"6\"}}\n{\"title\": \"fox\", \"body\": \"fox fox fox brown\", \"kw\": \"lazy\", \"num\": 5, \"syn\": \"quick car\", \"syn2\": \"auto\", \"graph\": \"new york\", \"graphnp\": \"ny\", \"stop2\": \"the fox\", \"late\": \"fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"7\"}}\n{\"title\": \"a quicker brown fox\", \"body\": \"quick brown\", \"tags\": \"quick brown\", \"num\": 6, \"nonorms\": \"brown fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"8\"}}\n{\"body\": \"only a body with quick words\", \"graph2\": \"new york new york\"}\n",
+  "raw": "{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"5\"}}\n{\"title\": \"lazy dog sleeps\", \"body\": \"brown fox runs quickly\", \"tags\": \"lazy\", \"num\": 4, \"name\": {\"first\": \"John\", \"last\": \"Doe\"}, \"late\": \"quick brown\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"6\"}}\n{\"title\": \"fox\", \"body\": \"fox fox fox brown\", \"kw\": \"lazy\", \"num\": 5, \"syn\": \"quick car\", \"syn2\": \"auto\", \"graph\": \"new york\", \"graphnp\": \"ny\", \"stop2\": \"the fox\", \"late\": \"fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"7\"}}\n{\"title\": \"a quicker brown fox\", \"body\": \"quick brown\", \"tags\": \"quick brown\", \"num\": 6, \"nonorms\": \"brown fox\"}\n{\"index\": {\"_index\": \"zz-cf\", \"_id\": \"8\"}}\n{\"body\": \"only a body with quick words\", \"graph2\": \"new york new york\"}\n",
   "compare": false
  },
  {
@@ -2204,7 +2204,8 @@
      ]
     }
    }
-  }
+  },
+  "root_cause_only": true
  },
  {
   "method": "POST",

@@ -262,6 +262,13 @@ fn java_parse<T: std::str::FromStr>(s: &str) -> Result<T, JavaNumberError> {
     if is_java_hex_float(t) {
         return Err(JavaNumberError::Unsupported(format!("hexadecimal floating-point literal [{t}]")));
     }
+    // a second decimal point among the leading digits and points (after
+    // a sign; not in NaN or Infinity) is its own message (observed:
+    // `1.2.3.4`, `..5`)
+    let unsigned = t.strip_prefix(['-', '+']).unwrap_or(t);
+    if unsigned.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').filter(|b| *b == b'.').count() > 1 {
+        return Err(JavaNumberError::Format("multiple points".into()));
+    }
     java_float_literal(t)
         .and_then(|lit| lit.parse().ok())
         .ok_or_else(|| JavaNumberError::Format(format!("For input string: \"{t}\"")))
@@ -469,6 +476,11 @@ mod tests {
         assert_eq!(java_parse_double("-Infinity"), Ok(f64::NEG_INFINITY));
         assert!(java_parse_double("NaN").unwrap().is_nan());
         assert_eq!(java_parse_double(".5"), Ok(0.5));
+        let multiple = Err(JavaNumberError::Format("multiple points".into()));
+        assert_eq!(java_parse_double("1.2.3.4"), multiple);
+        assert_eq!(java_parse_double("-..5"), multiple);
+        assert_eq!(java_parse_double("1.2.x"), multiple);
+        assert_eq!(java_parse_double("1.2e3.4"), Err(JavaNumberError::Format("For input string: \"1.2e3.4\"".into())));
         assert_eq!(java_parse_double("5."), Ok(5.0));
         assert_eq!(java_parse_double(" abc "), Err(JavaNumberError::Format("For input string: \"abc\"".into())));
         assert_eq!(java_parse_double("inf"), Err(JavaNumberError::Format("For input string: \"inf\"".into())));

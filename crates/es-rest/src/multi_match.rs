@@ -387,7 +387,8 @@ impl MultiMatch {
     fn build(&self, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> Result<Query, DslError> {
         let named = named_analyzer(NAME, &self.analyzer, types)?;
         let parser = self.parser().map_err(to_query_failure)?;
-        let resolved = resolve_mapping_fields(NAME, types, &self.fields_or_default(), in_index).map_err(to_query_failure)?;
+        let fields: Vec<(String, f32)> = self.fields_or_default().into_iter().collect();
+        let resolved = resolve_mapping_fields(NAME, types, &fields, None, in_index).map_err(to_query_failure)?;
         let mm = MultiMatchQueryParser { parser, types, named: named.as_deref(), tie_breaker: self.tie_breaker };
         let q = mm.parse(self.kind, &resolved, &self.value, self.minimum_should_match.as_deref()).map_err(to_query_failure)?;
         // the none and all options give a query
@@ -449,21 +450,23 @@ impl FieldWeights {
     }
 }
 
-/// QueryParserHelper.resolveMappingFields (no suffix): each field or
-/// pattern's fields with its boost, multiplied for a field reached twice;
-/// more fields than the max clause count fail. `query` names the query in
-/// this port's refusals.
+/// QueryParserHelper.resolveMappingFields: each field or pattern's fields
+/// (in the order given, the iteration order of the map they come from)
+/// with its boost, multiplied for a field reached twice; a field whose
+/// name with `suffix` is mapped as that field; more fields than the max
+/// clause count fail. `query` names the query in this port's refusals.
 pub(crate) fn resolve_mapping_fields(
     query: &str,
     types: &FieldTypes,
-    fields: &BTreeMap<String, f32>,
+    fields: &[(String, f32)],
+    suffix: Option<&str>,
     in_index: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<(String, f32)>, DslError> {
     let mut resolved = FieldWeights::new();
     for (pattern, weight) in fields {
         let all_field = crate::glob::is_match_all_pattern(pattern);
         let multi_field = crate::glob::is_simple_match_pattern(pattern);
-        let field_map = resolve_mapping_field(query, types, pattern, *weight, !multi_field, !all_field, in_index)?;
+        let field_map = resolve_mapping_field(query, types, pattern, *weight, !multi_field, !all_field, suffix, in_index)?;
         for (field, boost) in field_map.entries() {
             let boost = match resolved.get(&field) {
                 Some(prev) => boost * prev,
@@ -477,9 +480,11 @@ pub(crate) fn resolve_mapping_fields(
 }
 
 /// QueryParserHelper.resolveMappingField: the fields a name or pattern
-/// matches (getMatchingFieldNames); a pattern only those of a type that
+/// matches (getMatchingFieldNames), each replaced by its name with the
+/// suffix when that is mapped; a pattern only those of a type that
 /// searches text and that may exist in this shard (mayExistInIndex), `*`
 /// none of the metadata fields.
+#[allow(clippy::too_many_arguments)]
 fn resolve_mapping_field(
     query: &str,
     types: &FieldTypes,
@@ -487,6 +492,7 @@ fn resolve_mapping_field(
     weight: f32,
     accept_all_types: bool,
     accept_metadata_field: bool,
+    suffix: Option<&str>,
     in_index: &dyn Fn(&str) -> bool,
 ) -> Result<FieldWeights, DslError> {
     let all_fields = if crate::glob::is_match_all_pattern(pattern) {
@@ -498,6 +504,8 @@ fn resolve_mapping_field(
     };
     let mut fields = FieldWeights::new();
     for name in &all_fields {
+        let suffixed = suffix.map(|s| format!("{name}{s}")).filter(|f| types.kind(f) != FieldKind::Unmapped);
+        let name = suffixed.as_ref().unwrap_or(name);
         if !accept_metadata_field && name.starts_with('_') {
             continue;
         }
@@ -541,20 +549,20 @@ fn check_for_too_many_fields(number_of_fields: usize) -> Result<(), DslError> {
     Ok(())
 }
 
-/// MultiMatchQueryParser, with what doToQuery set on it.
-struct MultiMatchQueryParser<'a> {
-    parser: MatchQueryParser,
-    types: &'a FieldTypes<'a>,
+/// MultiMatchQueryParser, with what its builder set on it.
+pub(crate) struct MultiMatchQueryParser<'a> {
+    pub(crate) parser: MatchQueryParser,
+    pub(crate) types: &'a FieldTypes<'a>,
     /// the analyzer the query names
-    named: Option<&'a NamedAnalyzer>,
+    pub(crate) named: Option<&'a NamedAnalyzer>,
     /// groupTieBreaker
-    tie_breaker: Option<f32>,
+    pub(crate) tie_breaker: Option<f32>,
 }
 
 /// The analyzer getAnalyzer gives a field of a cross_fields query; the
 /// HashMap of groups compares them by name.
 #[derive(Clone)]
-enum SearchAnalyzer {
+pub(crate) enum SearchAnalyzer {
     /// Lucene.KEYWORD_ANALYZER (TextSearchInfo.SIMPLE_MATCH_ONLY)
     Keyword,
     /// TextSearchInfo.NONE's analyzer, which fails to analyze anything
@@ -595,15 +603,29 @@ impl<'a> MultiMatchQueryParser<'a> {
         value: &Value,
         msm: Option<&str>,
     ) -> Result<Option<Query>, DslError> {
+        Ok(self.parse_grouped(kind, fields, value, msm)?.map(|(q, _)| q))
+    }
+
+    /// parse, telling whether Elasticsearch's query is the
+    /// DisjunctionMaxQuery of combineGrouped, which this port may hold as
+    /// what it rewrites to (a BooleanQuery for a tie breaker of 1).
+    pub(crate) fn parse_grouped(
+        &self,
+        kind: MultiMatchType,
+        fields: &[(String, f32)],
+        value: &Value,
+        msm: Option<&str>,
+    ) -> Result<Option<(Query, bool)>, DslError> {
         if !fields.iter().any(|(f, _)| self.types.kind(f) != FieldKind::Unmapped) {
-            return Ok(Some(Query::MatchNone));
+            return Ok(Some((Query::MatchNone, false)));
         }
         let tie_breaker = self.tie_breaker.unwrap_or(kind.tie_breaker());
         let queries = match kind {
             MultiMatchType::CrossFields => self.build_cross_field_query(fields, value, msm, tie_breaker)?,
             _ => self.build_field_queries(kind, fields, value, msm)?,
         };
-        self.combine_grouped(queries, tie_breaker)
+        let dis_max = queries.len() > 1;
+        Ok(self.combine_grouped(queries, tie_breaker)?.map(|q| (q, dis_max)))
     }
 
     /// combineGrouped
@@ -645,32 +667,11 @@ impl<'a> MultiMatchQueryParser<'a> {
         if self.named.is_some() {
             return Ok(SearchAnalyzer::Query);
         }
-        let types = self.types;
-        Ok(match types.kind(field) {
-            FieldKind::Text => SearchAnalyzer::Named(types.mapped(field).and_then(|m| m.search_named.clone()).expect("a text field's analyzer")),
-            FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == "text" && m.search_named.is_some()) => {
-                SearchAnalyzer::Named(types.mapped(field).and_then(|m| m.search_named.clone()).expect("checked"))
-            }
-            FieldKind::Keyword => match types.mapped(field).and_then(|m| m.keyword_search.clone()) {
-                Some(a) => SearchAnalyzer::Named(a),
-                None => SearchAnalyzer::Keyword,
-            },
-            FieldKind::FlattenedKeyed => {
-                let root = types.flattened_key(field).map(|k| k.root);
-                match root.and_then(|r| types.mapped(r)).and_then(|m| m.keyword_search.clone()) {
-                    Some(a) => SearchAnalyzer::Named(a),
-                    None => SearchAnalyzer::Keyword,
-                }
-            }
-            FieldKind::Id | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip => SearchAnalyzer::Keyword,
-            _ if no_text_search(field, types) => SearchAnalyzer::Forbidden,
-            _ => {
-                return Err(unsupported(format!(
-                    "[{NAME}] queries in [cross_fields] mode over field [{field}] of this type are not supported yet"
-                )))
-            }
+        search_analyzer(field, self.types, &|| {
+            format!("[{NAME}] queries in [cross_fields] mode over field [{field}] of this type are not supported yet")
         })
     }
+
 
     /// buildCrossFieldQuery: the mapped fields grouped by their search
     /// analyzer; per group, the value analyzed once into a boolean query,
@@ -729,6 +730,60 @@ impl<'a> MultiMatchQueryParser<'a> {
         }
         Ok(queries)
     }
+}
+
+/// TextSearchInfo.searchAnalyzer of a field: a text field's search
+/// analyzer, a keyword field's normalizer (or the keyword analyzer), the
+/// keyword analyzer for the types matched by their value, the analyzer
+/// that fails to analyze for a type that searches no text; a type this
+/// node does not serve fails with `refusal`.
+pub(crate) fn search_analyzer(field: &str, types: &FieldTypes, refusal: &dyn Fn() -> String) -> Result<SearchAnalyzer, DslError> {
+    Ok(match types.kind(field) {
+        FieldKind::Text => SearchAnalyzer::Named(types.mapped(field).and_then(|m| m.search_named.clone()).expect("a text field's analyzer")),
+        FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == "text" && m.search_named.is_some()) => {
+            SearchAnalyzer::Named(types.mapped(field).and_then(|m| m.search_named.clone()).expect("checked"))
+        }
+        FieldKind::Keyword => match types.mapped(field).and_then(|m| m.keyword_search.clone()) {
+            Some(a) => SearchAnalyzer::Named(a),
+            None => SearchAnalyzer::Keyword,
+        },
+        FieldKind::FlattenedKeyed => {
+            let root = types.flattened_key(field).map(|k| k.root);
+            match root.and_then(|r| types.mapped(r)).and_then(|m| m.keyword_search.clone()) {
+                Some(a) => SearchAnalyzer::Named(a),
+                None => SearchAnalyzer::Keyword,
+            }
+        }
+        FieldKind::Id | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip => SearchAnalyzer::Keyword,
+        _ if no_text_search(field, types) => SearchAnalyzer::Forbidden,
+        _ => return Err(unsupported(refusal())),
+    })
+}
+
+/// A field and its boost (the text after the first `^`, Float
+/// .parseFloat) for each text: QueryParserHelper.parseFieldsAndWeights,
+/// whose HashMap's duplicate check looks up the whole text rather than the
+/// field; in the HashMap's iteration order.
+pub(crate) fn parse_fields_and_weights(fields: &[String]) -> Result<Vec<(String, f32)>, DslError> {
+    let mut names: Vec<String> = Vec::new();
+    let mut boosts: HashMap<String, f32> = HashMap::new();
+    for field in fields {
+        let (name, mut boost) = match field.find('^') {
+            Some(i) => (
+                &field[..i],
+                es_data::java_fmt::java_parse_float(&field[i + 1..]).map_err(crate::number_query::java_number_error)?,
+            ),
+            None => (field.as_str(), 1.0f32),
+        };
+        if let Some(prev) = boosts.get(field.as_str()) {
+            boost *= prev;
+        }
+        if boosts.insert(name.to_string(), boost).is_none() {
+            names.push(name.to_string());
+        }
+    }
+    let keys: Vec<&str> = names.iter().map(String::as_str).collect();
+    Ok(core_codec_lucene::java_hash::hash_map_order(&keys).into_iter().map(|i| (names[i].clone(), boosts[&names[i]])).collect())
 }
 
 /// MultiMatchQueryParser.CrossFieldsQueryBuilder: the builder of a group
@@ -887,20 +942,20 @@ mod tests {
             "n": {"properties": {"a": {"type": "text"}, "b": {"type": "long"}}},
         }}));
         let types = FieldTypes::Mapping(&map);
-        let fields = |pairs: &[(&str, f32)]| pairs.iter().map(|(f, b)| (f.to_string(), *b)).collect::<BTreeMap<_, _>>();
+        let fields = |pairs: &[(&str, f32)]| pairs.iter().map(|(f, b)| (f.to_string(), *b)).collect::<Vec<_>>();
         let names = |r: Vec<(String, f32)>| {
             let mut v: Vec<String> = r.into_iter().map(|(f, b)| format!("{f}^{b}")).collect();
             v.sort();
             v
         };
         // `*`: every field but those searching no text and those absent
-        let r = resolve_mapping_fields(NAME, &types, &fields(&[("*", 2.0)]), &|f| f != "body").unwrap();
+        let r = resolve_mapping_fields(NAME, &types, &fields(&[("*", 2.0)]), None, &|f| f != "body").unwrap();
         assert_eq!(names(r), ["kw^2", "n.a^2", "n.b^2", "title^2"]);
         // a name is taken as it is, a field reached twice multiplies
-        let r = resolve_mapping_fields(NAME, &types, &fields(&[("bin", 1.0), ("body", 3.0), ("t*", 2.0), ("title", 5.0)]), &|_| true)
+        let r = resolve_mapping_fields(NAME, &types, &fields(&[("bin", 1.0), ("body", 3.0), ("t*", 2.0), ("title", 5.0)]), None, &|_| true)
             .unwrap();
         assert_eq!(names(r), ["bin^1", "body^3", "title^10"]);
-        let r = resolve_mapping_fields(NAME, &types, &fields(&[("n.*", 1.0), ("missing", 1.0)]), &|f| f == "n.b").unwrap();
+        let r = resolve_mapping_fields(NAME, &types, &fields(&[("n.*", 1.0), ("missing", 1.0)]), None, &|f| f == "n.b").unwrap();
         assert_eq!(names(r), ["n.b^1"]);
     }
 

@@ -1169,6 +1169,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let (q, name) = crate::combined_fields::combined_fields_query(body, types)?;
             named(cx, "combined_fields", name, q)
         }
+        "simple_query_string" => {
+            let (q, name) = crate::simple_query_string::simple_query_string_query(body, types)?;
+            named(cx, "simple_query_string", name, q)
+        }
         "range" => {
             let (field, spec) = single_field("range", body)?;
             let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;

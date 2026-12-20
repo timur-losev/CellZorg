@@ -167,21 +167,28 @@ fn multi_phrase_once(field: &str, terms: &[Vec<Vec<u8>>]) -> Option<Query> {
 /// BoostQuery.rewrite.
 fn boost_once(query: &Query, boost: f32, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxErr> {
     let rewritten = rewrite_once(query, cx)?;
-    let changed = rewritten.is_some();
-    let r = rewritten.unwrap_or_else(|| query.clone());
     if boost == 1.0 {
-        return Ok(Some(r));
+        return Ok(Some(rewritten.unwrap_or_else(|| query.clone())));
     }
-    Ok(match r {
-        Query::Boost { query: inner, boost: b } => Some(Query::Boost { query: inner, boost: boost * b }),
-        // bubble up MatchNoDocsQuery
-        Query::MatchNone => Some(Query::MatchNone),
-        // so that the weight is built without scores
-        r if boost == 0.0 && !matches!(r, Query::ConstantScore(_)) => {
-            Some(Query::Boost { query: Box::new(Query::ConstantScore(Box::new(r))), boost: 0.0 })
-        }
-        r if changed => Some(Query::Boost { query: Box::new(r), boost }),
-        _ => None,
+    Ok(match rewritten {
+        Some(r) => Some(match r {
+            Query::Boost { query: inner, boost: b } => Query::Boost { query: inner, boost: boost * b },
+            // bubble up MatchNoDocsQuery
+            Query::MatchNone => Query::MatchNone,
+            // so that the weight is built without scores
+            r if boost == 0.0 && !matches!(r, Query::ConstantScore(_)) => {
+                Query::Boost { query: Box::new(Query::ConstantScore(Box::new(r))), boost: 0.0 }
+            }
+            r => Query::Boost { query: Box::new(r), boost },
+        }),
+        None => match query {
+            Query::Boost { query: inner, boost: b } => Some(Query::Boost { query: inner.clone(), boost: boost * b }),
+            Query::MatchNone => Some(Query::MatchNone),
+            q if boost == 0.0 && !matches!(q, Query::ConstantScore(_)) => {
+                Some(Query::Boost { query: Box::new(Query::ConstantScore(Box::new(q.clone()))), boost: 0.0 })
+            }
+            _ => None,
+        },
     })
 }
 
@@ -189,31 +196,53 @@ fn boost_once(query: &Query, boost: f32, cx: &mut dyn Searcher) -> Result<Option
 /// wrapped query, which needs no scores.
 fn constant_score_once(query: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxErr> {
     let rewritten = rewrite_once(query, cx)?;
-    let mut changed = rewritten.is_some();
-    let r = rewritten.unwrap_or_else(|| query.clone());
-    let r = match r {
-        Query::Boost { query, .. } | Query::ConstantScore(query) => {
-            changed = true;
-            *query
-        }
+    let current = rewritten.as_ref().unwrap_or(query);
+    // what the wrapped query loses: None when nothing
+    let stripped = match current {
+        Query::Boost { query, .. } | Query::ConstantScore(query) => Some((**query).clone()),
         Query::Bool { must, should, must_not, filter, minimum_should_match: msm } => {
-            match rewrite_no_scoring(&must, &should, &must_not, &filter, msm) {
-                Some(b) => {
-                    changed = true;
-                    b
-                }
-                None => Query::Bool { must, should, must_not, filter, minimum_should_match: msm },
-            }
+            rewrite_no_scoring(must, should, must_not, filter, *msm)
         }
-        r => r,
+        _ => None,
+    };
+    let r = match (stripped, rewritten) {
+        (Some(r), _) | (None, Some(r)) => r,
+        // a ConstantScoreQuery or BoostQuery inside is always unwrapped
+        // above, so an unchanged query is the rewrite
+        (None, None) => return Ok((*query == Query::MatchNone).then_some(Query::MatchNone)),
     };
     if r == Query::MatchNone {
         // bubble up MatchNoDocsQuery
         return Ok(Some(r));
     }
-    // a ConstantScoreQuery or BoostQuery inside is always unwrapped above,
-    // so an unchanged query is the rewrite
-    Ok(changed.then(|| Query::ConstantScore(Box::new(r))))
+    Ok(Some(Query::ConstantScore(Box::new(r))))
+}
+
+/// A clause of a query that needs no scores, without its boost and its
+/// constant-score wrapper (rewriteNoScoring when a BooleanQuery): None
+/// when it stays as it is.
+fn strip_scoring(q: &Query) -> Option<Query> {
+    let mut r = q;
+    let mut changed = false;
+    if let Query::Boost { query, .. } = r {
+        r = query;
+        changed = true;
+    }
+    if let Query::ConstantScore(inner) = r {
+        r = inner;
+        changed = true;
+    }
+    if let Query::Bool { must, should, must_not, filter, minimum_should_match } = r {
+        if let Some(b) = rewrite_no_scoring(must, should, must_not, filter, *minimum_should_match) {
+            return Some(b);
+        }
+    }
+    changed.then(|| r.clone())
+}
+
+/// The clauses with their rewrites (None: unchanged), each as rewritten.
+fn with_rewrites<'a>(clauses: impl Iterator<Item = &'a Query>, rewrites: Vec<Option<Query>>) -> Vec<Query> {
+    clauses.zip(rewrites).map(|(q, r)| r.unwrap_or_else(|| q.clone())).collect()
 }
 
 /// BooleanQuery.rewriteNoScoring: MUST clauses become FILTER clauses,
@@ -222,37 +251,18 @@ fn constant_score_once(query: &Query, cx: &mut dyn Searcher) -> Result<Option<Qu
 /// wrappers; the minimum stays. None: unchanged.
 fn rewrite_no_scoring(must: &[Query], should: &[Query], must_not: &[Query], filter: &[Query], msm: i32) -> Option<Query> {
     let keep_should = msm > 0 || must.len() + filter.len() == 0;
-    let mut changed = false;
-    let mut strip = |q: &Query| -> Query {
-        let mut r = q;
-        if let Query::Boost { query, .. } = r {
-            r = query;
-            changed = true;
-        }
-        if let Query::ConstantScore(inner) = r {
-            r = inner;
-            changed = true;
-        }
-        if let Query::Bool { must, should, must_not, filter, minimum_should_match } = r {
-            if let Some(b) = rewrite_no_scoring(must, should, must_not, filter, *minimum_should_match) {
-                changed = true;
-                return b;
-            }
-        }
-        r.clone()
-    };
-    let new_filter: Vec<Query> = must.iter().chain(filter).map(&mut strip).collect();
-    let new_should: Vec<Query> = if keep_should { should.iter().map(&mut strip).collect() } else { Vec::new() };
-    let new_must_not: Vec<Query> = must_not.iter().map(&mut strip).collect();
+    let new_filter: Vec<Option<Query>> = must.iter().chain(filter).map(strip_scoring).collect();
+    let new_should: Vec<Option<Query>> = if keep_should { should.iter().map(strip_scoring).collect() } else { Vec::new() };
+    let new_must_not: Vec<Option<Query>> = must_not.iter().map(strip_scoring).collect();
     // MUST clauses are replaced, SHOULD clauses ignored: both rewrite
-    if !must.is_empty() || (!keep_should && !should.is_empty()) {
-        changed = true;
-    }
+    let changed = !must.is_empty()
+        || (!keep_should && !should.is_empty())
+        || [&new_filter, &new_should, &new_must_not].iter().any(|l| l.iter().any(Option::is_some));
     changed.then(|| Query::Bool {
         must: Vec::new(),
-        should: new_should,
-        must_not: new_must_not,
-        filter: new_filter,
+        should: if keep_should { with_rewrites(should.iter(), new_should) } else { Vec::new() },
+        must_not: with_rewrites(must_not.iter(), new_must_not),
+        filter: with_rewrites(must.iter().chain(filter), new_filter),
         minimum_should_match: msm,
     })
 }
@@ -274,20 +284,19 @@ fn dis_max_once(disjuncts: &[Query], tie_breaker: f32, cx: &mut dyn Searcher) ->
         }));
     }
     let mut changed = false;
-    let mut kept = Vec::with_capacity(disjuncts.len());
+    let mut rewrites = Vec::with_capacity(disjuncts.len());
     for sub in disjuncts {
         let r = rewrite_once(sub, cx)?;
         if r.is_some() || *sub == Query::MatchNone {
             changed = true;
         }
-        let r = r.unwrap_or_else(|| sub.clone());
-        if r != Query::MatchNone {
-            kept.push(r);
-        }
+        rewrites.push(r);
     }
     if !changed {
         return Ok(None);
     }
+    let mut kept: Vec<Query> =
+        with_rewrites(disjuncts.iter(), rewrites).into_iter().filter(|r| *r != Query::MatchNone).collect();
     Ok(Some(match kept.len() {
         0 => Query::MatchNone,
         1 => kept.pop().expect("one disjunct"),
@@ -332,6 +341,35 @@ impl Clauses {
     }
 }
 
+/// The clauses of a BooleanQuery as it holds them, borrowed: a step that
+/// leaves the query as it is copies nothing. JVM artifact: Lucene shares
+/// the clause objects of the query it rewrites; an owned tree copies them,
+/// so only the step that returns a new query does.
+#[derive(Clone, Copy)]
+struct View<'a> {
+    must: &'a [Query],
+    should: &'a [Query],
+    must_not: &'a [Query],
+    filter: &'a [Query],
+    msm: i32,
+}
+
+impl View<'_> {
+    fn len(&self) -> usize {
+        self.must.len() + self.should.len() + self.must_not.len() + self.filter.len()
+    }
+
+    fn owned(&self) -> Clauses {
+        Clauses {
+            must: self.must.to_vec(),
+            should: self.should.to_vec(),
+            must_not: self.must_not.to_vec(),
+            filter: self.filter.to_vec(),
+            msm: self.msm,
+        }
+    }
+}
+
 fn contains(set: &[Query], q: &Query) -> bool {
     set.iter().any(|x| same(x, q))
 }
@@ -347,10 +385,15 @@ fn distinct(list: &[Query]) -> Vec<Query> {
     out
 }
 
+/// Whether a clause set holds a query twice.
+fn has_duplicates(list: &[Query]) -> bool {
+    list.iter().enumerate().any(|(i, q)| contains(&list[..i], q))
+}
+
 /// "Deduplicate SHOULD/MUST clauses by summing up their boosts": None when
 /// no query is given twice.
 fn sum_boosts(list: &[Query]) -> Option<Vec<Query>> {
-    let mut sums: Vec<(Query, f64)> = Vec::with_capacity(list.len());
+    let mut sums: Vec<(&Query, f64)> = Vec::with_capacity(list.len());
     for q in list {
         let mut query = q;
         let mut boost = 1.0f64;
@@ -360,7 +403,7 @@ fn sum_boosts(list: &[Query]) -> Option<Vec<Query>> {
         }
         match sums.iter_mut().find(|(x, _)| same(x, query)) {
             Some((_, sum)) => *sum += boost,
-            None => sums.push((query.clone(), boost)),
+            None => sums.push((query, boost)),
         }
     }
     if sums.len() == list.len() {
@@ -371,9 +414,9 @@ fn sum_boosts(list: &[Query]) -> Option<Vec<Query>> {
             .map(|(query, boost)| {
                 let boost = boost as f32;
                 if boost != 1.0 {
-                    Query::Boost { query: Box::new(query), boost }
+                    Query::Boost { query: Box::new(query.clone()), boost }
                 } else {
-                    query
+                    query.clone()
                 }
             })
             .collect(),
@@ -389,7 +432,7 @@ fn boolean_once(
     msm: i32,
     cx: &mut dyn Searcher,
 ) -> Result<Option<Query>, BoxErr> {
-    let c = Clauses { must: must.to_vec(), should: should.to_vec(), must_not: must_not.to_vec(), filter: filter.to_vec(), msm };
+    let c = View { must, should, must_not, filter, msm };
     if c.len() == 0 {
         return Ok(Some(Query::MatchNone)); // empty BooleanQuery
     }
@@ -416,12 +459,12 @@ fn boolean_once(
     // some extra simplifications
     {
         let mut changed = false;
-        let mut out = Clauses { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: Vec::new(), msm };
+        let [mut must_rw, mut must_not_rw, mut should_rw, mut filter_rw]: [Vec<Option<Query>>; 4] = Default::default();
         for (list, scoring, required, dst) in [
-            (&c.must, true, true, &mut out.must),
-            (&c.must_not, false, false, &mut out.must_not),
-            (&c.should, true, false, &mut out.should),
-            (&c.filter, false, true, &mut out.filter),
+            (c.must, true, true, &mut must_rw),
+            (c.must_not, false, false, &mut must_not_rw),
+            (c.should, true, false, &mut should_rw),
+            (c.filter, false, true, &mut filter_rw),
         ] {
             for q in list {
                 let r = if scoring {
@@ -434,68 +477,85 @@ fn boolean_once(
                     }
                 };
                 if r.is_none() && *q != Query::MatchNone {
-                    dst.push(q.clone());
+                    dst.push(None);
                     continue;
                 }
                 changed = true;
-                match r.unwrap_or(Query::MatchNone) {
-                    // a MUST or FILTER clause that matches nothing empties the
-                    // query; a SHOULD or MUST_NOT one is ignored
-                    Query::MatchNone if required => return Ok(Some(Query::MatchNone)),
-                    Query::MatchNone => {}
-                    r => dst.push(r),
+                let r = r.unwrap_or(Query::MatchNone);
+                // a MUST or FILTER clause that matches nothing empties the
+                // query; a SHOULD or MUST_NOT one is ignored
+                if r == Query::MatchNone && required {
+                    return Ok(Some(Query::MatchNone));
                 }
+                dst.push(Some(r));
             }
         }
         if changed {
+            let rebuilt = |list: &[Query], rw: Vec<Option<Query>>| -> Vec<Query> {
+                list.iter()
+                    .zip(rw)
+                    .filter_map(|(q, r)| match r {
+                        None => Some(q.clone()),
+                        Some(Query::MatchNone) => None,
+                        Some(r) => Some(r),
+                    })
+                    .collect()
+            };
+            let out = Clauses {
+                must: rebuilt(c.must, must_rw),
+                should: rebuilt(c.should, should_rw),
+                must_not: rebuilt(c.must_not, must_not_rw),
+                filter: rebuilt(c.filter, filter_rw),
+                msm,
+            };
             return Ok(Some(out.build()));
         }
     }
 
     // remove duplicate FILTER and MUST_NOT clauses
-    let filters = distinct(&c.filter);
-    let must_nots = distinct(&c.must_not);
-    if filters.len() != c.filter.len() || must_nots.len() != c.must_not.len() {
-        return Ok(Some(Clauses { filter: filters, must_not: must_nots, ..c }.build()));
+    if has_duplicates(c.filter) || has_duplicates(c.must_not) {
+        return Ok(Some(
+            Clauses {
+                must: c.must.to_vec(),
+                should: c.should.to_vec(),
+                must_not: distinct(c.must_not),
+                filter: distinct(c.filter),
+                msm,
+            }
+            .build(),
+        ));
     }
 
     // check whether some clauses are both required and excluded
     if !c.must_not.is_empty() {
-        if c.must_not.iter().any(|q| contains(&c.must, q) || contains(&c.filter, q)) {
+        if c.must_not.iter().any(|q| contains(c.must, q) || contains(c.filter, q)) {
             return Ok(Some(Query::MatchNone)); // FILTER or MUST clause also in MUST_NOT
         }
-        if contains(&c.must_not, &Query::MatchAll) {
+        if contains(c.must_not, &Query::MatchAll) {
             return Ok(Some(Query::MatchNone)); // MUST_NOT clause is MatchAllDocsQuery
         }
     }
 
     // remove FILTER clauses that are also MUST clauses or that match all
-    // documents
+    // documents (those only when another clause is required)
     if !c.filter.is_empty() {
-        let mut kept = c.filter.clone();
-        let mut modified = false;
-        if kept.len() > 1 || !c.must.is_empty() {
-            let before = kept.len();
-            kept.retain(|q| *q != Query::MatchAll);
-            modified = kept.len() != before;
-        }
-        let before = kept.len();
-        kept.retain(|q| !contains(&c.must, q));
-        modified |= kept.len() != before;
-        if modified {
-            return Ok(Some(Clauses { filter: kept, ..c }.build()));
+        let drop_match_all = c.filter.len() > 1 || !c.must.is_empty();
+        let keep = |q: &Query| !(drop_match_all && *q == Query::MatchAll) && !contains(c.must, q);
+        if !c.filter.iter().all(keep) {
+            let kept = c.filter.iter().filter(|q| keep(q)).cloned().collect();
+            return Ok(Some(Clauses { filter: kept, ..c.owned() }.build()));
         }
     }
 
     // convert FILTER clauses that are also SHOULD clauses to MUST clauses,
     // each converted SHOULD clause lowering the minimum (not below 0)
     if !c.should.is_empty() && !c.filter.is_empty() {
-        let both: Vec<&Query> = c.filter.iter().filter(|q| contains(&c.should, q)).collect();
+        let both: Vec<&Query> = c.filter.iter().filter(|q| contains(c.should, q)).collect();
         if !both.is_empty() {
             let in_both = |q: &Query| both.iter().any(|x| same(x, q));
             let mut out =
-                Clauses { must: c.must.clone(), should: Vec::new(), must_not: c.must_not.clone(), filter: Vec::new(), msm };
-            for q in &c.should {
+                Clauses { must: c.must.to_vec(), should: Vec::new(), must_not: c.must_not.to_vec(), filter: Vec::new(), msm };
+            for q in c.should {
                 if in_both(q) {
                     out.must.push(q.clone());
                     out.msm -= 1;
@@ -512,12 +572,12 @@ fn boolean_once(
     // deduplicate SHOULD clauses (with a minimum of at most 1), then MUST
     // clauses, by summing up their boosts
     if msm <= 1 {
-        if let Some(should) = sum_boosts(&c.should) {
-            return Ok(Some(Clauses { should, ..c }.build()));
+        if let Some(should) = sum_boosts(c.should) {
+            return Ok(Some(Clauses { should, ..c.owned() }.build()));
         }
     }
-    if let Some(must) = sum_boosts(&c.must) {
-        return Ok(Some(Clauses { must, ..c }.build()));
+    if let Some(must) = sum_boosts(c.must) {
+        return Ok(Some(Clauses { must, ..c.owned() }.build()));
     }
 
     // rewrite queries whose single scoring clause is a MUST clause on a
@@ -529,7 +589,14 @@ fn boolean_once(
         };
         if *must == Query::MatchAll {
             // the filtering clauses, without a minimum
-            let filtered = Clauses { must: Vec::new(), should: Vec::new(), msm: 0, ..c.clone() }.build();
+            let filtered = Clauses {
+                must: Vec::new(),
+                should: Vec::new(),
+                must_not: c.must_not.to_vec(),
+                filter: c.filter.to_vec(),
+                msm: 0,
+            }
+            .build();
             let mut rewritten = Query::ConstantScore(Box::new(filtered));
             if boost != 1.0 {
                 rewritten = Query::Boost { query: Box::new(rewritten), boost };
@@ -537,7 +604,7 @@ fn boolean_once(
             // now add back the SHOULD clauses
             return Ok(Some(Query::Bool {
                 must: vec![rewritten],
-                should: c.should,
+                should: c.should.to_vec(),
                 must_not: Vec::new(),
                 filter: Vec::new(),
                 minimum_should_match: msm,
@@ -552,36 +619,37 @@ fn boolean_once(
         for q in c.should {
             match q {
                 Query::Bool { should: inner, must, must_not, filter, minimum_should_match }
-                    if must.is_empty() && must_not.is_empty() && filter.is_empty() && minimum_should_match <= 1 =>
+                    if must.is_empty() && must_not.is_empty() && filter.is_empty() && *minimum_should_match <= 1 =>
                 {
-                    should.extend(inner)
+                    should.extend(inner.iter().cloned())
                 }
-                q => should.push(q),
+                q => should.push(q.clone()),
             }
         }
-        return Ok(Some(Clauses { should, ..c }.build_checked(cx)?));
+        return Ok(Some(Clauses { should, ..c.owned() }.build_checked(cx)?));
     }
 
     // inline required / prohibited clauses of a required conjunction
     // without a minimum (a nested query that has only prohibited clauses
     // rewrote to a MatchNoDocsQuery already)
     let inlinable = |q: &Query| matches!(q, Query::Bool { should, minimum_should_match: 0, .. } if should.is_empty());
-    if c.must.iter().chain(&c.filter).any(inlinable) {
-        let mut out = Clauses { must: Vec::new(), should: c.should, must_not: c.must_not, filter: Vec::new(), msm };
-        for (q, outer_must) in c.must.into_iter().map(|q| (q, true)).chain(c.filter.into_iter().map(|q| (q, false))) {
+    if c.must.iter().chain(c.filter).any(inlinable) {
+        let mut out =
+            Clauses { must: Vec::new(), should: c.should.to_vec(), must_not: c.must_not.to_vec(), filter: Vec::new(), msm };
+        for (q, outer_must) in c.must.iter().map(|q| (q, true)).chain(c.filter.iter().map(|q| (q, false))) {
             match q {
                 Query::Bool { must, should, must_not, filter, minimum_should_match: 0 } if should.is_empty() => {
                     // inside a FILTER clause, a MUST clause becomes a FILTER
                     if outer_must {
-                        out.must.extend(must);
+                        out.must.extend(must.iter().cloned());
                     } else {
-                        out.filter.extend(must);
+                        out.filter.extend(must.iter().cloned());
                     }
-                    out.filter.extend(filter);
-                    out.must_not.extend(must_not);
+                    out.filter.extend(filter.iter().cloned());
+                    out.must_not.extend(must_not.iter().cloned());
                 }
-                q if outer_must => out.must.push(q),
-                q => out.filter.push(q),
+                q if outer_must => out.must.push(q.clone()),
+                q => out.filter.push(q.clone()),
             }
         }
         return Ok(Some(out.build_checked(cx)?));
@@ -594,9 +662,11 @@ fn boolean_once(
         return Ok(Some(Query::MatchNone));
     }
     if !c.should.is_empty() && c.should.len() as i64 == msm as i64 {
-        let mut must = c.must;
-        must.extend(c.should);
-        return Ok(Some(Clauses { must, should: Vec::new(), must_not: c.must_not, filter: c.filter, msm: 0 }.build()));
+        let mut must = c.must.to_vec();
+        must.extend(c.should.iter().cloned());
+        return Ok(Some(
+            Clauses { must, should: Vec::new(), must_not: c.must_not.to_vec(), filter: c.filter.to_vec(), msm: 0 }.build(),
+        ));
     }
 
     // inline SHOULD clauses from the only MUST clause, a pure disjunction
@@ -607,8 +677,8 @@ fn boolean_once(
                 return Ok(Some(Query::Bool {
                     must: Vec::new(),
                     should: s.clone(),
-                    must_not: c.must_not,
-                    filter: c.filter,
+                    must_not: c.must_not.to_vec(),
+                    filter: c.filter.to_vec(),
                     minimum_should_match: (*inner_msm).max(1),
                 }));
             }

@@ -188,26 +188,52 @@ fn order_failure(ty: &str, reason: impl Into<String>) -> DslError {
 /// past the int range refused). DIVERGENCES D-0001: Jackson's message
 /// lacks its source location.
 fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
+    x_content_int(v).map_err(|e| match e {
+        IntFailure::Chain(causes) => field_failure(agg, field, causes),
+        IntFailure::Unserved(m) => unsupported(format!("[{agg}] [{field}] given as a {m} is not supported yet")),
+        IntFailure::Token(t) => DslError {
+            kind: "x_content_parse_exception",
+            reason: format!("[{agg}] {field} doesn't support values of type: {t}"),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+        },
+    })
+}
+
+/// Why AbstractXContentParser.intValue (with coercion) rejected a value.
+pub(crate) enum IntFailure {
+    /// what it throws, outermost first (each `(type, message)`)
+    Chain(Vec<(&'static str, String)>),
+    /// a text this node does not read as Java does (a hexadecimal float)
+    Unserved(String),
+    /// a token that is no number or string
+    Token(&'static str),
+}
+
+/// AbstractXContentParser.intValue with coercion: a string is read by
+/// Double.parseDouble (at most 1000 characters), range-checked and
+/// truncated; a number must fit an int (Jackson's InputCoercionException,
+/// which the content parser rethrows as an XContentParseException:
+/// D-0001, without the `at [Source: ...]` suffix).
+pub(crate) fn x_content_int(v: &Value) -> Result<i32, IntFailure> {
     match v {
         Value::String(text) => {
             let len = text.encode_utf16().count();
             if len > 1000 {
-                return Err(field_failure(
-                    agg,
-                    field,
-                    vec![("illegal_argument_exception", format!("Numeric value length [{len}] exceeds the maximum of [1000]"))],
-                ));
+                return Err(IntFailure::Chain(vec![(
+                    "illegal_argument_exception",
+                    format!("Numeric value length [{len}] exceeds the maximum of [1000]"),
+                )]));
             }
             let d = java_parse_double(text).map_err(|e| match e {
-                JavaNumberError::Format(m) => field_failure(agg, field, vec![("number_format_exception", m)]),
-                JavaNumberError::Unsupported(m) => unsupported(format!("[{agg}] [{field}] given as a {m} is not supported yet")),
+                JavaNumberError::Format(m) => IntFailure::Chain(vec![("number_format_exception", m)]),
+                JavaNumberError::Unsupported(m) => IntFailure::Unserved(m),
             })?;
             if d < i32::MIN as f64 || d > i32::MAX as f64 {
-                return Err(field_failure(
-                    agg,
-                    field,
-                    vec![("illegal_argument_exception", format!("Value [{text}] is out of range for an integer"))],
-                ));
+                return Err(IntFailure::Chain(vec![(
+                    "illegal_argument_exception",
+                    format!("Value [{text}] is out of range for an integer"),
+                )]));
             }
             // (int) of a double: NaN is 0
             Ok(d as i32)
@@ -217,20 +243,12 @@ fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
                 Some(i) => i32::try_from(i).ok(),
                 None => n.as_f64().filter(|f| *f >= i32::MIN as f64 && *f <= i32::MAX as f64).map(|f| f as i32),
             };
-            // Jackson's InputCoercionException, which the content parser
-            // rethrows as an XContentParseException (D-0001: without the
-            // `at [Source: ...]` suffix)
             in_range.ok_or_else(|| {
                 let m = format!("Numeric value ({n}) out of range of int (-2147483648 - 2147483647)");
-                field_failure(agg, field, vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
+                IntFailure::Chain(vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
             })
         }
-        other => Err(DslError {
-            kind: "x_content_parse_exception",
-            reason: format!("[{agg}] {field} doesn't support values of type: {}", token_name(other)),
-            to_query_cause: None,
-            caused_by: Vec::new(),
-        }),
+        other => Err(IntFailure::Token(token_name(other))),
     }
 }
 

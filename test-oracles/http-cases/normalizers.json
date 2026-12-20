@@ -265,7 +265,8 @@
  },
  {
   "method": "GET",
-  "path": "/zz-nm0/_mapping/field/k*"
+  "path": "/zz-nm0/_mapping/field/k*",
+  "unordered_member": "zz-nm0.mappings"
  },
  {
   "method": "PUT",

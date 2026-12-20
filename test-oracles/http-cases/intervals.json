@@ -98,13 +98,13 @@
  {
   "method": "POST",
   "path": "/_bulk?refresh=true",
-  "body": "{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"1\"}}\n{\"text\": \"Some like it hot, some like it cold\", \"ws\": \"Some like it hot\", \"stop\": \"the big bad wolf\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"2\"}}\n{\"text\": \"Its cold outside, theres no kind of atmosphere\", \"ws\": \"Its COLD outside\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"3\"}}\n{\"text\": \"Baby its cold there outside\", \"stop\": \"a wolf and the big pig\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"4\"}}\n{\"text\": \"Outside it is cold and wet\", \"syn\": \"the quick red car\", \"graph\": \"i love new york city\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"5\"}}\n{\"text\": \"the big bad wolf\", \"syn\": \"a fast auto here\", \"graph\": \"ny is big\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"6\"}}\n{\"text\": \"the big wolf\", \"syn\": \"quick quick car\", \"graph\": \"the big apple at night\"}\n",
+  "raw": "{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"1\"}}\n{\"text\": \"Some like it hot, some like it cold\", \"ws\": \"Some like it hot\", \"stop\": \"the big bad wolf\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"2\"}}\n{\"text\": \"Its cold outside, theres no kind of atmosphere\", \"ws\": \"Its COLD outside\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"3\"}}\n{\"text\": \"Baby its cold there outside\", \"stop\": \"a wolf and the big pig\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"4\"}}\n{\"text\": \"Outside it is cold and wet\", \"syn\": \"the quick red car\", \"graph\": \"i love new york city\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"5\"}}\n{\"text\": \"the big bad wolf\", \"syn\": \"a fast auto here\", \"graph\": \"ny is big\"}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"6\"}}\n{\"text\": \"the big wolf\", \"syn\": \"quick quick car\", \"graph\": \"the big apple at night\"}\n",
   "compare": false
  },
  {
   "method": "POST",
   "path": "/_bulk?refresh=true",
-  "body": "{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"7\"}}\n{\"text\": \"cold cold cold outside outside\", \"nopos\": \"cold outside\", \"kw\": \"cold\", \"num\": 5}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"8\"}}\n{\"text\": \"outside then cold then outside then cold\", \"multi\": [\"cold weather\", \"outside\"]}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"9\"}}\n{\"text\": \"colder outsider cald otside\", \"multi\": [\"outside\", \"the cold\"]}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"10\"}}\n{\"text\": \"nothing to see here\"}\n",
+  "raw": "{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"7\"}}\n{\"text\": \"cold cold cold outside outside\", \"nopos\": \"cold outside\", \"kw\": \"cold\", \"num\": 5}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"8\"}}\n{\"text\": \"outside then cold then outside then cold\", \"multi\": [\"cold weather\", \"outside\"]}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"9\"}}\n{\"text\": \"colder outsider cald otside\", \"multi\": [\"outside\", \"the cold\"]}\n{\"index\": {\"_index\": \"zz-iv\", \"_id\": \"10\"}}\n{\"text\": \"nothing to see here\"}\n",
   "compare": false
  },
  {

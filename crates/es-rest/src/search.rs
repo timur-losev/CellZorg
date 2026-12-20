@@ -208,6 +208,15 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
 
 type Kinds = dsl::FieldMap;
 
+/// A QueryShardException names the index it was built against.
+fn shard_exception_of(e: EsException, target: &Target) -> EsException {
+    if e.error_type == "query_shard_exception" && !e.metadata.iter().any(|(k, _)| k == "index") {
+        e.with_index(&target.name, &target.uuid())
+    } else {
+        e
+    }
+}
+
 /// A concrete index a search reaches.
 struct Target<'n> {
     name: String,
@@ -723,14 +732,7 @@ impl ShardRequest {
     fn translate(&self, project: Option<&Project>, target: &Target) -> Result<Translated, EsException> {
         let kinds = target.kinds()?;
         let types = dsl::FieldTypes::Mapping(&kinds);
-        // a QueryShardException names the index it was built against
-        let parsed = self.parse(&types).map_err(|e| {
-            if e.error_type == "query_shard_exception" && !e.metadata.iter().any(|(k, _)| k == "index") {
-                e.with_index(&target.name, &target.uuid())
-            } else {
-                e
-            }
-        })?;
+        let parsed = self.parse(&types).map_err(|e| shard_exception_of(e, target))?;
         let alias_filter = match (project, &target.filtering) {
             (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
             _ => None,
@@ -1204,7 +1206,9 @@ impl Node {
             }
             match result {
                 Ok(r) => results.push(r),
-                Err(e) => shard_failures.push(e),
+                // a query built against the shard's reader (over field
+                // patterns) fails there
+                Err(e) => shard_failures.push(shard_exception_of(e, &targets[t])),
             }
         }
         // SearchService.executeQueryPhase: the only shard of a search

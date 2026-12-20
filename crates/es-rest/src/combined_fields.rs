@@ -38,7 +38,7 @@
 // analyzers do not resolve: unsupported_query_exception.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use core_analysis_lucene::Token;
@@ -223,27 +223,6 @@ fn parse(body: &Value) -> Result<CombinedFields, DslError> {
     target.ok_or_else(|| illegal("Required [query]"))
 }
 
-/// QueryParserHelper.parseFieldsAndWeights: a field and its boost (the
-/// text after the first `^`, Float.parseFloat), in a HashMap whose
-/// duplicate check looks up the whole text rather than the field.
-fn parse_fields_and_weights(fields: &[String]) -> Result<HashMap<String, f32>, DslError> {
-    let mut out: HashMap<String, f32> = HashMap::new();
-    for field in fields {
-        let (name, mut boost) = match field.find('^') {
-            Some(i) => (
-                &field[..i],
-                es_data::java_fmt::java_parse_float(&field[i + 1..]).map_err(crate::number_query::java_number_error)?,
-            ),
-            None => (field.as_str(), 1.0f32),
-        };
-        if let Some(prev) = out.get(field.as_str()) {
-            boost *= prev;
-        }
-        out.insert(name.to_string(), boost);
-    }
-    Ok(out)
-}
-
 impl CombinedFields {
     fn new(value: String) -> Self {
         CombinedFields {
@@ -264,8 +243,8 @@ impl CombinedFields {
             Setter::Fields(values) => {
                 // fields(map): every boost validated before any is put
                 // (validateFieldBoost; a NaN passes)
-                let map = parse_fields_and_weights(&values)?;
-                if map.values().any(|b| *b < 1.0) {
+                let map = crate::multi_match::parse_fields_and_weights(&values)?;
+                if map.iter().any(|(_, b)| *b < 1.0) {
                     return Err(illegal(format!("[{NAME}] requires field boosts to be >= 1.0")));
                 }
                 self.fields.extend(map);
@@ -337,7 +316,8 @@ impl CombinedFields {
     }
 
     fn build_query(&self, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> Result<Query, DslError> {
-        let resolved = crate::multi_match::resolve_mapping_fields(NAME, types, &self.fields, in_index)?;
+        let fields: Vec<(String, f32)> = self.fields.iter().map(|(f, b)| (f.clone(), *b)).collect();
+        let resolved = crate::multi_match::resolve_mapping_fields(NAME, types, &fields, None, in_index)?;
         let mapped = |f: &str| types.kind(f) != FieldKind::Unmapped;
         // Queries.newUnmappedFieldsQuery
         if !resolved.iter().any(|(f, _)| mapped(f)) {

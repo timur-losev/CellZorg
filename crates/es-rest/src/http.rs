@@ -48,6 +48,13 @@ impl Response {
 
 pub type Handler = Arc<dyn Fn(Request) -> Response + Send + Sync>;
 
+/// The stack of a connection's thread, which runs its requests: room for
+/// the recursion of the deepest query a request can build (a
+/// simple_query_string's nesting, `simple_query_string::MAX_NESTING`
+/// levels, rewritten, weighed and scored level by level). A reservation:
+/// pages are committed as the stack grows.
+pub const CONNECTION_STACK_SIZE: usize = 64 << 20;
+
 pub fn serve(addr: &str, handler: Handler) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr)?;
     for stream in listener.incoming() {
@@ -56,9 +63,11 @@ pub fn serve(addr: &str, handler: Handler) -> std::io::Result<()> {
             Err(_) => continue,
         };
         let h = handler.clone();
-        std::thread::spawn(move || {
+        let spawned = std::thread::Builder::new().stack_size(CONNECTION_STACK_SIZE).spawn(move || {
             let _ = handle_connection(stream, h);
         });
+        // no thread for it: the connection is dropped, closing it
+        drop(spawned);
     }
     Ok(())
 }
