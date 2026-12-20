@@ -502,7 +502,7 @@ pub fn kinds_from_mapping(mapping: &Value) -> FieldMap {
 /// points index no terms, so no norms either.
 fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     let flag = |k: &str, default: bool| def.get(k).and_then(Value::as_bool).unwrap_or(default);
-    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary"));
+    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text"));
     let indexed = ty != "binary" && flag("index", true);
     let norms = match ty {
         "text" => flag("norms", true),
@@ -552,7 +552,8 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
 /// field without terms or points (`index: false`) is queried through its
 /// doc values (multi_term::field_lookup); a text field that indexes no
 /// terms is not queryable yet (Elasticsearch answers its queries by
-/// re-analyzing its values).
+/// re-analyzing its values), nor is a match_only_text field (its queries
+/// score as constants and verify phrases against _source).
 fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     let indexed = mapped_indexed(def);
     match ty {
@@ -593,7 +594,7 @@ fn date_kind(ty: &str, def: &Value) -> FieldKind {
 fn mapped_field(ty: &str, def: &Value) -> MappedField {
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
     f.indexed = ty != "binary" && mapped_indexed(def);
-    f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary"));
+    f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     if ty == "text" {
         let name = |k: &str, default: &'static str| def.get(k).and_then(Value::as_str).unwrap_or(default).to_string();

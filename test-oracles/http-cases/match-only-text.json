@@ -1,0 +1,753 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text"
+     },
+     "u": {
+      "type": "match_only_text",
+      "index": false
+     },
+     "v": {
+      "type": "match_only_text",
+      "index": true,
+      "doc_values": false,
+      "meta": {
+       "unit": "words"
+      }
+     },
+     "k": {
+      "type": "keyword",
+      "fields": {
+       "m": {
+        "type": "match_only_text"
+       }
+      }
+     },
+     "x": {
+      "type": "text",
+      "fields": {
+       "m": {
+        "type": "match_only_text",
+        "index": "false"
+       }
+      }
+     },
+     "o": {
+      "properties": {
+       "inner": {
+        "type": "match_only_text"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_mapping/field/t,u,v,k.m,x.m,o.inner"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "analyzer": "standard"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "store": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "norms": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "index_options": "docs"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "fielddata": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "position_increment_gap": 10
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "search_analyzer": "standard"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "term_vector": "yes"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "ignore_above": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "null_value": "x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "similarity": "BM25"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "boost": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "eager_global_ordinals": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "bogus": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "index": "maybe"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "meta": "x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-2",
+  "body": {
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text",
+      "fields": {
+       "kw": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-2/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_mapping",
+  "body": {
+   "properties": {
+    "v": {
+     "type": "match_only_text",
+     "meta": {
+      "unit": "tokens"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_mapping",
+  "body": {
+   "properties": {
+    "t": {
+     "type": "match_only_text",
+     "index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_mapping",
+  "body": {
+   "properties": {
+    "t": {
+     "type": "text"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_mapping",
+  "body": {
+   "properties": {
+    "t": {
+     "type": "match_only_text"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_mapping",
+  "body": {
+   "properties": {
+    "new": {
+     "type": "match_only_text",
+     "index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_doc/1?refresh=true",
+  "body": {
+   "t": "Quick brown fox",
+   "u": "not indexed",
+   "v": [
+    "a b",
+    "c"
+   ],
+   "k": "Keyword Value",
+   "x": "some text",
+   "o": {
+    "inner": "deep"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_doc/2?refresh=true",
+  "body": {
+   "t": null,
+   "u": 7,
+   "v": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_doc/3?refresh=true",
+  "body": {
+   "t": {
+    "nested": "object"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-1/_doc/4?refresh=true",
+  "body": {
+   "t": [
+    "x",
+    null,
+    "y"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_doc/4"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1",
+      "2",
+      "4"
+     ]
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "fields": [
+    "t",
+    "u",
+    "v",
+    "k.m",
+    "x.m",
+    "o.inner"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "fields": [
+    "*"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "stored_fields": [
+    "t"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "t"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "u"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "v"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "k.m"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "x.m"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "o.inner"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "o"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_field_caps?fields=t,u,v,k,k.m,new"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_field_caps?fields=x,x.m,o*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_field_caps?fields=t,u&include_unmapped=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_termvectors/1?fields=t"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_termvectors/4?fields=t"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_termvectors/1?fields=t,u,v,k.m,x.m,o.inner"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-mot-1/_termvectors/1?fields=t&positions=false&offsets=false&term_statistics=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-1/_termvectors",
+  "body": {
+   "doc": {
+    "t": "a b a",
+    "u": "c d"
+   },
+   "fields": [
+    "t",
+    "u"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-3",
+  "compare": false
+ }
+]

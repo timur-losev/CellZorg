@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (a StringFieldType without stored term vectors)
 //   rest/action/document/RestTermVectorsAction.java (readURIParameters)
 //   rest/action/document/RestMultiTermVectorsAction.java
 //   action/termvectors/TermVectorsRequest.java (parseRequest, validate, setSplitShardCountSummary)
@@ -813,6 +815,17 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
             stores_term_vectors: *term_vector != "no",
             analyzer: es_data::mapping::lucene_analyzer(fm.echo.index_analyzer_name()).expect("mapping parsing admits ported analyzers only"),
             position_increment_gap: *position_increment_gap,
+            mapper: Some((fm, source_path)),
+        },
+        // MatchOnlyTextFieldType: a StringFieldType that stores no term
+        // vectors, so they are generated from _source with its index
+        // analyzer (the analyzer's own gap: no position_increment_gap
+        // parameter is configurable)
+        LeafKind::MatchOnlyText => TvFieldType {
+            valid: fm.index,
+            stores_term_vectors: false,
+            analyzer: es_data::mapping::lucene_analyzer(fm.echo.index_analyzer_name()).expect("mapping parsing admits ported analyzers only"),
+            position_increment_gap: es_data::mapping::POSITION_INCREMENT_GAP,
             mapper: Some((fm, source_path)),
         },
         // Lucene.KEYWORD_ANALYZER: a NamedAnalyzer keeping KeywordAnalyzer's gap

@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (fielddataBuilder)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
 //   search/sort/{SortFieldValidation,ShardDocSortField}.java
 //   search/searchafter/SearchAfterBuilder.java
@@ -759,6 +761,8 @@ enum Kind {
     Date { formatter: &'static DateFormatter, locale: Locale, resolution: Resolution },
     Boolean,
     Binary,
+    /// MatchOnlyTextFieldType without doc values
+    MatchOnlyText,
     GeoPoint,
     DenseVector,
     SeqNo,
@@ -782,6 +786,7 @@ impl Kind {
             LeafKind::Boolean { .. } => Kind::Boolean,
             LeafKind::Ip { .. } => Kind::Ip,
             LeafKind::Binary => Kind::Binary,
+            LeafKind::MatchOnlyText => Kind::MatchOnlyText,
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
         }
@@ -807,7 +812,7 @@ struct Resolved {
 /// Types of the default distribution's mapper registry that have no
 /// anonymous form here.
 const OTHER_FIELD_TYPES: &[&str] = &[
-    "scaled_float", "unsigned_long", "match_only_text", "search_as_you_type", "token_count", "wildcard",
+    "scaled_float", "unsigned_long", "search_as_you_type", "token_count", "wildcard",
     "constant_keyword", "version", "flattened", "completion", "rank_feature", "rank_features", "sparse_vector",
     "semantic_text", "geo_shape", "point", "shape", "histogram", "exponential_histogram", "aggregate_metric_double",
     "counted_keyword", "integer_range", "long_range", "float_range", "double_range", "date_range", "ip_range",
@@ -834,6 +839,7 @@ fn anonymous(ty: &str) -> Result<Resolved, EsException> {
         "boolean" => (Kind::Boolean, true),
         "ip" => (Kind::Ip, true),
         "binary" => (Kind::Binary, false),
+        "match_only_text" => (Kind::MatchOnlyText, false),
         "geo_point" => (Kind::GeoPoint, true),
         "dense_vector" => (Kind::DenseVector, false),
         "object" | "nested" | "passthrough" => {
@@ -972,6 +978,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 "sorting on text field [{name}] through fielddata (uninverting the index) is not supported yet"
             )))
         }
+        // MatchOnlyTextFieldType.fielddataBuilder
+        Kind::MatchOnlyText => return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations")),
         Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
         _ if !resolved.doc_values => return Err(no_doc_values()),
         _ => {}
@@ -1006,7 +1014,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         Kind::DenseVector => {
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
-        Kind::Text { .. } => unreachable!("refused above"),
+        Kind::Text { .. } | Kind::MatchOnlyText => unreachable!("refused above"),
         Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),

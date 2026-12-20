@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java (incl. IndexSortConfigDefaults.getSortDefault)
 //   server/src/main/java/org/elasticsearch/index/IndexVersions.java (LOGSB_OPTIONAL_SORTING_ON_HOST_NAME and its backport)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexNumericFieldData.java (indexSort)
@@ -367,6 +369,10 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                          to load field data by uninverting the inverted index. Note that this can use significant memory."
                     ),
                 ))
+            }
+            // MatchOnlyTextFieldType.fielddataBuilder (no doc values here)
+            LeafKind::MatchOnlyText => {
+                return Err(docvalues_not_found(field, "match_only_text fields do not support sorting and aggregations".into()))
             }
             _ if !ft.doc_values && !matches!(ft.kind, LeafKind::DenseVector(_)) => return Err(no_doc_values()),
             LeafKind::Keyword { .. } | LeafKind::Ip { .. } => SortField::SortedSet {

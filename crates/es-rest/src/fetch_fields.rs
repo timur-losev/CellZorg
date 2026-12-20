@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (valueFetcher: SourceValueFetcher.toString)
 //   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
 //   search/builder/SearchSourceBuilder.java (the `fields` key)
 //   index/mapper/{ValueFetcher,SourceValueFetcher,DocValueFetcher,StoredValueFetcher}.java
@@ -432,7 +434,8 @@ fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> 
     };
     let source = |null_value: Option<Value>, parse: SourceParse| ValueFetcher::Source { path: source_path.to_string(), null_value, parse };
     Ok(match &fm.kind {
-        LeafKind::Text { .. } => {
+        // MatchOnlyTextFieldType.valueFetcher: SourceValueFetcher.toString
+        LeafKind::Text { .. } | LeafKind::MatchOnlyText => {
             no_format(false)?;
             source(None, SourceParse::ToString)
         }

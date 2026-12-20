@@ -1,0 +1,183 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-3",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "match_only_text"
+     },
+     "u": {
+      "type": "match_only_text",
+      "index": false
+     },
+     "k": {
+      "type": "keyword",
+      "fields": {
+       "m": {
+        "type": "match_only_text"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mot-3/_doc/1?refresh=true",
+  "compare": false,
+  "body": {
+   "t": "Quick brown fox",
+   "u": "x",
+   "k": "K"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "fields": [
+    {
+     "field": "t",
+     "format": "x"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "docvalue_fields": [
+    "t"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "docvalue_fields": [
+    {
+     "field": "t",
+     "format": "x"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "sort": [
+    {
+     "t": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "sort": [
+    {
+     "u": {
+      "order": "desc"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "sort": [
+    {
+     "k.m": "asc"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mot-3/_search",
+  "body": {
+   "query": {
+    "ids": {
+     "values": [
+      "1"
+     ]
+    }
+   },
+   "sort": [
+    {
+     "zz_missing": {
+      "order": "asc",
+      "unmapped_type": "match_only_text"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mot-3",
+  "compare": false
+ }
+]

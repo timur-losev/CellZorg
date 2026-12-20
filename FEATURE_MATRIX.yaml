@@ -262,6 +262,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "Ported in part (2026-12-20): match_only_text (MatchOnlyTextFieldMapper) - mapping parameters (meta, index, doc_values) and their merge rules, indexing (DOCS-only tokens of the index analyzer, no norms, nothing stored, _field_names for every value), the fields option from _source, term vectors generated from _source, field capabilities (family type text), and the fielddata refusal for sort and docvalue_fields; byte-identical on disk through merges (tools/diff_disk.py match_only_text). Explicit errors: queries and aggregations on a match_only_text field (constant-score queries and phrase verification against _source are not ported), doc_values: true (binary doc values, the columnar modes), synthetic _source (fallback storage). Not ported: scaled_float, rank_feature(s), search_as_you_type, token_count, the rank_feature query."
   - name: modules-parent-join
     es_path: modules/parent-join
     files: 41

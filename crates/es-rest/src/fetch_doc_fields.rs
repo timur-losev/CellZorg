@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (fielddataBuilder; docValueFormat)
 //   search/fetch/StoredFieldsContext.java (fromList, fromXContent, fromRestRequest)
 //   index/get/ShardGetService.java (normalizeFetchSourceContent, innerGetFetch: stored fields of a get)
 //   index/get/GetResult.java (toXContentEmbedded), index/fieldvisitor/{FieldsVisitor,CustomFieldsVisitor}.java
@@ -371,7 +373,7 @@ pub(crate) fn check_doc_value_limit(count: usize, max: usize) -> Result<(), EsEx
 
 fn display(fm: &FieldMapping) -> Result<Display, EsException> {
     Ok(match &fm.kind {
-        LeafKind::Text { .. } | LeafKind::Keyword { .. } => Display::Text,
+        LeafKind::Text { .. } | LeafKind::Keyword { .. } | LeafKind::MatchOnlyText => Display::Text,
         LeafKind::Number { .. } => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
@@ -486,6 +488,11 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         (_, Some(_)) => return Err(no_custom_format(ty)),
         (_, None) => None,
     };
+    // MatchOnlyTextFieldType.fielddataBuilder (no doc values here), after
+    // docValueFormat
+    if let LeafKind::MatchOnlyText = fm.kind {
+        return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations"));
+    }
     if !fm.doc_values {
         return Err(EsException::illegal_argument(format!(
             "Can't load fielddata on [{name}] because fielddata is unsupported on fields of type [{ty}]. Use doc values instead."

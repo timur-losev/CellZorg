@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (familyTypeName, isSearchable, isAggregatable)
 //   rest/action/RestFieldCapabilitiesAction.java (prepareRequest, PARSER)
 //   action/fieldcaps/FieldCapabilitiesRequest.java (DEFAULT_INDICES_OPTIONS, validate)
 //   action/fieldcaps/TransportFieldCapabilitiesAction.java (doExecuteForked, checkIndexBlocks,
@@ -286,7 +288,7 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
         out.push(FieldType {
             name: f.full_path.clone(),
             cap: FieldCap {
-                ty: f.kind.type_name().to_string(),
+                ty: f.kind.family_type_name().to_string(),
                 metadata: false,
                 searchable,
                 aggregatable,

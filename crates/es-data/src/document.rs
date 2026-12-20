@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (parseCreateField: DOCS-only tokens without norms, _field_names)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (postParse,
 //     addSyntheticIdFieldsToNestedDocs)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesRoutingHashFieldMapper.java (postParse)
@@ -3033,6 +3035,45 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             }
         }
+        // MatchOnlyTextFieldMapper.parseCreateField: the value analyzed into
+        // a docs-only, norms-free field; with doc values off (the only
+        // setting here) the field's name always goes to _field_names
+        LeafKind::MatchOnlyText => {
+            let value = match &node.val {
+                JVal::Null => return Ok(()),
+                _ => text_of(node)?,
+            };
+            if f.index {
+                let mut field = DocField::new(name);
+                let analyzer =
+                    crate::mapping::lucene_analyzer(f.echo.index_analyzer_name()).expect("mapping parsing admits ported analyzers only");
+                let analyzed = analyzer.analyze(&value);
+                let tokens = analyzed
+                    .tokens
+                    .into_iter()
+                    .map(|t| InvertToken {
+                        term: t.term.into_bytes(),
+                        position_increment: t.position_increment,
+                        start_offset: t.start_offset,
+                        end_offset: t.end_offset,
+                    })
+                    .collect();
+                field.invert = Some((
+                    IndexOptions::Docs,
+                    true,
+                    InvertValue::Tokens {
+                        tokens,
+                        final_offset: analyzed.final_offset,
+                        final_position_increment: analyzed.final_position_increment,
+                        position_increment_gap: crate::mapping::POSITION_INCREMENT_GAP,
+                        offset_gap: OFFSET_GAP,
+                    },
+                ));
+                field.text = Some(value.clone());
+                ctx.fields.push(field);
+            }
+            ctx.add_to_field_names(name);
+        }
         LeafKind::Number { ty, coerce, ignore_malformed, null_value } => {
             let parsed: Result<Option<i64>, DocError> = match &node.val {
                 JVal::Null => Ok(*null_value),
@@ -3788,6 +3829,30 @@ mod tests {
         assert_eq!(dv.len(), 1);
         assert!(matches!(&dv[0], DocValue::Binary(v) if v == &[2, 1, b'a', 2, b'a', b'b']));
         assert_eq!(by("b").iter().filter(|f| f.stored.is_some()).count(), 3);
+    }
+
+    #[test]
+    fn match_only_text_indexes_docs_without_norms() {
+        let m = mapping(json!({"properties": {
+            "t": {"type": "match_only_text"},
+            "u": {"type": "match_only_text", "index": false}
+        }}));
+        let src = br#"{"t": "Hello World", "u": "not indexed"}"#;
+        let fields = parse_document(&m, "1", src, &SEQ).unwrap().fields;
+        let by = |n: &str| fields.iter().filter(|f| f.name == n).collect::<Vec<_>>();
+        let t = by("t");
+        assert_eq!(t.len(), 1);
+        assert!(matches!(&t[0].invert, Some((IndexOptions::Docs, true, InvertValue::Tokens { tokens, .. })) if tokens.len() == 2));
+        assert!(t[0].stored.is_none() && t[0].doc_value.is_none());
+        // without doc values both names go to _field_names, indexed or not
+        assert!(by("u").is_empty());
+        for name in [&b"t"[..], b"u"] {
+            assert!(by("_field_names").iter().any(|f| matches!(&f.invert, Some((_, _, InvertValue::Term(x))) if x == name)));
+        }
+        assert_eq!(
+            String::from_utf8(crate::mapping_source::mapping_source_bytes(&m)).unwrap(),
+            r#"{"_doc":{"properties":{"t":{"type":"match_only_text"},"u":{"type":"match_only_text","index":false}}}}"#
+        );
     }
 
     #[test]

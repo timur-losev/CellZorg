@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java,
 //   RoutingFieldMapper.java (the metadata mappers' parameters)
@@ -347,6 +349,12 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             meta(e, &mut put);
             time_series(f, &mut put);
+        }
+        // FieldMapper.Builder.toXContent: the configured parameters in
+        // getParameters order
+        LeafKind::MatchOnlyText => {
+            meta(e, &mut put);
+            put_index(m, f, &mut put);
         }
         LeafKind::Binary => {
             meta(e, &mut put);

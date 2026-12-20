@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (its parameters: meta updateable, index not)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, metadata, _meta)
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java,
@@ -223,6 +225,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             dimension,
         ],
         LeafKind::Binary => vec![Param::updateable("meta"), store, doc_values(true)],
+        LeafKind::MatchOnlyText => vec![Param::updateable("meta"), doc_values(true), index],
         // Parameter.docValuesParam: a plain boolean
         LeafKind::GeoPoint { .. } => vec![
             Param::flag("doc_values", Equal, f.doc_values),

@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (Builder.getParameters, the doc_values default)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParser.java
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (TypeParser, dotted names,
 //     the fields each property claims: MappingParserContext.tryAddFields)
@@ -192,6 +194,10 @@ pub enum LeafKind {
     Ip { ignore_malformed: bool, null_value: Option<[u8; 16]> },
     /// base64 values; never indexed
     Binary,
+    /// MatchOnlyTextFieldMapper (mapper-extras): analyzed with the index's
+    /// default analyzer, its terms indexed with docs only and no norms;
+    /// never stored; doc values off by default
+    MatchOnlyText,
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
     GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
     DenseVector(Box<dense_vector::DenseVector>),
@@ -208,8 +214,18 @@ impl LeafKind {
             LeafKind::Boolean { .. } => "boolean",
             LeafKind::Ip { .. } => "ip",
             LeafKind::Binary => "binary",
+            LeafKind::MatchOnlyText => "match_only_text",
             LeafKind::GeoPoint { .. } => "geo_point",
             LeafKind::DenseVector(_) => "dense_vector",
+        }
+    }
+
+    /// MappedFieldType.familyTypeName: the type field capabilities report
+    /// (a match_only_text field is of the text family).
+    pub fn family_type_name(&self) -> &'static str {
+        match self {
+            LeafKind::MatchOnlyText => "text",
+            _ => self.type_name(),
         }
     }
 }
@@ -1762,7 +1778,7 @@ pub(crate) fn template_mapper(
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
-    "boolean", "ip", "binary", "geo_point", "dense_vector",
+    "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -1982,6 +1998,8 @@ const IP_PARAMS: &[&str] = &[
     "on_script_error", "meta", "time_series_dimension",
 ];
 const BINARY_PARAMS: &[&str] = &["meta", "store", "doc_values", "multi_value", "nullability", "on_failure"];
+/// MatchOnlyTextFieldMapper.Builder.getParameters
+const MATCH_ONLY_TEXT_PARAMS: &[&str] = &["meta", "doc_values", "multi_value", "nullability", "on_failure", "index"];
 const GEO_POINT_PARAMS: &[&str] = &[
     "doc_values", "index", "store", "ignore_malformed", "ignore_z_value", "null_value", "script", "on_script_error", "meta",
     "time_series_dimension", "time_series_metric",
@@ -2089,11 +2107,12 @@ fn parse_leaf(
             "boolean" => LeafKind::Boolean { null_value: None, ignore_malformed: false },
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
+            "match_only_text" => LeafKind::MatchOnlyText,
             "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true },
             _ => return unknown_type(ty, name),
         },
         index: ty != "binary",
-        doc_values: !matches!(ty, "text" | "binary"),
+        doc_values: !matches!(ty, "text" | "binary" | "match_only_text"),
         store: false,
         time_series_dimension: false,
         time_series_metric: None,
@@ -2110,6 +2129,7 @@ fn parse_leaf(
         "ip" => IP_PARAMS,
         "binary" => BINARY_PARAMS,
         "geo_point" => GEO_POINT_PARAMS,
+        "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
         _ => NUMBER_PARAMS,
     };
     let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet");
@@ -2145,7 +2165,7 @@ fn parse_leaf(
                     )));
                 }
                 let on = node_bool(v, "doc_values")?;
-                if matches!(kind, LeafKind::Text { .. }) {
+                if matches!(kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText) {
                     if on {
                         pending.unsupported(unsupported(k));
                     }

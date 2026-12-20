@@ -1256,6 +1256,41 @@ SCENARIOS["sort_term_vectors"] = [
 ]
 
 
+# match_only_text: tokens indexed DOCS-only without norms, nothing stored,
+# no doc values; every value, indexed or not, lands in _field_names; a
+# multi-field of a keyword; merged after a delete
+def _mot_bulk(start, n):
+    words = ["quick", "brown", "fox", "jumps", "over", "lazy", "dog", "Again", "and", "again"]
+    lines = []
+    for i in range(start, start + n):
+        doc = {"t": " ".join(words[(i + j) % len(words)] for j in range(i % 7 + 1))}
+        if i % 3 == 0:
+            doc["u"] = "not indexed %d" % i
+        if i % 4 == 0:
+            doc["k"] = "Key %d" % (i % 5)
+        if i % 5 == 0:
+            doc["t"] = [doc["t"], None, "second value"]
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps(doc))
+    return "\n".join(lines) + "\n"
+
+
+MAPPINGS["match_only_text"] = {"properties": {
+    "t": {"type": "match_only_text"},
+    "u": {"type": "match_only_text", "index": False},
+    "k": {"type": "keyword", "fields": {"m": {"type": "match_only_text"}}},
+}}
+SCENARIOS["match_only_text"] = [
+    ("index 0..49", "POST", "/_bulk", None, _mot_bulk(0, 50)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 50..99", "POST", "/_bulk", None, _mot_bulk(50, 50)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("delete 7", "DELETE", "/_doc/7", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+
+
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
     ctype = "application/x-ndjson" if raw is not None else "application/json"

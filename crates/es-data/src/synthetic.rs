@@ -657,6 +657,7 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         LeafKind::GeoPoint { .. } if !f.doc_values => Ok(Support::Fallback),
         LeafKind::GeoPoint { .. } => Err(format!("synthetic _source of [geo_point] field [{full}] with doc values is not supported yet")),
         LeafKind::DenseVector(_) => Err(format!("synthetic _source of [dense_vector] field [{full}] is not supported yet")),
+        LeafKind::MatchOnlyText => Err(format!("synthetic _source of [match_only_text] field [{full}] is not supported yet")),
     }
 }
 
