@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 783353a (YAML run 62), with the translog index settings: durability, sync interval, flush and roll thresholds. Since then, the cluster settings API (get and update, persistent and transient, stored in the cluster state on disk) is in, which run 63 will count, and so is the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet).*
+*Last updated 2026-12-20, at commit 2c0fb97 (YAML run 63), with the cluster settings API: get and update, persistent and transient, stored in the cluster state on disk. Since then, the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) is in, which run 64 will count.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,113 of 2,595 (42.9%)**, run on 55d545a against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,116 of 2,595 (43.0%)**, run on 256d735 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 122,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -80,6 +80,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | waiting for active shard copies | 1107 (42.7%) |
 | 2026-12-20 | required routing | 1110 (42.8%) |
 | 2026-12-20 | translog index settings | 1113 (42.9%) |
+| 2026-12-20 | cluster settings API | 1116 (43.0%) |
 
 ## Milestones
 
