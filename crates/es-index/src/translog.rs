@@ -3,7 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
-//   server/src/main/java/org/elasticsearch/index/translog/Translog.java
+//   server/src/main/java/org/elasticsearch/index/translog/Translog.java (getLastSyncedGlobalCheckpoint)
 //   server/src/main/java/org/elasticsearch/index/translog/TranslogWriter.java
 //   server/src/main/java/org/elasticsearch/index/translog/TranslogReader.java
 //   server/src/main/java/org/elasticsearch/index/translog/TranslogDeletionPolicy.java
@@ -188,6 +188,12 @@ impl Translog {
 
     pub fn set_global_checkpoint(&mut self, gcp: i64) {
         self.global_checkpoint = gcp;
+    }
+
+    /// Translog.getLastSyncedGlobalCheckpoint: the global checkpoint the
+    /// current generation's checkpoint file holds.
+    pub fn last_synced_global_checkpoint(&self) -> i64 {
+        self.current.last_synced.global_checkpoint
     }
 
     /// Translog.add (the write is buffered by the OS until sync()).

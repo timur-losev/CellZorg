@@ -12,8 +12,16 @@
 //   server/src/main/java/org/elasticsearch/index/engine/LiveVersionMap.java
 //     (putIndex/putDelete, tombstones, canRemoveTombstone, refresh rotation)
 //   server/src/main/java/org/elasticsearch/index/engine/DeleteVersionValue.java
-//   server/src/main/java/org/elasticsearch/index/seqno/LocalCheckpointTracker.java
+//   server/src/main/java/org/elasticsearch/index/seqno/LocalCheckpointTracker.java (processed and
+//     persisted checkpoints)
+//   server/src/main/java/org/elasticsearch/action/support/replication/ReplicationOperation.java
+//     (updateCheckPoints), index/seqno/ReplicationTracker.java (updateGlobalCheckpointOnPrimary),
+//     index/shard/IndexShard.java (maybeSyncGlobalCheckpoint, onSettingsChanged),
+//     index/seqno/GlobalCheckpointSyncAction.java (maybeSyncTranslog): async durability
 //   server/src/main/java/org/elasticsearch/index/engine/SoftDeletesPolicy.java (getMinRetainedSeqNo)
+//   server/src/main/java/org/elasticsearch/index/engine/CombinedDeletionPolicy.java (onCommit,
+//     indexOfKeptCommits, updateRetentionPolicy, hasUnreferencedCommits), InternalEngine.java
+//     (syncTranslog, revisitIndexDeletionPolicyOnTranslogSynced): the safe commit
 //   server/src/main/java/org/elasticsearch/index/store/Store.java (createEmpty, associateIndexWithNewTranslog)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java, VersionConflictEngineException.java (messages)
 //   server/src/main/java/org/elasticsearch/common/lucene/uid/VersionsAndSeqNoResolver.java (loadDocIdAndVersion)
@@ -106,9 +114,9 @@ pub const FORCE_MERGE_UUID_KEY: &str = "force_merge_uuid";
 /// global checkpoint that the retention leases still hold, and those above
 /// the safe commit's local checkpoint (index.soft_deletes.retention.operations
 /// is 0); the minimum (`floor`, from the commit at start) never moves back.
-fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64, committed_local_checkpoint: i64) -> i64 {
+fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64, safe_commit_local_checkpoint: i64) -> i64 {
     let for_changes = (1 + global_checkpoint).min(min_lease);
-    let to_retain = for_changes.min(1 + committed_local_checkpoint);
+    let to_retain = for_changes.min(1 + safe_commit_local_checkpoint);
     *floor = (*floor).max(to_retain);
     *floor
 }
@@ -383,6 +391,9 @@ pub struct EngineSettings {
     pub flush_threshold_age_ms: u64,
     /// index.translog.generation_threshold_size
     pub generation_threshold_size: i64,
+    /// index.translog.durability: async (synced on an interval, the
+    /// global checkpoint following the persisted local checkpoint)
+    pub async_durability: bool,
     /// index.gc_deletes
     pub gc_deletes_ms: i64,
     /// the index sort (IndexSortConfig.buildIndexSort; empty: none)
@@ -394,6 +405,17 @@ pub struct EngineSettings {
     pub codec: es_codec::es_writer::CodecOptions,
 }
 
+impl EngineSettings {
+    /// The translog settings of the index (IndexSettings' translog
+    /// getters).
+    pub fn apply_translog(&mut self, s: &crate::translog_settings::TranslogSettings) {
+        self.flush_threshold_size = s.flush_threshold_size;
+        self.flush_threshold_age_ms = s.flush_threshold_age_ms as u64;
+        self.generation_threshold_size = s.generation_threshold_size;
+        self.async_durability = s.durability == crate::translog_settings::Durability::Async;
+    }
+}
+
 impl Default for EngineSettings {
     fn default() -> Self {
         EngineSettings {
@@ -401,6 +423,7 @@ impl Default for EngineSettings {
             flush_threshold_size: 10 * 1024 * 1024 * 1024,
             flush_threshold_age_ms: 60_000,
             generation_threshold_size: 64 * 1024 * 1024,
+            async_durability: false,
             gc_deletes_ms: 60_000,
             index_sort: Vec::new(),
             parent_field: None,
@@ -630,9 +653,21 @@ pub struct Engine {
     /// (Engine.IndexResult's id)
     last_parsed_id: Option<String>,
     global_checkpoint: i64,
+    /// LocalCheckpointTracker's persisted checkpoint: the operations the
+    /// last translog fsync made durable (one writer: every one processed
+    /// by then)
+    persisted_checkpoint: i64,
+
+    /// CombinedDeletionPolicy: the max_seq_no of the commit after the safe
+    /// one (i64::MAX when the last commit is safe); a translog synced with
+    /// a global checkpoint reaching it lets the safe commit move
+    max_seq_no_of_next_safe_commit: i64,
 
     writer: IndexWriter,
     committed_local_checkpoint: i64,
+    /// the local checkpoint of the safe commit (CombinedDeletionPolicy
+    /// .updateRetentionPolicy: SoftDeletesPolicy's view of it)
+    safe_commit_local_checkpoint: i64,
     internal_view: Arc<View>,
     external_view: Arc<View>,
     last_refreshed_checkpoint: i64,
@@ -774,6 +809,8 @@ impl Engine {
             retention_field: Some("_seq_no".to_string()),
             index_sort: settings.index_sort.clone(),
             parent_field: settings.parent_field.clone(),
+            // CombinedDeletionPolicy decides which commits go
+            keep_commits: true,
         };
         let codec_mapping = Arc::new(RwLock::new(mapping.clone()));
         let codec =
@@ -807,8 +844,11 @@ impl Engine {
             max_unsafe_auto_id_timestamp: max_unsafe,
             last_parsed_id: None,
             global_checkpoint: local_checkpoint,
+            persisted_checkpoint: local_checkpoint,
+            max_seq_no_of_next_safe_commit: i64::MAX,
             writer,
             committed_local_checkpoint: local_checkpoint,
+            safe_commit_local_checkpoint: local_checkpoint,
             internal_view: view.clone(),
             external_view: view,
             last_refreshed_checkpoint: local_checkpoint,
@@ -934,6 +974,7 @@ impl Engine {
             self.processed_checkpoint = self.processed_checkpoint.max(seq_no);
         }
         self.global_checkpoint = self.processed_checkpoint;
+        self.persisted_checkpoint = self.processed_checkpoint;
         self.translog.set_global_checkpoint(self.global_checkpoint);
         self.flush(false)?;
         self.translog.trim_unreferenced_readers()?;
@@ -1247,9 +1288,15 @@ impl Engine {
         self.max_seq_no = self.max_seq_no.max(seq_no);
         // single writer: every seq_no below is processed already
         self.processed_checkpoint = seq_no;
-        // no replicas: the global checkpoint follows the local one
-        self.global_checkpoint = self.processed_checkpoint;
-        self.translog.set_global_checkpoint(self.global_checkpoint);
+        // no replicas: with request durability the global checkpoint
+        // follows the local one (the request's fsync persists it before
+        // it answers); with async durability it follows the persisted
+        // checkpoint, as replication actions report it
+        // (update_global_checkpoint_on_primary)
+        if !self.settings.async_durability {
+            self.global_checkpoint = self.processed_checkpoint;
+            self.translog.set_global_checkpoint(self.global_checkpoint);
+        }
     }
 
     /// InternalEngine.maybePruneDeletes: at most every gc_deletes / 4.
@@ -1271,11 +1318,99 @@ impl Engine {
         self.last_delete_prune = now;
     }
 
-    /// IndexShard.sync for durability=request: fsync the translog once per
-    /// request.
+    /// IndexShard.sync: fsync the translog (once per request with request
+    /// durability, on the sync interval with async durability); the
+    /// operations written so far are persisted.
     pub fn sync_translog(&mut self) -> Result<(), EngineError> {
         self.translog.sync()?;
+        self.persisted_checkpoint = self.processed_checkpoint;
+        self.revisit_deletion_policy_on_translog_synced()?;
         Ok(())
+    }
+
+    /// InternalEngine.revisitIndexDeletionPolicyOnTranslogSynced: a
+    /// global checkpoint now persisted past the next commit's max_seq_no
+    /// moves the safe commit (IndexWriter.deleteUnusedFiles revisits the
+    /// policy); the translog then lets go of what no commit needs.
+    fn revisit_deletion_policy_on_translog_synced(&mut self) -> Result<(), EngineError> {
+        if self.max_seq_no_of_next_safe_commit <= self.translog.last_synced_global_checkpoint() {
+            self.on_commit();
+        }
+        self.translog.trim_unreferenced_readers()?;
+        Ok(())
+    }
+
+    /// CombinedDeletionPolicy.onCommit over the kept commits: the safe
+    /// commit is the newest whose max_seq_no the translog's last synced
+    /// global checkpoint covers (a commit of another translog ends the
+    /// search; with none, the oldest); the commits before it go, and the
+    /// translog and soft-deletes retention follow its local checkpoint.
+    fn on_commit(&mut self) {
+        let gcp = self.translog.last_synced_global_checkpoint();
+        let commits = self.writer.commit_user_data();
+        let seq_no = |c: &std::collections::BTreeMap<String, String>, key: &str| -> i64 {
+            c.get(key).and_then(|v| v.parse().ok()).unwrap_or(NO_OPS_PERFORMED)
+        };
+        let expected = commits.last().and_then(|c| c.get(TRANSLOG_UUID_KEY)).cloned();
+        let mut kept = 0;
+        for i in (0..commits.len()).rev() {
+            if commits[i].get(TRANSLOG_UUID_KEY) != expected.as_ref() {
+                kept = i + 1;
+                break;
+            }
+            if seq_no(commits[i], MAX_SEQ_NO) <= gcp {
+                kept = i;
+                break;
+            }
+        }
+        let safe_local_checkpoint = seq_no(commits[kept], LOCAL_CHECKPOINT_KEY);
+        self.max_seq_no_of_next_safe_commit =
+            if kept + 1 == commits.len() { i64::MAX } else { seq_no(commits[kept + 1], MAX_SEQ_NO) };
+        self.writer.delete_commits_before(kept);
+        // updateRetentionPolicy
+        self.safe_commit_local_checkpoint = safe_local_checkpoint;
+        self.translog.set_local_checkpoint_of_safe_commit(safe_local_checkpoint);
+    }
+
+    /// IndexShard.isSyncNeeded
+    pub fn translog_sync_needed(&self) -> bool {
+        self.translog.sync_needed()
+    }
+
+    /// ReplicationOperation.updateCheckPoints on the only copy at the end
+    /// of a replication action (a write, refresh or flush shard request,
+    /// a retention lease or global checkpoint sync): the tracker takes
+    /// the persisted local checkpoint, and the global checkpoint
+    /// (ReplicationTracker.updateGlobalCheckpointOnPrimary) only moves
+    /// forward. With request durability it is there already.
+    pub fn update_global_checkpoint_on_primary(&mut self) {
+        if self.persisted_checkpoint > self.global_checkpoint {
+            self.global_checkpoint = self.persisted_checkpoint;
+            self.translog.set_global_checkpoint(self.global_checkpoint);
+        }
+    }
+
+    /// IndexShard.onSettingsChanged for the translog settings: the flush
+    /// and roll thresholds are read at the next check, the durability at
+    /// the next operation.
+    pub fn set_translog_settings(&mut self, s: &crate::translog_settings::TranslogSettings) {
+        self.settings.apply_translog(s);
+    }
+
+    /// Whether the translog is synced on an interval rather than per
+    /// request (index.translog.durability: async).
+    pub fn async_durability(&self) -> bool {
+        self.settings.async_durability
+    }
+
+    /// IndexShard.maybeSyncGlobalCheckpoint on the only copy: with async
+    /// durability a global checkpoint behind the max seq_no is synced
+    /// (GlobalCheckpointSyncAction leaves an async translog alone; the
+    /// action's updateCheckPoints moves the global checkpoint).
+    pub fn maybe_sync_global_checkpoint(&mut self) {
+        if self.settings.async_durability && self.global_checkpoint < self.max_seq_no {
+            self.update_global_checkpoint_on_primary();
+        }
     }
 
     /// InternalEngine.refresh(source, scope). Returns whether the scope's
@@ -1283,7 +1418,7 @@ impl Engine {
     pub fn refresh(&mut self, scope: Scope) -> Result<bool, EngineError> {
         let pending_checkpoint = self.processed_checkpoint;
         let mut changed = false;
-        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
+        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
         let floor = &mut self.min_retained_seq_no;
         let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
         let opened = self.writer.get_reader(&self.internal_view, &mut min_retained);
@@ -1331,7 +1466,7 @@ impl Engine {
             .with_synthetic_recovery_source(self.mapping.source.mode == SourceMode::Synthetic && self.mapping.source.synthetic_recovery);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
-        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
+        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
         let floor = &mut self.min_retained_seq_no;
         let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
         let mut remaps = Vec::new();
@@ -1389,6 +1524,7 @@ impl Engine {
 
     pub fn roll_translog_generation(&mut self) -> Result<(), EngineError> {
         self.translog.roll_generation(self.primary_term)?;
+        self.persisted_checkpoint = self.processed_checkpoint;
         self.translog.trim_unreferenced_readers()?;
         Ok(())
     }
@@ -1400,7 +1536,7 @@ impl Engine {
             &mut self.min_retained_seq_no,
             self.global_checkpoint,
             self.min_lease_retaining_seq_no,
-            self.committed_local_checkpoint,
+            self.safe_commit_local_checkpoint,
         )
     }
 
@@ -1414,6 +1550,7 @@ impl Engine {
             return Ok(false);
         }
         self.translog.roll_generation(self.primary_term)?;
+        self.persisted_checkpoint = self.processed_checkpoint;
         // commitIndexWriter: the commit flushes buffered documents first
         let local_checkpoint = self.processed_checkpoint;
         let min_retained = self.min_retained_seq_no();
@@ -1436,8 +1573,10 @@ impl Engine {
         committed?;
         self.committed_local_checkpoint = local_checkpoint;
         self.refresh(Scope::Internal)?; // "version_table_flush"
-        // with no replicas the new commit is the safe commit at once
-        self.translog.set_local_checkpoint_of_safe_commit(local_checkpoint);
+        // the deletion policy sees the new commit: it is the safe commit
+        // once the synced global checkpoint covers it (always with request
+        // durability on one copy)
+        self.on_commit();
         self.translog.trim_unreferenced_readers()?;
         self.last_flush = Instant::now();
         // afterFlush: prune regardless of the last prune time
@@ -1470,7 +1609,7 @@ impl Engine {
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         // asked only when a segment's deletes call for the retention query
-        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.committed_local_checkpoint);
+        let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
         let floor = &mut self.min_retained_seq_no;
         let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
         let mut remaps = Vec::new();
@@ -2048,6 +2187,34 @@ mod tests {
         // replayed operations are not re-added, so the empty generation 4 is not rolled
         assert_eq!(files(&shard.join("translog")), ["translog-4.tlog", "translog.ckp"]);
         assert_eq!(e.index(&op("6", br#"{"t":"f"}"#)).unwrap().seq_no, 4);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn async_durability_moves_the_global_checkpoint_on_sync() {
+        let shard = temp_shard("async");
+        let settings = EngineSettings { async_durability: true, ..EngineSettings::default() };
+        let mut e = Engine::create(&shard, 1, mapping(), settings).unwrap();
+        e.index(&op("1", br#"{"t":"a"}"#)).unwrap();
+        e.index(&op("2", br#"{"t":"b"}"#)).unwrap();
+        // nothing persisted yet: the replication action reports -1
+        assert!(e.translog_sync_needed());
+        e.update_global_checkpoint_on_primary();
+        assert_eq!((e.local_checkpoint(), e.global_checkpoint()), (1, -1));
+        // the fsync task persists both; the next action moves the checkpoint
+        e.sync_translog().unwrap();
+        assert!(!e.translog_sync_needed());
+        assert_eq!(e.global_checkpoint(), -1);
+        e.maybe_sync_global_checkpoint();
+        assert_eq!(e.global_checkpoint(), 1);
+        // request durability: the global checkpoint follows each operation
+        let mut request = crate::translog_settings::TranslogSettings::default();
+        request.durability = crate::translog_settings::Durability::Request;
+        e.set_translog_settings(&request);
+        assert!(!e.async_durability());
+        e.index(&op("3", br#"{"t":"c"}"#)).unwrap();
+        assert_eq!(e.global_checkpoint(), 2);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

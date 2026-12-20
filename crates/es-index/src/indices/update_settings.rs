@@ -20,10 +20,12 @@
 //   server/src/main/java/org/elasticsearch/index/TimestampBounds.java (updateEndTime, the
 //     settings update consumer IndexSettings registers for a time_series index)
 //   server/src/main/java/org/elasticsearch/index/Index.java (hashCode, toString)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataUpdateSettingsService.java
+//     (the translog retention settings validated over the updated settings)
 //
 // The update index settings task over concrete indices. The registry here
 // knows the settings this node honours (number_of_replicas,
-// refresh_interval), the ones it stores and protects (number_of_shards,
+// refresh_interval, the translog settings), the ones it stores and protects (number_of_shards,
 // the private ones) and the index blocks (which the index's cluster blocks
 // follow, as maybeUpdateClusterBlock keeps them in step); any other key is
 // feature_not_supported (DIVERGENCES D-0004), as at index creation.
@@ -73,6 +75,9 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
         k if crate::settings::is_search_limit(k) => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => Some(Kind::Dynamic),
+        k if crate::translog_settings::TRANSLOG_SETTINGS.contains(&k) => Some(Kind::Dynamic),
+        // IndexSettings.INDEX_SOFT_DELETES_SETTING: Property.Final
+        crate::translog_settings::INDEX_SOFT_DELETES_ENABLED => Some(Kind::Final),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
         // IndexSortConfig, IndexSettings.MODE: Property.Final
@@ -146,6 +151,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         k if crate::settings::is_search_limit(k) => crate::settings::parse_search_limit(k, &text).map(|_| ()),
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => crate::settings::parse_mapping_limit(k, &text),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => crate::settings::parse_mapping_param(k, &text),
+        k if crate::settings::is_translog_setting(k) => crate::translog_settings::validate_setting(k, &text),
         crate::time_series::INDEX_TIME_SERIES_END_TIME => crate::time_series::parse_date_setting(key, &text).map(|_| ()),
         _ => Ok(()),
     }
@@ -383,6 +389,7 @@ impl IndicesService {
                             || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
                             || crate::settings::is_search_limit(k)
                             || crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k.as_str())
+                            || crate::translog_settings::TRANSLOG_SETTINGS.contains(&k.as_str())
                             || k == crate::time_series::INDEX_TIME_SERIES_END_TIME
                             || BLOCK_SETTINGS.contains(&k.as_str())
                             || (k == INDEX_NUMBER_OF_REPLICAS && to_apply.contains_key(k));
@@ -402,6 +409,17 @@ impl IndicesService {
                     metas[p].settings = target;
                     metas[p].version += 1;
                 }
+            }
+        }
+
+        // validateTranslogRetentionSettings (and validateStoreTypeSetting,
+        // which index.store.type this node refuses before) over the
+        // updated settings of every index, when the request names a
+        // retention setting
+        let retention = [crate::translog_settings::INDEX_TRANSLOG_RETENTION_AGE, crate::translog_settings::INDEX_TRANSLOG_RETENTION_SIZE];
+        if retention.iter().any(|k| normalized.contains_key(*k)) {
+            for m in &metas {
+                crate::translog_settings::validate_translog_retention(&|k| m.settings.contains_key(k))?;
             }
         }
 

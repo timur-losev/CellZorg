@@ -28,5 +28,6 @@ pub mod simulate_templates;
 pub mod templates;
 pub mod time_series;
 pub mod translog;
+pub mod translog_settings;
 pub mod uuids;
 pub mod version_type;

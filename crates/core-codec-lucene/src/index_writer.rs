@@ -11,7 +11,8 @@
 // StandardDirectoryReader.java (nrtIsCurrent), SegmentInfos.java
 // (applyMergeChanges), IndexWriter.validateIndexSort, IndexingChain
 // .maybeSortSegment, DocumentsWriterPerThread.updateDocuments (the parent
-// field a sorted block needs).
+// field a sorted block needs), IndexFileDeleter (commits, deleteCommits)
+// and KeepOnlyLastCommitDeletionPolicy (the default IndexDeletionPolicy).
 //
 // The part of IndexWriter a single-threaded soft-deletes engine needs:
 //
@@ -65,7 +66,7 @@
 // segment when its merge starts, which with one merge at a time is that
 // order).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -214,6 +215,10 @@ pub struct WriterConfig {
     pub index_sort: Vec<crate::index_sort::SortField>,
     /// IndexWriterConfig.setParentField
     pub parent_field: Option<String>,
+    /// IndexWriterConfig.setIndexDeletionPolicy with a policy of the
+    /// owner's: each commit stays until delete_commits_before lets it go
+    /// (false: KeepOnlyLastCommitDeletionPolicy, Lucene's default)
+    pub keep_commits: bool,
 }
 
 impl WriterConfig {
@@ -360,9 +365,19 @@ pub struct IndexWriter {
     next_write_generation: u64,
     change_count: u64,
     last_commit_change_count: u64,
-    committed_files: HashSet<String>,
+    /// the commits the deletion policy keeps, oldest first (IndexFileDeleter
+    /// .commits); the last is the latest commit
+    commits: Vec<KeptCommit>,
     unsynced: HashSet<String>,
     views: Vec<Weak<View>>,
+}
+
+/// An index commit the deletion policy keeps: its segments_N, the files it
+/// references and its user data.
+#[derive(Debug, Clone)]
+struct KeptCommit {
+    files: HashSet<String>,
+    user_data: BTreeMap<String, String>,
 }
 
 fn list_files(dir: &Path) -> Result<Vec<String>, BoxErr> {
@@ -540,7 +555,7 @@ impl IndexWriter {
                     next_write_generation: max_segment_gen,
                     change_count: 0,
                     last_commit_change_count: 0,
-                    committed_files: HashSet::new(),
+                    commits: Vec::new(),
                     unsynced: HashSet::new(),
                     views: Vec::new(),
                 };
@@ -661,12 +676,13 @@ impl IndexWriter {
             next_write_generation: max_segment_gen,
             change_count: 0,
             last_commit_change_count: 0,
-            committed_files: HashSet::new(),
+            commits: Vec::new(),
             unsynced: HashSet::new(),
             views: Vec::new(),
         };
-        writer.committed_files = committed;
-        writer.committed_files.insert(segments_file.to_string());
+        let mut files = committed;
+        files.insert(segments_file.to_string());
+        writer.commits.push(KeptCommit { files, user_data: commit.user_data.clone() });
         writer.delete_unreferenced_files();
         Ok(writer)
     }
@@ -1155,14 +1171,37 @@ impl IndexWriter {
         }
         let generation = self.next_write_generation.max(self.generation) + 1;
         let commit_segments: Vec<CommitSegment> = self.segments.iter().map(WriterSegment::commit_segment).collect();
+        let user_map: BTreeMap<String, String> = user_data.iter().cloned().collect();
         let name = write_commit_point(&self.dir, generation, self.version, self.counter, &commit_segments, user_data)?;
         self.generation = generation;
         self.next_write_generation = generation;
         self.last_commit_change_count = self.change_count;
-        self.committed_files = files.into_iter().collect();
-        self.committed_files.insert(name);
+        let mut files: HashSet<String> = files.into_iter().collect();
+        files.insert(name);
+        // IndexFileDeleter.checkpoint(isCommit): the policy sees the new
+        // commit; Lucene's default keeps only it
+        if !self.config.keep_commits {
+            self.commits.clear();
+        }
+        self.commits.push(KeptCommit { files, user_data: user_map });
         self.delete_unreferenced_files();
         Ok(())
+    }
+
+    /// The user data of the commits the deletion policy keeps, oldest
+    /// first (what IndexDeletionPolicy.onCommit is shown).
+    pub fn commit_user_data(&self) -> Vec<&BTreeMap<String, String>> {
+        self.commits.iter().map(|c| &c.user_data).collect()
+    }
+
+    /// IndexCommit.delete for the commits before `kept` (the policy's
+    /// choice), then IndexFileDeleter.deleteCommits: the files no kept
+    /// commit, segment or open view references go.
+    pub fn delete_commits_before(&mut self, kept: usize) {
+        if kept > 0 {
+            self.commits.drain(..kept.min(self.commits.len() - 1));
+            self.delete_unreferenced_files();
+        }
     }
 
     /// IndexWriter.forceMerge(maxNumSegments, doWait = true): flush and
@@ -1597,7 +1636,7 @@ impl IndexWriter {
     /// commit, the current segments nor a live view. A file still open
     /// elsewhere is retried at the next checkpoint.
     pub fn delete_unreferenced_files(&mut self) {
-        let mut keep: HashSet<String> = self.committed_files.clone();
+        let mut keep: HashSet<String> = self.commits.iter().flat_map(|c| c.files.iter().cloned()).collect();
         keep.extend(self.segments.iter().flat_map(WriterSegment::files));
         self.views.retain(|w| match w.upgrade() {
             Some(v) => {

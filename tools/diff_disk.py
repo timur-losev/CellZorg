@@ -1010,7 +1010,61 @@ SCENARIOS["tsdb_docs2"] = SCENARIOS["tsdb_docs"]
 SHARDS["tsdb_docs2"] = 2
 SCENARIOS["close2"] = CLOSE_STEPS
 SHARDS["close2"] = 2
-FULL_LAYOUT = {"close", "close2"}
+# the translog settings: a small generation threshold rolls the translog
+# after a write (IndexShard.afterWriteOperation, on the flush thread pool in
+# Elasticsearch, hence the pauses), a small flush threshold commits; async
+# durability syncs on its interval instead of before each response, and the
+# close verification syncs what is left
+TL_DOC = {"n": 3, "t": "c", "s": "words " * 20}
+SETTINGS["translog_roll"] = {"index.translog.generation_threshold_size": "200b"}
+SCENARIOS["translog_roll"] = [
+    ("index 1,2", "POST", "/_bulk", None, BULK),
+    ("pause", "SLEEP", "", 1, None),
+    ("index 3", "PUT", "/_doc/3", TL_DOC, None),
+    ("pause", "SLEEP", "", 1, None),
+    ("index 4", "PUT", "/_doc/4", dict(TL_DOC, n=4), None),
+    ("pause", "SLEEP", "", 1, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("index 5", "PUT", "/_doc/5", dict(TL_DOC, n=5), None),
+    ("pause", "SLEEP", "", 1, None),
+    ("update threshold", "PUT", "/_settings", {"index.translog.generation_threshold_size": "64mb"}, None),
+    ("index 6", "PUT", "/_doc/6", dict(TL_DOC, n=6), None),
+    ("pause", "SLEEP", "", 1, None),
+    ("refresh", "POST", "/_refresh", None, None),
+]
+SETTINGS["translog_flush"] = {"index.translog.flush_threshold_size": "400b"}
+SCENARIOS["translog_flush"] = [
+    ("index 1,2", "POST", "/_bulk", None, BULK),
+    ("pause", "SLEEP", "", 1, None),
+    ("index 3", "PUT", "/_doc/3", TL_DOC, None),
+    ("pause", "SLEEP", "", 1, None),
+    ("index 4", "PUT", "/_doc/4", dict(TL_DOC, n=4), None),
+    ("pause", "SLEEP", "", 1, None),
+    ("delete 1", "DELETE", "/_doc/1", None, None),
+    ("pause", "SLEEP", "", 1, None),
+    ("index 5", "PUT", "/_doc/5", dict(TL_DOC, n=5), None),
+    ("pause", "SLEEP", "", 1, None),
+    ("refresh", "POST", "/_refresh", None, None),
+]
+SETTINGS["translog_async"] = {"index.translog.durability": "async", "index.translog.sync_interval": "200ms"}
+SCENARIOS["translog_async"] = [
+    ("index 1,2", "POST", "/_bulk", None, BULK),
+    ("pause", "SLEEP", "", 1, None),
+    ("overwrite 1", "PUT", "/_doc/1", {"n": 10, "t": "a2"}, None),
+    ("delete 2", "DELETE", "/_doc/2", None, None),
+    ("pause", "SLEEP", "", 1, None),
+    ("flush", "POST", "/_flush", None, None),
+    ("index 3", "PUT", "/_doc/3", TL_DOC, None),
+    ("request durability", "PUT", "/_settings", {"index.translog.durability": "request"}, None),
+    ("index 4", "PUT", "/_doc/4", dict(TL_DOC, n=4), None),
+    ("async durability", "PUT", "/_settings", {"index.translog.durability": "async"}, None),
+    ("index 5", "PUT", "/_doc/5", dict(TL_DOC, n=5), None),
+    ("close", "POST", "/_close", None, None),
+    ("open", "POST", "/_open", None, None),
+    ("get 5", "GET", "/_doc/5", None, None),
+]
+FULL_LAYOUT = {"close", "close2", "translog_roll", "translog_flush", "translog_async"}
+SETTLE |= {"close", "close2", "translog_roll", "translog_flush", "translog_async"}
 # the legacy postings format (ES812Postings) in a standard index: the
 # `_id` bloom filter's delegate too; terms over more than eight blocks of
 # documents (two skip levels) and a block of positions, dictionaries of
@@ -1364,17 +1418,23 @@ def main():
     roots = {}
 
     def layout(node):
-        """the shard index listings, and with FULL_LAYOUT the other state too"""
-        out = [listing(d) for d in dirs[node]]
+        """the shard index listings, and with FULL_LAYOUT the other state
+        too; with SETTLE, once they hold still"""
+        out = snapshot(node)
         if a.scenario in SETTLE:
-            # a merge Elasticsearch's scheduler runs finishes after the
-            # response: wait for the listing to hold still for 300 ms
+            # a merge Elasticsearch's scheduler runs, or a flush or roll
+            # after a write on its flush thread pool, finishes after the
+            # response: wait for the layout to hold still for 300 ms
             for _ in range(30):
                 time.sleep(0.3)
-                again = [listing(d) for d in dirs[node]]
+                again = snapshot(node)
                 if again == out:
                     break
                 out = again
+        return out
+
+    def snapshot(node):
+        out = [listing(d) for d in dirs[node]]
         if a.scenario in FULL_LAYOUT:
             root = roots[node]
             # Elasticsearch writes the index state (dangling indices info)

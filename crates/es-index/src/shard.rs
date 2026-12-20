@@ -18,6 +18,8 @@
 //   server/src/main/java/org/elasticsearch/index/engine/NoOpEngine.java (trimUnreferencedTranslogFiles),
 //   server/src/main/java/org/elasticsearch/index/engine/ReadOnlyEngine.java (translogStats): closed shards
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (shard_inactive_time)
+//   server/src/main/java/org/elasticsearch/index/seqno/RetentionLeaseBackgroundSyncAction.java (a
+//     replication action: the global checkpoint updated after the sync)
 //
 // One primary shard copy on this node: the engine plus the state around it
 // that Elasticsearch keeps per shard. The shard writes `_state/state-N.st`
@@ -324,7 +326,11 @@ impl IndexShard {
         renew_peer_recovery_lease(&mut self.leases, &self.node_id, gcp, term, now);
         expire_leases(&mut self.leases, &self.node_id, term, now);
         self.publish_leases_to_engine();
-        persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+        persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)?;
+        // RetentionLeaseBackgroundSyncAction is a replication action: it
+        // ends with updateCheckPoints
+        self.engine.update_global_checkpoint_on_primary();
+        Ok(())
     }
 }
 

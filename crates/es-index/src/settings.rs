@@ -47,8 +47,8 @@
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
 // text, and typed reads fail with Elasticsearch's messages. Index creation
-// accepts number_of_shards, number_of_replicas, number_of_routing_shards and
-// refresh_interval; every other index setting is an explicit
+// accepts number_of_shards, number_of_replicas, number_of_routing_shards,
+// refresh_interval and the settings listed above; every other index setting is an explicit
 // feature_not_supported error (the x-pack setting registry cannot be read, so
 // an "unknown setting" verdict could be wrong).
 
@@ -348,7 +348,9 @@ pub struct CreateIndexSettings {
     /// index.routing_path and the time_series settings given
     /// (time_series::SETTINGS), as given
     pub mode_settings: Vec<(String, SettingRaw)>,
-    /// the search limits given (SEARCH_LIMIT_SETTINGS), as given
+    /// the search limits, mapping limits, mapping parameter defaults and
+    /// translog settings given (and index.soft_deletes.enabled), with
+    /// their (validated) text
     pub limit_settings: Vec<(String, String)>,
     /// the codec settings given (index.codec, CODEC_FORMAT_SETTINGS),
     /// with their (validated) text
@@ -904,7 +906,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 46] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 54] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -951,6 +953,14 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 46] = [
     MAPPING_PARAM_SETTINGS[1],
     MAPPING_PARAM_SETTINGS[2],
     INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS,
+    crate::translog_settings::TRANSLOG_SETTINGS[0],
+    crate::translog_settings::TRANSLOG_SETTINGS[1],
+    crate::translog_settings::TRANSLOG_SETTINGS[2],
+    crate::translog_settings::TRANSLOG_SETTINGS[3],
+    crate::translog_settings::TRANSLOG_SETTINGS[4],
+    crate::translog_settings::TRANSLOG_SETTINGS[5],
+    crate::translog_settings::TRANSLOG_SETTINGS[6],
+    crate::translog_settings::INDEX_SOFT_DELETES_ENABLED,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1122,6 +1132,12 @@ pub fn parse_bool_setting(value: &str) -> Result<bool, EsException> {
         ))),
     }
 }
+/// The translog settings (translog_settings.rs) and
+/// index.soft_deletes.enabled.
+pub fn is_translog_setting(key: &str) -> bool {
+    crate::translog_settings::TRANSLOG_SETTINGS.contains(&key) || key == crate::translog_settings::INDEX_SOFT_DELETES_ENABLED
+}
+
 /// IndexSettings.DEFAULT_REFRESH_INTERVAL
 pub const DEFAULT_REFRESH_INTERVAL_MS: u64 = 1000;
 
@@ -1165,7 +1181,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || crate::time_series::SETTINGS.contains(&key.as_str())
             || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
-            || MAPPING_PARAM_SETTINGS.contains(&key.as_str());
+            || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
+            || is_translog_setting(key);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -1347,6 +1364,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if MAPPING_PARAM_SETTINGS.contains(&k) => {
                     let text = raw.as_text().expect("not null");
                     parse_mapping_param(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                k if is_translog_setting(k) => {
+                    let text = raw.as_text().expect("not null");
+                    crate::translog_settings::validate_setting(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if CODEC_FORMAT_SETTINGS.contains(&k) => {

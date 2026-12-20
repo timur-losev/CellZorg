@@ -1,0 +1,820 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-5",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-t1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-tl-tpl",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "index": {
+     "translog.durability": "Async",
+     "translog.sync_interval": "200ms",
+     "translog.flush_threshold_size": "512MB",
+     "translog.flush_threshold_age": "30s",
+     "translog.generation_threshold_size": "1kb",
+     "soft_deletes.enabled": true
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-1/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-1/_settings/index.translog.*,index.soft_deletes.*?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-1/_settings/index.translog.durability,index.soft_deletes.enabled"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.durability": "never",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.durability": "",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.durability": 1,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.sync_interval": "50ms",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.sync_interval": "-1",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.sync_interval": "abc",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.sync_interval": "5",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_size": "55b",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_size": "56",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_size": "1.5x",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_size": "-1",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_size": "9999999999pb",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_age": "500ms",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_age": "2h",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_age": "61m",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.generation_threshold_size": "0",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.generation_threshold_size": "12qb",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.age": "1h",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.age": "-1",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.age": "-2",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.age": "abc",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.size": "128mb",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.size": "-1",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.retention.size": "12",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.soft_deletes.enabled": false,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.soft_deletes.enabled": "maybe",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.soft_deletes.enabled": "false",
+    "index.translog.retention.size": "1mb",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "index.translog.durability": "never",
+    "index.translog.sync_interval": "1ms",
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "index.translog.sync_interval": "100ms",
+    "index.translog.flush_threshold_size": "56b",
+    "index.translog.flush_threshold_age": "1h",
+    "index.translog.generation_threshold_size": "56b"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-2/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0,
+    "index.translog.flush_threshold_age": "1s",
+    "index.translog.durability": "REQUEST"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/1",
+  "body": {
+   "n": 1,
+   "t": "words "
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/2",
+  "body": {
+   "n": 2,
+   "t": "words words "
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/3",
+  "body": {
+   "n": 3,
+   "t": "words words words "
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/4",
+  "body": {
+   "n": 4,
+   "t": "words words words words "
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/5",
+  "body": {
+   "n": 5,
+   "t": "words words words words words "
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/6",
+  "body": {
+   "n": 6,
+   "t": "words words words words words words "
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-1/_doc/7",
+  "body": {
+   "n": 7,
+   "t": "words words words words words words words "
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-1/_doc/3"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tl-1/_bulk",
+  "raw": "{\"index\": {\"_id\": \"b1\"}}\n{\"n\": 10}\n{\"delete\": {\"_id\": \"2\"}}\n{\"update\": {\"_id\": \"4\"}}\n{\"doc\": {\"n\": 40}}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-1/_doc/4"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-1/_doc/3"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tl-1/_refresh"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-1/_count"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2/_doc/1?refresh=true",
+  "body": {
+   "n": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2/_doc/2?refresh=true",
+  "body": {
+   "n": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2/_doc/3?refresh=true",
+  "body": {
+   "n": 3
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2/_doc/4?refresh=true",
+  "body": {
+   "n": 4
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2/_doc/5?refresh=true",
+  "body": {
+   "n": 5
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-2/_count"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tl-2/_flush"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.durability": "async"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "translog": {
+    "sync_interval": "1s",
+    "flush_threshold_size": "1gb"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_doc/1",
+  "body": {
+   "n": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.durability": "request"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_doc/2",
+  "body": {
+   "n": 2
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.sync_interval": null,
+   "index.translog.durability": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.durability": "sometimes"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.flush_threshold_age": "2h"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.generation_threshold_size": "10"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.retention.age": "1h"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.retention.size": "1mb",
+   "index.translog.durability": "async"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.retention.age": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.retention.age": "-3"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.soft_deletes.enabled": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.soft_deletes.enabled": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings?preserve_existing=true",
+  "body": {
+   "index.translog.flush_threshold_size": "2gb",
+   "index.translog.flush_threshold_age": "10m"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.*": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tl-3/_close"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.translog.durability": "async",
+   "index.translog.sync_interval": "300ms"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_settings",
+  "body": {
+   "index.soft_deletes.enabled": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-tl-3/_open"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-3/_doc/3",
+  "body": {
+   "n": 3
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-3/_doc/3"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2,zz-tl-3/_settings",
+  "body": {
+   "index.translog.retention.size": "-1"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-2,zz-tl-3/_settings",
+  "body": {
+   "index.translog.flush_threshold_age": "5m"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-2,zz-tl-3/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-tl-tpl",
+  "compare": false,
+  "body": {
+   "index_patterns": [
+    "zz-tl-t*"
+   ],
+   "template": {
+    "settings": {
+     "number_of_replicas": 0,
+     "index.translog.durability": "async",
+     "index.translog.flush_threshold_size": "1gb"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-tl-t1",
+  "body": {
+   "settings": {
+    "index.translog.flush_threshold_size": "2gb"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-tl-t1/_settings/index.translog.*,index.soft_deletes.*"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-tl-tpl",
+  "body": {
+   "index_patterns": [
+    "zz-tl-t*"
+   ],
+   "template": {
+    "settings": {
+     "index.translog.durability": "whenever"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-tl-tpl",
+  "body": {
+   "index_patterns": [
+    "zz-tl-t*"
+   ],
+   "template": {
+    "settings": {
+     "index.translog.retention.age": "1h"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-tl-tpl",
+  "body": {
+   "index_patterns": [
+    "zz-tl-t*"
+   ],
+   "template": {
+    "settings": {
+     "index.soft_deletes.enabled": false
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate_index/zz-tl-t2",
+  "mask": [
+   "\"creation_date\":\"\\d+\"",
+   "\"uuid\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-5",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-tl-t1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-tl-tpl",
+  "compare": false
+ }
+]

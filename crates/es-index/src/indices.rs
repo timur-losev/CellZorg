@@ -15,7 +15,12 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java
-//     (writeDanglingIndicesInfo, AsyncRefreshTask, AsyncTrimTranslogTask, AsyncRetentionLeaseSyncTask)
+//     (writeDanglingIndicesInfo, AsyncRefreshTask, AsyncTrimTranslogTask, AsyncRetentionLeaseSyncTask,
+//      AsyncTranslogFSync, maybeFSyncTranslogs, updateFsyncTaskIfNecessary, AsyncGlobalCheckpointTask,
+//      GLOBAL_CHECKPOINT_SYNC_INTERVAL_SETTING)
+//   server/src/main/java/org/elasticsearch/action/support/replication/TransportWriteAction.java
+//     (syncAfterWrite with request durability only), ReplicationOperation.java (updateCheckPoints
+//     after write, refresh, flush and close-verification shard requests)
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (inactivity check)
 //   server/src/main/java/org/elasticsearch/index/shard/RefreshListeners.java (wait_for, max listeners)
 //   server/src/main/java/org/elasticsearch/action/bulk/TransportShardBulkAction.java (one sync per shard request)
@@ -29,6 +34,9 @@
 //     (addIndexClosedBlocks, closeRoutingTable, openIndices, VERIFIED_BEFORE_CLOSE_SETTING,
 //      isIndexVerifiedBeforeClosed)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/close/TransportVerifyShardBeforeCloseAction.java
+//     (phase 1 syncs the translog, phase 2 flushes)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
+//     (aggregateIndexSettings: validateSoftDeleteSettings, validateTranslogRetentionSettings)
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (validateShardLimit for opening)
 //   server/src/main/java/org/elasticsearch/cluster/routing/allocation/AllocationService.java
 //     (adaptAutoExpandReplicas), cluster/metadata/AutoExpandReplicas.java (getAutoExpandReplicaChanges)
@@ -118,6 +126,9 @@ const RETENTION_LEASE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 const SHARD_INACTIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// index.translog.retention.check_interval default
 const TRANSLOG_RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(600);
+/// IndexService.GLOBAL_CHECKPOINT_SYNC_INTERVAL_SETTING default (the
+/// setting is registered in tests only)
+const GLOBAL_CHECKPOINT_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// ShardLimitValidator.SETTING_CLUSTER_MAX_SHARDS_PER_NODE default (a
 /// dynamic cluster setting in Elasticsearch; the cluster settings API is
 /// not served here)
@@ -323,6 +334,12 @@ struct Timers {
     next_lease_sync: Instant,
     next_idle_check: Instant,
     next_trim: Instant,
+    /// index.translog.durability async: the AsyncTranslogFSync task on
+    /// index.translog.sync_interval (None: request durability, no task)
+    sync_interval: Duration,
+    next_fsync: Option<Instant>,
+    /// the global checkpoint sync task (AsyncGlobalCheckpointTask)
+    next_global_checkpoint_sync: Instant,
 }
 
 /// One shard of an index on this node (its primary; None once closed) and
@@ -468,6 +485,9 @@ impl IndexService {
     ) -> Result<IndexService, BoxErr> {
         let routing = IndexRouting::from_metadata(&metadata)?;
         let (refresh_interval, explicit_refresh) = refresh_schedule(&metadata)?;
+        let translog = crate::translog_settings::translog_settings(&|k| metadata.setting(k).map(str::to_string))
+            .map_err(|e| e.reason)?;
+        let sync_interval = Duration::from_millis(translog.sync_interval_ms as u64);
         let mapping_source = match &metadata.mapping {
             Some(bytes) => Some(serde_json::from_slice(bytes)?),
             None => None,
@@ -495,6 +515,10 @@ impl IndexService {
                 next_lease_sync: now + RETENTION_LEASE_SYNC_INTERVAL,
                 next_idle_check: now + SHARD_INACTIVE_INTERVAL,
                 next_trim: now + TRANSLOG_RETENTION_CHECK_INTERVAL,
+                sync_interval,
+                next_fsync: (translog.durability == crate::translog_settings::Durability::Async)
+                    .then(|| now + sync_interval),
+                next_global_checkpoint_sync: now + GLOBAL_CHECKPOINT_SYNC_INTERVAL,
             }),
             unassigned,
         })
@@ -721,12 +745,17 @@ impl IndexService {
         Ok(results)
     }
 
-    /// The end of a shard request: one translog fsync (durability=request)
-    /// and the after-write flush/roll check.
+    /// The end of a shard request: one translog fsync (request
+    /// durability: TransportWriteAction's syncAfterWrite), the after-write
+    /// flush/roll check, and the global checkpoint the replication
+    /// operation reports (updateCheckPoints).
     fn finish_shard_request(&self, shard_id: u32) -> Result<(), EsException> {
         let mut shard = self.shard(shard_id)?;
-        shard.engine.sync_translog().map_err(|e| self.engine_error(shard_id, e))?;
+        if !shard.engine.async_durability() {
+            shard.engine.sync_translog().map_err(|e| self.engine_error(shard_id, e))?;
+        }
         shard.after_write_operation().map_err(|e| self.engine_error(shard_id, e))?;
+        shard.engine.update_global_checkpoint_on_primary();
         Ok(())
     }
 
@@ -736,6 +765,15 @@ impl IndexService {
     /// way the interval moved) and restarts the refresh task.
     fn apply_settings(&self, metadata: IndexMetadata) -> Result<(), BoxErr> {
         let (interval, explicit) = refresh_schedule(&metadata)?;
+        let translog = crate::translog_settings::translog_settings(&|k| metadata.setting(k).map(str::to_string))
+            .map_err(|e| e.reason)?;
+        // IndexShard.onSettingsChanged: the engines read the translog
+        // settings anew
+        for id in 0..self.number_of_shards() {
+            if let Ok(mut shard) = self.shard(id) {
+                shard.engine.set_translog_settings(&translog);
+            }
+        }
         // TimestampBounds.updateEndTime: documents take the new bounds;
         // the total fields settings' update consumers
         let get = |k: &str| metadata.setting(k).map(str::to_string);
@@ -769,6 +807,16 @@ impl IndexService {
         }
         *self.metadata.lock().unwrap() = metadata;
         let mut timers = self.timers.lock().unwrap();
+        // updateFsyncTaskIfNecessary: no task with request durability; a
+        // new one, or the running one rescheduled when its interval
+        // changed, with async durability
+        let sync_interval = Duration::from_millis(translog.sync_interval_ms as u64);
+        if translog.durability == crate::translog_settings::Durability::Request {
+            timers.next_fsync = None;
+        } else if timers.next_fsync.is_none() || timers.sync_interval != sync_interval {
+            timers.next_fsync = Some(Instant::now() + sync_interval);
+        }
+        timers.sync_interval = sync_interval;
         let changed = timers.refresh_interval != interval;
         timers.refresh_interval = interval;
         timers.explicit_refresh = explicit;
@@ -809,7 +857,10 @@ impl IndexService {
     /// The refresh API: every shard (TransportShardRefreshAction per shard).
     pub fn refresh(&self) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
-            self.refresh_shard(id)?;
+            let mut shard = self.shard(id)?;
+            shard.refresh().map_err(|e| self.engine_error(id, e))?;
+            // a replication action: updateCheckPoints
+            shard.engine.update_global_checkpoint_on_primary();
         }
         Ok(())
     }
@@ -827,6 +878,9 @@ impl IndexService {
         for id in 0..self.number_of_shards() {
             let mut shard = self.shard(id)?;
             shard.engine.flush(force).map_err(|e| self.engine_error(id, e))?;
+            // TransportShardFlushAction, a replication action:
+            // updateCheckPoints
+            shard.engine.update_global_checkpoint_on_primary();
         }
         Ok(())
     }
@@ -904,8 +958,14 @@ impl IndexService {
         let lease_due = due(&mut timers.next_lease_sync, RETENTION_LEASE_SYNC_INTERVAL);
         let idle_due = due(&mut timers.next_idle_check, SHARD_INACTIVE_INTERVAL);
         let trim_due = due(&mut timers.next_trim, TRANSLOG_RETENTION_CHECK_INTERVAL);
+        let sync_interval = timers.sync_interval;
+        let fsync_due = match timers.next_fsync.as_mut() {
+            Some(t) => due(t, sync_interval),
+            None => false,
+        };
+        let gcp_due = due(&mut timers.next_global_checkpoint_sync, GLOBAL_CHECKPOINT_SYNC_INTERVAL);
         drop(timers);
-        if !(refresh_due || lease_due || idle_due || trim_due) {
+        if !(refresh_due || lease_due || idle_due || trim_due || fsync_due || gcp_due) {
             return;
         }
         if self.is_closed() {
@@ -952,6 +1012,15 @@ impl IndexService {
                 if let Err(e) = shard.engine.trim_unreferenced_translog_files() {
                     report("trim translog", &e);
                 }
+            }
+            // IndexService.maybeFSyncTranslogs
+            if fsync_due && shard.engine.async_durability() && shard.engine.translog_sync_needed() {
+                if let Err(e) = shard.engine.sync_translog() {
+                    report("translog_sync", &e);
+                }
+            }
+            if gcp_due {
+                shard.engine.maybe_sync_global_checkpoint();
             }
         }
     }
@@ -1394,6 +1463,13 @@ impl IndicesService {
                 settings = validate_create_settings(&combined)?;
             }
         }
+        // the end of aggregateIndexSettings: validateSoftDeleteSettings,
+        // validateTranslogRetentionSettings
+        {
+            let given = |k: &str| settings.limit_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            crate::translog_settings::validate_soft_deletes(&given)?;
+            crate::translog_settings::validate_translog_retention(&|k| given(k).is_some())?;
+        }
         let number_of_shards = settings.shards;
         // buildAndValidateTemporaryIndexMetadata: validateActiveShardCount
         // (ALL, -1, always validates)
@@ -1486,6 +1562,7 @@ impl IndicesService {
         // the codec reads the mode too (the time series doc values format,
         // the synthetic _id's bloom filter)
         engine_settings.codec = crate::settings::codec_options(&given_setting)?;
+        engine_settings.apply_translog(&crate::translog_settings::translog_settings(&given_setting)?);
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -1990,6 +2067,11 @@ impl IndicesService {
             for (id, cell) in svc.shards.iter().enumerate() {
                 let mut guard = cell.shard.lock().unwrap();
                 let shard = guard.as_mut().ok_or_else(|| EsException::index_not_found(svc.name()))?;
+                // phase 1 syncs the translog (async durability may have
+                // left it behind) and its replication operation moves the
+                // global checkpoint up to the max seq_no
+                shard.engine.sync_translog().map_err(|e| svc.engine_error(id as u32, e))?;
+                shard.engine.update_global_checkpoint_on_primary();
                 shard.engine.flush(true).map_err(|e| svc.engine_error(id as u32, e))?;
                 guards.push(guard);
             }
@@ -2413,6 +2495,7 @@ fn index_engine_settings(meta: &IndexMetadata, mapping: &Mapping) -> Result<Engi
     let specs = index_sort_specs(meta)?;
     let mut settings = sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name)?);
     settings.codec = crate::settings::codec_options(&|k| meta.setting(k).map(str::to_string))?;
+    settings.apply_translog(&crate::translog_settings::translog_settings(&|k| meta.setting(k).map(str::to_string))?);
     Ok(settings)
 }
 
