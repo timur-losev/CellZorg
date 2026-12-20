@@ -1,0 +1,406 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-rc1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rc2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rc3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rc1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "headers": {
+   "content-type": "application/json"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rc2",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 1
+   }
+  },
+  "headers": {
+   "content-type": "application/json"
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?human",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?detailed=true",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?active_only=true",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?active_only=false&human",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc2/_recovery?human&detailed",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1,zz-rc2/_recovery",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc2,zz-rc1/_recovery",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc*/_recovery",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nomatch*/_recovery",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1,zz-missing/_recovery?ignore_unavailable=true",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?pretty",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-missing/_recovery"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1,zz-missing/_recovery"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?detailed=x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?active_only=x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc1/_recovery?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nomatch*/_recovery?allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?v&h=i,s,ty,st,lr,pr,g,bf,shost,snode,thost,rep,snap,f,fr,fp,tf,b,br,bp,to,tor,top"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?h=i,s,ty,st,lr,pr,g,bf,shost,snode,thost,rep,snap,f,fr,fp,tf,b,br,bp,to,tor,top"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc*?v&h=i,s,ty,st,lr,pr,g,bf,shost,snode,thost,rep,snap,f,fr,fp,tf,b,br,bp,to,tor,top"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?v&h=i,s,st&s=shard:desc"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?active_only=true&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?bytes=b&h=i,s,b,br,bp,tb&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?v&h=index,shard,type,stage,files_percent,bytes_percent,translog_ops_percent"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?format=json&h=*",
+  "mask": [
+   "\"(start_time|start_time_millis|stop_time|stop_time_millis|time|t|ti|start|stop|start_millis|stop_millis)\":\"[^\"]*\"",
+   "\"(target_node|tnode)\":\"[^\"]*\"",
+   "\"(bytes_total|tb)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?format=json",
+  "mask": [
+   "\"(start_time|start_time_millis|stop_time|stop_time_millis|time|t|ti|start|stop|start_millis|stop_millis)\":\"[^\"]*\"",
+   "\"(target_node|tnode)\":\"[^\"]*\"",
+   "\"(bytes_total|tb)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?format=json&h=t,ti,start,stop",
+  "mask": [
+   "\"(start_time|start_time_millis|stop_time|stop_time_millis|time|t|ti|start|stop|start_millis|stop_millis)\":\"[^\"]*\"",
+   "\"(target_node|tnode)\":\"[^\"]*\"",
+   "\"(bytes_total|tb)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-missing"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?detailed=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc1?bogus=1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rc2/_doc/0",
+  "body": {
+   "a": 0
+  },
+  "headers": {
+   "content-type": "application/json"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rc2/_doc/1",
+  "body": {
+   "a": 1
+  },
+  "headers": {
+   "content-type": "application/json"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rc2/_doc/2",
+  "body": {
+   "a": 2
+  },
+  "headers": {
+   "content-type": "application/json"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rc2/_doc/3",
+  "body": {
+   "a": 3
+  },
+  "headers": {
+   "content-type": "application/json"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rc2/_flush",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rc2/_close",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc2/_recovery?detailed&human",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc2/_recovery",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc*/_recovery?expand_wildcards=open",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc*/_recovery?expand_wildcards=closed",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?v&h=i,s,ty,st,lr,pr,g,bf,shost,snode,thost,rep,snap,f,fr,fp,tf,b,br,bp,to,tor,top"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?format=json&h=*",
+  "mask": [
+   "\"(start_time|start_time_millis|stop_time|stop_time_millis|time|t|ti|start|stop|start_millis|stop_millis)\":\"[^\"]*\"",
+   "\"(target_node|tnode)\":\"[^\"]*\"",
+   "\"(bytes_total|tb)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-rc2/_open?wait_for_active_shards=1",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc2/_recovery?detailed",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-rc2/_recovery?human",
+  "mask": [
+   "\"(start_time|stop_time|total_time|check_index_time)(_in_millis)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)",
+   "\"target\"\\s*:\\s*\\{[^}]*\\}",
+   "\"size\"\\s*:\\s*\\{[^}]*\\}",
+   "\"length(_in_bytes)?\"\\s*:\\s*(\"[^\"]*\"|\\d+)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/recovery/zz-rc2?v&h=i,s,ty,st,lr,pr,g,bf,shost,snode,thost,rep,snap,f,fr,fp,tf,b,br,bp,to,tor,top"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rc1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rc2",
+  "compare": false
+ }
+]

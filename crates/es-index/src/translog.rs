@@ -405,6 +405,27 @@ impl Translog {
     /// Operations with seq_no in [from, to], newest generation's copy of a
     /// seq_no winning (MultiSnapshot), in seq_no order. Only the synced part
     /// of the current generation is visible, as with a reader snapshot.
+    /// Translog.newSnapshot(from, to).totalOperations(): every operation
+    /// of the generations that may hold one in [from, to] (a generation's
+    /// checkpoint range overlaps it), those outside it and those a later
+    /// generation overrides included.
+    pub fn snapshot_total_operations(&mut self, from_seq_no: i64, to_seq_no: i64) -> Result<i32, BoxErr> {
+        self.sync()?;
+        let overlaps = |min: i64, max_effective: i64| min <= to_seq_no && from_seq_no <= max_effective;
+        let mut total = 0i32;
+        for r in &self.readers {
+            if overlaps(r.checkpoint.min_seq_no, r.max_effective_seq_no()) {
+                total += r.checkpoint.num_ops;
+            }
+        }
+        // the writer's last synced checkpoint, never trimmed
+        let current = &self.current.last_synced;
+        if overlaps(current.min_seq_no, current.max_seq_no) {
+            total += current.num_ops;
+        }
+        Ok(total)
+    }
+
     pub fn snapshot(&mut self, from_seq_no: i64, to_seq_no: i64) -> Result<Vec<Operation>, BoxErr> {
         self.sync()?;
         let mut gens: Vec<(i64, Checkpoint)> =

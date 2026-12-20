@@ -53,6 +53,7 @@ pub mod number_query;
 pub mod path_trie;
 pub mod put_mapping;
 pub mod put_settings;
+pub mod recovery;
 pub mod query_builder_json;
 pub mod query_phase;
 pub mod resolver;

@@ -704,6 +704,18 @@ pub struct Engine {
     metrics: Arc<ShardMetrics>,
     /// ExternalReaderManager.isWarmedUp
     warmed_up: bool,
+    /// what the translog recovery at open replayed
+    translog_recovery: TranslogRecovery,
+}
+
+/// The figures of the translog recovery that opened an engine, as
+/// IndexShard reports them in its RecoveryState.Translog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TranslogRecovery {
+    /// Translog.Snapshot.totalOperations of the recovery's snapshot
+    pub total_operations: i32,
+    /// the operations replayed (each one onOperationRecovered)
+    pub recovered_operations: i32,
 }
 
 /// Commit user data in the order Lucene writes it: IndexWriter copies the
@@ -874,6 +886,7 @@ impl Engine {
             force_merge_uuid,
             metrics: Arc::new(ShardMetrics::default()),
             warmed_up: false,
+            translog_recovery: TranslogRecovery::default(),
         };
         engine.load_versions()?;
         engine.recover_from_translog()?;
@@ -922,7 +935,10 @@ impl Engine {
     /// planDeletionAsNonPrimary): an id the version map knows, live or
     /// deleted, is soft-updated, any other is added.
     fn recover_from_translog(&mut self) -> Result<(), BoxErr> {
-        let ops = self.translog.snapshot(self.processed_checkpoint + 1, i64::MAX)?;
+        let from = self.processed_checkpoint + 1;
+        let total_operations = self.translog.snapshot_total_operations(from, i64::MAX)?;
+        let ops = self.translog.snapshot(from, i64::MAX)?;
+        self.translog_recovery = TranslogRecovery { total_operations, recovered_operations: ops.len() as i32 };
         for op in ops {
             let seq_no = op.seq_no();
             match op {
@@ -987,6 +1003,11 @@ impl Engine {
         self.flush(false)?;
         self.translog.trim_unreferenced_readers()?;
         Ok(())
+    }
+
+    /// What the translog recovery at open replayed.
+    pub fn translog_recovery(&self) -> TranslogRecovery {
+        self.translog_recovery
     }
 
     /// The shard's statistics counters.

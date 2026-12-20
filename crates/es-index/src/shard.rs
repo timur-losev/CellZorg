@@ -48,6 +48,7 @@ use crate::engine::{
     lock_index_dir, BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope, WriteOp, WriteResult,
     INDEX_DIR, LOCAL_CHECKPOINT_KEY, TRANSLOG_DIR, TRANSLOG_UUID_KEY,
 };
+use crate::recovery_state::{RecoverySourceType, RecoveryState, Stage};
 use crate::shard_metrics::{OpOutcome, ShardMetrics};
 use crate::translog::Translog;
 
@@ -109,6 +110,8 @@ pub struct IndexShard {
     /// IndexShard.active: set by writes, cleared by flushOnIdle
     active: bool,
     last_write: Instant,
+    /// the store recovery that started the copy
+    recovery: RecoveryState,
 }
 
 impl IndexShard {
@@ -124,13 +127,23 @@ impl IndexShard {
         settings: EngineSettings,
         merge_after_recovery: bool,
     ) -> Result<IndexShard, BoxErr> {
+        // the primary of a new index (IndexRoutingTable.initializeAsNew)
+        let mut recovery = RecoveryState::start(RecoverySourceType::EmptyStore, "UNASSIGNED_NEW_PRIMARY");
         std::fs::create_dir_all(shard_path)?;
         persist_shard_state(shard_path, index_uuid, allocation_id)?;
+        // prepareForIndexRecovery; an empty store has no file details
+        recovery.set_stage(Stage::Index);
+        // maybeCheckIndex, then the translog stage: Engine::create makes
+        // the empty store and translog and opens the engine on them
+        recovery.set_stage(Stage::VerifyIndex);
+        recovery.set_stage(Stage::Translog);
         let engine = Engine::create(shard_path, 1, mapping, settings)?;
+        let replayed = engine.translog_recovery();
+        recovery.set_translog(replayed.total_operations, replayed.recovered_operations);
         // RetentionLeases.EMPTY, persisted by the empty-store recovery
         let empty = RetentionLeases { primary_term: 1, version: 0, leases: Vec::new() };
         state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, shard_path, &empty.to_bytes())?;
-        let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, empty.clone(), empty);
+        let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, empty.clone(), empty, recovery);
         shard.finish_recovery(merge_after_recovery)?;
         Ok(shard)
     }
@@ -138,7 +151,8 @@ impl IndexShard {
     /// Reopen an existing copy as primary under `primary_term` (a node
     /// restart or an index opened again: the copy keeps its allocation id).
     /// `merge_after_recovery`: PostRecoveryMerger applies (see
-    /// trigger_pending_merges).
+    /// trigger_pending_merges). `priority`: the RecoveryPriority of the
+    /// copy's routing.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         shard_path: &Path,
@@ -149,13 +163,21 @@ impl IndexShard {
         mapping: Arc<Mapping>,
         settings: EngineSettings,
         merge_after_recovery: bool,
+        priority: &'static str,
     ) -> Result<IndexShard, BoxErr> {
+        let mut recovery = RecoveryState::start(RecoverySourceType::ExistingStore, priority);
         check_shard_state(shard_path, index_uuid)?;
         // a fresh IndexShard persists its routing (currentRouting == null)
         persist_shard_state(shard_path, index_uuid, allocation_id)?;
+        recovery.set_stage(Stage::Index);
+        recovery.add_commit_files(&shard_path.join(INDEX_DIR))?;
+        recovery.set_stage(Stage::VerifyIndex);
+        recovery.set_stage(Stage::Translog);
         let engine = Engine::open(shard_path, primary_term, mapping, settings)?;
+        let replayed = engine.translog_recovery();
+        recovery.set_translog(replayed.total_operations, replayed.recovered_operations);
         let loaded = load_leases(shard_path)?;
-        let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, loaded.clone(), loaded);
+        let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, loaded.clone(), loaded, recovery);
         shard.finish_recovery(merge_after_recovery)?;
         Ok(shard)
     }
@@ -173,8 +195,11 @@ impl IndexShard {
     fn finish_recovery(&mut self, merge_after_recovery: bool) -> Result<(), EngineError> {
         self.publish_leases_to_engine();
         // IndexShard.finalizeRecovery ("recovery_finalization")
+        self.recovery.set_stage(Stage::Finalize);
         self.engine.refresh(Scope::External)?;
         self.post_recovery()?;
+        // postRecovery: the recovery is done once the shard is refreshed
+        self.recovery.set_stage(Stage::Done);
         if merge_after_recovery {
             self.trigger_pending_merges();
         }
@@ -191,6 +216,7 @@ impl IndexShard {
         allocation_id: &str,
         leases: RetentionLeases,
         persisted_leases: RetentionLeases,
+        recovery: RecoveryState,
     ) -> IndexShard {
         let now = Instant::now();
         IndexShard {
@@ -204,12 +230,18 @@ impl IndexShard {
             refresh_pending: None,
             active: true,
             last_write: now,
+            recovery,
         }
     }
 
     /// The shard's directory (ShardPath.getDataPath).
     pub fn path(&self) -> &Path {
         &self.shard_path
+    }
+
+    /// IndexShard.recoveryState: the store recovery that started the copy.
+    pub fn recovery_state(&self) -> &RecoveryState {
+        &self.recovery
     }
 
     /// The id of the node holding the copy.
@@ -528,6 +560,8 @@ pub struct ClosedShard {
     /// when the copy was assigned (IndexShard's lastSearcherAccess starts
     /// then)
     created: Instant,
+    /// the store recovery into the NoOpEngine
+    recovery: RecoveryState,
     _lock: std::fs::File,
 }
 
@@ -542,10 +576,16 @@ impl ClosedShard {
         node_id: &str,
         allocation_id: &str,
         primary_term: i64,
+        priority: &'static str,
     ) -> Result<ClosedShard, BoxErr> {
+        let mut recovery = RecoveryState::start(RecoverySourceType::ExistingStore, priority);
         check_shard_state(shard_path, index_uuid)?;
         persist_shard_state(shard_path, index_uuid, allocation_id)?;
         let index_dir = shard_path.join(INDEX_DIR);
+        recovery.set_stage(Stage::Index);
+        recovery.add_commit_files(&index_dir)?;
+        recovery.set_stage(Stage::VerifyIndex);
+        recovery.set_stage(Stage::Translog);
         let lock = lock_index_dir(&index_dir)?;
         let user_data = latest_commit_user_data(&index_dir)?;
         let get = |k: &str| user_data.get(k).cloned().ok_or_else(|| format!("commit has no [{k}] user data"));
@@ -558,6 +598,10 @@ impl ClosedShard {
         let mut leases = load_leases(shard_path)?;
         let persisted_leases = leases.clone();
         add_sole_primary_lease(&mut leases, node_id, primary_term);
+        // ReadOnlyEngine.recoverFromTranslog replays an empty snapshot
+        recovery.set_translog(0, 0);
+        recovery.set_stage(Stage::Finalize);
+        recovery.set_stage(Stage::Done);
         Ok(ClosedShard {
             shard_path: shard_path.to_path_buf(),
             node_id: node_id.to_string(),
@@ -569,8 +613,14 @@ impl ClosedShard {
             trimmable,
             translog_stats,
             created: Instant::now(),
+            recovery,
             _lock: lock,
         })
+    }
+
+    /// IndexShard.recoveryState: the store recovery into the NoOpEngine.
+    pub fn recovery_state(&self) -> &RecoveryState {
+        &self.recovery
     }
 
     /// The shard's directory.
@@ -676,6 +726,12 @@ mod tests {
         let mapping = Arc::new(Mapping::parse(&serde_json::json!({"properties": {"t": {"type": "keyword"}}})).unwrap());
         let mut s = IndexShard::create(&path, "uuid1", "node1", "alloc1", mapping.clone(), EngineSettings::default(), true).unwrap();
         assert_eq!(files(&path.join("_state")), ["retention-leases-0.st", "state-0.st"]);
+        // an empty-store recovery: no files, an empty translog replayed
+        let created = s.recovery_state();
+        assert_eq!((created.source, created.stage, created.priority), (RecoverySourceType::EmptyStore, Stage::Done, "UNASSIGNED_NEW_PRIMARY"));
+        assert_eq!(created.index.total_file_count(), 0);
+        assert_eq!((created.translog.total, created.translog.recovered, created.translog.total_on_start), (0, 0, 0));
+        assert!(created.timer.stop_time() >= created.timer.start_time());
         // the sole primary's lease exists in memory only until the first sync
         assert_eq!(s.retention_leases().version, 1);
         assert_eq!(s.retention_leases().leases[0].id, "peer_recovery/node1");
@@ -701,9 +757,19 @@ mod tests {
         // a fresh shard is not search idle: a scheduled refresh runs
         assert!(s.scheduled_refresh(false, false).unwrap());
         drop(s);
-        let s = IndexShard::open(&path, "uuid1", "node1", "alloc1", 2, mapping, EngineSettings::default(), true).unwrap();
+        let s = IndexShard::open(&path, "uuid1", "node1", "alloc1", 2, mapping, EngineSettings::default(), true, "UNASSIGNED_UNEXPECTED")
+                .unwrap();
         assert_eq!(files(&path.join("_state")), ["retention-leases-1.st", "state-1.st"]);
         assert_eq!(s.engine.max_seq_no(), 0);
+        // an existing-store recovery: the commit's files reused (only the
+        // empty commit: the operation was never flushed), the operation
+        // replayed from the translog
+        let reopened = s.recovery_state();
+        assert_eq!((reopened.source, reopened.stage, reopened.priority), (RecoverySourceType::ExistingStore, Stage::Done, "UNASSIGNED_UNEXPECTED"));
+        let names: Vec<&str> = reopened.index.file_details().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["segments_2"]);
+        assert_eq!(reopened.index.reused_file_count(), 1);
+        assert_eq!((reopened.translog.total, reopened.translog.recovered, reopened.translog.total_on_start), (1, 1, 1));
         drop(s);
         std::fs::remove_dir_all(&path).unwrap();
     }

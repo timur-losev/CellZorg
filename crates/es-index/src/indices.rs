@@ -926,6 +926,24 @@ impl IndexService {
         Ok(out)
     }
 
+    /// The RecoveryState of each copy this node holds, by shard id: the
+    /// started copies of an open index, the NoOpEngine copies of a closed
+    /// one.
+    pub fn recovery_states(&self) -> Vec<(u32, crate::recovery_state::RecoveryState)> {
+        if self.is_closed() {
+            let copies = self.closed_shards.lock().unwrap();
+            return copies.iter().enumerate().map(|(id, c)| (id as u32, c.recovery_state().clone())).collect();
+        }
+        let mut out = Vec::with_capacity(self.shards.len());
+        for (id, cell) in self.shards.iter().enumerate() {
+            let guard = cell.shard.lock().unwrap();
+            if let Some(shard) = guard.as_ref() {
+                out.push((id as u32, shard.recovery_state().clone()));
+            }
+        }
+        out
+    }
+
     /// The statistics counters of one shard.
     pub fn shard_metrics(&self, id: u32) -> Result<Arc<ShardMetrics>, EsException> {
         Ok(self.shard(id)?.engine.metrics().clone())
@@ -1281,7 +1299,8 @@ impl IndicesService {
             let path = env.index_path(&idx.uuid);
             let opened = (|| -> Result<IndexService, BoxErr> {
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
-                open_copies(&env.node_id, meta.clone(), path.clone(), Arc::new(mapping))
+                // IndexRoutingTable.initializeAsRecovery
+                open_copies(&env.node_id, meta.clone(), path.clone(), Arc::new(mapping), "UNASSIGNED_UNEXPECTED")
             })();
             match opened {
                 Ok(svc) => {
@@ -2293,7 +2312,9 @@ impl IndicesService {
         for (svc, meta) in old.iter().zip(&metas) {
             let opened = (|| -> Result<IndexService, BoxErr> {
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
-                let opened = open_copies(&self.env.node_id, meta.clone(), svc.path.clone(), svc.mapping())?;
+                // initializeAsFromOpenToClose / initializeAsFromCloseToOpen
+                let opened =
+                    open_copies(&self.env.node_id, meta.clone(), svc.path.clone(), svc.mapping(), "UNASSIGNED_EXPECTED")?;
                 match meta.state {
                     IndexState::Close => opened.initialize_routing("INDEX_CLOSED", "UNASSIGNED_EXPECTED"),
                     IndexState::Open => opened.initialize_routing("INDEX_REOPENED", "UNASSIGNED_EXPECTED"),
@@ -2352,8 +2373,15 @@ impl IndicesService {
 }
 
 /// Open the copies of an index this node holds, as their in-sync
-/// allocations, under the metadata's primary terms.
-fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<Mapping>) -> Result<IndexService, BoxErr> {
+/// allocations, under the metadata's primary terms; `priority` is the
+/// RecoveryPriority their routing gives the primaries.
+fn open_copies(
+    node_id: &str,
+    meta: IndexMetadata,
+    path: PathBuf,
+    mapping: Arc<Mapping>,
+    priority: &'static str,
+) -> Result<IndexService, BoxErr> {
     let uuid = meta.uuid().to_string();
     let mut allocation_ids = Vec::with_capacity(meta.number_of_shards() as usize);
     for shard in 0..meta.number_of_shards() as i32 {
@@ -2369,6 +2397,7 @@ fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<M
                 node_id,
                 allocation_id,
                 meta.primary_terms[shard],
+                priority,
             )?);
         }
         return IndexService::new_closed(meta, path, mapping, copies);
@@ -2386,6 +2415,7 @@ fn open_copies(node_id: &str, meta: IndexMetadata, path: PathBuf, mapping: Arc<M
             mapping.clone(),
             engine_settings.clone(),
             merge_after_recovery,
+            priority,
         )?);
     }
     IndexService::new(meta, path, mapping, shards)

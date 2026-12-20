@@ -275,7 +275,8 @@ const SERVED_APIS: &[&str] = &[
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
-    "cat.repositories", "cat.snapshots", "cluster.pending_tasks",
+    "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "indices.recovery",
+    "cat.recovery",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -792,6 +793,11 @@ impl Node {
                 ("cat.segments", Box::new(|r| crate::cat_segments::cat_segments(self, r)))
             }
             ("GET", ["_cat", "health"]) => ("cat.health", Box::new(|r| crate::cat_actions::health(self, r))),
+            ("GET", ["_cat", "recovery"]) => ("cat.recovery", Box::new(|r| crate::recovery::cat_recovery(self, r))),
+            ("GET", ["_cat", "recovery", index]) => {
+                bind(r, &[("index", index)]);
+                ("cat.recovery", Box::new(|r| crate::recovery::cat_recovery(self, r)))
+            }
             ("GET", ["_cat", "master"]) => ("cat.master", Box::new(|r| crate::cat_cluster::master(self, r))),
             ("GET", ["_cat", "nodeattrs"]) => ("cat.nodeattrs", Box::new(|r| crate::cat_cluster::nodeattrs(self, r))),
             ("GET", ["_cat", "plugins"]) => ("cat.plugins", Box::new(|r| crate::cat_cluster::plugins(self, r))),
@@ -817,6 +823,11 @@ impl Node {
             ("GET", ["_cat", "component_templates", name]) => {
                 bind(r, &[("name", name)]);
                 ("cat.component_templates", Box::new(|r| crate::cat_actions::component_templates(self, r)))
+            }
+            ("GET", ["_recovery"]) => ("indices.recovery", Box::new(|r| crate::recovery::recovery(self, r))),
+            ("GET", [index, "_recovery"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.recovery", Box::new(|r| crate::recovery::recovery(self, r)))
             }
             ("GET", ["_stats"]) => ("indices.stats", Box::new(|r| crate::indices_stats::indices_stats(self, r))),
             ("GET", ["_stats", metric]) => {
