@@ -195,6 +195,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-19 | the logsdb index mode (8ab7734) | 994 (38.3%): no regressions; 18 new passes: `logsdb/10_settings` (14: the mode's default `@timestamp` sort and its host.name variants, sort overrides, the routing path refusal, the default timestamp mapping) and `logsdb/20_source_mapping` (4: synthetic `_source` by default, stored allowed, disabled and include/exclude refused) |
 | 2026-12-20 | sub-aggregations (8642c28) | 1001 (38.6%): no regressions; 7 new passes: `tsdb/40_search` 'aggregate a metric' and 'aggregate a tag', `tsdb/70_dimension_types` (keyword, long and ip dimensions) and `tsdb/140_routing_path` (2), all of which aggregate under `terms` |
 | 2026-12-20 | histogram and date_histogram (4e221ca) | 1002 (38.6%): no regressions; 1 new pass: `search/240_date_nanos` 'date histogram aggregation with date and date_nanos mapping'. The histogram tests themselves sit in the aggregations module's corpus (54 of 641, from 46) |
+| 2026-12-20 | cluster state and nodes info (3a505eb) | 1029 (39.7%): no regressions; 27 new passes: `cluster.state` 10_basic (2), 20_filtering (10) and 30_expand_wildcards (3), `nodes.info` 10_basic (2), 30_settings (1) and 50_metrics (9). The 7 nodes.info tests still failing read the JVM, thread pool and transport sections (DIVERGENCES D-0034) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
