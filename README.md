@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 80e02fb (YAML run 73), with the flattened field type. Since then, the intervals query is in, which run 74 will count.*
+*Last updated 2026-12-20, at commit b621e98 (YAML run 74), with the intervals query.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,357 of 2,595 (52.3%)**, run on aef0ebf against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,382 of 2,595 (53.3%)**, run on f0b8811 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -91,6 +91,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | synonym filters with inline rules, synonym queries | 1328 (51.2%) |
 | 2026-12-20 | synonym sets | 1344 (51.8%) |
 | 2026-12-20 | flattened field type | 1357 (52.3%) |
+| 2026-12-20 | intervals query | 1382 (53.3%) |
 
 ## Milestones
 
