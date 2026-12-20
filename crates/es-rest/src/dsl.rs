@@ -1082,6 +1082,15 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     let analyzer =
                         if name == "match_phrase" { &mapped.search_quote_analyzer } else { &mapped.search_analyzer };
                     let tokens = analyzer.analyze(&value_to_string(text)?).tokens;
+                    // QueryBuilder.createFieldQuery: tokens stacked at one
+                    // position (synonyms) make a SynonymQuery or a
+                    // multi-phrase query, tokens spanning positions a graph
+                    // query; neither is ported yet
+                    if tokens.len() > 1 && tokens.iter().any(|t| t.position_increment == 0 || t.position_length > 1) {
+                        return Err(unsupported(format!(
+                            "[{name}] of a value its analyzer turns into synonyms or a token graph, on field [{field}]"
+                        )));
+                    }
                     let mut terms: Vec<Query> = tokens
                         .iter()
                         .map(|t| Query::Term { field: field.into(), term: t.term.as_bytes().to_vec() })

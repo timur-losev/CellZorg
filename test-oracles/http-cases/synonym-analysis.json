@@ -1,0 +1,3895 @@
+[
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "a c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "b a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "expand": false
+    }
+   ],
+   "text": "a c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b, c"
+     ],
+     "expand": false
+    }
+   ],
+   "text": "c x b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b, c"
+     ]
+    }
+   ],
+   "text": "c x b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a => b"
+     ]
+    }
+   ],
+   "text": "a a c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a => b, c"
+     ]
+    }
+   ],
+   "text": "x a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, x => b, c"
+     ]
+    }
+   ],
+   "text": "x a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b => x y z"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b => x y z"
+     ]
+    }
+   ],
+   "text": "q a b q"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b, x"
+     ]
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b, x"
+     ]
+    }
+   ],
+   "text": "x c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b, x"
+     ]
+    }
+   ],
+   "text": "a x b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b c => z"
+     ]
+    }
+   ],
+   "text": "a b d a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b c => z",
+      "b => y q"
+     ]
+    }
+   ],
+   "text": "a b d a b c b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b c => z",
+      "b => y q",
+      "d e, f g h"
+     ]
+    }
+   ],
+   "text": "a b d e a b c b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b c => z",
+      "a b => y"
+     ]
+    }
+   ],
+   "text": "a b c a b a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "big apple, nyc, new york city"
+     ]
+    }
+   ],
+   "text": "i love the big apple and new york city"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "big apple, nyc, new york city"
+     ]
+    }
+   ],
+   "text": "nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "big apple, nyc, new york city"
+     ],
+     "expand": false
+    }
+   ],
+   "text": "nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b",
+      "a, c",
+      "a => d"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b",
+      "a, b",
+      "b, a"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b => c",
+      "a => d"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b => c",
+      "a => d"
+     ]
+    }
+   ],
+   "text": "a x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b => c"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "foo => foo bar",
+      "bar => baz"
+     ]
+    }
+   ],
+   "text": "foo bar"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "x => y"
+     ]
+    }
+   ],
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "x => y"
+     ]
+    }
+   ],
+   "text": [
+    "a x",
+    "x b"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "# comment",
+      "",
+      "  a , b  ",
+      "c\\,d, e",
+      "f\\=>g, h"
+     ]
+    }
+   ],
+   "text": "a c,d f=>g h"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a\\ b, c"
+     ]
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a,,b,",
+      ",",
+      "=>"
+     ]
+    }
+   ],
+   "text": "a b , =>"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a =>",
+      "=> b"
+     ]
+    }
+   ],
+   "text": "a =>"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b\nc, d",
+      "e, f\r\ng, h"
+     ]
+    }
+   ],
+   "text": "a c e g"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "😀, smile",
+      "café, coffee"
+     ]
+    }
+   ],
+   "text": "😀 café"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "lowercase",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "A a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "lowercase",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "A, B"
+     ]
+    }
+   ],
+   "text": "A a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "A, B"
+     ]
+    }
+   ],
+   "text": "A a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "asciifolding",
+     "preserve_original": true
+    },
+    {
+     "type": "synonym",
+     "synonyms": [
+      "café, coffee"
+     ]
+    }
+   ],
+   "text": "cafe café"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "asciifolding",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "café, coffee"
+     ]
+    }
+   ],
+   "text": "cafe café"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "the quick, fast"
+     ]
+    }
+   ],
+   "text": "the quick fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "quick fox, fast"
+     ]
+    }
+   ],
+   "text": "the quick fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "quick the fox, fast"
+     ]
+    }
+   ],
+   "text": "quick the fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "the, a"
+     ]
+    }
+   ],
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "the, a"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "the, a",
+      "b, c"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "b the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "the quick, fast"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "quick fast"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a => b => c"
+     ]
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a => b => c"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "keyword",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a b, c"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "lowercase",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "A-a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b",
+      "c => d e"
+     ]
+    }
+   ],
+   "text": "a c",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": "a, b"
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": "a => b"
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": []
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "expand": "yes"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "lenient": "no"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "updateable": "maybe"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "updateable": true
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "format": "foo"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "expand": false
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms_set": "s",
+     "synonyms_path": "x"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms_set": "s"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "synonym"
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    },
+    {
+     "type": "synonym",
+     "synonyms": [
+      "b, c"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a => b"
+     ]
+    },
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => c"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "a c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "b a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "expand": false
+    }
+   ],
+   "text": "a c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b, c"
+     ],
+     "expand": false
+    }
+   ],
+   "text": "c x b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b, c"
+     ]
+    }
+   ],
+   "text": "c x b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => b"
+     ]
+    }
+   ],
+   "text": "a a c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => b, c"
+     ]
+    }
+   ],
+   "text": "x a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, x => b, c"
+     ]
+    }
+   ],
+   "text": "x a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b => x y z"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b => x y z"
+     ]
+    }
+   ],
+   "text": "q a b q"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b, x"
+     ]
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b, x"
+     ]
+    }
+   ],
+   "text": "x c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b, x"
+     ]
+    }
+   ],
+   "text": "a x b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b c => z"
+     ]
+    }
+   ],
+   "text": "a b d a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b c => z",
+      "b => y q"
+     ]
+    }
+   ],
+   "text": "a b d a b c b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b c => z",
+      "b => y q",
+      "d e, f g h"
+     ]
+    }
+   ],
+   "text": "a b d e a b c b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b c => z",
+      "a b => y"
+     ]
+    }
+   ],
+   "text": "a b c a b a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "big apple, nyc, new york city"
+     ]
+    }
+   ],
+   "text": "i love the big apple and new york city"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "big apple, nyc, new york city"
+     ]
+    }
+   ],
+   "text": "nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "big apple, nyc, new york city"
+     ],
+     "expand": false
+    }
+   ],
+   "text": "nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b",
+      "a, c",
+      "a => d"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b",
+      "a, b",
+      "b, a"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b => c",
+      "a => d"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b => c",
+      "a => d"
+     ]
+    }
+   ],
+   "text": "a x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b => c"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "foo => foo bar",
+      "bar => baz"
+     ]
+    }
+   ],
+   "text": "foo bar"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "x => y"
+     ]
+    }
+   ],
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "x => y"
+     ]
+    }
+   ],
+   "text": [
+    "a x",
+    "x b"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "# comment",
+      "",
+      "  a , b  ",
+      "c\\,d, e",
+      "f\\=>g, h"
+     ]
+    }
+   ],
+   "text": "a c,d f=>g h"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a\\ b, c"
+     ]
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a,,b,",
+      ",",
+      "=>"
+     ]
+    }
+   ],
+   "text": "a b , =>"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a =>",
+      "=> b"
+     ]
+    }
+   ],
+   "text": "a =>"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b\nc, d",
+      "e, f\r\ng, h"
+     ]
+    }
+   ],
+   "text": "a c e g"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "😀, smile",
+      "café, coffee"
+     ]
+    }
+   ],
+   "text": "😀 café"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "lowercase",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "A a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "lowercase",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "A, B"
+     ]
+    }
+   ],
+   "text": "A a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "A, B"
+     ]
+    }
+   ],
+   "text": "A a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "asciifolding",
+     "preserve_original": true
+    },
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "café, coffee"
+     ]
+    }
+   ],
+   "text": "cafe café"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "asciifolding",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "café, coffee"
+     ]
+    }
+   ],
+   "text": "cafe café"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "the quick, fast"
+     ]
+    }
+   ],
+   "text": "the quick fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "quick fox, fast"
+     ]
+    }
+   ],
+   "text": "the quick fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "quick the fox, fast"
+     ]
+    }
+   ],
+   "text": "quick the fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "the, a"
+     ]
+    }
+   ],
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "the, a"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "the, a",
+      "b, c"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "b the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "the quick, fast"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "quick fast"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => b => c"
+     ]
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => b => c"
+     ],
+     "lenient": true
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "keyword",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a b, c"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "lowercase",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "A-a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b",
+      "c => d e"
+     ]
+    }
+   ],
+   "text": "a c",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": "a, b"
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": "a => b"
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": []
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "expand": "yes"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "lenient": "no"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "updateable": "maybe"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "updateable": true
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "format": "foo"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "expand": false
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms_set": "s",
+     "synonyms_path": "x"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms_set": "s"
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "synonym_graph"
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ]
+    },
+    {
+     "type": "synonym",
+     "synonyms": [
+      "b, c"
+     ]
+    }
+   ],
+   "text": "a b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => b"
+     ]
+    },
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a => c"
+     ]
+    }
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,'big apple',n,1,0).",
+      "s(100000001,2,'nyc',n,1,0).",
+      "s(100000002,1,'x',n,1,0).",
+      "s(100000003,1,'it''s',n,1,0).",
+      "s(100000003,2,'its',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "the big apple nyc x it's its"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,'big apple',n,1,0).",
+      "s(100000001,2,'nyc',n,1,0).",
+      "s(100000002,1,'x',n,1,0).",
+      "s(100000003,1,'it''s',n,1,0).",
+      "s(100000003,2,'its',n,1,0)."
+     ],
+     "format": "WordNet",
+     "expand": false
+    }
+   ],
+   "text": "the big apple nyc x it's its"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,abc,n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,ab'c,n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "",
+      "s(100000001,1,'a',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,'a',n,1,0).",
+      "s(100000001,2,'the',n,1,0).",
+      "s(100000002,1,'b',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,'a',n,1,0).",
+      "s(100000001,2,'the',n,1,0).",
+      "s(100000002,1,'b',n,1,0)."
+     ],
+     "format": "wordnet",
+     "lenient": true
+    }
+   ],
+   "text": "a b the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym",
+     "synonyms": [
+      "s(100000001,1,'😀',n,1,0).",
+      "s(100000001,2,'smile',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "smile 😀"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,'big apple',n,1,0).",
+      "s(100000001,2,'nyc',n,1,0).",
+      "s(100000002,1,'x',n,1,0).",
+      "s(100000003,1,'it''s',n,1,0).",
+      "s(100000003,2,'its',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "the big apple nyc x it's its"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,'big apple',n,1,0).",
+      "s(100000001,2,'nyc',n,1,0).",
+      "s(100000002,1,'x',n,1,0).",
+      "s(100000003,1,'it''s',n,1,0).",
+      "s(100000003,2,'its',n,1,0)."
+     ],
+     "format": "WordNet",
+     "expand": false
+    }
+   ],
+   "text": "the big apple nyc x it's its"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,abc,n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,ab'c,n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "a, b"
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "",
+      "s(100000001,1,'a',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,'a',n,1,0).",
+      "s(100000001,2,'the',n,1,0).",
+      "s(100000002,1,'b',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,'a',n,1,0).",
+      "s(100000001,2,'the',n,1,0).",
+      "s(100000002,1,'b',n,1,0)."
+     ],
+     "format": "wordnet",
+     "lenient": true
+    }
+   ],
+   "text": "a b the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "synonym_graph",
+     "synonyms": [
+      "s(100000001,1,'😀',n,1,0).",
+      "s(100000001,2,'smile',n,1,0)."
+     ],
+     "format": "wordnet"
+    }
+   ],
+   "text": "smile 😀"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "big apple, nyc",
+        "quick => fast",
+        "a, b"
+       ]
+      },
+      "sg": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "big apple, nyc",
+        "quick => fast",
+        "a, b"
+       ]
+      },
+      "upd": {
+       "type": "synonym",
+       "synonyms": [
+        "a, b"
+       ],
+       "updateable": true
+      },
+      "upd_g": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "a, b"
+       ],
+       "updateable": true
+      },
+      "unused_bad": {
+       "type": "synonym",
+       "synonyms": [
+        "a => b => c"
+       ]
+      },
+      "chain2": {
+       "type": "synonym",
+       "synonyms": [
+        "fast, rapid"
+       ]
+      }
+     },
+     "analyzer": {
+      "a_syn": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "syn"
+       ]
+      },
+      "a_sg": {
+       "type": "custom",
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "sg"
+       ]
+      },
+      "a_upd": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "upd"
+       ]
+      },
+      "a_upd_g": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "upd_g"
+       ]
+      },
+      "a_chain": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "syn",
+        "chain2"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "analyzer": "a_syn",
+      "search_analyzer": "whitespace"
+     },
+     "g": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_sg"
+     },
+     "u": {
+      "type": "text",
+      "analyzer": "whitespace",
+      "search_analyzer": "a_upd"
+     },
+     "c": {
+      "type": "text",
+      "analyzer": "a_chain",
+      "search_analyzer": "whitespace",
+      "term_vector": "with_positions_offsets"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn1/_settings/index.analysis*",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "\"creation_date\"\\s*:\\s*\"\\d+\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn1/_mapping"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "analyzer": "a_syn",
+   "text": "The quick big apple a nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "analyzer": "a_sg",
+   "text": "The quick big apple a nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "analyzer": "a_upd",
+   "text": "The quick big apple a nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "analyzer": "a_upd_g",
+   "text": "The quick big apple a nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "analyzer": "a_chain",
+   "text": "The quick big apple a nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "analyzer": "a_chain",
+   "text": "quick fast rapid",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "field": "t",
+   "text": "quick big apple"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "field": "g",
+   "text": "quick big apple"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "syn"
+   ],
+   "text": "nyc"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "lowercase",
+    "chain2"
+   ],
+   "text": "FAST"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "unused_bad"
+   ],
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_analyze",
+  "body": {
+   "tokenizer": "keyword",
+   "filter": [
+    "sg"
+   ],
+   "text": "nyc"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1/_doc/1?refresh=true",
+  "body": {
+   "t": "the quick big apple and nyc",
+   "g": "a quick b",
+   "u": "a b",
+   "c": "quick"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1/_doc/2?refresh=true",
+  "body": {
+   "t": "a slow b",
+   "g": "nyc",
+   "u": "c",
+   "c": "rapid"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "fast"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "quick"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "nyc"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "big"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "apple"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "b"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "c": "rapid"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "c": "fast"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "fast big apple"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "fast nyc"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "nyc and"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "apple and"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "nyc apple"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "and big apple"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "and nyc"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": "fast"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "quick"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "zzz"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "u": "c"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "a"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "big apple"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "u": "a"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "big apple"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn1/_termvectors/1?fields=c"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn1/_termvectors/2?fields=c"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn1/_termvectors",
+  "body": {
+   "doc": {
+    "c": "quick"
+   },
+   "fields": [
+    "c"
+   ],
+   "positions": true,
+   "offsets": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1/_mapping",
+  "body": {
+   "properties": {
+    "x": {
+     "type": "text",
+     "analyzer": "a_upd"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1/_mapping",
+  "body": {
+   "properties": {
+    "x": {
+     "type": "text",
+     "analyzer": "standard",
+     "search_analyzer": "a_upd_g"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1/_mapping",
+  "body": {
+   "properties": {
+    "y": {
+     "type": "text",
+     "analyzer": "a_syn",
+     "search_quote_analyzer": "a_upd"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn1/_mapping",
+  "body": {
+   "properties": {
+    "y2": {
+     "type": "text",
+     "analyzer": "a_sg"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn1/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym_graph",
+       "expand": "x",
+       "synonyms": [
+        "a"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "a => b => c"
+       ]
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "a => b => c"
+       ]
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      },
+      "an2": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "nope"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "the, a"
+       ]
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "stop",
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "the, a"
+       ],
+       "lenient": true
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "stop",
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ],
+       "updateable": true
+      }
+     },
+     "analyzer": {
+      "default": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ],
+       "updateable": true
+      }
+     },
+     "analyzer": {
+      "default_search": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ],
+       "updateable": true
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "analyzer": "an"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ],
+       "updateable": true
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "search_analyzer": "an"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ],
+       "updateable": true
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "analyzer": "whitespace",
+      "search_analyzer": "an"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms_set": "my-set"
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ]
+      }
+     },
+     "normalizer": {
+      "n": {
+       "type": "custom",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ]
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "standard",
+       "filter": [
+        "s",
+        "s",
+        "lowercase"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "analyzer": "an"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "x y, z"
+       ]
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "analyzer": "an",
+      "term_vector": "with_positions_offsets"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn3",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "s": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "ny, new york",
+        "sf => san francisco"
+       ]
+      }
+     },
+     "analyzer": {
+      "an": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "s"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "analyzer": "an",
+      "search_analyzer": "whitespace",
+      "term_vector": "with_positions_offsets"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn3/_doc/1?refresh=true",
+  "body": {
+   "f": "i love ny and sf"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-syn3/_doc/2?refresh=true",
+  "body": {
+   "f": "new york rocks"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn3/_termvectors/1?fields=f"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-syn3/_termvectors/2?fields=f"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "love new york"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "love ny and"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "york and"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "san francisco"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "and san"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "ny"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-syn3/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "sf"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-syn3"
+ }
+]

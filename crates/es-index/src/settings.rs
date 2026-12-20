@@ -1000,7 +1000,19 @@ pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
         AnalysisError::IllegalArgument(r) => EsException::illegal_argument(r),
         AnalysisError::NotSupported(r) => EsException::not_supported(r),
         AnalysisError::IllegalState(r) => EsException::java("illegal_state_exception", r),
-        AnalysisError::Mapper(r) => EsException::new("mapper_exception", r, 400),
+        // MapperException: an ElasticsearchException without a status
+        AnalysisError::Mapper(r) => EsException::new("mapper_exception", r, 500),
+        AnalysisError::Wrapped { kind, reason, cause } => {
+            let e = if kind == "illegal_argument_exception" {
+                EsException::illegal_argument(reason)
+            } else {
+                EsException::java(kind, reason)
+            };
+            match cause {
+                Some(cause) => e.with_cause(analysis_exception(*cause)),
+                None => e,
+            }
+        }
         // SettingsException: an ElasticsearchException without a status
         AnalysisError::Settings { reason, number_format } => {
             let e = EsException::new("settings_exception", reason, 500);

@@ -42,6 +42,9 @@ pub enum TokenType {
     /// TypeAttribute.DEFAULT_TYPE, the type of every token of tokenizers
     /// that do not set one (KeywordTokenizer, CharTokenizer)
     Word,
+    /// SynonymFilter.TYPE_SYNONYM and SynonymGraphFilter.TYPE_SYNONYM: a
+    /// synonym filter's output
+    Synonym,
 }
 
 impl TokenType {
@@ -57,6 +60,7 @@ impl TokenType {
             TokenType::Hangul => "<HANGUL>",
             TokenType::Emoji => "<EMOJI>",
             TokenType::Word => "word",
+            TokenType::Synonym => "SYNONYM",
         }
     }
 }

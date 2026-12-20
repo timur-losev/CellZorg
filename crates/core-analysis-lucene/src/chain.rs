@@ -4,6 +4,8 @@
 //     StopFilter,LowerCaseFilter,CharArraySet,CharArrayMap,CharacterUtils}.java, standard/StandardTokenizer.java
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/{core/{KeywordTokenizer,WhitespaceTokenizer,
 //     LetterTokenizer,UpperCaseFilter},util/CharTokenizer,miscellaneous/{ASCIIFoldingFilter,TrimFilter}}.java
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/synonym/{SynonymFilter,SynonymGraphFilter}.java
+//     (the filters are in synonym.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -21,6 +23,7 @@ use std::sync::Arc;
 use crate::ascii_folding_table::FOLDING;
 use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
 use crate::standard::{java_to_lower, java_to_upper, Analyzed, StandardTokenizer};
+use crate::synonym::{synonym_filter, synonym_graph_filter, SynonymMap};
 
 /// StandardTokenizer.MAX_TOKEN_LENGTH_LIMIT (also CharTokenizer's and
 /// KeywordTokenizer's limit)
@@ -150,6 +153,10 @@ pub enum TokenFilter {
     Stop { stop_words: Arc<CharArraySet> },
     /// TrimFilter
     Trim,
+    /// SynonymFilter(input, map, false)
+    Synonym { map: Arc<SynonymMap> },
+    /// SynonymGraphFilter(input, map, false)
+    SynonymGraph { map: Arc<SynonymMap> },
 }
 
 impl TokenFilter {
@@ -161,6 +168,8 @@ impl TokenFilter {
             TokenFilter::Trim => map_terms(input, trim),
             TokenFilter::AsciiFolding { preserve_original } => ascii_folding(input, *preserve_original),
             TokenFilter::Stop { stop_words } => filtering(input, |t| !stop_words.contains(&t.term)),
+            TokenFilter::Synonym { map } => synonym_filter(input, map),
+            TokenFilter::SynonymGraph { map } => synonym_graph_filter(input, map),
         }
     }
 }

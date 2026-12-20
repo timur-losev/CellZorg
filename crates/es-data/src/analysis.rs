@@ -14,7 +14,11 @@
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{CommonAnalysisPlugin,
 //     LowerCaseTokenFilterFactory,UpperCaseTokenFilterFactory,ASCIIFoldingTokenFilterFactory,
 //     TrimTokenFilterFactory,KeywordTokenizerFactory,WhitespaceTokenizerFactory,LetterTokenizerFactory,
-//     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider}.java
+//     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider,
+//     SynonymTokenFilterFactory,SynonymGraphTokenFilterFactory,ESSynonymMapBuilder,ESSolrSynonymParser,
+//     ESWordnetSynonymParser}.java
+//   server/src/main/java/org/elasticsearch/index/analysis/TokenFilterFactory.java
+//     (getChainAwareTokenFilterFactory, getSynonymFilter, IDENTITY_FILTER)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getGroups, getAsInt,
 //     getAsBoolean, getAsList, loadFromMap, toString)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (buildFieldType: a
@@ -36,7 +40,9 @@
 //
 // JVM artifacts not carried over: the node-level cache that shares
 // analyzers between indices (behind a feature flag, off in releases), the
-// factories' sharing keys, and reference counting.
+// factories' sharing keys, and reference counting. The circuit breaker
+// ESSynonymMapBuilder checks while it adds and builds rules guards the
+// JVM heap: this port's map has no such limit.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -44,6 +50,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::core::ENGLISH_STOP_WORDS;
+use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
 use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
 use core_analysis_lucene::{Analyzed, Analyzer};
 use es_codec::index_metadata::SettingValue;
@@ -77,6 +84,9 @@ pub enum AnalysisError {
     IllegalState(String),
     /// MapperException
     Mapper(String),
+    /// an exception of another type (`kind`, as Elasticsearch names it),
+    /// with the one it wraps
+    Wrapped { kind: &'static str, reason: String, cause: Option<Box<AnalysisError>> },
 }
 
 impl AnalysisError {
@@ -90,7 +100,7 @@ impl AnalysisError {
             | AnalysisError::NotSupported(r)
             | AnalysisError::IllegalState(r)
             | AnalysisError::Mapper(r) => r,
-            AnalysisError::Settings { reason, .. } => reason,
+            AnalysisError::Settings { reason, .. } | AnalysisError::Wrapped { reason, .. } => reason,
         }
     }
 }
@@ -190,7 +200,8 @@ const ANALYZER_TYPES: &[&str] = &[
 /// The pre-built analyzers (PreBuiltAnalyzers) besides the types.
 const PRE_BUILT_ANALYZERS: &[&str] = &["standard", "default", "keyword", "stop", "whitespace", "simple", "classic"];
 
-const PORTED_FILTERS: &[&str] = &["lowercase", "uppercase", "asciifolding", "stop", "trim", "standard"];
+const PORTED_FILTERS: &[&str] =
+    &["lowercase", "uppercase", "asciifolding", "stop", "trim", "standard", "synonym", "synonym_graph"];
 const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter"];
 const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop"];
 
@@ -382,6 +393,12 @@ pub struct TokenFilterFactory {
     /// normalize is the identity, and a normalizer may not use it)
     normalize: Option<Vec<TokenFilter>>,
     mode: AnalysisMode,
+    /// getSynonymFilter when it is not the factory itself: the filters the
+    /// analyzer that parses a later synonym filter's rules runs for this one
+    synonym_filter: Option<Vec<TokenFilter>>,
+    /// a synonym or synonym_graph factory, specialized for each chain it is
+    /// in (getChainAwareTokenFilterFactory)
+    synonyms: Option<Arc<SynonymFactory>>,
 }
 
 impl TokenFilterFactory {
@@ -391,6 +408,8 @@ impl TokenFilterFactory {
             normalize: normalizing.then(|| filters.clone()),
             create: Ok(filters),
             mode: AnalysisMode::All,
+            synonym_filter: None,
+            synonyms: None,
         }
     }
 
@@ -466,7 +485,14 @@ fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Token
                 }
                 Some(l) => Err(AnalysisError::iae(format!("language [{l}] not support for lower case"))),
             };
-            TokenFilterFactory { name: name.into(), normalize: create.clone().ok(), create, mode: AnalysisMode::All }
+            TokenFilterFactory {
+                name: name.into(),
+                normalize: create.clone().ok(),
+                create,
+                mode: AnalysisMode::All,
+                synonym_filter: None,
+                synonyms: None,
+            }
         }
         "uppercase" => TokenFilterFactory::plain(name, vec![TokenFilter::UpperCase], true),
         "asciifolding" => {
@@ -477,6 +503,10 @@ fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Token
                 // normalization emits one token: never the original too
                 normalize: Some(vec![TokenFilter::AsciiFolding { preserve_original: false }]),
                 mode: AnalysisMode::All,
+                // synonym rules are parsed without the originals too
+                // (LUCENE-7536)
+                synonym_filter: preserve_original.then(|| vec![TokenFilter::AsciiFolding { preserve_original: false }]),
+                synonyms: None,
             }
         }
         "trim" => {
@@ -502,6 +532,7 @@ fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Token
         }
         // AnalysisModule's "standard": removed for indices created since 7.0
         "standard" => return Err(AnalysisError::iae("The [standard] token filter has been removed.")),
+        "synonym" | "synonym_graph" => synonym_factory(kind, name, s)?,
         _ => unreachable!("every ported filter type is handled"),
     })
 }
@@ -530,9 +561,211 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             create: Err(AnalysisError::iae("The [standard] token filter has been removed.")),
             normalize: Some(Vec::new()),
             mode: AnalysisMode::All,
+            synonym_filter: None,
+            synonyms: None,
         }),
         other => Err(not_supported(Component::Filter, other)),
     })
+}
+
+/// Where a synonym filter's rules come from (SynonymsSource).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SynonymsSource {
+    /// `synonyms`: the rules in the settings
+    Inline,
+    /// `synonyms_set`: the synonyms sets of the `.synonyms` index
+    Index,
+    /// `synonyms_path`: a file in the config directory
+    LocalFile,
+}
+
+/// A synonym or synonym_graph filter's settings (SynonymTokenFilterFactory,
+/// SynonymGraphTokenFilterFactory).
+#[derive(Debug, PartialEq)]
+struct SynonymFactory {
+    graph: bool,
+    source: SynonymsSource,
+    settings: ComponentSettings,
+    expand: bool,
+    /// `format` is "wordnet" (any case); any other value is Solr's
+    wordnet: bool,
+    lenient: bool,
+}
+
+/// Settings.hasValue
+fn has_value(s: &ComponentSettings, key: &str) -> bool {
+    s.contains_key(key)
+}
+
+/// SynonymTokenFilterFactory's constructor: the source, `expand` (true),
+/// `format`, `updateable` (search time only) and `lenient` (updateable's
+/// value, for indices created since LENIENT_UPDATEABLE_SYNONYMS).
+fn synonym_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenFilterFactory, AnalysisError> {
+    let source = if has_value(s, "synonyms") {
+        SynonymsSource::Inline
+    } else if has_value(s, "synonyms_set") {
+        SynonymsSource::Index
+    } else if has_value(s, "synonyms_path") {
+        SynonymsSource::LocalFile
+    } else {
+        return Err(AnalysisError::iae(
+            "synonym requires either `synonyms`, `synonyms_set` or `synonyms_path` to be configured",
+        ));
+    };
+    let expand = get_as_boolean(s, "expand", true)?;
+    let format = get(s, "format").map(|f| f.into_owned()).unwrap_or_default();
+    let updateable = get_as_boolean(s, "updateable", false)?;
+    let lenient = get_as_boolean(s, "lenient", updateable)?;
+    let graph = kind == "synonym_graph";
+    let method = if graph { "createPerAnalyzerSynonymGraphFactory" } else { "createPerAnalyzerSynonymFactory" };
+    Ok(TokenFilterFactory {
+        name: name.into(),
+        create: Err(AnalysisError::IllegalState(format!(
+            "Call {method} to specialize this factory for an analysis chain first"
+        ))),
+        normalize: None,
+        mode: if updateable { AnalysisMode::SearchTime } else { AnalysisMode::All },
+        synonym_filter: None,
+        synonyms: Some(Arc::new(SynonymFactory {
+            graph,
+            source,
+            settings: s.clone(),
+            expand,
+            wordnet: format.eq_ignore_ascii_case("wordnet"),
+            lenient,
+        })),
+    })
+}
+
+/// The analyzer that parses a synonym filter's rules (buildSynonymAnalyzer):
+/// the chain's tokenizer and the getSynonymFilter of the filters before it,
+/// or the IllegalArgumentException a component throws when it is run.
+struct RuleAnalyzer {
+    chain: Result<Chain, String>,
+    builder: SynonymMapBuilder,
+    lenient: bool,
+}
+
+/// ESSolrSynonymParser and ESWordnetSynonymParser: lenient, a phrase that
+/// fails to analyze becomes empty and the rules with an empty side are
+/// left out.
+impl RuleSink for RuleAnalyzer {
+    fn analyze(&mut self, text: &str) -> Result<String, String> {
+        let result = match &self.chain {
+            Ok(chain) => synonym::analyze_phrase(text, &chain.analyze(text)),
+            Err(e) => Err(e.clone()),
+        };
+        match result {
+            Err(_) if self.lenient => Ok(String::new()),
+            other => other,
+        }
+    }
+
+    fn add(&mut self, input: &str, output: &str, include_orig: bool) -> Result<(), String> {
+        if !self.lenient || (!input.is_empty() && !output.is_empty()) {
+            self.builder.add(input, output, include_orig)?;
+        }
+        Ok(())
+    }
+}
+
+impl TokenFilterFactory {
+    /// getChainAwareTokenFilterFactory: a synonym factory builds its map
+    /// with the analyzer of the chain before it, and becomes the filter of
+    /// that map (none for a map without rules); any other factory is
+    /// itself.
+    fn chain_aware(
+        self,
+        tokenizer: Result<&Tokenizer, &AnalysisError>,
+        previous: &[TokenFilterFactory],
+    ) -> Result<TokenFilterFactory, AnalysisError> {
+        let Some(factory) = self.synonyms.clone() else { return Ok(self) };
+        let chain = tokenizer.map_err(|e| e.reason().to_string()).and_then(|tokenizer| {
+            let mut filters = Vec::new();
+            for f in previous {
+                match &f.synonym_filter {
+                    Some(own) => filters.extend(own.iter().cloned()),
+                    None => filters.extend(f.create.clone().map_err(|e| e.reason().to_string())?),
+                }
+            }
+            Ok(Chain { tokenizer: tokenizer.clone(), filters })
+        });
+        let (rules, origin) = factory.rules(&self.name, self.mode)?;
+        let mut parser = RuleAnalyzer { chain, builder: SynonymMapBuilder::new(true), lenient: factory.lenient };
+        let parsed = if factory.wordnet {
+            synonym::parse_wordnet(&rules, factory.expand, &mut parser)
+        } else {
+            synonym::parse_solr(&rules, factory.expand, &mut parser)
+        };
+        if let Err(e) = parsed {
+            let cause = match e {
+                RuleError::Invalid { line, cause } => AnalysisError::Wrapped {
+                    kind: "parse_exception",
+                    reason: format!("Invalid synonym rule at line {line}"),
+                    cause: Some(Box::new(AnalysisError::IllegalArgument(cause))),
+                },
+                RuleError::IndexOutOfBounds(reason) => {
+                    AnalysisError::Wrapped { kind: "string_index_out_of_bounds_exception", reason, cause: None }
+                }
+            };
+            return Err(AnalysisError::Wrapped {
+                kind: "illegal_argument_exception",
+                reason: format!("failed to build synonyms from [{origin}]"),
+                cause: Some(Box::new(cause)),
+            });
+        }
+        let map = parser.builder.build();
+        let filters = if map.is_empty() {
+            Vec::new()
+        } else if factory.graph {
+            vec![TokenFilter::SynonymGraph { map: Arc::new(map) }]
+        } else {
+            vec![TokenFilter::Synonym { map: Arc::new(map) }]
+        };
+        Ok(TokenFilterFactory {
+            name: self.name,
+            create: Ok(filters),
+            normalize: None,
+            mode: self.mode,
+            // a synonym filter does not run while a later one parses its
+            // rules (IDENTITY_FILTER)
+            synonym_filter: Some(Vec::new()),
+            synonyms: None,
+        })
+    }
+}
+
+impl SynonymFactory {
+    /// getRulesReader: the rules and their origin, as the build failure
+    /// names it.
+    fn rules(&self, name: &str, mode: AnalysisMode) -> Result<(String, String), AnalysisError> {
+        match self.source {
+            SynonymsSource::Inline => {
+                // Analysis.getWordList: a `synonyms_path` comes first
+                if has_value(&self.settings, "synonyms_path") {
+                    return Err(AnalysisError::NotSupported("[synonyms_path] is not supported yet".into()));
+                }
+                // each rule a line (System.lineSeparator)
+                let mut rules = String::new();
+                for line in get_as_list(&self.settings, "synonyms") {
+                    rules.push_str(&line);
+                    rules.push('\n');
+                }
+                Ok((rules, format!("'{name}' analyzer settings")))
+            }
+            SynonymsSource::Index => {
+                if mode != AnalysisMode::SearchTime {
+                    return Err(AnalysisError::iae(
+                        "Can't apply [synonyms_set]! Loading synonyms from index is supported only for search time synonyms!",
+                    ));
+                }
+                Err(AnalysisError::NotSupported("[synonyms_set] is not supported yet".into()))
+            }
+            SynonymsSource::LocalFile => {
+                Err(AnalysisError::NotSupported("[synonyms_path] is not supported yet".into()))
+            }
+        }
+    }
 }
 
 fn tokenizer_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenizerFactory, AnalysisError> {
@@ -826,6 +1059,7 @@ fn custom_chain(
     let mut normalize_filters = Vec::new();
     let mut mode = AnalysisMode::All;
     let mut filter_modes = Vec::new();
+    let mut previous: Vec<TokenFilterFactory> = Vec::new();
     for filter_name in get_as_list(s, "filter") {
         let Some(factory) = factories.filter(&filter_name) else {
             // CustomNormalizerProvider says "Custom Analyzer" here too
@@ -837,6 +1071,8 @@ fn custom_chain(
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer [{name}] may not use filter [{filter_name}]")));
         }
+        let factory = factory.chain_aware(Ok(&tokenizer), &previous)?;
+        previous.push(factory.clone());
         mode = mode.merge(factory.mode)?;
         filter_modes.push((factory.name.clone(), factory.mode));
         normalize_filters.extend(factory.normalize.clone().unwrap_or_default());
@@ -1027,12 +1263,14 @@ pub fn build_custom_analyzer(
     for nod in char_filters {
         analyze_component(index, nod, Component::CharFilter, CHAR_FILTER_TYPES, pre_configured_char_filter, char_filter_from_type)?;
     }
-    let mut factories = Vec::new();
+    let mut factories: Vec<TokenFilterFactory> = Vec::new();
+    let created_tokenizer = tokenizer_factory.create();
     for nod in filters {
         let factory = analyze_component(index, nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory)?;
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
         }
+        let factory = factory.chain_aware(created_tokenizer.as_ref(), &factories)?;
         factories.push(factory);
     }
     // CustomAnalyzer.createComponents: each factory's create()
@@ -1397,6 +1635,51 @@ mod tests {
         assert!(matches!(ia.get("standard"), Resolved::Found(_)));
         assert!(matches!(ia.get("english"), Resolved::NotSupported(_)));
         assert!(matches!(ia.get("nope"), Resolved::Missing));
+    }
+
+    #[test]
+    fn synonym_filters_parse_their_rules_with_the_chain_before_them() {
+        let list = |v: &[&str]| SettingValue::List(v.iter().map(|s| s.to_string()).collect());
+        let mut s = settings(&[
+            ("index.analysis.analyzer.a.tokenizer", "whitespace"),
+            ("index.analysis.analyzer.u.tokenizer", "whitespace"),
+            ("index.analysis.analyzer.u.filter", "upd"),
+            ("index.analysis.filter.s1.type", "synonym"),
+            ("index.analysis.filter.s2.type", "synonym_graph"),
+            ("index.analysis.filter.upd.type", "synonym"),
+            ("index.analysis.filter.upd.updateable", "true"),
+            ("index.analysis.filter.upd.synonyms", "x"),
+        ]);
+        s.insert("index.analysis.analyzer.a.filter".into(), list(&["lowercase", "s1", "s2"]));
+        s.insert("index.analysis.filter.s1.synonyms".into(), list(&["A, B"]));
+        // parsed without s1: "a => c" does not become "a, b => c"
+        s.insert("index.analysis.filter.s2.synonyms".into(), list(&["a => c"]));
+        let ia = IndexAnalyzers::build(&s, "i").unwrap();
+        let Resolved::Found(a) = ia.get("a") else { panic!() };
+        assert_eq!(tokens(&a, "A"), ["c", "b"]);
+        // s1's stacked "a" goes on through s2 (as Elasticsearch gives it)
+        assert_eq!(tokens(&a, "b"), ["b", "c"]);
+        let Resolved::Found(u) = ia.get("u") else { panic!() };
+        assert_eq!(u.mode, AnalysisMode::SearchTime);
+        assert!(u.check_allowed_in_mode(AnalysisMode::IndexTime).is_err());
+
+        // a rule the chain eliminates: the build fails, wrapped as Elasticsearch wraps it
+        s.insert("index.analysis.analyzer.a.filter".into(), list(&["stop", "s1"]));
+        s.insert("index.analysis.filter.s1.synonyms".into(), list(&["the, a"]));
+        let Err(AnalysisError::Wrapped { kind, reason, cause: Some(cause) }) = IndexAnalyzers::build(&s, "i") else {
+            panic!()
+        };
+        assert_eq!((kind, reason.as_str()), ("illegal_argument_exception", "failed to build synonyms from ['s1' analyzer settings]"));
+        assert_eq!(cause.reason(), "Invalid synonym rule at line 1");
+        // lenient: the rule is left out
+        s.insert("index.analysis.filter.s1.lenient".into(), SettingValue::Str("true".into()));
+        assert!(IndexAnalyzers::build(&s, "i").is_ok());
+        assert_eq!(
+            err(&[("index.analysis.filter.s.type", "synonym")]),
+            AnalysisError::IllegalArgument(
+                "synonym requires either `synonyms`, `synonyms_set` or `synonyms_path` to be configured".into()
+            )
+        );
     }
 
     #[test]

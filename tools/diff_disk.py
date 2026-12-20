@@ -354,6 +354,52 @@ MAPPINGS["keyword_normalizers"] = {"properties": {
 }}
 
 
+# synonym filters at index time: SynonymFilter stacks its outputs on the
+# matched positions and spills multi-word ones onto the next positions,
+# SynonymGraphFilter indexes a graph (position lengths are not indexed);
+# chained filters, kept originals, positions across values, term vectors
+# with positions and offsets, a stored field
+def _synonym_bulk():
+    vals = [
+        "the big apple and NYC", ["a b c", "x"], "", ["quick fox", "new york city rocks"],
+        "b a b a", "ny sf la", ["one", "the quick big apple"],
+    ]
+    lines = []
+    for i, v in enumerate(vals):
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps({"s": v, "g": v, "c": v, "w": v}))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["synonym_filters"] = [
+    ("index 0..6", "POST", "/_bulk", None, _synonym_bulk()),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("one more", "PUT", "/_doc/7", {"s": "nyc", "g": ["sf", "big apple"], "c": "fast", "w": "c x"}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+SETTINGS["synonym_filters"] = {"index.analysis": {
+    "filter": {
+        "syn": {"type": "synonym", "synonyms": ["big apple, nyc, new york city", "quick => fast", "a, b"]},
+        "sg": {"type": "synonym_graph", "synonyms": ["ny, new york", "sf => san francisco", "a b, x"]},
+        "fast": {"type": "synonym", "synonyms": ["fast, rapid, speedy"], "expand": False},
+        "wn": {"type": "synonym", "format": "wordnet", "synonyms": [
+            "s(100000001,1,'c',n,1,0).", "s(100000001,2,'x y',n,1,0)."]},
+    },
+    "analyzer": {
+        "a_syn": {"tokenizer": "whitespace", "filter": ["lowercase", "syn"]},
+        "a_sg": {"tokenizer": "standard", "filter": ["sg"], "position_increment_gap": 7},
+        "a_chain": {"tokenizer": "whitespace", "filter": ["syn", "fast"]},
+        "a_wn": {"tokenizer": "whitespace", "filter": ["wn"]},
+    },
+}}
+MAPPINGS["synonym_filters"] = {"properties": {
+    "s": {"type": "text", "analyzer": "a_syn", "store": True},
+    "g": {"type": "text", "analyzer": "a_sg", "term_vector": "with_positions_offsets"},
+    "c": {"type": "text", "analyzer": "a_chain", "term_vector": "with_positions"},
+    "w": {"type": "text", "analyzer": "a_wn", "index_options": "positions"},
+}}
+
+
 def _vector_bulk(start, n, every):
     """Deterministic vectors (an LCG); `every` chooses which documents hold
     each field, so segments come out dense and sparse."""

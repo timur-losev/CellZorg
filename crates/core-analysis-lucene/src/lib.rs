@@ -3,6 +3,7 @@
 //   lucene/core/src/java/org/apache/lucene/analysis/ (package layout)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/core/ (core.rs)
 //   lucene/suggest/src/java/org/apache/lucene/search/spell/ (string_distance.rs)
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/synonym/ (synonym.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -16,6 +17,7 @@ mod java_char_tables;
 pub mod standard;
 mod standard_tables;
 pub mod string_distance;
+pub mod synonym;
 
 pub use standard::{standard_analyze, Analyzed, StandardTokenizer, Token, TokenType};
 
