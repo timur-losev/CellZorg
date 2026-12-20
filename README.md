@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 2c0fb97 (YAML run 63), with the cluster settings API: get and update, persistent and transient, stored in the cluster state on disk. Since then, the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) is in, which run 64 will count.*
+*Last updated 2026-12-20, at commit 2c0fb97 (YAML run 63), with the cluster settings API: get and update, persistent and transient, stored in the cluster state on disk. Since then, the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) and the synonyms management APIs (synonym sets and rules kept in the `.synonyms` system index, and the feature state reset) are in, which run 64 will count.*
 
 
 
@@ -110,8 +110,8 @@ A single node with one copy of each shard (primaries only).
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, date_nanos, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16), match_only_text (not queryable yet). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
-| Analysis | Partial | the standard tokenizer, pre-built analyzers |
-| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes, cluster settings (the settings this node applies; others answer an explicit error). No transport, no second node (M2) |
+| Analysis | Partial | the standard tokenizer, pre-built analyzers; the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: custom analyzers from index settings, so synonym filters do not read the sets yet |
+| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
@@ -120,10 +120,13 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The synonyms management APIs (`_synonyms`, about 60 failing YAML
-   tests): the `.synonyms` system index, synonym sets and rules, the
-   reload of the analyzers that use a set.
-2. The columnar and logsdb_columnar index modes (about 110 failing YAML
+1. Index statistics (`_stats`, about 80 failing YAML tests): document,
+   store, indexing, search, merge, refresh and flush counters per shard,
+   index and node.
+2. Custom analyzers from index settings (`index.analysis.*`, about 40
+   failing YAML tests), the synonym filters that read synonym sets
+   included.
+3. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
    done.
