@@ -21,14 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit fdcdb83 (YAML run 80), with `query_string`.
-Since then, the query parse checks are in, which run 81 will count.*
+*Last updated 2026-12-20, at commit a6e4fa3 (YAML run 81), with the query parse checks.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,411 of 2,595 (54.4%)**, run on 6a7d32e against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,411 of 2,595 (54.4%)**, run on 3965ac8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -99,6 +98,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | combined_fields | 1399 (53.9%) |
 | 2026-12-20 | simple_query_string | 1399 (53.9%) |
 | 2026-12-20 | query_string | 1411 (54.4%) |
+| 2026-12-20 | query parse checks | 1411 (54.4%) |
 
 ## Milestones
 
