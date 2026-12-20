@@ -1929,6 +1929,16 @@ fn parse_request(
                 }));
             }
             match k.as_str() {
+                // RestActions.getQueryContent: a count body's failure to
+                // parse other than a ParsingException is wrapped in one
+                "query" if !search_source => {
+                    main = Some(main_query(node, types).map_err(|e| match e.error_type.as_str() {
+                        "x_content_parse_exception" | "illegal_argument_exception" | "number_format_exception" => {
+                            EsException::new("parsing_exception", "Failed to parse", 400).with_cause(e)
+                        }
+                        _ => e,
+                    })?)
+                }
                 "query" => main = Some(main_query(node, types)?),
                 "retriever" => {
                     // a query inside it fails here as the body's query does

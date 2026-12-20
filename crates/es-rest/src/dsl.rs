@@ -880,6 +880,11 @@ fn single_field<'a>(name: &str, body: &'a Value) -> Result<(&'a str, &'a Value),
     let obj = body
         .as_object()
         .ok_or_else(|| err("parsing_exception", format!("[{name}] query malformed")))?;
+    // BaseTermQueryBuilder's and RangeQueryBuilder's constructors, given
+    // the field the empty body never named
+    if obj.is_empty() && matches!(name, "term" | "range") {
+        return Err(err("illegal_argument_exception", "field name is null or empty"));
+    }
     if obj.len() != 1 {
         return Err(err(
             "parsing_exception",
@@ -890,12 +895,41 @@ fn single_field<'a>(name: &str, body: &'a Value) -> Result<(&'a str, &'a Value),
     Ok((k.as_str(), v))
 }
 
-/// Accept only these keys in an options object; anything else is an error.
-fn check_keys(name: &str, obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), DslError> {
+/// How a query's parser refuses a key it does not know.
+#[derive(Clone, Copy)]
+enum KeyStyle {
+    /// a hand-written fromXContent: ParsingException "[q] query does not
+    /// support [k]"
+    Manual,
+    /// an ObjectParser: XContentParseException "[q] unknown field [k]",
+    /// with the declared fields it is close to (SuggestingErrorOnUnknown)
+    ObjectParser,
+}
+
+/// The keys of a query's body: those this node serves, those Elasticsearch
+/// knows and this node does not serve (refused as such), and any other one
+/// refused as Elasticsearch's parser refuses it.
+fn check_keys(
+    name: &str,
+    obj: &serde_json::Map<String, Value>,
+    style: KeyStyle,
+    served: &[&str],
+    unserved: &[&str],
+) -> Result<(), DslError> {
     for k in obj.keys() {
-        if !allowed.contains(&k.as_str()) {
+        if served.contains(&k.as_str()) {
+            continue;
+        }
+        if unserved.contains(&k.as_str()) {
             return Err(unsupported(format!("[{name}] option [{k}] is not supported yet")));
         }
+        return Err(match style {
+            KeyStyle::Manual => err("parsing_exception", format!("[{name}] query does not support [{k}]")),
+            KeyStyle::ObjectParser => {
+                let fields: Vec<&str> = served.iter().chain(unserved).copied().collect();
+                err("x_content_parse_exception", crate::aliases::unknown_field(name, k, &fields))
+            }
+        });
     }
     Ok(())
 }
@@ -965,7 +999,7 @@ fn named(cx: &mut Cx, qname: &str, name: Option<String>, q: Query) -> Result<Que
 }
 
 pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None })
+    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0 })
 }
 
 /// An alias filter. Its names are accepted and dropped:
@@ -973,17 +1007,135 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
 /// ParsedQuery copied the named queries, so they never reach
 /// matched_queries.
 pub fn parse_alias_filter(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()) })
+    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0 })
 }
 
 /// What translating a query carries from one clause to the next: the knn
 /// queries met so far (None: refused here), the paths of the nested
-/// queries the clause sits in, innermost last (NestedScope), and the named
-/// queries built so far (None: refused here).
+/// queries the clause sits in, innermost last (NestedScope), the named
+/// queries built so far (None: refused here), and what the parser of
+/// AbstractQueryBuilder.parseTopLevelQuery counts: the depth of the query
+/// being parsed and the leaf queries parsed so far.
 struct Cx {
     knn: Option<usize>,
     nested_scope: Vec<String>,
     named: Option<Vec<(String, Query)>>,
+    depth: usize,
+    clauses: usize,
+}
+
+/// indices.query.bool.max_nested_depth's default (SearchModule): a node
+/// setting this node does not take.
+const MAX_NESTED_DEPTH: usize = 30;
+
+/// AbstractQueryBuilder.PARSE_CLAUSE_LIMIT_FLOOR: the leaf queries one
+/// parse accepts are at least this many, else the node's max clause count.
+const PARSE_CLAUSE_LIMIT_FLOOR: usize = 1 << 16;
+
+/// A failure Elasticsearch raises while it parses a query
+/// (QueryBuilder.fromXContent), not while it builds one against a shard:
+/// what an ObjectParser wraps, and what comes before any build failure of
+/// the same request.
+pub(crate) fn is_parse_failure(e: &DslError) -> bool {
+    e.to_query_cause.is_none()
+        && matches!(
+            e.kind,
+            "parsing_exception" | "x_content_parse_exception" | "illegal_argument_exception" | "number_format_exception"
+        )
+}
+
+/// The value types an ObjectParser field takes (ObjectParser.ValueType).
+#[derive(Clone, Copy)]
+enum ValueType {
+    /// declareObjectArrayOrNull
+    ObjectArrayOrNull,
+    /// declareFloat
+    Float,
+    /// declareString
+    String,
+    /// declareBoolean
+    Boolean,
+    /// declareField(.., VALUE)
+    Value,
+    /// declareStringArray
+    StringArray,
+}
+
+/// ObjectParser.parseSub: a value of a type the field does not take fails
+/// before it is parsed (not wrapped).
+fn check_value_type(parser: &str, field: &str, ty: ValueType, v: &Value) -> Result<(), DslError> {
+    let takes = match ty {
+        ValueType::ObjectArrayOrNull => matches!(v, Value::Object(_) | Value::Array(_) | Value::Null),
+        ValueType::Float => matches!(v, Value::Number(_) | Value::String(_)),
+        ValueType::String => matches!(v, Value::String(_)),
+        ValueType::Boolean => matches!(v, Value::Bool(_) | Value::String(_)),
+        ValueType::Value => matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null),
+        ValueType::StringArray => matches!(v, Value::Array(_) | Value::String(_)),
+    };
+    if takes {
+        return Ok(());
+    }
+    Err(err(
+        "x_content_parse_exception",
+        format!("[{parser}] {field} doesn't support values of type: {}", crate::match_builders::token_name(v)),
+    ))
+}
+
+/// The fromXContent of a query built on an ObjectParser that rethrows its
+/// IllegalArgumentException (an XContentParseException among them) as a
+/// ParsingException of the same message (match_all, ids).
+fn object_parser_query<T>(r: Result<T, DslError>) -> Result<T, DslError> {
+    r.map_err(|e| match e.kind {
+        "illegal_argument_exception" | "x_content_parse_exception" if e.to_query_cause.is_none() => {
+            let mut caused_by = vec![(e.kind, e.reason.clone())];
+            caused_by.extend(e.caused_by);
+            DslError { kind: "parsing_exception", reason: e.reason, to_query_cause: None, caused_by }
+        }
+        _ => e,
+    })
+}
+
+/// The standard fields of a query built on an ObjectParser
+/// (declareStandardFields: boost and _name), in document order, after the
+/// query's own keys were checked: each value of its type, a failure to
+/// parse wrapped.
+fn object_parser_standard_fields(name: &str, o: &serde_json::Map<String, Value>, body: &Value) -> Result<(f32, Option<String>), DslError> {
+    let (mut boost, mut query_name) = (1.0, None);
+    for (key, v) in o {
+        let field = |e: DslError| failed_to_parse_field(name, key, e);
+        match key.as_str() {
+            "boost" => {
+                check_value_type(name, key, ValueType::Float, v)?;
+                boost = boost_value(name, v).map_err(field)?;
+                check_boost(name, body, boost).map_err(field)?;
+            }
+            "_name" => {
+                check_value_type(name, key, ValueType::String, v)?;
+                query_name = v.as_str().map(str::to_string);
+            }
+            _ => {}
+        }
+    }
+    Ok((boost, query_name))
+}
+
+/// ObjectParser.parseValue: a field whose value fails to parse is an
+/// XContentParseException "[parser] failed to parse field [field]" over
+/// the failure (DIVERGENCES D-0001: without its position). A value of a
+/// type the field does not take fails before (not wrapped), and so does
+/// a failure to build.
+fn failed_to_parse_field(parser: &str, field: &str, e: DslError) -> DslError {
+    if e.kind == "unsupported_query_exception" || !is_parse_failure(&e) {
+        return e;
+    }
+    let mut caused_by = vec![(e.kind, e.reason)];
+    caused_by.extend(e.caused_by);
+    DslError {
+        kind: "x_content_parse_exception",
+        reason: format!("[{parser}] failed to parse field [{field}]"),
+        to_query_cause: None,
+        caused_by,
+    }
 }
 
 /// A search's query as parse_search_query translates it: the query, the
@@ -1002,7 +1154,7 @@ pub struct SearchQuery {
 /// Elsewhere (alias filters, a knn query's own filters) a knn query and a
 /// name are refused.
 pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<SearchQuery, DslError> {
-    let mut cx = Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()) };
+    let mut cx = Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0 };
     let query = parse_query_in(v, types, &mut cx)?;
     Ok(SearchQuery { query, knn_count: cx.knn.expect("counting"), named: cx.named.expect("collecting") })
 }
@@ -1011,23 +1163,60 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
     let obj = v
         .as_object()
         .ok_or_else(|| err("parsing_exception", "[_na] query malformed, must start with start_object"))?;
-    if obj.len() != 1 {
+    // parseInnerQueryBuilder: `{}` was deprecated in 5.0 and removed in 6.0
+    // (DIVERGENCES D-0001: the message without its position); the query's
+    // body is an object; a second key fails once the first query parsed
+    let Some((name, body)) = obj.iter().next() else {
+        return Err(err("illegal_argument_exception", "query malformed, empty clause found"));
+    };
+    if !body.is_object() {
+        return Err(err("parsing_exception", format!("[{name}] query malformed, no start_object after query name")));
+    }
+    // parseTopLevelQuery's parser counts each query it parses: deeper than
+    // the limit fails before the query is parsed, and a query holding no
+    // query is one clause more
+    cx.depth += 1;
+    if cx.depth > MAX_NESTED_DEPTH {
+        cx.depth -= 1;
         return Err(err(
-            "parsing_exception",
-            "[_na] query malformed, no start_object after query name",
+            "illegal_argument_exception",
+            "The nested depth of the query exceeds the maximum nested depth for queries set in [indices.query.bool.max_nested_depth]",
         ));
     }
-    let (name, body) = obj.iter().next().expect("one entry");
+    let clauses_before = cx.clauses;
+    let parsed = parse_named(name, body, types, cx);
+    cx.depth -= 1;
+    let q = parsed?;
+    if cx.clauses == clauses_before {
+        cx.clauses += 1;
+        let max = PARSE_CLAUSE_LIMIT_FLOOR.max(core_codec_lucene::intervals::max_clause_count());
+        if cx.clauses > max {
+            return Err(err(
+                "illegal_argument_exception",
+                format!("The number of clauses in the query exceeds the maximum of [{max}]"),
+            ));
+        }
+    }
+    if obj.len() > 1 {
+        return Err(err("parsing_exception", format!("[{name}] malformed query, expected [END_OBJECT] but found [FIELD_NAME]")));
+    }
+    Ok(q)
+}
+
+/// A query by its name: its body parsed and built.
+fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     match name.as_str() {
         "match_all" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[match_all] malformed"))?;
-            check_keys("match_all", o, &["boost", "_name"])?;
-            let (boost, name) = standard_fields("match_all", o, body)?;
+            let (boost, name) = object_parser_query(
+                check_keys("match_all", o, KeyStyle::ObjectParser, &["boost", "_name"], &[])
+                    .and_then(|()| object_parser_standard_fields("match_all", o, body)),
+            )?;
             named(cx, "match_all", name, Query::boosted(Query::MatchAll, boost))
         }
         "match_none" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[match_none] malformed"))?;
-            check_keys("match_none", o, &["boost", "_name"])?;
+            check_keys("match_none", o, KeyStyle::Manual, &["boost", "_name"], &[])?;
             let (_, name) = standard_fields("match_none", o, body)?;
             named(cx, "match_none", name, Query::MatchNone)
         }
@@ -1036,7 +1225,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let (field, spec) = single_field("term", body)?;
             let (value, (boost, name), case_insensitive) = match spec {
                 Value::Object(o) => {
-                    check_keys("term", o, &["value", "term", "boost", "_name", "case_insensitive"])?;
+                    check_keys("term", o, KeyStyle::Manual, &["value", "term", "boost", "_name", "case_insensitive"], &[])?;
                     // TermQueryBuilder: `term` and `value` both set the
                     // value, the last one given winning
                     let value = o
@@ -1188,7 +1377,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         "range" => {
             let (field, spec) = single_field("range", body)?;
             let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
-            check_keys("range", o, &["gte", "gt", "lte", "lt", "format", "boost", "_name"])?;
+            check_keys("range", o, KeyStyle::Manual, &["gte", "gt", "lte", "lt", "format", "boost", "_name"], &["time_zone", "relation"])?;
             let (boost, name) = standard_fields("range", o, body)?;
             let forced = range_format(o)?;
             let kind = types.kind(field);
@@ -1302,20 +1491,40 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             // (so does an index without mappings, which holds no documents
             // either); toQuery is the _id field type's termsQuery
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[ids] malformed"))?;
-            check_keys("ids", o, &["values", "boost", "_name"])?;
-            let (boost, name) = standard_fields("ids", o, body)?;
-            let values = match o.get("values") {
-                None => return named(cx, "ids", name, Query::MatchNone),
-                Some(Value::Array(a)) => a,
-                Some(_) => return Err(err("parsing_exception", "[ids] values must be an array")),
-            };
-            let mut ids: Vec<String> = Vec::new();
-            for v in values {
-                let id = value_to_string(v)?;
-                if !ids.contains(&id) {
-                    ids.push(id);
+            let parsed = object_parser_query((|| {
+                check_keys("ids", o, KeyStyle::ObjectParser, &["values", "boost", "_name"], &[])?;
+                // declareStringArray: an array, or one string for a list of one
+                let values = match o.get("values") {
+                    None => &[][..],
+                    Some(v) => {
+                        check_value_type("ids", "values", ValueType::StringArray, v)?;
+                        match v {
+                            Value::Array(a) => &a[..],
+                            _ => std::slice::from_ref(v),
+                        }
+                    }
+                };
+                let mut ids: Vec<String> = Vec::new();
+                for v in values {
+                    // XContentParser.text(): a value token's text (DIVERGENCES
+                    // D-0001: the message without the parser's position)
+                    let id = match v {
+                        Value::Null | Value::Object(_) | Value::Array(_) => {
+                            let e = err(
+                                "illegal_argument_exception",
+                                format!("Expected text but found {}", crate::match_builders::token_name(v)),
+                            );
+                            return Err(failed_to_parse_field("ids", "values", e));
+                        }
+                        _ => value_to_string(v)?,
+                    };
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
                 }
-            }
+                Ok((ids, object_parser_standard_fields("ids", o, body)?))
+            })())?;
+            let (ids, (boost, name)) = parsed;
             if ids.is_empty() {
                 return named(cx, "ids", name, Query::MatchNone);
             }
@@ -1334,48 +1543,73 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             check_keys(
                 "bool",
                 o,
-                &["must", "should", "must_not", "filter", "boost", "_name", "minimum_should_match", "adjust_pure_negative"],
+                KeyStyle::ObjectParser,
+                &["must", "should", "must_not", "filter", "adjust_pure_negative", "minimum_should_match", "_name", "boost"],
+                &[],
             )?;
             // an ObjectParser: the fields in document order, the boost
-            // checked where it stands
+            // checked where it stands, a failure to parse a field wrapped
+            // (failed_to_parse_field). Elasticsearch parses the whole
+            // query before it builds any of it: a clause that fails only
+            // to build fails once the rest has parsed, so that a later
+            // failure to parse comes first
             let (mut must, mut should, mut must_not, mut filter) = (vec![], vec![], vec![], vec![]);
             let mut boost = 1.0;
             let mut minimum_should_match = None;
             let mut adjust_pure_negative = true;
+            let mut unbuilt: Option<DslError> = None;
+            let mut query_name = None;
             for (key, v) in o {
+                let field = |e: DslError| failed_to_parse_field("bool", key, e);
                 let clauses = match key.as_str() {
                     "must" => &mut must,
                     "should" => &mut should,
                     "must_not" => &mut must_not,
                     "filter" => &mut filter,
                     "boost" => {
-                        boost = boost_value("bool", v)?;
-                        check_boost("bool", body, boost)?;
+                        check_value_type("bool", key, ValueType::Float, v)?;
+                        boost = boost_value("bool", v).map_err(field)?;
+                        check_boost("bool", body, boost).map_err(field)?;
                         continue;
                     }
                     // declareField(textOrNull, VALUE)
                     "minimum_should_match" => {
-                        minimum_should_match = crate::multi_term::text_or_null("bool", key, v)?;
+                        check_value_type("bool", key, ValueType::Value, v)?;
+                        minimum_should_match = crate::multi_term::text_or_null("bool", key, v).map_err(field)?;
                         continue;
                     }
                     "adjust_pure_negative" => {
-                        adjust_pure_negative = crate::multi_term::boolean_value("bool", key, v)?;
+                        check_value_type("bool", key, ValueType::Boolean, v)?;
+                        adjust_pure_negative = crate::multi_term::boolean_value("bool", key, v).map_err(field)?;
+                        continue;
+                    }
+                    "_name" => {
+                        check_value_type("bool", key, ValueType::String, v)?;
+                        query_name = v.as_str().map(str::to_string);
                         continue;
                     }
                     _ => continue,
                 };
-                match v {
-                    Value::Null => {}
-                    Value::Array(a) => {
-                        for q in a {
-                            clauses.push(parse_query_in(q, types, cx)?);
+                check_value_type("bool", key, ValueType::ObjectArrayOrNull, v)?;
+                let one: &[Value] = match v {
+                    Value::Array(a) => a,
+                    Value::Object(_) => std::slice::from_ref(v),
+                    _ => &[],
+                };
+                for q in one {
+                    match parse_query_in(q, types, cx) {
+                        Ok(q) => clauses.push(q),
+                        Err(e) if is_parse_failure(&e) => return Err(field(e)),
+                        Err(e) => {
+                            unbuilt.get_or_insert(e);
                         }
                     }
-                    q @ Value::Object(_) => clauses.push(parse_query_in(q, types, cx)?),
-                    _ => return Err(err("parsing_exception", format!("[bool] malformed {key}"))),
                 }
             }
-            let name = o.get("_name").map(|v| name_text("bool", v)).transpose()?;
+            if let Some(e) = unbuilt {
+                return Err(e);
+            }
+            let name = query_name;
             let q = bool_query(must, should, must_not, filter, minimum_should_match.as_deref(), adjust_pure_negative)?;
             named(cx, "bool", name, Query::boosted(q, boost))
         }
@@ -1415,10 +1649,16 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             named(cx, "fuzzy", name, q)
         }
         other if REGISTERED_QUERIES.contains(&other) => Err(unsupported(format!("the [{other}] query is not supported yet"))),
-        other => Err(err(
-            "parsing_exception",
-            format!("unknown query [{other}]"),
-        )),
+        // parseInnerQueryBuilder: the registry's NamedObjectNotFoundException
+        // as the cause, the registered names close to the name suggested
+        // (DIVERGENCES D-0049: the names x-pack registers are not among them)
+        other => Err(DslError {
+            caused_by: vec![("named_object_not_found_exception", format!("unknown field [{other}]"))],
+            ..err(
+                "parsing_exception",
+                format!("unknown query [{other}]{}", crate::aliases::did_you_mean(other, REGISTERED_QUERIES)),
+            )
+        }),
     }
 }
 
@@ -2375,5 +2615,111 @@ mod tests {
         );
         assert_eq!(parse_query(&json!({"match": {"w": "Fox"}}), &types).unwrap(), term("w", "Fox"));
         assert_eq!(parse_query(&json!({"match": {"t": "the"}}), &types).unwrap(), Query::MatchNone);
+    }
+
+    fn nested_bools(depth: usize, leaf: Value) -> Value {
+        (1..depth).fold(leaf, |q, _| json!({"bool": {"must": q}}))
+    }
+
+    #[test]
+    fn a_parse_counts_its_depth_and_clauses() {
+        let term = json!({"term": {"k": "a"}});
+        // 30 levels parse (the bool around the term is the 30th)
+        assert!(parse(nested_bools(30, term.clone())).is_ok());
+        let e = failure(nested_bools(32, term.clone()));
+        assert_eq!(e.kind, "x_content_parse_exception");
+        assert_eq!(e.reason, "[bool] failed to parse field [must]");
+        let inner = e.caused_by.last().unwrap();
+        assert_eq!(
+            *inner,
+            (
+                "illegal_argument_exception",
+                "The nested depth of the query exceeds the maximum nested depth for queries set in \
+                 [indices.query.bool.max_nested_depth]"
+                    .to_string()
+            )
+        );
+        // leaves count across levels; a bool with clauses is no leaf
+        let leaves: Vec<Value> = (0..PARSE_CLAUSE_LIMIT_FLOOR).map(|i| json!({"term": {"k": format!("v{i}")}})).collect();
+        let max = PARSE_CLAUSE_LIMIT_FLOOR.max(core_codec_lucene::intervals::max_clause_count());
+        let mut over: Vec<Value> = leaves.chunks(1000).map(|c| json!({"bool": {"should": c}})).collect();
+        over.extend((0..=max - PARSE_CLAUSE_LIMIT_FLOOR).map(|_| term.clone()));
+        let e = failure(json!({"bool": {"should": over}}));
+        assert_eq!(e.caused_by.last().unwrap().1, format!("The number of clauses in the query exceeds the maximum of [{max}]"));
+    }
+
+    #[test]
+    fn a_bool_parses_all_its_clauses_before_it_builds_one() {
+        // a clause that fails to build waits for the rest to parse
+        let e = failure(json!({"bool": {"must": [{"regexp": {"k": "[a"}}, {"nope": {}}]}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("x_content_parse_exception", "[bool] failed to parse field [must]"));
+        assert_eq!(e.caused_by[0], ("parsing_exception", "unknown query [nope]".to_string()));
+        assert_eq!(e.caused_by[1], ("named_object_not_found_exception", "unknown field [nope]".to_string()));
+        let e = failure(json!({"bool": {"must": {"regexp": {"k": "[a"}}}}));
+        assert_eq!(e.kind, "query_shard_exception");
+    }
+
+    #[test]
+    fn object_parser_fields_check_their_value_types() {
+        let cases = [
+            (json!({"bool": {"boost": {}}}), "[bool] boost doesn't support values of type: START_OBJECT"),
+            (json!({"bool": {"minimum_should_match": [1]}}), "[bool] minimum_should_match doesn't support values of type: START_ARRAY"),
+            (json!({"bool": {"adjust_pure_negative": 1}}), "[bool] adjust_pure_negative doesn't support values of type: VALUE_NUMBER"),
+            (json!({"bool": {"_name": 1}}), "[bool] _name doesn't support values of type: VALUE_NUMBER"),
+            (json!({"bool": {"filter": true}}), "[bool] filter doesn't support values of type: VALUE_BOOLEAN"),
+        ];
+        for (q, reason) in cases {
+            let e = failure(q);
+            assert_eq!((e.kind, e.reason.as_str()), ("x_content_parse_exception", reason));
+        }
+        // a value of the right type that fails to parse is wrapped
+        let e = failure(json!({"bool": {"boost": "x"}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("x_content_parse_exception", "[bool] failed to parse field [boost]"));
+        assert_eq!(e.caused_by[0].0, "number_format_exception");
+        // match_all and ids rethrow as a parsing_exception of the same message
+        let e = failure(json!({"match_all": {"boost": "x"}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "[match_all] failed to parse field [boost]"));
+        assert_eq!(e.caused_by[0], ("x_content_parse_exception", "[match_all] failed to parse field [boost]".to_string()));
+        let e = failure(json!({"ids": {"values": 1}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "[ids] values doesn't support values of type: VALUE_NUMBER"));
+        let e = failure(json!({"ids": {"values": [null]}}));
+        assert_eq!(e.caused_by[1], ("illegal_argument_exception", "Expected text but found VALUE_NULL".to_string()));
+        // one string is a list of one
+        assert_eq!(id_set(json!({"ids": {"values": "1"}})), encoded(&["1"]));
+    }
+
+    #[test]
+    fn unknown_keys_fail_in_their_parser_style() {
+        let e = failure(json!({"bool": {"bogus": 1}}));
+        assert_eq!(e.kind, "x_content_parse_exception");
+        assert!(e.reason.starts_with("[bool] unknown field [bogus]"), "{}", e.reason);
+        let e = failure(json!({"match_all": {"bogus": 1}}));
+        assert_eq!(e.kind, "parsing_exception");
+        assert!(e.reason.starts_with("[match_all] unknown field [bogus]"), "{}", e.reason);
+        let e = failure(json!({"term": {"k": {"value": "a", "bogus": 1}}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "[term] query does not support [bogus]"));
+    }
+
+    #[test]
+    fn a_query_object_has_one_query() {
+        let cases = [
+            (json!({}), "illegal_argument_exception", "query malformed, empty clause found"),
+            (json!({"term": 1}), "parsing_exception", "[term] query malformed, no start_object after query name"),
+            (json!([]), "parsing_exception", "[_na] query malformed, must start with start_object"),
+            (
+                json!({"term": {"k": "a"}, "match_all": {}}),
+                "parsing_exception",
+                "[term] malformed query, expected [END_OBJECT] but found [FIELD_NAME]",
+            ),
+            (json!({"term": {}}), "illegal_argument_exception", "field name is null or empty"),
+            (json!({"range": {}}), "illegal_argument_exception", "field name is null or empty"),
+        ];
+        for (q, kind, reason) in cases {
+            let e = failure(q);
+            assert_eq!((e.kind, e.reason.as_str()), (kind, reason));
+        }
+        let e = failure(json!({"nope": {}}));
+        assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "unknown query [nope]"));
+        assert_eq!(e.caused_by, vec![("named_object_not_found_exception", "unknown field [nope]".to_string())]);
     }
 }

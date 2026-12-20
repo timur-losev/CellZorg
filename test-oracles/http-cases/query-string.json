@@ -25219,8 +25219,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25237,8 +25237,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25257,8 +25257,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25275,8 +25275,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25295,8 +25295,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25312,8 +25312,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25331,8 +25331,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",
@@ -25671,8 +25671,8 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "shard_reason": true
+  "shard_reason": true,
+  "strip_positions": true
  },
  {
   "method": "POST",

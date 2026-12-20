@@ -235,6 +235,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "json_e_o_f_exception"
             | "input_coercion_exception"
             | "too_many_clauses"
+            | "named_object_not_found_exception"
             | "exception"
     )
 }

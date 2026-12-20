@@ -40,6 +40,12 @@ A case is an object:
                          shards failed"), this node the shards' failure
                          itself (DIVERGENCES D-0001); the status and the
                          root_cause member are compared, byte for byte
+  strip_positions        true for an error ES reports with the parser's
+                         positions, which this node does not (DIVERGENCES
+                         D-0001): a reason's [line:col] prefix, the line and
+                         col members, and the positions an empty query clause
+                         and a value that is not text are reported at are
+                         left out on both sides
   shard_reason           root_cause_only, and further, when this node's error
                          names its causes, its error (without root_cause)
                          against the reason of ES's first failed shard, the
@@ -281,6 +287,16 @@ def shard_reasons(es_body, cz_body):
     return es_out, cz_out
 
 
+def strip_positions(body):
+    """The body without the parser positions Elasticsearch reports and this
+    node does not (DIVERGENCES D-0001): a reason's "[line:col] " prefix and
+    a parsing_exception's line and col members."""
+    body = re.sub(r'"reason":"\[\d+:\d+\] ', '"reason":"', body)
+    body = re.sub(r'(empty clause found) at \[\d+:\d+\]', r'\1', body)
+    body = re.sub(r'(Expected text) at \d+:\d+ (but found)', r'\1 \2', body)
+    return re.sub(r',"line":\d+,"col":\d+', "", body)
+
+
 def run(path):
     expect_diff = os.path.basename(path).startswith("known-divergent-")
     cases = json.load(open(path, encoding="utf-8"))
@@ -305,6 +321,8 @@ def run(path):
             es_body, cz_body = error_multiset(es_body), error_multiset(cz_body)
         if c.get("unordered_elements"):
             es_body, cz_body = sort_elements(es_body, c["unordered_elements"]), sort_elements(cz_body, c["unordered_elements"])
+        if c.get("strip_positions"):
+            es_body, cz_body = strip_positions(es_body), strip_positions(cz_body)
         if c.get("shard_reason"):
             es_body, cz_body = shard_reasons(es_body, cz_body)
         elif c.get("root_cause_only"):

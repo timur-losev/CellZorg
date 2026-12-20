@@ -2224,8 +2224,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2244,8 +2245,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2264,8 +2266,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2284,8 +2287,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2304,8 +2308,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2325,8 +2330,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2345,8 +2351,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2410,8 +2417,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2431,8 +2439,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2452,8 +2461,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2475,8 +2485,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2495,8 +2506,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2513,8 +2525,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2531,8 +2544,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2551,8 +2565,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2573,8 +2588,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2595,8 +2611,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2616,8 +2633,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2638,8 +2656,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2660,8 +2679,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2682,8 +2702,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2704,8 +2725,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2726,8 +2748,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2748,8 +2771,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2770,8 +2794,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2792,8 +2817,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2814,8 +2840,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2836,8 +2863,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2858,8 +2886,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2880,8 +2909,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2902,8 +2932,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2924,8 +2955,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2946,8 +2978,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2971,8 +3004,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -2998,8 +3032,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "POST",
@@ -3026,8 +3061,9 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
-  "root_cause_only": true
+  "root_cause_only": true,
+  "strip_positions": true,
+  "shard_reason": true
  },
  {
   "method": "DELETE",
