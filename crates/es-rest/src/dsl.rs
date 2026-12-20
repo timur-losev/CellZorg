@@ -39,7 +39,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
 //     (rangeQuery: no relation, the time zone and format ignored; the default refusal)
 //   server/src/main/java/org/elasticsearch/index/mapper/{TimeSeriesIdFieldMapper,
-//     TimeSeriesRoutingHashFieldMapper}.java (termQuery)
+//     TimeSeriesRoutingHashFieldMapper,BinaryFieldMapper,AbstractGeometryFieldMapper,
+//     vectors/DenseVectorFieldMapper}.java (termQuery)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -797,7 +798,7 @@ pub fn field_kind(reader: &IndexReader, field: &str) -> FieldKind {
     FieldKind::Unmapped
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DslError {
     pub kind: &'static str,
     pub reason: String,
@@ -829,6 +830,17 @@ impl DslError {
         }
     }
 }
+
+/// A query failure raised while a query is rewritten against a reader
+/// (a query built per shard, as Elasticsearch builds every query), which
+/// the search runtime reports as it is (`search::runtime_failure`).
+impl std::fmt::Display for DslError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.reason)
+    }
+}
+
+impl std::error::Error for DslError {}
 
 pub(crate) fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
     DslError { kind, reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
@@ -1140,6 +1152,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         "match_bool_prefix" => {
             let (q, name) = crate::match_builders::match_bool_prefix_query(body, types)?;
             named(cx, "match_bool_prefix", name, q)
+        }
+        "multi_match" => {
+            let (q, name) = crate::multi_match::multi_match_query(body, types)?;
+            named(cx, "multi_match", name, q)
         }
         "range" => {
             let (field, spec) = single_field("range", body)?;
@@ -1608,7 +1624,20 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         FieldKind::Unsupported if field == es_data::document::TSID_FIELD || field == es_data::document::TS_ROUTING_HASH_FIELD => {
             Err(err("query_shard_exception", format!("failed to create query: [{field}] is not searchable")))
         }
-        FieldKind::Unsupported => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
+        // BinaryFieldType, AbstractGeometryFieldType and
+        // DenseVectorFieldType.termQuery refuse every value
+        FieldKind::Unsupported => match types.mapped(field).map(|m| m.type_name) {
+            Some("binary") => Err(to_query_failure(err("illegal_argument_exception", "Binary fields do not support searching"))),
+            Some("geo_point") => Err(to_query_failure(err(
+                "illegal_argument_exception",
+                format!("Geometry fields do not support exact searching, use dedicated geometry queries instead: [{field}]"),
+            ))),
+            Some("dense_vector") => Err(to_query_failure(err(
+                "illegal_argument_exception",
+                format!("Field [{field}] of type [dense_vector] doesn't support term queries"),
+            ))),
+            _ => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
+        },
     }
 }
 

@@ -1,0 +1,5405 @@
+[
+ {
+  "method": "PUT",
+  "path": "/zz-mm",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "quick, fast",
+        "car, auto"
+       ]
+      },
+      "syn_graph": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "ny, new york"
+       ]
+      }
+     },
+     "analyzer": {
+      "syn_a": {
+       "type": "custom",
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "syn"
+       ]
+      },
+      "syn_graph_a": {
+       "type": "custom",
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "syn_graph"
+       ]
+      }
+     },
+     "normalizer": {
+      "lc": {
+       "type": "custom",
+       "filter": [
+        "lowercase"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "title": {
+      "type": "text"
+     },
+     "body": {
+      "type": "text"
+     },
+     "tags": {
+      "type": "text",
+      "analyzer": "whitespace"
+     },
+     "stop": {
+      "type": "text",
+      "analyzer": "stop"
+     },
+     "syn": {
+      "type": "text",
+      "search_analyzer": "syn_a"
+     },
+     "graph": {
+      "type": "text",
+      "search_analyzer": "syn_graph_a"
+     },
+     "nopos": {
+      "type": "text",
+      "index_options": "freqs"
+     },
+     "kw": {
+      "type": "keyword"
+     },
+     "kwn": {
+      "type": "keyword",
+      "normalizer": "lc"
+     },
+     "num": {
+      "type": "long"
+     },
+     "d": {
+      "type": "date"
+     },
+     "b": {
+      "type": "boolean"
+     },
+     "ip": {
+      "type": "ip"
+     },
+     "bin": {
+      "type": "binary"
+     },
+     "gp": {
+      "type": "geo_point"
+     },
+     "empty": {
+      "type": "text"
+     },
+     "name": {
+      "properties": {
+       "first": {
+        "type": "text"
+       },
+       "last": {
+        "type": "text"
+       }
+      }
+     },
+     "std": {
+      "type": "text",
+      "analyzer": "standard"
+     },
+     "syn2": {
+      "type": "text",
+      "search_analyzer": "syn_a"
+     },
+     "graph2": {
+      "type": "text",
+      "search_analyzer": "syn_graph_a"
+     },
+     "kwempty": {
+      "type": "keyword"
+     },
+     "noidx": {
+      "type": "text",
+      "index": false
+     },
+     "kwdv": {
+      "type": "keyword",
+      "index": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "body": "{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"1\"}}\n{\"title\": \"The quick brown fox\", \"body\": \"jumps over the lazy dog\", \"tags\": \"Fox quick\", \"stop\": \"the quick fox\", \"kw\": \"quick\", \"kwn\": \"Quick\", \"num\": 1, \"d\": \"2020-01-01\", \"b\": true, \"ip\": \"10.0.0.1\", \"name\": {\"first\": \"John\", \"last\": \"Smith\"}, \"syn\": \"the quick red car\", \"graph\": \"new york city\", \"std\": \"quick fox\", \"syn2\": \"fast cars\", \"graph2\": \"ny city\", \"noidx\": \"quick\", \"kwdv\": \"quick\"}\n{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"2\"}}\n{\"title\": \"Brown dogs\", \"body\": \"the quick fox and the quick dog\", \"tags\": \"dog brown\", \"kw\": \"brown\", \"num\": 2, \"name\": {\"first\": \"Will\", \"last\": \"Smith\"}, \"syn\": \"a fast auto\", \"graph\": \"ny is big\", \"nopos\": \"quick fox\"}\n{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"3\"}}\n{\"title\": \"quick quick quick\", \"body\": \"nothing\", \"kw\": \"fox\", \"num\": 3, \"name\": {\"first\": \"Smith\", \"last\": \"Jones\"}}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "body": "{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"4\"}}\n{\"title\": \"lazy dog sleeps\", \"body\": \"brown fox runs quickly\", \"tags\": \"lazy\", \"num\": 4, \"b\": false, \"name\": {\"first\": \"John\", \"last\": \"Doe\"}}\n{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"5\"}}\n{\"title\": \"fox\", \"body\": \"fox fox fox brown\", \"kw\": \"lazy\", \"num\": 5, \"syn\": \"quick car\", \"std\": \"brown\", \"graph2\": \"new york\", \"syn2\": \"auto\", \"kwdv\": \"fox\"}\n{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"6\"}}\n{\"title\": \"a quicker brown fox\", \"body\": \"quick brown\", \"tags\": \"quick brown\", \"num\": 6}\n{\"index\": {\"_index\": \"zz-mm\", \"_id\": \"7\"}}\n{\"body\": \"only a body with quick words\"}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title^2",
+      "body"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown fox",
+     "fields": [
+      "title",
+      "body",
+      "tags"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body",
+      "unmapped"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "unmapped",
+      "other"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "qui",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop"
+     ],
+     "type": "best_fields",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "analyzer": "whitespace"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title^2",
+      "body"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown fox",
+     "fields": [
+      "title",
+      "body",
+      "tags"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body",
+      "unmapped"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "unmapped",
+      "other"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "qui",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop"
+     ],
+     "type": "most_fields",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "analyzer": "whitespace"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title^2",
+      "body"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown fox",
+     "fields": [
+      "title",
+      "body",
+      "tags"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body",
+      "unmapped"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "unmapped",
+      "other"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "qui",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop"
+     ],
+     "type": "cross_fields",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "cross_fields",
+     "analyzer": "whitespace"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title^2",
+      "body"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase",
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown fox",
+     "fields": [
+      "title",
+      "body",
+      "tags"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body",
+      "unmapped"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "unmapped",
+      "other"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "qui",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop"
+     ],
+     "type": "phrase",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase",
+     "analyzer": "whitespace"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title^2",
+      "body"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix",
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown fox",
+     "fields": [
+      "title",
+      "body",
+      "tags"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body",
+      "unmapped"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "unmapped",
+      "other"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "qui",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop"
+     ],
+     "type": "phrase_prefix",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix",
+     "analyzer": "whitespace"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title^2",
+      "body"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix",
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown fox",
+     "fields": [
+      "title",
+      "body",
+      "tags"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body",
+      "unmapped"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "unmapped",
+      "other"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "qui",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop"
+     ],
+     "type": "bool_prefix",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix",
+     "analyzer": "whitespace"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "boolean"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "BEST_FIELDS"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bogus"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "minimum_should_match": "2"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "minimum_should_match": "-1"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc brwn",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "fuzziness": "AUTO"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc brwn",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "fuzziness": 1,
+     "prefix_length": 1,
+     "max_expansions": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "fuzziness": 1,
+     "fuzzy_rewrite": "scoring_boolean"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "best_fields",
+     "fuzziness": 2,
+     "fuzzy_transpositions": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^0.5",
+      "body^3"
+     ],
+     "type": "best_fields",
+     "boost": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "title^2"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "best_fields",
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "1",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fast car",
+     "fields": [
+      "syn",
+      "title"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny is",
+     "fields": [
+      "graph",
+      "title"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "minimum_should_match": "2"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "minimum_should_match": "-1"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc brwn",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "fuzziness": "AUTO"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc brwn",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "fuzziness": 1,
+     "prefix_length": 1,
+     "max_expansions": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "fuzziness": 1,
+     "fuzzy_rewrite": "scoring_boolean"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quikc",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "fuzziness": 2,
+     "fuzzy_transpositions": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^0.5",
+      "body^3"
+     ],
+     "type": "most_fields",
+     "boost": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "title^2"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "most_fields",
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "1",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fast car",
+     "fields": [
+      "syn",
+      "title"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny is",
+     "fields": [
+      "graph",
+      "title"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.first^2",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.*",
+      "title"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "will smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "will smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "will smith",
+     "fields": [
+      "name.first^2",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "will smith",
+     "fields": [
+      "name.*",
+      "title"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "name.first^2",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "name.*",
+      "title"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john doe",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john doe",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john doe",
+     "fields": [
+      "name.first^2",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john doe",
+     "fields": [
+      "name.*",
+      "title"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "name.first^2",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "name.*",
+      "title"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown",
+     "fields": [
+      "name.first^2",
+      "name.last"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown",
+     "fields": [
+      "name.*",
+      "title"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 0.5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.first",
+      "name.last",
+      "tags"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "Fox quick",
+     "fields": [
+      "title",
+      "tags"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "Fox quick",
+     "fields": [
+      "title",
+      "tags"
+     ],
+     "type": "cross_fields",
+     "analyzer": "standard"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "minimum_should_match": "100%"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fast car",
+     "fields": [
+      "syn",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "cross_fields",
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "1",
+     "fields": [
+      "title",
+      "num"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "1",
+     "fields": [
+      "num",
+      "kw"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kw",
+      "kwn"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "Quick",
+     "fields": [
+      "kw",
+      "kwn",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny is",
+     "fields": [
+      "graph",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "nopos",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase",
+     "slop": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "brown quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase",
+     "slop": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "nopos",
+      "title"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown",
+     "fields": [
+      "nopos",
+      "title"
+     ],
+     "type": "phrase",
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick br",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix",
+     "max_expansions": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick br",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix",
+     "slop": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick br",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix",
+     "operator": "and"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick br",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix",
+     "fuzziness": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick br",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "bool_prefix",
+     "slop": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase",
+     "fuzziness": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "cross_fields",
+     "fuzziness": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "phrase_prefix",
+     "fuzziness": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "name.*"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "name.*^3"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "smith",
+     "fields": [
+      "*.last"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": []
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "1",
+     "fields": [
+      "*"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "t*",
+      "b*"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "no*"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": "title"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": "title^2"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "empty",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "bin",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "bin"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "gp",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kw",
+      "title",
+      "d",
+      "b",
+      "ip"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kw",
+      "title",
+      "d",
+      "b",
+      "ip"
+     ],
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "2020-01-01",
+     "fields": [
+      "d",
+      "title"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "true",
+     "fields": [
+      "b",
+      "title"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "10.0.0.1",
+     "fields": [
+      "ip",
+      "title"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "std"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body",
+      "std"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "std"
+     ],
+     "type": "cross_fields",
+     "analyzer": "standard"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fast car",
+     "fields": [
+      "syn",
+      "syn2"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fast car",
+     "fields": [
+      "syn",
+      "syn2",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "auto",
+     "fields": [
+      "syn^2",
+      "syn2"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny city",
+     "fields": [
+      "graph",
+      "graph2"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny city",
+     "fields": [
+      "graph",
+      "graph2"
+     ],
+     "type": "cross_fields",
+     "auto_generate_synonyms_phrase_query": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "new york",
+     "fields": [
+      "graph",
+      "graph2"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kw",
+      "kwdv",
+      "kwempty"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kwdv",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fox",
+     "fields": [
+      "kwdv"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "bin",
+      "gp"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "bin"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "bin",
+      "title"
+     ],
+     "type": "cross_fields",
+     "analyzer": "standard"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "bin",
+      "title"
+     ],
+     "type": "cross_fields",
+     "analyzer": "standard",
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "noidx",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "noidx",
+      "title"
+     ],
+     "lenient": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "noidx",
+      "title"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "noidx",
+      "title"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "best_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "*"
+     ],
+     "type": "best_fields",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "*"
+     ],
+     "type": "most_fields",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "*"
+     ],
+     "type": "cross_fields",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "*"
+     ],
+     "type": "phrase",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "*"
+     ],
+     "type": "phrase_prefix",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*"
+     ],
+     "type": "bool_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "*"
+     ],
+     "type": "bool_prefix",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kwe*"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kwempty"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "kw*"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "empty*",
+      "title"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "no*"
+     ],
+     "type": "phrase",
+     "lenient": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*idx"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*",
+      "title^3"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "*^2",
+      "title^3"
+     ],
+     "type": "most_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "tie_breaker": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "cross_fields",
+     "tie_breaker": 2
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "tie_breaker": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick fox",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "type": "most_fields",
+     "tie_breaker": 0
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^0",
+      "body"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^0",
+      "body"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^2",
+      "title^3"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^-0"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "boost": -0.0
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "boost": 0
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "type": "most_fields",
+     "boost": -2,
+     "tie_breaker": 0.5,
+     "operator": "and",
+     "slop": 2,
+     "minimum_should_match": "1",
+     "max_expansions": 3,
+     "prefix_length": 1,
+     "analyzer": "standard",
+     "zero_terms_query": "all",
+     "lenient": true,
+     "_name": "n",
+     "auto_generate_synonyms_phrase_query": false,
+     "fuzzy_transpositions": false
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "",
+     "fields": [
+      "title",
+      "body"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "the",
+     "fields": [
+      "stop",
+      "title"
+     ],
+     "type": "cross_fields",
+     "zero_terms_query": "all"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith will",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "cross_fields",
+     "minimum_should_match": "2<-25%"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "john smith",
+     "fields": [
+      "name.first",
+      "name.last"
+     ],
+     "type": "most_fields",
+     "minimum_should_match": "2"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": null
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": 5
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": true
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": "quick"
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": {
+      "multi_match": {
+       "query": "quick",
+       "fields": [
+        "title",
+        "body"
+       ],
+       "boost": 2,
+       "tie_breaker": 0.25
+      }
+     },
+     "boost": -1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": {
+      "multi_match": {
+       "query": "quick",
+       "fields": [
+        "t*"
+       ],
+       "fuzziness": "AUTO",
+       "lenient": false
+      }
+     },
+     "boost": -1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": null,
+     "fields": [
+      "title",
+      "body"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^-1"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title^x"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      ""
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "slop": -1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "prefix_length": -1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "max_expansions": 0
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "boost": -1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "analyzer": "missing"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "fuzzy_rewrite": "bogus",
+     "fuzziness": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "minimum_should_match": "x"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "bogus": 1
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "zero_terms_query": "some"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "operator": "nor"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "fields": [
+      "title",
+      "body"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": [
+      "quick"
+     ],
+     "fields": [
+      "title",
+      "body"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": {
+      "title": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ],
+     "_name": "mm"
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": 5,
+     "fields": [
+      "num",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": true,
+     "fields": [
+      "b",
+      "title"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": [
+      {
+       "multi_match": {
+        "query": "quick",
+        "fields": [
+         "title",
+         "body"
+        ]
+       }
+      }
+     ],
+     "filter": [
+      {
+       "multi_match": {
+        "query": "fox",
+        "fields": [
+         "title"
+        ],
+        "type": "phrase"
+       }
+      }
+     ]
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_search",
+  "body": {
+   "query": {
+    "constant_score": {
+     "filter": {
+      "multi_match": {
+       "query": "quick",
+       "fields": [
+        "title",
+        "body"
+       ]
+      }
+     }
+    }
+   },
+   "size": 20
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mm/_count",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick",
+     "fields": [
+      "title",
+      "body"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mm",
+  "compare": false
+ }
+]

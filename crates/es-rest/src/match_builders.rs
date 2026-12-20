@@ -51,16 +51,16 @@ const DEFAULT_PREFIX_LENGTH: i32 = levenshtein::FUZZY_DEFAULT_PREFIX_LENGTH;
 const DEFAULT_MAX_EXPANSIONS: i32 = levenshtein::FUZZY_DEFAULT_MAX_EXPANSIONS;
 const DEFAULT_TRANSPOSITIONS: bool = levenshtein::FUZZY_DEFAULT_TRANSPOSITIONS;
 
-fn parsing(reason: impl Into<String>) -> DslError {
+pub(crate) fn parsing(reason: impl Into<String>) -> DslError {
     err("parsing_exception", reason)
 }
 
-fn illegal(reason: impl Into<String>) -> DslError {
+pub(crate) fn illegal(reason: impl Into<String>) -> DslError {
     err("illegal_argument_exception", reason)
 }
 
 /// The token a value starts with, as XContentParser.Token names it.
-fn token_name(v: &Value) -> &'static str {
+pub(crate) fn token_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "VALUE_NULL",
         Value::Bool(_) => "VALUE_BOOLEAN",
@@ -109,12 +109,12 @@ fn read_body<'a>(
 }
 
 /// parser.objectText() of an option: the value, None for null.
-fn object_text(v: &Value) -> Option<&Value> {
+pub(crate) fn object_text(v: &Value) -> Option<&Value> {
     (!v.is_null()).then_some(v)
 }
 
 /// parser.text() of an option.
-fn text(name: &str, key: &str, v: &Value) -> Result<String, DslError> {
+pub(crate) fn text(name: &str, key: &str, v: &Value) -> Result<String, DslError> {
     match v {
         Value::String(_) | Value::Number(_) | Value::Bool(_) => value_to_string(v),
         other => Err(unsupported(format!("[{name}] a [{key}] of [{other}] is not supported yet"))),
@@ -122,7 +122,7 @@ fn text(name: &str, key: &str, v: &Value) -> Result<String, DslError> {
 }
 
 /// The zero_terms_query option: none or all, either case.
-fn zero_terms_query(name: &str, key: &str, v: &Value) -> Result<ZeroTermsQuery, DslError> {
+pub(crate) fn zero_terms_query(name: &str, key: &str, v: &Value) -> Result<ZeroTermsQuery, DslError> {
     let value = text(name, key, v)?;
     if value.eq_ignore_ascii_case("none") {
         Ok(ZeroTermsQuery::None)
@@ -384,7 +384,7 @@ fn parse_match_phrase_prefix(body: &Value) -> Result<PhrasePrefixOptions<'_>, Ds
 
 /// doToQuery's check of the analyzer a query names (a
 /// QueryShardException), and the analyzer.
-fn named_analyzer(
+pub(crate) fn named_analyzer(
     query: &str,
     analyzer: &Option<String>,
     types: &FieldTypes,
@@ -400,12 +400,12 @@ fn named_analyzer(
 /// QueryParsers.parseRewriteMethod with no default: None when no method
 /// is named (an IllegalArgumentException SearchExecutionContext.toQuery
 /// wraps when the name is not one).
-fn fuzzy_rewrite_method(rewrite: &Option<String>) -> Result<Option<RewriteMethod>, DslError> {
+pub(crate) fn fuzzy_rewrite_method(rewrite: &Option<String>) -> Result<Option<RewriteMethod>, DslError> {
     rewrite.as_deref().map(rewrite_method).transpose()
 }
 
 /// A mapped field as MatchQueryParser sees its type.
-struct MappedType<'a> {
+pub(crate) struct MappedType<'a> {
     field: &'a str,
     types: &'a FieldTypes<'a>,
     kind: FieldKind,
@@ -432,8 +432,13 @@ fn is_unindexed_text(field: &str, types: &FieldTypes) -> bool {
 /// The types whose TextSearchInfo is NONE, of those mapped here.
 const NO_TEXT_SEARCH: &[&str] = &["binary", "geo_point", "dense_vector"];
 
+/// A field whose TextSearchInfo is NONE: it searches no text.
+pub(crate) fn no_text_search(field: &str, types: &FieldTypes) -> bool {
+    types.kind(field) == FieldKind::Unsupported && types.mapped(field).is_some_and(|m| NO_TEXT_SEARCH.contains(&m.type_name))
+}
+
 impl<'a> MappedType<'a> {
-    fn new(field: &'a str, types: &'a FieldTypes<'a>) -> Self {
+    pub(crate) fn new(field: &'a str, types: &'a FieldTypes<'a>) -> Self {
         let kind = types.kind(field);
         let mapped = types.mapped(field);
         let type_name = match kind {
@@ -537,7 +542,7 @@ fn not_indexed_nor_doc_values(field: &str) -> DslError {
 
 /// MatchQueryParser.parse for a field: an unmapped one matches nothing
 /// (newUnmappedFieldQuery).
-fn parse_field(
+pub(crate) fn parse_field(
     parser: &MatchQueryParser,
     kind: MatchType,
     field: &str,

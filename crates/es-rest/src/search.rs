@@ -178,7 +178,8 @@ fn search_failure(query: &Query) -> impl Fn(core_codec_lucene::reader::BoxErr) -
 /// an interval rule's expansion limit; IndexSearcher.TooManyClauses, which
 /// ContextIndexSearcher.rewrite turns into an IllegalArgumentException;
 /// the IllegalArgumentException (or NullPointerException) a multi-term
-/// rewrite throws.
+/// rewrite throws; the failures of an Elasticsearch query rewritten
+/// against the reader.
 pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static), query: &Query) -> Option<EsException> {
     if let Some(f) = crate::intervals_query::search_failure(e, query) {
         return Some(f);
@@ -188,6 +189,11 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
             EsException::illegal_argument("Query rewrite failed: too many clauses")
                 .with_cause(EsException::java("too_many_clauses", t.to_string())),
         );
+    }
+    // a query an Elasticsearch query class builds against the reader
+    // (multi_match over field patterns), or a failure of its rewrite
+    if let Some(d) = e.downcast_ref::<crate::dsl::DslError>() {
+        return Some(crate::action::dsl_exception(d.clone()));
     }
     if let Some(m) = e.downcast_ref::<core_codec_lucene::search::MultiTermError>() {
         return Some(match m {

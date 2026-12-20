@@ -23,6 +23,11 @@
 // the whole value. The field type builds each term, fuzzy, prefix and
 // phrase query (`MatchField`).
 //
+// MultiMatchQueryParser's cross_fields builder (CrossFieldsQueryBuilder,
+// multi_match.rs) is this builder with its term, synonym and phrase
+// factories replaced (`CrossFields`): createBooleanQuery reaches it
+// directly, past parse's checks.
+//
 // A phrase prefix is a MultiPhrasePrefixQuery (multi_phrase_prefix.rs),
 // which expands its last position's prefixes over the index's terms. The
 // index_prefixes subfield that answers it otherwise is refused by the
@@ -119,6 +124,35 @@ pub enum Analysis {
     Analyzed(Analyzed),
 }
 
+/// The factories MultiMatchQueryParser.CrossFieldsQueryBuilder overrides:
+/// every term blended over the fields of a group, every phrase a
+/// disjunction of their phrases. Its prefix factory always fails, and a
+/// boolean query never asks for one.
+pub(crate) trait CrossFields {
+    /// newTermQuery
+    fn term_query(&self, term: &str) -> Result<Query, DslError>;
+    /// newSynonymQuery
+    fn synonym_query(&self, terms: &[&str]) -> Result<Query, DslError>;
+    /// analyzePhrase (analyzeMultiPhrase when `multi`), not lenient
+    fn phrase_query(&self, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError>;
+}
+
+/// KeywordTokenizer's one token: the whole value, even an empty one.
+pub(crate) fn keyword_analyzed(value: &str) -> Analyzed {
+    Analyzed {
+        tokens: vec![Token {
+            term: value.to_string(),
+            start_offset: 0,
+            end_offset: value.len(),
+            position_increment: 1,
+            position_length: 1,
+            token_type: TokenType::Word,
+        }],
+        final_offset: value.len(),
+        final_position_increment: 0,
+    }
+}
+
 /// ZeroTermsQueryOption, of the two the match queries take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZeroTermsQuery {
@@ -168,7 +202,7 @@ impl Default for MatchQueryParser {
 
 /// A failure the lenient option leaves to fail: one this port answers
 /// for what it does not serve.
-fn is_unserved(e: &DslError) -> bool {
+pub(crate) fn is_unserved(e: &DslError) -> bool {
     matches!(e.kind, "unsupported_query_exception" | "feature_not_supported_exception")
 }
 
@@ -210,25 +244,32 @@ impl MatchQueryParser {
             }
             // KeywordTokenizer: the whole value as one token, even an
             // empty one
-            Analysis::KeywordAnalyzer => Analyzed {
-                tokens: vec![Token {
-                    term: value.to_string(),
-                    start_offset: 0,
-                    end_offset: value.len(),
-                    position_increment: 1,
-                    position_length: 1,
-                    token_type: TokenType::Word,
-                }],
-                final_offset: value.len(),
-                final_position_increment: 0,
-            },
+            Analysis::KeywordAnalyzer => keyword_analyzed(value),
             Analysis::Analyzed(a) => a,
         };
-        let builder = Builder { parser: self, field, auto_phrase: self.auto_generate_synonyms_phrase_query && field.has_positions() };
+        let builder = self.builder(field, None);
         match builder.create_field_query(&tokens, kind, self.must, self.phrase_slop)? {
             Some(q) => Ok(q),
             None => Ok(self.zero_terms_query.as_query()),
         }
+    }
+
+    /// MatchQueryBuilder.createBooleanQuery of the value's tokens, by the
+    /// builder of `field` (its factories replaced by `cross`'s when given):
+    /// None when the analysis gives no token.
+    pub(crate) fn create_boolean_query(
+        &self,
+        field: &dyn MatchField,
+        analyzed: &Analyzed,
+        cross: Option<&dyn CrossFields>,
+    ) -> Result<Option<Query>, DslError> {
+        self.builder(field, cross).create_field_query(analyzed, MatchType::Boolean, self.must, 0)
+    }
+
+    /// new MatchQueryBuilder(analyzer, fieldType, ...): multi-word
+    /// synonyms make phrases only on a field with positions.
+    fn builder<'a>(&'a self, field: &'a dyn MatchField, cross: Option<&'a dyn CrossFields>) -> Builder<'a> {
+        Builder { parser: self, field, auto_phrase: self.auto_generate_synonyms_phrase_query && field.has_positions(), cross }
     }
 
     /// MatchQueryBuilder.newTermQuery: the field's fuzzy query when the
@@ -255,6 +296,8 @@ struct Builder<'a> {
     /// autoGenerateMultiTermSynonymsPhraseQuery: on only for a field with
     /// positions
     auto_phrase: bool,
+    /// CrossFieldsQueryBuilder's factories, in place of the field's
+    cross: Option<&'a dyn CrossFields>,
 }
 
 impl Builder<'_> {
@@ -294,7 +337,7 @@ impl Builder<'_> {
             }
             _ if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, slop)?,
             // QueryBuilder.analyzeBoolean: one position, with synonyms
-            _ if position_count == 1 => self.new_synonym_query(tokens.iter()),
+            _ if position_count == 1 => self.new_synonym_query(tokens.iter())?,
             _ => self.analyze_multi_boolean(tokens, analyzed.final_offset, must, kind == MatchType::BooleanPrefix)?,
         };
         Ok(Some(q))
@@ -326,16 +369,25 @@ impl Builder<'_> {
     }
 
     fn new_term_query(&self, t: &Token) -> Result<Query, DslError> {
-        self.parser.new_term_query(self.field, &t.term)
+        match self.cross {
+            Some(c) => c.term_query(&t.term),
+            None => self.parser.new_term_query(self.field, &t.term),
+        }
     }
 
     fn new_prefix_query(&self, t: &Token) -> Result<Query, DslError> {
+        if self.cross.is_some() {
+            return Err(err("illegal_argument_exception", "[multi_match] queries in [cross_fields] mode don't support prefix"));
+        }
         self.parser.new_prefix_query(self.field, &t.term)
     }
 
     /// newSynonymQuery: every term boosted 1
-    fn new_synonym_query<'t>(&self, tokens: impl Iterator<Item = &'t Token>) -> Query {
-        Query::synonym(self.field.name(), tokens.map(|t| t.term.as_bytes().to_vec()).collect())
+    fn new_synonym_query<'t>(&self, tokens: impl Iterator<Item = &'t Token>) -> Result<Query, DslError> {
+        match self.cross {
+            Some(c) => c.synonym_query(&tokens.map(|t| t.term.as_str()).collect::<Vec<_>>()),
+            None => Ok(Query::synonym(self.field.name(), tokens.map(|t| t.term.as_bytes().to_vec()).collect())),
+        }
     }
 
     /// analyzeTerm: a prefix query of the one token when prefixes are
@@ -356,7 +408,7 @@ impl Builder<'_> {
             [] => {}
             [t] if is_prefix => clauses.push(self.new_prefix_query(t)?),
             [t] => clauses.push(self.new_term_query(t)?),
-            _ => clauses.push(self.new_synonym_query(current.iter().copied())),
+            _ => clauses.push(self.new_synonym_query(current.iter().copied())?),
         }
         Ok(())
     }
@@ -383,29 +435,18 @@ impl Builder<'_> {
     /// analyzePhrase: the field's phrase query (IllegalArgumentException
     /// and IllegalStateException lenient)
     fn analyze_phrase(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
-        self.parser.lenient_or(self.phrase_query(tokens, slop, false))
+        if let Some(c) = self.cross {
+            return c.phrase_query(tokens, slop, false);
+        }
+        self.parser.lenient_or(field_phrase_query(self.field, tokens, slop, false))
     }
 
     /// analyzeMultiPhrase
     fn analyze_multi_phrase(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
-        self.parser.lenient_or(self.phrase_query(tokens, slop, true))
-    }
-
-    /// The field type's phraseQuery or multiPhraseQuery: TextFieldType's,
-    /// MappedFieldType's refusal otherwise.
-    fn phrase_query(&self, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError> {
-        if !self.field.is_text() {
-            return Err(err(
-                "illegal_argument_exception",
-                format!(
-                    "Can only use phrase queries on text fields - not on [{}] which is of type [{}]",
-                    self.field.type_field_name(),
-                    self.field.type_name()
-                ),
-            ));
+        if let Some(c) = self.cross {
+            return c.phrase_query(tokens, slop, true);
         }
-        check_for_positions(self.field, multi)?;
-        Ok(if multi { multi_phrase(self.field.name(), tokens, slop) } else { phrase(self.field.name(), tokens, slop) })
+        self.parser.lenient_or(field_phrase_query(self.field, tokens, slop, true))
     }
 
     /// analyzeGraphBoolean: a clause, with the operator, per stretch of
@@ -445,7 +486,7 @@ impl Builder<'_> {
                 match terms.as_slice() {
                     [t] if use_prefix => self.new_prefix_query(t)?,
                     [t] => self.new_term_query(t)?,
-                    _ => self.new_synonym_query(terms.iter().copied()),
+                    _ => self.new_synonym_query(terms.iter().copied())?,
                 }
             };
             clauses.push(query_pos);
@@ -489,6 +530,23 @@ fn boolean(clauses: Vec<Query>, must: bool) -> Query {
     } else {
         Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }
     }
+}
+
+/// The field type's phraseQuery or multiPhraseQuery: TextFieldType's,
+/// MappedFieldType's refusal otherwise.
+pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError> {
+    if !field.is_text() {
+        return Err(err(
+            "illegal_argument_exception",
+            format!(
+                "Can only use phrase queries on text fields - not on [{}] which is of type [{}]",
+                field.type_field_name(),
+                field.type_name()
+            ),
+        ));
+    }
+    check_for_positions(field, multi)?;
+    Ok(if multi { multi_phrase(field.name(), tokens, slop) } else { phrase(field.name(), tokens, slop) })
 }
 
 /// TextFieldType.checkForPositions

@@ -8,7 +8,7 @@
 //     boostAndQueryNameToXContent)
 //   server/src/main/java/org/elasticsearch/index/query/{BaseTermQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
-//   MatchPhrasePrefixQueryBuilder,MatchBoolPrefixQueryBuilder,FuzzyQueryBuilder,
+//   MatchPhrasePrefixQueryBuilder,MatchBoolPrefixQueryBuilder,MultiMatchQueryBuilder,FuzzyQueryBuilder,
 //   RangeQueryBuilder,ExistsQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,BoolQueryBuilder,NestedQueryBuilder,ConstantScoreQueryBuilder,
 //   DisMaxQueryBuilder,PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder}.java
@@ -44,11 +44,22 @@ pub(crate) enum Stage {
 /// the builder cannot be printed here.
 pub(crate) fn negative_boost_message(name: &str, body: &Value) -> Option<String> {
     let json = render(name, body, Stage::AtBoost)?;
-    let pretty = crate::json::pretty(&json);
-    Some(format!(
+    Some(boost_message(&json))
+}
+
+/// checkNegativeBoost's message, of the builder printed as `json`.
+fn boost_message(json: &str) -> String {
+    let pretty = crate::json::pretty(json);
+    format!(
         "negative [boost] are not allowed in [{}], use a value between 0 and 1 to deboost",
         pretty.strip_suffix('\n').unwrap_or(&pretty)
-    ))
+    )
+}
+
+/// The message of the negative field boost MultiMatchQueryBuilder.fields
+/// checks: the builder then holds its value alone.
+pub(crate) fn multi_match_unset_message(value: &Value) -> Option<String> {
+    Some(boost_message(&format!("{{\"multi_match\":{{\"query\":{},\"fields\":[]}}}}", scalar(value)?)))
 }
 
 /// A query given as `{"name": body}`, as its builder prints it once parsed.
@@ -70,6 +81,7 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "match_phrase" => match_phrase(body, stage)?,
         "match_phrase_prefix" => match_phrase_prefix(body, stage)?,
         "match_bool_prefix" => match_bool_prefix(body, stage)?,
+        "multi_match" => multi_match(body, stage)?,
         "fuzzy" => fuzzy(body, stage)?,
         "range" => range(body, stage)?,
         "exists" => exists(body, stage)?,
@@ -389,6 +401,81 @@ fn match_phrase_prefix(body: &Value, stage: Stage) -> Option<String> {
     }
     boost_and_name(&mut f, &o, stage, true)?;
     Some(Obj::new().field(&field, f.done()).done())
+}
+
+/// MultiMatchQueryBuilder.doXContent: the fields (a TreeMap) as
+/// `name^boost`, then the options; the name, the fuzzy transpositions,
+/// lenient and the fuzziness are set after the boost.
+fn multi_match(body: &Value, stage: Stage) -> Option<String> {
+    const Q: &str = "multi_match";
+    let built = stage == Stage::Built;
+    let o = body.as_object()?;
+    let mut f = Obj::new();
+    f.field("query", scalar(o.get("query")?)?);
+    let fields: Vec<String> = crate::multi_match::printed_fields(o)?
+        .iter()
+        .map(|(name, boost)| string(&format!("{name}^{}", java_float(*boost))))
+        .collect();
+    f.field("fields", format!("[{}]", fields.join(",")));
+    if let Some(v) = o.get("type") {
+        let t = crate::multi_match::MultiMatchType::parse(&option_text(v)?).ok()?;
+        if t != crate::multi_match::MultiMatchType::BestFields {
+            f.field("type", string(t.preferred_name()));
+        }
+    }
+    if let Some(op) = option_and(o.get("operator"))? {
+        f.field("operator", op);
+    }
+    if let Some(a) = o.get("analyzer") {
+        f.field("analyzer", string(&option_text(a)?));
+    }
+    if let Some(v) = o.get("slop") {
+        let n = option_int(Q, "slop", v)?;
+        if n != 0 {
+            f.field("slop", n.to_string());
+        }
+    }
+    if let (true, Some(v)) = (built, o.get("fuzziness")) {
+        f.field("fuzziness", option_fuzziness(Q, v)?);
+    }
+    if let Some(v) = o.get("prefix_length") {
+        let n = option_int(Q, "prefix_length", v)?;
+        if n != 0 {
+            f.field("prefix_length", n.to_string());
+        }
+    }
+    if let Some(v) = o.get("max_expansions") {
+        let n = option_int(Q, "max_expansions", v)?;
+        if n != 50 {
+            f.field("max_expansions", n.to_string());
+        }
+    }
+    for key in ["minimum_should_match", "fuzzy_rewrite"] {
+        if let Some(v) = o.get(key).filter(|v| !v.is_null()) {
+            f.field(key, string(&option_text(v)?));
+        }
+    }
+    if let Some(v) = o.get("tie_breaker") {
+        f.field("tie_breaker", java_float(crate::dsl::boost_value(Q, v).ok()?));
+    }
+    if let (true, Some(v)) = (built, o.get("lenient")) {
+        f.field("lenient", option_bool(Q, "lenient", v)?.to_string());
+    }
+    if let Some(all) = option_all(o.get("zero_terms_query"))? {
+        f.field("zero_terms_query", all);
+    }
+    if let Some(v) = o.get("auto_generate_synonyms_phrase_query") {
+        if !option_bool(Q, "auto_generate_synonyms_phrase_query", v)? {
+            f.field("auto_generate_synonyms_phrase_query", "false".into());
+        }
+    }
+    if let (true, Some(v)) = (built, o.get("fuzzy_transpositions")) {
+        if !option_bool(Q, "fuzzy_transpositions", v)? {
+            f.field("fuzzy_transpositions", "false".into());
+        }
+    }
+    boost_and_name(&mut f, o, stage, false)?;
+    Some(f.done())
 }
 
 fn match_phrase(body: &Value, stage: Stage) -> Option<String> {
