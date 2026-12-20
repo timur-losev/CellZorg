@@ -4,7 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestUpdateAction.java
-//   server/src/main/java/org/elasticsearch/action/update/UpdateRequest.java (PARSER, validate, setters)
+//   server/src/main/java/org/elasticsearch/action/update/UpdateRequest.java (PARSER, validate, setters, toString)
 //   server/src/main/java/org/elasticsearch/action/update/TransportUpdateAction.java
 //     (doExecute, AsyncSingleAction.doStart, resolveRequest, shards, shardOperation,
 //     handleUpdateFailureWithRetry)
@@ -48,9 +48,9 @@ use crate::action::{Node, Resolved};
 use crate::admin::body_parse_error;
 use crate::aliases::{expect_start_object, unknown_field, xcp, Cursor, Kind};
 use crate::documents::{
-    check_if_primary_term, check_if_seq_no, execute_writes, index_not_found_because, is_date_math, long_value, parse_refresh,
-    parse_routing, parse_version, shard_get, url_encode, ItemOutcome, RefreshPolicy, VersionType, WriteItem, MATCH_ANY,
-    UNASSIGNED_PRIMARY_TERM,
+    check_if_primary_term, check_if_seq_no, execute_writes, index_not_found_because, index_request_string, is_date_math, long_value,
+    parse_refresh, parse_routing, parse_version, request_timeout, shard_get, url_encode, ActiveShardWait, ItemOutcome, RefreshPolicy,
+    VersionType, WriteItem, MATCH_ANY, UNASSIGNED_PRIMARY_TERM,
 };
 use crate::http::Response;
 use crate::json::{java_double, string};
@@ -142,6 +142,25 @@ impl UpdateRequest {
     }
 
     /// The upsert document, if any.
+    /// UpdateRequest.toString, as a shard request a refusal names prints
+    /// it (None with a script: Script.toString prints options and params,
+    /// which are not kept here). The doc and the upsert are index
+    /// requests without an index or an id.
+    pub(crate) fn to_java_string(&self, index: &str) -> Option<String> {
+        if self.script.is_some() {
+            return None;
+        }
+        let mut res = format!("update {{[{index}][{}], doc_as_upsert[{}]", self.id, self.doc_as_upsert);
+        if let Some((doc, _)) = &self.doc {
+            res.push_str(&format!(", doc[{}]", index_request_string("null", None, doc)));
+        }
+        if let Some(upsert) = &self.upsert {
+            res.push_str(&format!(", upsert[{}]", index_request_string("null", None, upsert)));
+        }
+        res.push_str(&format!(", scripted_upsert[{}], detect_noop[{}]}}", self.scripted_upsert, self.detect_noop));
+        Some(res)
+    }
+
     pub(crate) fn has_upsert(&self) -> bool {
         self.upsert.is_some()
     }
@@ -285,7 +304,7 @@ pub fn update_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let mut r = UpdateRequest::new(req.param("index").unwrap_or_default(), req.param("id").unwrap_or_default());
     r.routing = parse_routing(req)?;
     r.doc_routing = r.routing.clone();
-    let _timeout = req.param_as_time("timeout")?;
+    let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
     let wait_for = match req.param("wait_for_active_shards") {
         Some(w) => Some(parse_active_shard_count(&w)?),
@@ -329,14 +348,14 @@ pub fn update_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
     }
-    execute(node, r, refresh, wait_for)
+    execute(node, r, refresh, &ActiveShardWait { count: wait_for, timeout_ms, timeout })
 }
 
 // ------------------------------------------------------- transport action
 
 /// TransportUpdateAction.doExecute + AsyncSingleAction + shardOperation
 /// with its retries.
-fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait_for: Option<i32>) -> Result<Response, EsException> {
+fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait: &ActiveShardWait) -> Result<Response, EsException> {
     if r.require_alias && !Project::from_node(node).is_ok_and(|p| p.has_alias(&r.index)) {
         return Err(index_not_found_because(&r.index, &format!("[require_alias] request flag is [true] and [{}] is not an alias", r.index)));
     }
@@ -354,7 +373,7 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait_for: 
     svc.check_update_routing()?;
     let mut retry_count = 0;
     loop {
-        match shard_operation(node, &r, &svc, refresh, wait_for) {
+        match shard_operation(node, &r, &svc, refresh, wait) {
             Err(Failure::Write(e)) if e.error_type == "version_conflict_engine_exception" && retry_count < r.retry_on_conflict => {
                 retry_count += 1;
             }
@@ -533,7 +552,7 @@ fn shard_operation(
     r: &UpdateRequest,
     svc: &Arc<IndexService>,
     refresh: RefreshPolicy,
-    wait_for: Option<i32>,
+    wait: &ActiveShardWait,
 ) -> Result<Response, Failure> {
     match prepare(r, svc).map_err(Failure::Get)? {
         Prepared::Noop { version, seq_no, primary_term, get } => {
@@ -552,7 +571,7 @@ fn shard_operation(
         Prepared::Index(item) => {
             // the get result reads the source written back as an ordered map
             let source = item.source.clone();
-            let outcome = write(node, item, refresh, wait_for)?;
+            let outcome = write(node, item, refresh, wait)?;
             respond(r, outcome, &source)
         }
     }
@@ -560,12 +579,12 @@ fn shard_operation(
 
 /// toSingleItemBulkRequest: the write as a one-item bulk (BulkRequest
 /// validation first).
-fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait_for: Option<i32>) -> Result<ItemOutcome, Failure> {
+fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait: &ActiveShardWait) -> Result<ItemOutcome, Failure> {
     let errors = item.validate();
     if !errors.is_empty() {
         return Err(Failure::Write(EsException::validation(&errors)));
     }
-    let mut outcomes = execute_writes(node, vec![item], refresh, wait_for);
+    let mut outcomes = execute_writes(node, vec![item], refresh, wait);
     let outcome = outcomes.pop().expect("one item");
     if let Err(e) = &outcome.result {
         return Err(Failure::Write(e.clone()));

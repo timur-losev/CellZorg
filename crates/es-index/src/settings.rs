@@ -3,7 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
-//   libs/core/src/main/java/org/elasticsearch/core/TimeValue.java (parseTimeValue)
+//   libs/core/src/main/java/org/elasticsearch/core/TimeValue.java (parseTimeValue, toString)
 //   server/src/main/java/org/elasticsearch/common/settings/Setting.java
 //     (get: "Failed to parse value", parseInt bounds, timeSetting)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java
@@ -109,11 +109,67 @@ pub type TimeMillis = i64;
 
 /// TimeValue.parseTimeValue(sValue, settingName)
 pub fn parse_time_value(value: &str, setting: &str) -> Result<TimeMillis, EsException> {
+    let (duration, nanos_per_unit) = parse_time_parts(value, setting)?;
+    Ok((duration as i128 * nanos_per_unit / 1_000_000).clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+}
+
+/// TimeValue.toString of TimeValue.parseTimeValue(sValue, settingName):
+/// toHumanReadableString(1), the largest unit the value reaches with one
+/// decimal at most, a negative duration as its bare number.
+pub fn time_value_string(value: &str, setting: &str) -> Result<String, EsException> {
+    let (duration, nanos_per_unit) = parse_time_parts(value, setting)?;
+    Ok(human_readable_time(duration, nanos_per_unit))
+}
+
+/// TimeValue.toHumanReadableString(1) of `duration` units of
+/// `nanos_per_unit` nanoseconds each.
+fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
+    if duration < 0 {
+        return duration.to_string();
+    }
+    // TimeUnit.toNanos saturates
+    let nanos = (duration as i128 * nanos_per_unit).min(i64::MAX as i128) as i64;
+    if nanos == 0 {
+        return "0s".to_string();
+    }
+    const C1: i64 = 1_000;
+    const C2: i64 = C1 * 1_000;
+    const C3: i64 = C2 * 1_000;
+    const C4: i64 = C3 * 60;
+    const C5: i64 = C4 * 60;
+    const C6: i64 = C5 * 24;
+    let (divisor, suffix) = [(C6, "d"), (C5, "h"), (C4, "m"), (C3, "s"), (C2, "ms"), (C1, "micros")]
+        .into_iter()
+        .find(|(c, _)| nanos >= *c)
+        .unwrap_or((1, "nanos"));
+    format_decimal(nanos as f64 / divisor as f64, 1) + suffix
+}
+
+/// TimeValue.formatDecimal: Double.toString's digits cut to
+/// `fraction_pieces` decimals (trailing zeros and a zero fraction
+/// dropped), an exponent kept.
+fn format_decimal(value: f64, fraction_pieces: usize) -> String {
+    let p = es_data::java_fmt::java_double(value);
+    let ix = p.find('.').map_or(0, |i| i + 1);
+    let ex = p.find('E');
+    let fraction_end = ex.unwrap_or_else(|| (ix + fraction_pieces).min(p.len()));
+    let fraction_value = p.get(ix..fraction_end).and_then(|f| f.parse::<i64>().ok()).unwrap_or(0);
+    let tail = ex.map_or("", |e| &p[e..]);
+    if fraction_value == 0 || fraction_pieces == 0 {
+        return format!("{}{tail}", &p[..ix - 1]);
+    }
+    let fractions: String = p[ix..fraction_end].chars().take(fraction_pieces).collect();
+    format!("{}{}{tail}", &p[..ix], fractions.trim_end_matches('0'))
+}
+
+/// TimeValue.parseTimeValue as its parts: the duration and the
+/// nanoseconds of its unit (-1 and zero without a unit count as
+/// milliseconds).
+fn parse_time_parts(value: &str, setting: &str) -> Result<(i64, i128), EsException> {
     let normalized = value.to_lowercase();
     let normalized = normalized.trim_matches(|c: char| c <= ' ');
-    let unit = |suffix: &str, nanos_per_unit: i128| -> Result<TimeMillis, EsException> {
-        let n = parse_time_number(value, normalized, suffix, setting)?;
-        Ok((n as i128 * nanos_per_unit / 1_000_000).clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+    let unit = |suffix: &str, nanos_per_unit: i128| -> Result<(i64, i128), EsException> {
+        Ok((parse_time_number(value, normalized, suffix, setting)?, nanos_per_unit))
     };
     if normalized.ends_with("nanos") {
         unit("nanos", 1)
@@ -131,9 +187,9 @@ pub fn parse_time_value(value: &str, setting: &str) -> Result<TimeMillis, EsExce
     } else if normalized.ends_with('d') {
         unit("d", 86_400_000_000_000)
     } else if is_minus_one(normalized) {
-        Ok(-1)
+        Ok((-1, 1_000_000))
     } else if !normalized.is_empty() && normalized.bytes().all(|b| b == b'0') {
-        Ok(0)
+        Ok((0, 1_000_000))
     } else {
         Err(EsException::illegal_argument(format!(
             "failed to parse setting [{setting}] with value [{value}] as a time value: unit is missing or unrecognized"
@@ -1592,6 +1648,29 @@ mod tests {
         assert_eq!(e.caused_by.unwrap().reason, "For input string: \"1.5\"");
         assert_eq!(parse_time_value("xs", "k").unwrap_err().reason, "failed to parse [xs]");
         assert!(parse_time_value("-2", "k").unwrap_err().reason.ends_with("unit is missing or unrecognized"));
+    }
+
+    #[test]
+    fn time_values_print_like_elasticsearch() {
+        let printed = |v: &str| time_value_string(v, "timeout").unwrap();
+        assert_eq!(printed("1m"), "1m");
+        assert_eq!(printed("60s"), "1m");
+        assert_eq!(printed("90s"), "1.5m");
+        assert_eq!(printed("1000ms"), "1s");
+        assert_eq!(printed("1500ms"), "1.5s");
+        assert_eq!(printed("1450ms"), "1.4s");
+        assert_eq!(printed("1999ms"), "1.9s");
+        assert_eq!(printed("100ms"), "100ms");
+        assert_eq!(printed("1500micros"), "1.5ms");
+        assert_eq!(printed("999nanos"), "999nanos");
+        assert_eq!(printed("36h"), "1.5d");
+        assert_eq!(printed("0"), "0s");
+        assert_eq!(printed("0ms"), "0s");
+        assert_eq!(printed("-1"), "-1");
+        assert_eq!(printed("-1s"), "-1");
+        assert_eq!(printed("100000d"), "100000d");
+        // the nanoseconds saturate at Long.MAX_VALUE
+        assert_eq!(printed("100000000d"), "106751.9d");
     }
 
     #[test]

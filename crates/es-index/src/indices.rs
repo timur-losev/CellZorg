@@ -1575,25 +1575,6 @@ impl IndicesService {
         // ProjectMetadata.withAddedIndex
         check_new_index_aliases(&meta, |n| self.get(n).is_some() || self.foreign.contains_key(n), &streams)?;
         validate_project(&self.alias_holders(&self.owned_metadata(Some(&meta), &[])), &streams)?;
-        // only the primary ever becomes active here: ALL is satisfiable
-        // without replicas, any count above one never is (Elasticsearch
-        // would create the index, then answer shards_acknowledged false once
-        // the wait timed out; a timeout of zero or less gives up at once)
-        // ALL counts the copies the index has once its replicas expanded
-        let final_replicas = match settings.auto_expand {
-            Some(ae) => ae.desired_replicas(MATCHING_DATA_NODES),
-            None => settings.replicas as i32,
-        };
-        let needs_more = match req.wait_for_active_shards {
-            None | Some(0) | Some(1) => false,
-            Some(-1) => final_replicas > 0,
-            Some(_) => true,
-        };
-        if needs_more && req.ack_timeout.unwrap_or(30_000) > 0 {
-            return Err(EsException::not_supported(
-                "waiting for more than one active shard copy is not supported yet (replicas stay unassigned)",
-            ));
-        }
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // the master publishes the new index (3) before any shard exists

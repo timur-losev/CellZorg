@@ -1,0 +1,492 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-5",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-6",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-7",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-8",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-9",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-10",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-11",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1?wait_for_active_shards=all&timeout=300ms"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-2?wait_for_active_shards=all&timeout=300ms",
+  "body": {
+   "settings": {
+    "index.auto_expand_replicas": "0-1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-3?wait_for_active_shards=2&timeout=200ms"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-4?wait_for_active_shards=all&timeout=0"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-5?wait_for_active_shards=all&timeout=300ms",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-6?wait_for_active_shards=1&timeout=0"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-7?wait_for_active_shards=3&timeout=200ms",
+  "body": {
+   "settings": {
+    "number_of_replicas": 2,
+    "number_of_shards": 2
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-8?wait_for_active_shards=all&timeout=-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-9?wait_for_active_shards=all&timeout=200ms",
+  "body": {
+   "settings": {
+    "index.auto_expand_replicas": "1-2"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-10?wait_for_active_shards=4&timeout=200ms"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-10?wait_for_active_shards=none",
+  "body": {
+   "settings": {
+    "number_of_shards": 3
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-11?wait_for_active_shards=index-setting&timeout=200ms",
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-wa-1,zz-wa-2,zz-wa-5,zz-wa-9/_settings/index.number_of_replicas"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/0?refresh=true",
+  "compare": false,
+  "body": {
+   "a": 0
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_alias/zz-wa-al",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/1?wait_for_active_shards=all&timeout=200ms",
+  "body": {
+   "a": 1,
+   "s": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/1?wait_for_active_shards=all&timeout=0",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/1?wait_for_active_shards=all&timeout=-1",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/1?wait_for_active_shards=all&timeout=1500ms&refresh=true",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/1?wait_for_active_shards=2&timeout=100ms&refresh=wait_for",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_create/2?wait_for_active_shards=2&timeout=100ms",
+  "body": {
+   "b": [
+    1,
+    2
+   ],
+   "c": {
+    "d": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/2?wait_for_active_shards=3&timeout=100ms&op_type=create",
+  "body": {
+   "b": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/3?wait_for_active_shards=1&timeout=100ms",
+  "body": {
+   "a": 3
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/4?wait_for_active_shards=0&timeout=100ms",
+  "body": {
+   "a": 4
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/5?wait_for_active_shards=index-setting&timeout=100ms",
+  "body": {
+   "a": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-5/_doc/1?wait_for_active_shards=all&timeout=30s",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-al/_doc/6?wait_for_active_shards=all&timeout=100ms&routing=r",
+  "body": {
+   "a": 6
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/7?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "long": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/7?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "long": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/8?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "u": "é中"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-1/_doc/0?wait_for_active_shards=all&timeout=100ms"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-1/_doc/missing?wait_for_active_shards=all&timeout=100ms&refresh=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_update/0?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "doc": {
+    "b": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_update/0?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "doc": {
+    "a": 0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_update/9?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "doc": {
+    "b": 1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_update/9?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "doc": {
+    "b": 1
+   },
+   "upsert": {
+    "u": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_update/9?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "doc": {
+    "b": 1
+   },
+   "doc_as_upsert": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/10?wait_for_active_shards=all&timeout=bogus",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/10?wait_for_active_shards=bogus&timeout=1s",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/10?wait_for_active_shards=-2&timeout=1s",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/10?wait_for_active_shards=all&timeout=1.5s",
+  "body": {
+   "a": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/11?wait_for_active_shards=all&timeout=100ms",
+  "raw": "/* c */ {\"a\": 11}"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/12?wait_for_active_shards=all&timeout=100ms",
+  "raw": "{\n  \"a\" : 12 ,  \"z\": [ 1.50, 2e3 ]\n}"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_bulk?wait_for_active_shards=all&timeout=200ms",
+  "raw": "{\"index\":{\"_id\":\"20\"}}\n{\"a\":20}\n{\"delete\":{\"_id\":\"0\"}}\n{\"create\":{\"_index\":\"zz-wa-3\",\"_id\":\"21\"}}\n{\"a\":21}\n{\"index\":{\"_index\":\"zz-wa-5\",\"_id\":\"22\"}}\n{\"a\":22}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?wait_for_active_shards=all&timeout=100ms&refresh=true",
+  "raw": "{\"update\":{\"_index\":\"zz-wa-1\",\"_id\":\"0\"}}\n{\"doc\":{\"b\": 1.0, \"c\": [true,null]},\"doc_as_upsert\":true,\"detect_noop\":false}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?wait_for_active_shards=all&timeout=100ms",
+  "raw": "{\"update\":{\"_index\":\"zz-wa-1\",\"_id\":\"30\"}}\n{\"doc\":{\"b\":1},\"upsert\":{\"u\": 1}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?wait_for_active_shards=all&timeout=100ms",
+  "raw": "{\"update\":{\"_index\":\"zz-wa-al\",\"_id\":\"31\",\"routing\":\"q\"}}\n{\"upsert\":{\"u\":1},\"doc\":{\"x\":\"y\"},\"scripted_upsert\":false}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?wait_for_active_shards=2&timeout=100ms&refresh=wait_for",
+  "raw": "{\"delete\":{\"_index\":\"zz-wa-1\",\"_id\":\"32\"}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-10/_bulk?wait_for_active_shards=all&timeout=100ms",
+  "raw": "{\"index\":{\"_id\":\"a\"}}\n{\"a\":1}\n{\"index\":{\"_id\":\"b\"}}\n{\"a\":2}\n{\"index\":{\"_id\":\"c\"}}\n{\"a\":3}\n{\"index\":{\"_id\":\"d\"}}\n{\"a\":4}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_bulk?wait_for_active_shards=all&timeout=100ms",
+  "raw": "{\"index\":{\"_id\":\"40\"}}\n{\"a\":40}\n{\"index\":{\"_id\":\"\"}}\n{\"a\":41}\n{\"index\":{\"_index\":\"zz-wa-nope\",\"_id\":\"42\",\"require_alias\":true}}\n{\"a\":42}\n"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_block/write",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_doc/50?wait_for_active_shards=all&timeout=100ms",
+  "body": {
+   "a": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-wa-1/_bulk?wait_for_active_shards=all&timeout=100ms",
+  "raw": "{\"index\":{\"_id\":\"51\"}}\n{\"a\":51}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk",
+  "raw": "{\"index\":{\"_index\":\"zz-wa-al\",\"_id\":\"52\"}}\n{\"a\":52}\n{\"delete\":{\"_index\":\"zz-wa-al\",\"_id\":\"0\"}}\n{\"update\":{\"_index\":\"zz-wa-al\",\"_id\":\"0\"}}\n{\"doc\":{\"b\":2}}\n{\"index\":{\"_index\":\"zz-wa-5\",\"_id\":\"53\"}}\n{\"a\":53}\n"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-wa-1/_settings",
+  "compare": false,
+  "body": {
+   "index.blocks.write": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-wa-1/_count"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-wa-1/_doc/3"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-wa-1/_doc/1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-5",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-6",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-7",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-8",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-9",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-10",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-wa-11",
+  "compare": false
+ }
+]

@@ -31,7 +31,13 @@
 //   server/src/main/java/org/elasticsearch/action/get/GetResponse.java, index/get/GetResult.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/get/ShardGetService.java (stored fields: fetch_doc_fields.rs)
 //   server/src/main/java/org/elasticsearch/action/support/replication/TransportReplicationAction.java,
-//     TransportWriteAction.java (ReroutePhase: WRITE blocks fail a shard request)
+//     TransportWriteAction.java (ReroutePhase: WRITE blocks fail a shard request; retries until
+//     the request's timeout), ReplicationOperation.java (checkActiveShardCount),
+//     ReplicationRequest.java (DEFAULT_TIMEOUT)
+//   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (enoughShardsActive, toString)
+//   server/src/main/java/org/elasticsearch/action/UnavailableShardsException.java (buildMessage)
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkShardRequest.java (toString)
+//   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java (toString), DeleteRequest.java (toString)
 //   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java
 //     (checkRequestBlock: READ)
 //   server/src/main/java/org/elasticsearch/action/support/WriteRequest.java (RefreshPolicy.parse)
@@ -43,7 +49,8 @@
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java (parseFromRestRequest)
 //   server/src/main/java/org/elasticsearch/index/IndexNotFoundException.java (require_alias message)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkOperation.java (groupRequestsByShards,
-//     addFailureIfRequiresAliasAndAliasIsMissing, ConcreteIndices.resolveIfAbsent)
+//     addFailureIfRequiresAliasAndAliasIsMissing, ConcreteIndices.resolveIfAbsent, a failed
+//     shard request's items naming the index as requested)
 //   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java,
 //     action/get/TransportGetAction.java (resolveRequest: alias routing)
 //
@@ -71,7 +78,8 @@ use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::index_templates::{index_not_found_named, patterns_string, ComposableIndexTemplate};
 use es_index::indices::{CreateIndexRequest, IndexService};
-use es_index::settings::parse_active_shard_count;
+use es_index::byte_size::{ByteSizeValue, Unit as ByteUnit};
+use es_index::settings::{parse_active_shard_count, parse_time_value, time_value_string};
 use es_index::shard::now_millis;
 use es_index::uuids::{base64_k_ordered_uuid, base64_uuid};
 
@@ -351,21 +359,98 @@ pub(crate) fn index_not_found_because(index: &str, why: &str) -> EsException {
     EsException::new("index_not_found_exception", format!("no such index [{index}] and {why}"), 404).with_index(index, "_na_")
 }
 
-/// Check the wait_for_active_shards demand against the copies an index
-/// can ever have active here (its primary only).
-fn check_active_shards(wait_for: Option<i32>, svc: &IndexService) -> Result<(), EsException> {
-    let needs_more = match wait_for {
-        None | Some(0) | Some(1) => false,
-        Some(-1) => svc.number_of_replicas() > 0,
-        Some(_) => true,
-    };
-    if needs_more {
-        return Err(EsException::not_supported(format!(
-            "waiting for more than one active shard copy of [{}] is not supported yet (replicas stay unassigned)",
-            svc.name()
-        )));
+/// A write request's wait_for_active_shards and timeout
+/// (ReplicationRequest.waitForActiveShards and timeout).
+pub struct ActiveShardWait {
+    /// None: DEFAULT, the index's index.write.wait_for_active_shards (one
+    /// copy, the only value here); -1: ALL; 0: NONE
+    pub count: Option<i32>,
+    pub timeout_ms: i64,
+    /// the timeout as TimeValue.toString prints it
+    pub timeout: String,
+}
+
+/// RestRequest.paramAsTime("timeout", ReplicationRequest.DEFAULT_TIMEOUT):
+/// the timeout in milliseconds and as TimeValue prints it.
+pub(crate) fn request_timeout(req: &RestRequest) -> Result<(i64, String), EsException> {
+    match req.param("timeout") {
+        None => Ok((60_000, "1m".to_string())),
+        Some(v) => Ok((parse_time_value(&v, "timeout")?, time_value_string(&v, "timeout")?)),
     }
-    Ok(())
+}
+
+/// ReplicationOperation.checkActiveShardCount on a shard of `copies`
+/// copies of which only the primary is ever active here: None when
+/// enough are, else the reason.
+fn active_shard_count_failure(count: Option<i32>, copies: u32) -> Option<String> {
+    let (enough, shown, needed) = match count {
+        None | Some(0) => return None,
+        Some(-1) => (copies == 1, "ALL".to_string(), copies.to_string()),
+        Some(n) => (n <= 1, n.to_string(), n.to_string()),
+    };
+    (!enough).then(|| format!("Not enough active copies to meet shard count of [{shown}] (have 1, needed {needed})."))
+}
+
+/// IndexRequest.toString: a source of up to MAX_SOURCE_LENGTH_IN_TOSTRING
+/// (2kb) bytes as XContentHelper.convertToJson gives it back (a JSON
+/// source as sent; one not detected as any content type fails there and
+/// prints as `_na_`).
+pub(crate) fn index_request_string(index: &str, id: Option<&str>, source: &[u8]) -> String {
+    let shown = if source.len() > 2048 {
+        let actual = ByteSizeValue::of(source.len() as i64, ByteUnit::Bytes).map(|b| b.to_java_string()).unwrap_or_default();
+        format!("n/a, actual length: [{actual}], max length: 2kb")
+    } else if detected_as_json(source) {
+        // BytesReference.utf8ToString (malformed input replaced)
+        String::from_utf8_lossy(source).into_owned()
+    } else {
+        "_na_".to_string()
+    };
+    format!("index {{[{index}][{}], source[{shown}]}}", id.unwrap_or("null"))
+}
+
+/// DocWriteRequest.toString of a shard request's item, which names the
+/// index as requested (None: an update with a script, whose
+/// Script.toString prints options and params that are not kept here).
+fn write_request_string(item: &WriteItem, index: &str) -> Option<String> {
+    let id = item.id.as_deref().unwrap_or("null");
+    match &item.update {
+        Some(update) => update.to_java_string(index),
+        None if item.delete => Some(format!("delete {{[{index}][{id}]}}")),
+        None => Some(index_request_string(index, item.id.as_deref(), &item.source)),
+    }
+}
+
+/// UnavailableShardsException for a shard request short of active copies:
+/// "[index][shard] reason Timeout: [t], request: [BulkShardRequest.toString]".
+fn unavailable_shards(
+    index: &str,
+    shard: u32,
+    reason: &str,
+    wait: &ActiveShardWait,
+    list: &[(usize, WriteItem, i64, String)],
+    refresh: RefreshPolicy,
+) -> EsException {
+    let items = match list {
+        [(_, item, _, requested)] => match write_request_string(item, requested) {
+            Some(s) => s + "]",
+            None => {
+                return EsException::not_supported(
+                    "waiting for active shard copies in a shard request of one scripted update is not supported yet",
+                )
+            }
+        },
+        _ => format!("{}] requests", list.len()),
+    };
+    let refresh = match refresh {
+        RefreshPolicy::None => "",
+        RefreshPolicy::Immediate => " and a refresh",
+        RefreshPolicy::WaitUntil => " blocking until refresh",
+    };
+    let message = format!(
+        "[{index}][{shard}] {reason} Timeout: [{}], request: [BulkShardRequest [[{index}][{shard}]] containing [{items}{refresh}]",
+        wait.timeout
+    );
+    EsException::new("unavailable_shards_exception", message, 503)
 }
 
 /// What this node cannot do yet for an item that reached its index.
@@ -536,7 +621,7 @@ pub fn execute_writes(
     node: &Node,
     items: Vec<WriteItem>,
     refresh: RefreshPolicy,
-    wait_for_active_shards: Option<i32>,
+    wait: &ActiveShardWait,
 ) -> Vec<ItemOutcome> {
     let creation_failures = auto_create_missing(node, &items);
     // the cluster state the items resolve against, once created indices
@@ -544,8 +629,9 @@ pub fn execute_writes(
     let mut project: Option<Option<Project>> = None;
     let mut project = move || -> Option<Project> { project.get_or_insert_with(|| Project::from_node(node).ok()).clone() };
     let mut outcomes: Vec<Option<ItemOutcome>> = Vec::new();
-    // shard requests: (service, shard id, [(item position, item, generated timestamp)])
-    let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64)>)> = Vec::new();
+    // shard requests: (service, shard id, [(item position, item, generated
+    // timestamp, the index as requested)])
+    let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64, String)>)> = Vec::new();
     for item in items {
         let pos = outcomes.len();
         let fail = |item: &WriteItem, e: EsException| ItemOutcome {
@@ -654,16 +740,13 @@ pub fn execute_writes(
                 continue;
             }
         };
-        if let Err(e) = check_active_shards(wait_for_active_shards, &svc) {
-            outcomes.push(Some(fail(&item, e)));
-            continue;
-        }
         outcomes.push(None);
         // IndexRequest.autoGenerateId
         let mut item = item;
         // the shard request answers for the concrete index, with the
-        // routing an alias may have set
-        item.index = svc.name().to_string();
+        // routing an alias may have set; a failure of the whole shard
+        // request names the index as requested (BulkItemRequest.index())
+        let requested = std::mem::replace(&mut item.index, svc.name().to_string());
         item.routing = routing;
         let mut timestamp = UNSET_AUTO_GENERATED_TIMESTAMP;
         let shard = match time_series_route {
@@ -684,21 +767,37 @@ pub fn execute_writes(
             }
         };
         match groups.iter_mut().find(|(s, id, _)| Arc::ptr_eq(s, &svc) && *id == shard) {
-            Some((_, _, list)) => list.push((pos, item, timestamp)),
-            None => groups.push((svc, shard, vec![(pos, item, timestamp)])),
+            Some((_, _, list)) => list.push((pos, item, timestamp, requested)),
+            None => groups.push((svc, shard, vec![(pos, item, timestamp, requested)])),
         }
     }
 
+    // TransportReplicationAction.ReroutePhase (TransportWriteAction checks
+    // WRITE blocks): a blocked index fails the whole shard request. Then
+    // ReplicationOperation.checkActiveShardCount, retried until the
+    // request's timeout: only primaries ever become active here, so a
+    // shard request short of copies waits the timeout out (a timeout of
+    // zero or less gives up at once) and fails. The shard requests run
+    // concurrently in Elasticsearch: one wait covers them all.
+    let checks: Vec<(Option<EsException>, Option<String>)> = groups
+        .iter()
+        .map(|(svc, _, _)| match index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
+            Some(e) => (Some(e), None),
+            None => (None, active_shard_count_failure(wait.count, 1 + svc.number_of_replicas())),
+        })
+        .collect();
+    if wait.timeout_ms > 0 && checks.iter().any(|(_, short)| short.is_some()) {
+        std::thread::sleep(std::time::Duration::from_millis(wait.timeout_ms as u64));
+    }
     // Elasticsearch runs the shard requests concurrently; here they run
     // one after the other, in the order their first item came
-    for (svc, shard, list) in groups {
-        // TransportReplicationAction.ReroutePhase (TransportWriteAction
-        // checks WRITE blocks): a blocked index fails the whole shard request
-        if let Some(e) = index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
-            for (pos, item, _) in list {
+    for ((svc, shard, list), (blocked, short)) in groups.into_iter().zip(checks) {
+        let failure = blocked.or_else(|| short.map(|reason| unavailable_shards(svc.name(), shard, &reason, wait, &list, refresh)));
+        if let Some(e) = failure {
+            for (pos, item, _, requested) in list {
                 outcomes[pos] = Some(ItemOutcome {
                     op: item.op_name(),
-                    index: item.index,
+                    index: requested,
                     id: item.id,
                     routing: item.routing,
                     result: Err(e.clone()),
@@ -767,7 +866,7 @@ pub fn execute_writes(
             Ok(f) => (f, None),
             Err(e) => (false, Some(e)),
         };
-        for (((pos, item, _), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
+        for (((pos, item, _, _), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
             // Engine.IndexResult's id: the request's, else the one the
             // document's parse derived (a failure after the parse names it)
             let id = item.id.clone().or(parsed_id);
@@ -884,7 +983,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     item.routing = parse_routing(req)?;
     item.pipeline = req.param("pipeline");
     item.source = source;
-    let _timeout = req.param_as_time("timeout")?;
+    let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
     item.version = parse_version(req)?;
     if let Some(vt) = req.param("version_type") {
@@ -921,7 +1020,8 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     if !include_source_on_error {
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
-    let mut outcome = execute_writes(node, vec![item], refresh, wait_for);
+    let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
+    let mut outcome = execute_writes(node, vec![item], refresh, &wait);
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
@@ -954,7 +1054,7 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     item.delete = true;
     item.id = req.param("id");
     item.routing = routing;
-    let _timeout = req.param_as_time("timeout")?;
+    let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
     item.version = parse_version(req)?;
     if let Some(vt) = req.param("version_type") {
@@ -972,7 +1072,8 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
     }
-    let mut outcome = execute_writes(node, vec![item], refresh, wait_for);
+    let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
+    let mut outcome = execute_writes(node, vec![item], refresh, &wait);
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
@@ -1630,7 +1731,7 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     };
     let require_alias = req.param_as_bool("require_alias", false)?;
     let require_data_stream = req.param_as_bool("require_data_stream", false)?;
-    let _timeout = req.param_as_time("timeout")?;
+    let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
     let include_source_on_error = req.param_as_bool("include_source_on_error", true)?;
     let content = req.required_content()?;
@@ -1664,7 +1765,8 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     if !include_source_on_error {
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
-    let outcomes = execute_writes(node, parsed, refresh, wait_for);
+    let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
+    let outcomes = execute_writes(node, parsed, refresh, &wait);
     let errors = outcomes.iter().any(|o| o.result.is_err());
     let items: Vec<String> = outcomes.iter().map(ItemOutcome::bulk_item).collect();
     Ok(Response::json(

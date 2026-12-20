@@ -9,6 +9,8 @@
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (map(): HashMaps)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/flush/FlushRequest.java (validate)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/CreateIndexResponse.java
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
+//     (createIndex: the wait for active shards after an acknowledged creation)
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestDeleteIndexAction.java
 //   server/src/main/java/org/elasticsearch/action/support/DestructiveOperations.java
 //   server/src/main/java/org/elasticsearch/action/admin/indices/delete/{DeleteIndexRequest,TransportDeleteIndexAction}.java
@@ -199,12 +201,18 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     }
     let indices = node.indices_service()?;
     let started = std::time::Instant::now();
-    indices.create_index(&create, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
+    let svc = indices.create_index(&create, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
     let acknowledged = crate::ack::acknowledged(ack_timeout, true, started.elapsed());
     // MetadataCreateIndexService.createIndex: an acknowledged creation then
-    // waits for its new copies (a count they cannot meet was refused above
-    // unless the timeout gives up at once)
-    let shards = acknowledged && crate::ack::shards_acknowledged(wait_for == Some(0), true, true, ack_timeout);
+    // waits for its new copies. Only the primary ever becomes active on
+    // this node: ALL is met once the replicas expanded to none, a count
+    // above one copy never is, and the wait runs the timeout out.
+    let reachable = match wait_for {
+        None | Some(0) | Some(1) => true,
+        Some(-1) => svc.number_of_replicas() == 0,
+        Some(_) => false,
+    };
+    let shards = acknowledged && crate::ack::shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout);
     Ok(Response::json(
         200,
         format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{shards},"index":{}}}"#, string(&create.name)),
