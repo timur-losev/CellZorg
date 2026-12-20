@@ -21568,7 +21568,6 @@
   "mask": [
    "\"took\"\\s*:\\s*\\d+"
   ],
-  "compare": false,
   "root_cause_only": true
  },
  {

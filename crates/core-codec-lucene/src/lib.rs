@@ -55,6 +55,7 @@ pub mod regexp;
 pub mod rewrite;
 pub mod search;
 pub mod sloppy_phrase;
+pub mod spans;
 pub mod segment_info;
 pub mod simple_query_parser;
 pub mod stored_fields;

@@ -1,0 +1,2672 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-spg",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-spg",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "g": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "ny, new york",
+        "nyc, new york city",
+        "usa, united states of america",
+        "wtf, what the fudge",
+        "lol => laughing out loud",
+        "sf, san francisco",
+        "ai, artificial intelligence",
+        "big apple => new york"
+       ]
+      },
+      "g2": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "ny, new york",
+        "nyc, new york city",
+        "sf, san francisco",
+        "ai, artificial intelligence"
+       ]
+      },
+      "stop_en": {
+       "type": "stop",
+       "stopwords": [
+        "the",
+        "of",
+        "a"
+       ]
+      }
+     },
+     "analyzer": {
+      "ga": {
+       "type": "custom",
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "g"
+       ]
+      },
+      "gstop": {
+       "type": "custom",
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "stop_en",
+        "g2"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "search_analyzer": "ga"
+     },
+     "s": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "gstop"
+     },
+     "np": {
+      "type": "text",
+      "index_options": "freqs",
+      "search_analyzer": "ga"
+     },
+     "nn": {
+      "type": "text",
+      "norms": false,
+      "search_analyzer": "ga"
+     },
+     "k": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"1\"}}\n{\"t\": \"new york city is big\", \"s\": \"new york city is big\", \"np\": \"new york city is big\", \"nn\": \"new york city is big\", \"k\": \"new york city is big\"}\n{\"index\": {\"_id\": \"2\"}}\n{\"t\": \"I love ny and new york\", \"s\": \"I love ny and new york\", \"np\": \"I love ny and new york\", \"nn\": \"I love ny and new york\", \"k\": \"I love ny and new york\"}\n{\"index\": {\"_id\": \"3\"}}\n{\"t\": \"nyc at night\", \"s\": \"nyc at night\", \"np\": \"nyc at night\", \"nn\": \"nyc at night\", \"k\": \"nyc at night\"}\n{\"index\": {\"_id\": \"4\"}}\n{\"t\": \"new jersey and york\", \"s\": \"new jersey and york\", \"np\": \"new jersey and york\", \"nn\": \"new jersey and york\", \"k\": \"new jersey and york\"}\n{\"index\": {\"_id\": \"5\"}}\n{\"t\": \"the united states of america and usa\", \"s\": \"the united states of america and usa\", \"np\": \"the united states of america and usa\", \"nn\": \"the united states of america and usa\", \"k\": \"the united states of america and usa\"}\n{\"index\": {\"_id\": \"6\"}}\n{\"t\": \"united states america\", \"s\": \"united states america\", \"np\": \"united states america\", \"nn\": \"united states america\", \"k\": \"united states america\"}\n{\"index\": {\"_id\": \"7\"}}\n{\"t\": \"san francisco or sf or new york\", \"s\": \"san francisco or sf or new york\", \"np\": \"san francisco or sf or new york\", \"nn\": \"san francisco or sf or new york\", \"k\": \"san francisco or sf or new york\"}\n{\"index\": {\"_id\": \"8\"}}\n{\"t\": \"york new city\", \"s\": \"york new city\", \"np\": \"york new city\", \"nn\": \"york new city\", \"k\": \"york new city\"}\n{\"index\": {\"_id\": \"9\"}}\n{\"t\": \"new york new york city ny city\", \"s\": \"new york new york city ny city\", \"np\": \"new york new york city ny city\", \"nn\": \"new york new york city ny city\", \"k\": \"new york new york city ny city\"}\n{\"index\": {\"_id\": \"10\"}}\n{\"t\": \"artificial intelligence and ai research\", \"s\": \"artificial intelligence and ai research\", \"np\": \"artificial intelligence and ai research\", \"nn\": \"artificial intelligence and ai research\", \"k\": \"artificial intelligence and ai research\"}\n{\"index\": {\"_id\": \"11\"}}\n{\"t\": \"what the fudge happened in new york city today\", \"s\": \"what the fudge happened in new york city today\", \"np\": \"what the fudge happened in new york city today\", \"nn\": \"what the fudge happened in new york city today\", \"k\": \"what the fudge happened in new york city today\"}\n{\"index\": {\"_id\": \"12\"}}\n{\"t\": \"laughing out loud lol\", \"s\": \"laughing out loud lol\", \"np\": \"laughing out loud lol\", \"nn\": \"laughing out loud lol\", \"k\": \"laughing out loud lol\"}\n{\"index\": {\"_id\": \"13\"}}\n{\"t\": \"big apple\", \"s\": \"big apple\", \"np\": \"big apple\", \"nn\": \"big apple\", \"k\": \"big apple\"}\n{\"index\": {\"_id\": \"14\"}}\n{\"t\": \"new yorkers and new york pizza\", \"s\": \"new yorkers and new york pizza\", \"np\": \"new yorkers and new york pizza\", \"nn\": \"new yorkers and new york pizza\", \"k\": \"new yorkers and new york pizza\"}\n{\"index\": {\"_id\": \"15\"}}\n{\"t\": \"a new york minute in the city of new york\", \"s\": \"a new york minute in the city of new york\", \"np\": \"a new york minute in the city of new york\", \"nn\": \"a new york minute in the city of new york\", \"k\": \"a new york minute in the city of new york\"}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "new york"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "new york",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "new york"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "new york",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny city"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ny city",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "ny city"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "ny city",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "new york city"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "new york city",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "new york city"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "new york city",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "nyc"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "nyc",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "nyc"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "nyc",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "nyc today"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "nyc today",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "nyc today"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "nyc today",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "i love ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "i love ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "i love ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "i love ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "love ny and"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "love ny and",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "love ny and"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "love ny and",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "usa"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "usa",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "usa"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "usa",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "united states of america"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "united states of america",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "united states of america"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "united states of america",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "sf"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "sf",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "sf"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "sf",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "san francisco or sf"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "san francisco or sf",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "san francisco or sf"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "san francisco or sf",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ai research"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ai research",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "ai research"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "ai research",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "wtf happened"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "wtf happened",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "wtf happened"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "wtf happened",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "what the fudge"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "what the fudge",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "what the fudge"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "what the fudge",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "lol"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "lol",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "lol"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "lol",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "laughing out loud"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "laughing out loud",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "laughing out loud"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "laughing out loud",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "big apple"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "big apple",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "big apple"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "big apple",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "new york pizza"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "new york pizza",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "new york pizza"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "new york pizza",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny pizza"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ny pizza",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "ny pizza"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "ny pizza",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "york ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "york ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "york ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "york ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ny ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "ny ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "ny ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "minute in the city of ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "minute in the city of ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "minute in the city of ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "minute in the city of ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "city of ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "city of ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "city of ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "city of ny",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "the usa"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "the usa",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "the usa"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "the usa",
+      "boost": 2.5
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "ny ci"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "ny ci"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny ci",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny ci",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "new york ci"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "new york ci"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "new york ci",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "new york ci",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "nyc to"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "nyc to"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "nyc to",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "nyc to",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "i love n"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "i love n"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "i love n",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "i love n",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "usa an"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "usa an"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "usa an",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "usa an",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "san fran"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "san fran"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "san fran",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "san fran",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "ny pi"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "ny pi"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny pi",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny pi",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": "ny city i"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "s": "ny city i"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny city i",
+      "max_expansions": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "t": {
+      "query": "ny city i",
+      "max_expansions": 0
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": [
+      {
+       "match_phrase": {
+        "t": "ny city"
+       }
+      }
+     ],
+     "should": [
+      {
+       "match": {
+        "t": "big"
+       }
+      }
+     ]
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "match_phrase": {
+        "t": "ny"
+       }
+      },
+      {
+       "match_phrase": {
+        "t": "nyc"
+       }
+      }
+     ],
+     "minimum_should_match": 2
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "match_phrase": {
+        "t": "ny city"
+       }
+      },
+      {
+       "term": {
+        "k": "nyc at night"
+       }
+      }
+     ],
+     "minimum_should_match": 1
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "filter": {
+      "match_phrase": {
+       "t": "ny city"
+      }
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must_not": {
+      "match_phrase": {
+       "t": "ny"
+      }
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "constant_score": {
+     "filter": {
+      "match_phrase": {
+       "t": "usa"
+      }
+     },
+     "boost": 3
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "dis_max": {
+     "queries": [
+      {
+       "match_phrase": {
+        "t": "ny"
+       }
+      },
+      {
+       "match_phrase": {
+        "t": "sf"
+       }
+      }
+     ],
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ny city",
+      "_name": "spn"
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "np": "ny city"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "np": "new york"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "np": "ny ci"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "nn": "ny city"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "nn": "usa"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "ny city",
+      "slop": 1
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny city",
+     "fields": [
+      "t",
+      "s"
+     ],
+     "type": "phrase"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "ny ci",
+     "fields": [
+      "t",
+      "s"
+     ],
+     "type": "phrase_prefix"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "query_string": {
+     "query": "\"ny city\"",
+     "default_field": "t"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "query_string": {
+     "query": "\"ny city\" OR big",
+     "fields": [
+      "t",
+      "s"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "simple_query_string": {
+     "query": "\"ny city\"",
+     "fields": [
+      "t"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "simple_query_string": {
+     "query": "\"usa\" | \"sf\"",
+     "fields": [
+      "t",
+      "s"
+     ]
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": {
+      "query": "ny city",
+      "auto_generate_synonyms_phrase_query": true
+     }
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "t": "ny ci"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny"
+    }
+   },
+   "size": 0
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_count",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny city"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search?track_total_hits=2",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny"
+    }
+   },
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-spg/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "ny"
+    }
+   },
+   "sort": [
+    {
+     "k": "asc"
+    }
+   ],
+   "size": 20
+  },
+  "strip_positions": true,
+  "shard_reason": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-spg"
+ }
+]

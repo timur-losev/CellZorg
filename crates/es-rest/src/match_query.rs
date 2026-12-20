@@ -8,7 +8,8 @@
 //     (TextFieldType.phraseQuery, multiPhraseQuery, phrasePrefixQuery,
 //     checkForPositions; createPhraseQuery, createPhrasePrefixQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java
-//     (phraseQuery, multiPhraseQuery, phrasePrefixQuery: the refusals)
+//     (phraseQuery, multiPhraseQuery, phrasePrefixQuery, spanPrefixQuery:
+//     the refusals; TextFieldType.spanPrefixQuery)
 //   server/src/main/java/org/elasticsearch/index/query/ZeroTermsQueryOption.java
 //
 // MatchQueryParser: the query a match, match_phrase, match_phrase_prefix
@@ -33,17 +34,25 @@
 // index_prefixes subfield that answers it otherwise is refused by the
 // mapping.
 //
-// Not ported: a phrase or phrase prefix without slop over a token graph
-// (analyzeGraphPhrase builds span queries), which answers
-// unsupported_query_exception. Graph queries are never disabled here: the
-// one filter that disables them (shingle) is not ported. Text fields that
+// A phrase or phrase prefix without slop over a token graph is a span
+// query (analyzeGraphPhrase): an ordered SpanNearQuery of slop 0 over the
+// stretches of the graph between its articulation points, a stretch with
+// side paths a SpanOrQuery of each path's own SpanNearQuery, a gap for
+// each position the analysis skipped, the last term of a phrase prefix a
+// SpanMultiTermQueryWrapper over a PrefixQuery that
+// SpanBooleanQueryRewriteWithMaxClause rewrites (max_expansions terms at
+// most, a soft limit). Graph queries are never disabled here: the one
+// filter that disables them (shingle) is not ported. Text fields that
 // answer from their values (strict columnar indices) are not served.
 
 use core_analysis_lucene::graph::TokenGraph;
 use core_analysis_lucene::{Analyzed, Token, TokenType};
+use core_codec_lucene::multi_term::TermSelector;
 use core_codec_lucene::search::{Query, RewriteMethod};
+use core_codec_lucene::spans::{SpanCustom, SpanQuery};
+use std::sync::Arc;
 
-use crate::dsl::{err, unsupported, DslError};
+use crate::dsl::{err, DslError};
 use crate::fuzziness::Fuzziness;
 
 /// MatchQueryParser.Type
@@ -499,7 +508,7 @@ impl Builder<'_> {
     }
 
     /// analyzeGraphPhrase: with slop, a disjunction of the phrase of each
-    /// path through the graph; without, a span near query (not served).
+    /// path through the graph; without, a span near query.
     fn analyze_graph_phrase(&self, tokens: &[Token], kind: MatchType, slop: i32) -> Result<Query, DslError> {
         let graph = TokenGraph::new(tokens).map_err(graph_failure)?;
         if self.parser.phrase_slop > 0 {
@@ -512,12 +521,138 @@ impl Builder<'_> {
             }
             return Ok(boolean(clauses, false));
         }
-        Err(unsupported(format!(
-            "[{}] without slop of a value its analyzer turns into a token graph (a multi-word synonym), on field [{}]",
-            kind.query_name(),
-            self.field.name()
-        )))
+        // the articulation points of the graph are visited in order and the
+        // queries created at each point are merged in the returned near query
+        let field = self.field.name();
+        let points = graph.articulation_points().map_err(graph_failure)?;
+        let mut clauses: Vec<SpanQuery> = Vec::new();
+        let mut positional = 0usize;
+        let mut last_state = 0;
+        for i in 0..=points.len() {
+            let start = last_state;
+            let end = points.get(i).copied();
+            if let Some(e) = end {
+                last_state = e;
+            }
+            let use_prefix = end.is_none() && kind == MatchType::PhrasePrefix;
+            let query_pos = if graph.has_side_path(start) {
+                let mut queries = Vec::new();
+                for path in graph.finite_strings(start, end).map_err(graph_failure)? {
+                    queries.push(self.create_span_query(&path, use_prefix)?);
+                }
+                if queries.is_empty() {
+                    None
+                } else {
+                    Some(SpanQuery::or(queries).map_err(span_failure)?)
+                }
+            } else {
+                let terms = graph.terms(start);
+                // getPositionIncrement: the increment the tokens at the state
+                // share (max picks it)
+                let increment = terms.iter().map(|t| t.position_increment as i32).fold(1, i32::max);
+                if increment > 1 {
+                    clauses.push(SpanQuery::Gap { field: field.to_string(), width: increment - 1 });
+                }
+                Some(self.new_span_query(&terms, use_prefix)?)
+            };
+            if let Some(q) = query_pos {
+                clauses.push(q);
+                positional += 1;
+            }
+        }
+        if positional == 0 {
+            // a graph without a stretch: every path has a token, so this is
+            // never reached (Elasticsearch returns no query)
+            return Ok(Query::MatchNone);
+        }
+        let query = if clauses.len() == 1 {
+            clauses.pop().expect("one")
+        } else {
+            SpanQuery::near(clauses, 0, true).map_err(span_failure)?
+        };
+        Ok(Query::Span { query: Arc::new(query) })
     }
+
+    /// newSpanQuery: a SpanTermQuery (or span prefix) of the term, a
+    /// SpanOrQuery of those of terms stacked at a position.
+    fn new_span_query(&self, terms: &[&Token], is_prefix: bool) -> Result<SpanQuery, DslError> {
+        let one = |t: &Token| -> Result<SpanQuery, DslError> {
+            if is_prefix {
+                self.span_prefix_query(&t.term)
+            } else {
+                Ok(SpanQuery::Term { field: self.field.name().to_string(), term: t.term.as_bytes().to_vec() })
+            }
+        };
+        if let [t] = terms {
+            return one(t);
+        }
+        let clauses = terms.iter().map(|t| one(t)).collect::<Result<Vec<_>, _>>()?;
+        SpanQuery::or(clauses).map_err(span_failure)
+    }
+
+    /// createSpanQuery: the tokens of one path as an ordered SpanNearQuery
+    /// of slop 0 (a gap for each position skipped), the last one a span
+    /// prefix when asked; a path of one token its query alone.
+    fn create_span_query(&self, path: &[Token], is_prefix: bool) -> Result<SpanQuery, DslError> {
+        let field = self.field.name();
+        let term = |t: &Token| SpanQuery::Term { field: field.to_string(), term: t.term.as_bytes().to_vec() };
+        let mut clauses = Vec::new();
+        let mut last: Option<&Token> = None;
+        for t in path {
+            if let Some(l) = last {
+                clauses.push(term(l));
+            }
+            if t.position_increment > 1 {
+                clauses.push(SpanQuery::Gap { field: field.to_string(), width: t.position_increment as i32 - 1 });
+            }
+            last = Some(t);
+        }
+        if let Some(l) = last {
+            clauses.push(if is_prefix { self.span_prefix_query(&l.term)? } else { term(l) });
+        }
+        if clauses.len() == 1 {
+            return Ok(clauses.pop().expect("one"));
+        }
+        SpanQuery::near(clauses, 0, true).map_err(span_failure)
+    }
+
+    /// The field type's spanPrefixQuery with the parser's
+    /// spanRewriteMethod (SpanBooleanQueryRewriteWithMaxClause of
+    /// max_expansions, a soft limit): TextFieldType's
+    /// SpanMultiTermQueryWrapper over a PrefixQuery (the prefix subfield
+    /// that answers it otherwise is refused by the mapping),
+    /// MappedFieldType's refusal for any other type.
+    fn span_prefix_query(&self, value: &str) -> Result<SpanQuery, DslError> {
+        if !self.field.is_text() {
+            return Err(err(
+                "illegal_argument_exception",
+                format!(
+                    "Can only use span prefix queries on text fields - not on [{}] which is of type [{}]",
+                    self.field.type_field_name(),
+                    self.field.type_name()
+                ),
+            ));
+        }
+        let field = self.field.name();
+        let rewrite = crate::span_rewrite::SpanBooleanRewriteWithMaxClause {
+            field: field.to_string(),
+            terms: TermSelector::Automaton {
+                automaton: Arc::new(core_codec_lucene::automaton::prefix_automaton(value.as_bytes())),
+                binary: true,
+            },
+            // PrefixQuery.toString(field)
+            query_string: format!("{field}:{value}*"),
+            max_expansions: self.parser.max_expansions,
+            hard_limit: false,
+        };
+        Ok(SpanQuery::Custom(SpanCustom(Arc::new(rewrite))))
+    }
+}
+
+/// The IllegalArgumentException of a SpanOrQuery or SpanNearQuery whose
+/// clauses name different fields.
+fn span_failure(reason: String) -> DslError {
+    err("illegal_argument_exception", reason)
 }
 
 /// A path through a token graph as the token stream it is read as: its
@@ -827,7 +962,24 @@ mod tests {
             };
             assert_eq!(should[0], bool_of(vec![], vec![tq("ny"), conj.clone()]));
         }
-        assert_eq!(parse(&p, MatchType::Phrase, &P, g()).unwrap_err().kind, "unsupported_query_exception");
+        // a phrase without slop: an ordered span near query over the
+        // stretches, the side paths a span or of each path's near query
+        let st = |w: &str| SpanQuery::Term { field: "f".into(), term: w.as_bytes().to_vec() };
+        let near = |c: Vec<SpanQuery>| SpanQuery::near(c, 0, true).unwrap();
+        let ny = SpanQuery::or(vec![st("ny"), near(vec![st("new"), st("york")])]).unwrap();
+        assert_eq!(
+            parse(&p, MatchType::Phrase, &P, g()).unwrap(),
+            Query::Span { query: Arc::new(near(vec![ny, st("city")])) }
+        );
+        // a position the analysis skipped (a stop word) is a gap
+        let skipped = vec![t("ny", 1, 2), t("new", 0, 1), t("york", 1, 1), t("city", 2, 1)];
+        let Query::Span { query } = parse(&p, MatchType::Phrase, &P, skipped).unwrap() else { panic!("a span query") };
+        let SpanQuery::Near { clauses, .. } = &*query else { panic!("a span near query") };
+        assert_eq!(clauses[1], SpanQuery::Gap { field: "f".into(), width: 1 });
+        // a phrase prefix: the last stretch a span prefix
+        let Query::Span { query } = parse(&p, MatchType::PhrasePrefix, &P, g()).unwrap() else { panic!("a span query") };
+        let SpanQuery::Near { clauses, .. } = &*query else { panic!("a span near query") };
+        assert!(matches!(clauses[1], SpanQuery::Custom(_)));
         // with slop: the phrase of each path
         let sloppy = MatchQueryParser { phrase_slop: 1, ..p };
         let Query::Bool { should, .. } = parse(&sloppy, MatchType::Phrase, &P, g()).unwrap() else { panic!("a disjunction") };

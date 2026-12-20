@@ -150,6 +150,9 @@ pub enum MultiTermError {
     /// helpful text with the local's name, which depends on how Lucene was
     /// compiled)
     NullPointer(String),
+    /// IllegalStateException (a SpanTermQuery's spans over a field
+    /// indexed without positions)
+    IllegalState(String),
 }
 
 impl MultiTermError {
@@ -158,6 +161,7 @@ impl MultiTermError {
         match self {
             MultiTermError::IllegalArgument(_) => "illegal_argument_exception",
             MultiTermError::NullPointer(_) => "null_pointer_exception",
+            MultiTermError::IllegalState(_) => "illegal_state_exception",
         }
     }
 }
@@ -165,7 +169,9 @@ impl MultiTermError {
 impl fmt::Display for MultiTermError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MultiTermError::IllegalArgument(m) | MultiTermError::NullPointer(m) => f.write_str(m),
+            MultiTermError::IllegalArgument(m) | MultiTermError::NullPointer(m) | MultiTermError::IllegalState(m) => {
+                f.write_str(m)
+            }
         }
     }
 }
@@ -581,6 +587,38 @@ pub fn rewrite(
     })
 }
 
+/// SpanMultiTermQueryWrapper.SCORING_SPAN_QUERY_REWRITE: ScoringRewrite's
+/// terms (checkMaxClauseCount overridden: no limit), by term order.
+pub fn span_scoring_terms(reader: &mut IndexReader, field: &str, selector: &TermSelector) -> Result<Vec<Vec<u8>>, BoxErr> {
+    let spec = TermsEnumSpec::new(selector)?;
+    Ok(collect_all(reader, field, &spec, usize::MAX)?.into_iter().map(|c| c.term).collect())
+}
+
+/// SpanMultiTermQueryWrapper.TopTermsSpanBooleanQueryRewrite(size):
+/// TopTermsRewrite's terms (getMaxSize Integer.MAX_VALUE), by term order.
+pub fn span_top_terms(
+    reader: &mut IndexReader,
+    field: &str,
+    selector: &TermSelector,
+    size: usize,
+) -> Result<Vec<Vec<u8>>, BoxErr> {
+    let spec = TermsEnumSpec::new(selector)?;
+    Ok(collect_top(reader, field, &spec, size)?.into_iter().map(|c| c.term).collect())
+}
+
+/// The terms the selector's terms enum returns on each leaf in turn, a
+/// term once per leaf that has it (getTermsEnum over every leaf's terms),
+/// for the collectors of rewrite methods defined outside Lucene.
+pub fn enumerated_terms(reader: &mut IndexReader, field: &str, selector: &TermSelector) -> Result<Vec<Vec<u8>>, BoxErr> {
+    let spec = TermsEnumSpec::new(selector)?;
+    let mut out = Vec::new();
+    collect_terms(reader, field, &spec, &mut |bytes, _, _| {
+        out.push(bytes.to_vec());
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 /// BlendedTermQuery (BOOLEAN_REWRITE).rewrite over the top terms (already
 /// in term order, as its constructor sorts them): df the largest docFreq,
 /// ttf the sum of the totalTermFreqs, every term's TermStates adjusted to
@@ -622,6 +660,10 @@ impl crate::rewrite::Searcher for ReaderSearcher<'_> {
 
     fn max_clause_count(&self) -> usize {
         self.max_clause_count
+    }
+
+    fn rewrite_span(&mut self, q: &crate::spans::SpanQuery) -> Result<Option<crate::spans::SpanQuery>, BoxErr> {
+        q.rewrite(self.reader)
     }
 }
 

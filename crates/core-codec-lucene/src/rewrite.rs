@@ -64,6 +64,10 @@ pub(crate) trait Searcher {
 
     /// IndexSearcher.getMaxClauseCount.
     fn max_clause_count(&self) -> usize;
+
+    /// SpanQuery.rewrite(IndexSearcher) of the clauses that need the
+    /// reader (SpanMultiTermQueryWrapper); None leaves it as it is.
+    fn rewrite_span(&mut self, q: &crate::spans::SpanQuery) -> Result<Option<crate::spans::SpanQuery>, BoxErr>;
 }
 
 /// No reader: multi-term queries are left as they are, no clause limit.
@@ -80,6 +84,10 @@ impl Searcher for NoReader {
 
     fn max_clause_count(&self) -> usize {
         usize::MAX
+    }
+
+    fn rewrite_span(&mut self, _: &crate::spans::SpanQuery) -> Result<Option<crate::spans::SpanQuery>, BoxErr> {
+        Ok(None)
     }
 }
 
@@ -128,6 +136,7 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
         }),
         Query::MultiTerm { field, terms, method } => cx.rewrite_multi_term(field, terms, *method)?,
         Query::Custom(c) => cx.rewrite_custom(c)?,
+        Query::Span { query } => cx.rewrite_span(query)?.map(|q| Query::Span { query: std::sync::Arc::new(q) }),
         _ => None,
     })
 }

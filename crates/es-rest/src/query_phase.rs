@@ -52,6 +52,7 @@
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::rewrite::rewrite;
 use core_codec_lucene::search::{live_matches_by_leaf, Query, ScoreMode, Similarity};
+use core_codec_lucene::spans::SpanQuery;
 use es_index::errors::EsException;
 
 use crate::search_params::{TRACK_TOTAL_HITS_ACCURATE, TRACK_TOTAL_HITS_DISABLED};
@@ -130,10 +131,14 @@ fn shortcut_applies(query: &Query, reader: &IndexReader) -> Option<bool> {
 }
 
 /// QueryPhaseCollectorManager.hasInfMaxScore: a nested query with a score
-/// mode on a path of MUST clauses (MaxScoreQueryVisitor; function_score,
-/// script_score and span queries are not built here).
+/// mode, or a span query that hands a MUST sub-visitor out, on a path of
+/// MUST clauses (MaxScoreQueryVisitor; function_score and script_score
+/// queries are not built here). SpanTermQuery only consumes its term and
+/// SpanOrQuery visits its clauses as SHOULD; the other span queries visit
+/// theirs as MUST, which checks the span query itself.
 fn has_inf_max_score(query: &Query) -> bool {
     match query {
+        Query::Span { query } => !matches!(**query, SpanQuery::Term { .. } | SpanQuery::Or { .. }),
         Query::ToParentBlockJoin { child, score_mode, .. } => *score_mode != ScoreMode::None || has_inf_max_score(child),
         Query::Bool { must, .. } => must.iter().any(has_inf_max_score),
         Query::Boost { query, .. } => has_inf_max_score(query),

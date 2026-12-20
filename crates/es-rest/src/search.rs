@@ -205,6 +205,9 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
             core_codec_lucene::search::MultiTermError::NullPointer(reason) => {
                 EsException::new("null_pointer_exception", reason.clone(), 500)
             }
+            core_codec_lucene::search::MultiTermError::IllegalState(reason) => {
+                EsException::new("illegal_state_exception", reason.clone(), 500)
+            }
         });
     }
     None

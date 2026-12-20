@@ -988,7 +988,7 @@ pub(crate) fn name_text(name: &str, v: &Value) -> Result<String, DslError> {
 /// .addNamedQuery; a later one of the same name replaces it). Where named
 /// queries are not collected (alias filters, a knn query's filters) a name
 /// is refused.
-fn named(cx: &mut Cx, qname: &str, name: Option<String>, q: Query) -> Result<Query, DslError> {
+pub(crate) fn named(cx: &mut Cx, qname: &str, name: Option<String>, q: Query) -> Result<Query, DslError> {
     if let Some(name) = name {
         match &mut cx.named {
             Some(list) => list.push((name, q.clone())),
@@ -1016,7 +1016,7 @@ pub fn parse_alias_filter(v: &Value, types: &FieldTypes) -> Result<Query, DslErr
 /// queries built so far (None: refused here), and what the parser of
 /// AbstractQueryBuilder.parseTopLevelQuery counts: the depth of the query
 /// being parsed and the leaf queries parsed so far.
-struct Cx {
+pub(crate) struct Cx {
     knn: Option<usize>,
     nested_scope: Vec<String>,
     named: Option<Vec<(String, Query)>>,
@@ -1160,6 +1160,18 @@ pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<SearchQuery, 
 }
 
 fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    parse_inner(v, cx, |name, body, cx| parse_named(name, body, types, cx))
+}
+
+/// AbstractQueryBuilder.parseInnerQueryBuilder around the parse of the
+/// query `parse` reads (its name and body): the shape checks, the depth
+/// and clause counts of parseTopLevelQuery's parser, then the check that
+/// the query object ends after it.
+pub(crate) fn parse_inner<T>(
+    v: &Value,
+    cx: &mut Cx,
+    parse: impl FnOnce(&String, &Value, &mut Cx) -> Result<T, DslError>,
+) -> Result<T, DslError> {
     let obj = v
         .as_object()
         .ok_or_else(|| err("parsing_exception", "[_na] query malformed, must start with start_object"))?;
@@ -1184,7 +1196,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         ));
     }
     let clauses_before = cx.clauses;
-    let parsed = parse_named(name, body, types, cx);
+    let parsed = parse(name, body, cx);
     cx.depth -= 1;
     let q = parsed?;
     if cx.clauses == clauses_before {
@@ -1204,7 +1216,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
 }
 
 /// A query by its name: its body parsed and built.
-fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     match name.as_str() {
         "match_all" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[match_all] malformed"))?;
@@ -1648,6 +1660,7 @@ fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &mut Cx) -> 
             let (q, name) = crate::match_builders::fuzzy_query(body, types)?;
             named(cx, "fuzzy", name, q)
         }
+        span if crate::span_query::SPAN_QUERIES.contains(&span) => crate::span_query::parse(span, body, types, cx),
         other if REGISTERED_QUERIES.contains(&other) => Err(unsupported(format!("the [{other}] query is not supported yet"))),
         // parseInnerQueryBuilder: the registry's NamedObjectNotFoundException
         // as the cause, the registered names close to the name suggested

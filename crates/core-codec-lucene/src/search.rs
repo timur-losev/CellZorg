@@ -255,6 +255,11 @@ pub enum Query {
     /// function (pivot 1): the docs with at least one interval, scored
     /// `boost * (1 - 1 / (1 + freq))` from IntervalScorer's sloppy freq
     Intervals { field: String, source: Arc<crate::intervals::IntervalsSource> },
+    /// A SpanQuery (SpanWeight, SpanScorer): the documents with spans,
+    /// scored by BM25 over the sloppy frequency of their spans, with the
+    /// statistics of every term the query holds (each once) and the
+    /// collection statistics and norms of its weight's field
+    Span { query: Arc<crate::spans::SpanQuery> },
     /// MultiTermQuery (AutomatonQuery, FuzzyQuery) under a rewrite method:
     /// the terms `terms` selects in `field`, rewritten by `method`
     /// (MultiTermQuery.rewrite)
@@ -567,6 +572,41 @@ impl Query {
     }
 }
 
+/// The scorer-map key of a span query under a boost.
+fn span_key(query: &crate::spans::SpanQuery, boost: f32) -> (String, Vec<u8>, u32) {
+    (format!("\u{0}span:{query:?}"), Vec::new(), boost.to_bits())
+}
+
+/// SpanWeight.buildSimWeight: BM25 over the statistics of the terms
+/// extractTermStates gives (each once; those with docFreq > 0, their
+/// float idfs summed in f64) and the collection statistics of the weight's
+/// field; none without such a term.
+fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, boost: f32) -> Result<Option<Bm25Scorer>, BoxErr> {
+    let mut terms = std::collections::BTreeSet::new();
+    query.extract_terms(&mut terms)?;
+    let mut dfs = Vec::with_capacity(terms.len());
+    for (field, term) in &terms {
+        let (df, _, _) = field_term_stats(reader, field, std::slice::from_ref(term))?;
+        dfs.push(df[0]);
+    }
+    if !dfs.iter().any(|d| *d > 0) {
+        return Ok(None);
+    }
+    let Some(field) = query.weight_field() else {
+        return Ok(None);
+    };
+    let (_, doc_count, sum_ttf) = field_term_stats(reader, field, &[])?;
+    if doc_count == 0 {
+        // IndexSearcher.collectionStatistics is null for a field without
+        // documents
+        return Err(Box::new(MultiTermError::NullPointer(
+            "Cannot invoke \"org.apache.lucene.search.CollectionStatistics.docCount()\" because \"collectionStats\" is null"
+                .to_string(),
+        )));
+    }
+    Ok(phrase_scorer(&dfs, doc_count, sum_ttf, boost))
+}
+
 /// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field.
 fn field_term_stats(
     reader: &mut IndexReader,
@@ -675,6 +715,13 @@ fn build_scorers(
         | Query::DocValues { .. }
         | Query::SortedNumericRange { .. }
         | Query::Intervals { .. } => {}
+        Query::Span { query } => {
+            let key = span_key(query, boost);
+            if out.contains_key(&key) {
+                return Ok(());
+            }
+            out.insert(key, span_scorer(reader, query, boost * sim.boost)?);
+        }
         Query::MultiTerm { .. } | Query::Custom(_) => return Err(not_rewritten()),
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
         Query::Bool { must, should, must_not, filter, .. } => {
@@ -823,6 +870,11 @@ fn has_scorer(
         // CombinedFieldWeight: a scorer when a (field, term) pair is here
         Query::CombinedField { fields, terms } => crate::combined_field::has_pairs(seg, fields, terms)?,
         Query::MatchNone => false,
+        // SpanWeight.scorerSupplier: a scorer whenever getSpans gives spans
+        Query::Span { query } => {
+            let mut leaf = crate::intervals::SegmentLeaf::new(seg);
+            crate::spans::has_spans(query, &mut leaf)?
+        }
         Query::Boost { query, boost: b } => has_scorer(seg, query, scorers, b * boost, None)?,
         Query::ConstantScore(inner) => has_scorer(seg, inner, scorers, 1.0, None)?,
         // DisjunctionMaxWeight: the disjuncts' scorers, none without one
@@ -1178,6 +1230,34 @@ fn eval_leaf(
         Query::Intervals { field, source } => {
             let mut leaf = crate::intervals::SegmentLeaf::new(seg);
             crate::intervals::score_leaf(&mut leaf, field, source, boost)
+        }
+        Query::Span { query } => {
+            let freqs = {
+                let mut leaf = crate::intervals::SegmentLeaf::new(seg);
+                crate::spans::sloppy_freqs(query, &mut leaf)?
+            };
+            let mut out = Matches::new();
+            if freqs.is_empty() {
+                return Ok(out);
+            }
+            let Some(Some(scorer)) = scorers.get(&span_key(query, boost)) else {
+                // a weight without terms (SpanWeight.simScorer null): SpanScorer
+                // has no scorer to score with
+                return Err(Box::new(MultiTermError::NullPointer(
+                    "Cannot invoke \"org.apache.lucene.search.similarities.Similarity$SimScorer.score(float, long)\" because \"this.scorer\" is null"
+                        .to_string(),
+                )));
+            };
+            // norms.advanceExact: 1 for a document without a norm
+            let norms = match query.weight_field() {
+                Some(f) => seg.field_data(f)?.map(|d| d.norms.clone()),
+                None => None,
+            };
+            for (doc, freq) in freqs {
+                let norm = norms.as_ref().and_then(|n| n.get(doc as usize).copied()).unwrap_or(1);
+                out.insert(doc, scorer.score(freq, norm));
+            }
+            Ok(out)
         }
         Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi), boost),
         Query::IntRange { field, lo, hi } => {

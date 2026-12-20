@@ -65,7 +65,7 @@ pub(crate) fn multi_match_unset_message(value: &Value) -> Option<String> {
 }
 
 /// A query given as `{"name": body}`, as its builder prints it once parsed.
-fn render_query(q: &Value) -> Option<String> {
+pub(crate) fn render_query(q: &Value) -> Option<String> {
     let o = q.as_object()?;
     if o.len() != 1 {
         return None;

@@ -40,6 +40,8 @@ pub(crate) mod simple_query_string;
 pub(crate) mod match_builders;
 pub(crate) mod multi_match;
 pub(crate) mod multi_phrase_prefix;
+pub(crate) mod span_query;
+pub(crate) mod span_rewrite;
 pub mod features;
 pub mod field_caps;
 pub mod fs_probe;
