@@ -62,6 +62,7 @@ use core_analysis_lucene::Analyzer;
 use es_data::analysis::{IndexAnalyzers, NamedAnalyzer, Resolved};
 use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
+use crate::match_query::{MatchType, TextField};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use serde_json::Value;
@@ -205,6 +206,9 @@ pub struct MappedField {
     pub indexed: bool,
     pub doc_values: bool,
     pub type_name: &'static str,
+    /// TextSearchInfo.hasPositions: a text field indexes positions (its
+    /// index_options are positions or offsets)
+    pub has_positions: bool,
 }
 
 impl MappedField {
@@ -219,6 +223,7 @@ impl MappedField {
             indexed: true,
             doc_values: true,
             type_name: "",
+            has_positions: true,
         }
     }
 }
@@ -615,6 +620,7 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     if ty == "text" {
+        f.has_positions = !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
         let given = |k: &str| def.get(k).and_then(Value::as_str).map(str::to_string);
         let echo = Echo {
             analyzer: given("analyzer"),
@@ -1082,46 +1088,14 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     let analyzer =
                         if name == "match_phrase" { &mapped.search_quote_analyzer } else { &mapped.search_analyzer };
                     let tokens = analyzer.analyze(&value_to_string(text)?).tokens;
-                    // QueryBuilder.createFieldQuery: tokens stacked at one
-                    // position (synonyms) make a SynonymQuery or a
-                    // multi-phrase query, tokens spanning positions a graph
-                    // query; neither is ported yet
-                    if tokens.len() > 1 && tokens.iter().any(|t| t.position_increment == 0 || t.position_length > 1) {
-                        return Err(unsupported(format!(
-                            "[{name}] of a value its analyzer turns into synonyms or a token graph, on field [{field}]"
-                        )));
-                    }
-                    let mut terms: Vec<Query> = tokens
-                        .iter()
-                        .map(|t| Query::Term { field: field.into(), term: t.term.as_bytes().to_vec() })
-                        .collect();
-                    if terms.is_empty() {
+                    let kind = if name == "match_phrase" { MatchType::Phrase } else { MatchType::Boolean };
+                    let target = TextField { name: field, has_positions: mapped.has_positions };
+                    // createPhraseQuery: the operator of a phrase is MUST
+                    let must = name == "match_phrase" || operator != "or";
+                    match crate::match_query::field_query(target, &tokens, kind, must, true).map_err(to_query_failure)? {
+                        Some(q) => q,
                         // zero_terms_query: none
-                        return named(cx, name, query_name, Query::MatchNone);
-                    }
-                    if terms.len() == 1 {
-                        terms.pop().expect("one")
-                    } else if name == "match_phrase" {
-                        // TextFieldMapper.createPhraseQuery: each term at the
-                        // position its increments add up to
-                        let mut position = -1i32;
-                        let positions = tokens
-                            .iter()
-                            .map(|t| {
-                                position += t.position_increment as i32;
-                                position
-                            })
-                            .collect();
-                        Query::Phrase {
-                            field: field.into(),
-                            terms: tokens.into_iter().map(|t| t.term.into_bytes()).collect(),
-                            positions,
-                        }
-                    } else {
-                        match operator.as_str() {
-                            "or" => Query::Bool { must: vec![], should: terms, must_not: vec![], filter: vec![] },
-                            _ => Query::Bool { must: terms, should: vec![], must_not: vec![], filter: vec![] },
-                        }
+                        None => return named(cx, name, query_name, Query::MatchNone),
                     }
                 }
                 // MatchQueryParser: the keyword analyzer makes one term of

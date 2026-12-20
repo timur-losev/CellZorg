@@ -9,13 +9,15 @@
 //   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
 //   FieldExistsQuery,ConstantScoreQuery,PointInSetQuery,BoostQuery,
 //   DisjunctionMaxQuery,DisjunctionMaxScorer,AutomatonQuery,MultiTermQuery,
-//   MultiTermQueryConstantScoreBlendedWrapper,DocValuesRewriteMethod}.java
+//   MultiTermQueryConstantScoreBlendedWrapper,DocValuesRewriteMethod,SynonymQuery,
+//   MultiPhraseQuery,ExactPhraseMatcher}.java
 //   lucene/core/src/java/org/apache/lucene/document/SortedSetDocValuesField.java
 //     (newSlowExactQuery, newSlowSetQuery, newSlowRangeQuery)
 //   lucene/core/src/java/org/apache/lucene/search/SortedSetDocValuesRangeQuery.java
 //   lucene/core/src/java/org/apache/lucene/document/{SortedNumericDocValuesField,
 //   SortedNumericDocValuesRangeQuery}.java (newSlowRangeQuery, newSlowExactQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
+//   lucene/core/src/java/org/apache/lucene/util/QueryBuilder.java (newGraphSynonymQuery)
 //   lucene/core/src/java/org/apache/lucene/search/IndexSearcher.java (search:
 //     the leaves in order, each collected in docID order)
 //
@@ -38,6 +40,11 @@
 //   query's score, a kNN result's score;
 // - DisjunctionMaxQuery: the best clause score plus the tie breaker times
 //   the others' sum (in f64);
+// - SynonymQuery: the docs of any of its terms, scored as one pseudo-term
+//   (the largest docFreq; a doc's freq is the sum of the terms' freqs);
+// - MultiPhraseQuery, exact (slop 0): a phrase whose positions each take
+//   any of several terms, the positions of a doc's terms at one query
+//   position merged (duplicates kept, as UnionPostingsEnum keeps them);
 // - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
 //   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
 //   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
@@ -149,6 +156,13 @@ pub enum Query {
     /// Exact PhraseQuery: term i at query position positions[i] (ascending;
     /// gaps where the analyzer removed tokens)
     Phrase { field: String, terms: Vec<Vec<u8>>, positions: Vec<i32> },
+    /// SynonymQuery with every term boosted 1 (sorted, duplicates kept).
+    /// Build it with `Query::synonym`, which rewrites as SynonymQuery does.
+    Synonym { field: String, terms: Vec<Vec<u8>> },
+    /// Exact MultiPhraseQuery: any of terms[i] at query position
+    /// positions[i] (ascending). Build it with `Query::multi_phrase`, which
+    /// rewrites as MultiPhraseQuery does.
+    MultiPhrase { field: String, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32> },
     /// MatchAllDocsQuery: every live doc, constant score 1.0
     MatchAll,
     /// MatchNoDocsQuery
@@ -349,16 +363,95 @@ type Matches = BTreeMap<i32, f32>;
 /// another boost has another weight.
 type ScorerMap = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
 
-/// Phrase scorers are keyed by (field, PHRASE_KEY_MARK + length-prefixed terms).
+/// Phrase scorers are keyed by (field, PHRASE_KEY_MARK + length-prefixed
+/// terms), synonym and multi-phrase scorers by their own marks.
 const PHRASE_KEY_MARK: u8 = 0xFF;
+const SYNONYM_KEY_MARK: u8 = 0xFE;
+const MULTI_PHRASE_KEY_MARK: u8 = 0xFD;
 
 fn phrase_key(field: &str, terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
-    let mut k = vec![PHRASE_KEY_MARK];
+    marked_key(PHRASE_KEY_MARK, field, terms.iter(), boost)
+}
+
+fn marked_key<'a>(mark: u8, field: &str, terms: impl Iterator<Item = &'a Vec<u8>>, boost: f32) -> (String, Vec<u8>, u32) {
+    let mut k = vec![mark];
     for t in terms {
         k.extend_from_slice(&(t.len() as u32).to_le_bytes());
         k.extend_from_slice(t);
     }
     (field.to_string(), k, boost.to_bits())
+}
+
+fn multi_phrase_key(field: &str, terms: &[Vec<Vec<u8>>], boost: f32) -> (String, Vec<u8>, u32) {
+    // each position's term count, then its terms, length-prefixed
+    let mut k = vec![MULTI_PHRASE_KEY_MARK];
+    for slot in terms {
+        k.extend_from_slice(&(slot.len() as u32).to_le_bytes());
+        for t in slot {
+            k.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            k.extend_from_slice(t);
+        }
+    }
+    (field.to_string(), k, boost.to_bits())
+}
+
+/// BM25Similarity.scorer over several term statistics (PhraseQuery,
+/// MultiPhraseQuery): float idfs of the terms with docFreq > 0
+/// (duplicates included) summed in f64; a single statistic takes the
+/// single-term path (no f64 sum).
+fn phrase_scorer(dfs: &[u64], doc_count: u64, sum_ttf: u64, boost: f32) -> Option<Bm25Scorer> {
+    let present: Vec<u64> = dfs.iter().copied().filter(|d| *d > 0).collect();
+    (!present.is_empty() && doc_count > 0).then(|| {
+        let idf = if present.len() == 1 {
+            Bm25Scorer::idf(present[0], doc_count)
+        } else {
+            present.iter().map(|df| Bm25Scorer::idf(*df, doc_count) as f64).sum::<f64>() as f32
+        };
+        Bm25Scorer::with_idf(boost, idf, doc_count, sum_ttf)
+    })
+}
+
+impl Query {
+    /// SynonymQuery.Builder.build (terms sorted) and SynonymQuery.rewrite:
+    /// no term matches nothing, one term is a TermQuery.
+    pub fn synonym(field: &str, mut terms: Vec<Vec<u8>>) -> Query {
+        terms.sort();
+        match terms.len() {
+            0 => Query::MatchNone,
+            1 => Query::Term { field: field.to_string(), term: terms.pop().expect("one") },
+            _ => Query::Synonym { field: field.to_string(), terms },
+        }
+    }
+
+    /// QueryBuilder.newGraphSynonymQuery: the queries of a graph's paths as
+    /// SHOULD clauses, one alone as itself.
+    pub fn graph_synonym(mut queries: Vec<Query>) -> Query {
+        if queries.len() == 1 {
+            return queries.pop().expect("one");
+        }
+        Query::Bool { must: Vec::new(), should: queries, must_not: Vec::new(), filter: Vec::new() }
+    }
+
+    /// MultiPhraseQuery.rewrite: no position matches nothing, one position
+    /// is a disjunction of its terms.
+    pub fn multi_phrase(field: &str, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32>) -> Query {
+        match terms.len() {
+            0 => Query::MatchNone,
+            1 => Query::Bool {
+                must: Vec::new(),
+                should: terms
+                    .into_iter()
+                    .next()
+                    .expect("one")
+                    .into_iter()
+                    .map(|term| Query::Term { field: field.to_string(), term })
+                    .collect(),
+                must_not: Vec::new(),
+                filter: Vec::new(),
+            },
+            _ => Query::MultiPhrase { field: field.to_string(), terms, positions },
+        }
+    }
 }
 
 /// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field.
@@ -411,19 +504,29 @@ fn build_scorers(
                 return Ok(());
             }
             let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, terms)?;
-            // BM25Similarity.idfExplain(TermStatistics[]): float idfs of the
-            // terms with docFreq > 0 (duplicates included) summed in f64;
-            // a single statistic takes the single-term path (no f64 sum).
-            let present: Vec<u64> = dfs.iter().copied().filter(|d| *d > 0).collect();
-            let scorer = (!present.is_empty() && doc_count > 0).then(|| {
-                let idf = if present.len() == 1 {
-                    Bm25Scorer::idf(present[0], doc_count)
-                } else {
-                    present.iter().map(|df| Bm25Scorer::idf(*df, doc_count) as f64).sum::<f64>() as f32
-                };
-                Bm25Scorer::with_idf(boost * sim.boost, idf, doc_count, sum_ttf)
-            });
+            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, boost * sim.boost));
+        }
+        Query::Synonym { field, terms } => {
+            let key = marked_key(SYNONYM_KEY_MARK, field, terms.iter(), boost);
+            if out.contains_key(&key) {
+                return Ok(());
+            }
+            // SynonymWeight: a pseudo-term with the largest docFreq (BM25
+            // reads no other term statistic)
+            let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, terms)?;
+            let df = dfs.iter().copied().max().unwrap_or(0);
+            let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
+        }
+        Query::MultiPhrase { field, terms, .. } => {
+            let key = multi_phrase_key(field, terms, boost);
+            if out.contains_key(&key) {
+                return Ok(());
+            }
+            // the statistics of every term at every position, in order
+            let all: Vec<Vec<u8>> = terms.iter().flatten().cloned().collect();
+            let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, &all)?;
+            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, boost * sim.boost));
         }
         Query::LongRange { .. }
         | Query::IntRange { .. }
@@ -561,6 +664,92 @@ fn eval_leaf(
                 }
                 // ExactPhraseMatcher: one match (sloppyWeight 1) per lead
                 // position p where term j sits at p + positions[j] - positions[0]
+                let mut freq = 0u32;
+                for &p in lead_positions {
+                    if others
+                        .iter()
+                        .enumerate()
+                        .all(|(j, ps)| ps.binary_search(&(p + positions[j + 1] - positions[0])).is_ok())
+                    {
+                        freq += 1;
+                    }
+                }
+                if freq > 0 {
+                    out.insert(*doc, scorer.score(freq as f32, data.norms[*doc as usize]));
+                }
+            }
+            Ok(out)
+        }
+        Query::Synonym { field, terms } => {
+            let mut out = Matches::new();
+            let Some(Some(scorer)) = scorers.get(&marked_key(SYNONYM_KEY_MARK, field, terms.iter(), boost)) else {
+                return Ok(out);
+            };
+            let states: Vec<_> = match seg.field_data(field)? {
+                Some(data) => terms.iter().filter_map(|t| data.terms.get(t).cloned()).collect(),
+                None => return Ok(out),
+            };
+            // SynonymScorer.freq: the sum of the terms' freqs on the doc
+            let mut freqs: BTreeMap<i32, f32> = BTreeMap::new();
+            for st in &states {
+                for (doc, freq) in seg.postings(field, st)? {
+                    *freqs.entry(doc).or_insert(0.0) += freq as f32;
+                }
+            }
+            let data = seg.field_data(field)?.expect("loaded above");
+            for (doc, freq) in freqs {
+                out.insert(doc, scorer.score(freq, data.norms[doc as usize]));
+            }
+            Ok(out)
+        }
+        Query::MultiPhrase { field, terms, positions } => {
+            let mut out = Matches::new();
+            let Some(Some(scorer)) = scorers.get(&multi_phrase_key(field, terms, boost)) else {
+                return Ok(out);
+            };
+            // per position: the states of its terms in this segment; a
+            // position none of whose terms is here matches nothing
+            let mut slots = Vec::with_capacity(terms.len());
+            match seg.field_data(field)? {
+                Some(data) => {
+                    for slot in terms {
+                        let states: Vec<_> = slot.iter().filter_map(|t| data.terms.get(t).cloned()).collect();
+                        if states.is_empty() {
+                            return Ok(out);
+                        }
+                        slots.push(states);
+                    }
+                }
+                None => return Ok(out),
+            }
+            // per position: doc -> its terms' positions merged and sorted
+            // (UnionPostingsEnum: duplicates kept)
+            let mut per_slot: Vec<BTreeMap<i32, Vec<i32>>> = Vec::with_capacity(slots.len());
+            for states in &slots {
+                let mut merged: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+                for st in states {
+                    let plist = seg.postings(field, st)?;
+                    let pos = seg.positions(field, st, &plist)?;
+                    for ((doc, _), p) in plist.iter().zip(pos) {
+                        merged.entry(*doc).or_default().extend(p);
+                    }
+                }
+                for p in merged.values_mut() {
+                    p.sort_unstable();
+                }
+                per_slot.push(merged);
+            }
+            let data = seg.field_data(field)?.expect("loaded above");
+            'docs: for (doc, lead_positions) in &per_slot[0] {
+                let mut others = Vec::with_capacity(per_slot.len() - 1);
+                for m in &per_slot[1..] {
+                    match m.get(doc) {
+                        Some(p) => others.push(p),
+                        None => continue 'docs,
+                    }
+                }
+                // ExactPhraseMatcher, the first position leading: one match
+                // per lead position (a duplicate one counts again)
                 let mut freq = 0u32;
                 for &p in lead_positions {
                     if others

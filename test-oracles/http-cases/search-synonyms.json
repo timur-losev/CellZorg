@@ -1,0 +1,4713 @@
+[
+ {
+  "method": "PUT",
+  "path": "/zz-synq",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "hi, hello, hey",
+        "quick, fast, rapid",
+        "big apple, nyc, new york city",
+        "tv, television",
+        "sf => san francisco",
+        "wifi => wi fi",
+        "x y z, xyz"
+       ]
+      },
+      "sg": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "hi, hello, hey",
+        "quick, fast, rapid",
+        "big apple, nyc, new york city",
+        "tv, television",
+        "sf => san francisco",
+        "wifi => wi fi",
+        "x y z, xyz"
+       ]
+      },
+      "sg_ne": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "hi, hello, hey",
+        "quick, fast, rapid",
+        "big apple, nyc, new york city",
+        "tv, television",
+        "sf => san francisco",
+        "wifi => wi fi",
+        "x y z, xyz"
+       ],
+       "expand": false
+      },
+      "fold": {
+       "type": "asciifolding",
+       "preserve_original": true
+      }
+     },
+     "analyzer": {
+      "a_syn": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "syn"
+       ]
+      },
+      "a_sg": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "sg"
+       ]
+      },
+      "a_sg_ne": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "sg_ne"
+       ]
+      },
+      "a_stop_sg": {
+       "type": "custom",
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "stop",
+        "sg"
+       ]
+      },
+      "a_fold": {
+       "type": "custom",
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "fold"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "s": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_syn"
+     },
+     "g": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_sg"
+     },
+     "gn": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_sg_ne"
+     },
+     "gd": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_sg",
+      "index_options": "docs"
+     },
+     "gf": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_sg",
+      "index_options": "freqs"
+     },
+     "sd": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_syn",
+      "index_options": "freqs"
+     },
+     "gs": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_stop_sg"
+     },
+     "sq": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_quote_analyzer": "a_syn"
+     },
+     "f": {
+      "type": "text",
+      "analyzer": "a_fold"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/1",
+  "body": {
+   "s": "hi there quick fox in nyc",
+   "g": "hi there quick fox in nyc",
+   "gn": "hi there quick fox in nyc",
+   "gd": "hi there quick fox in nyc",
+   "gf": "hi there quick fox in nyc",
+   "sd": "hi there quick fox in nyc",
+   "gs": "hi there quick fox in nyc",
+   "sq": "hi there quick fox in nyc",
+   "f": "café naïve résumé"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/2",
+  "body": {
+   "s": "hello hello world fast car to new york city",
+   "g": "hello hello world fast car to new york city",
+   "gn": "hello hello world fast car to new york city",
+   "gd": "hello hello world fast car to new york city",
+   "gf": "hello hello world fast car to new york city",
+   "sd": "hello hello world fast car to new york city",
+   "gs": "hello hello world fast car to new york city",
+   "sq": "hello hello world fast car to new york city",
+   "f": "cafe resume"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/3",
+  "body": {
+   "s": "hey rapid tv and big apple big apple",
+   "g": "hey rapid tv and big apple big apple",
+   "gn": "hey rapid tv and big apple big apple",
+   "gd": "hey rapid tv and big apple big apple",
+   "gf": "hey rapid tv and big apple big apple",
+   "sd": "hey rapid tv and big apple big apple",
+   "gs": "hey rapid tv and big apple big apple",
+   "sq": "hey rapid tv and big apple big apple",
+   "f": "Café au lait"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/4",
+  "body": {
+   "s": "television hello rapid fast",
+   "g": "television hello rapid fast",
+   "gn": "television hello rapid fast",
+   "gd": "television hello rapid fast",
+   "gf": "television hello rapid fast",
+   "sd": "television hello rapid fast",
+   "gs": "television hello rapid fast",
+   "sq": "television hello rapid fast",
+   "f": "naive cafe cafe"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/5",
+  "body": {
+   "s": "i love the big apple and the tv",
+   "g": "i love the big apple and the tv",
+   "gn": "i love the big apple and the tv",
+   "gd": "i love the big apple and the tv",
+   "gf": "i love the big apple and the tv",
+   "sd": "i love the big apple and the tv",
+   "gs": "i love the big apple and the tv",
+   "sq": "i love the big apple and the tv",
+   "f": "resume"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/6",
+  "body": {
+   "s": "wi fi in san francisco",
+   "g": "wi fi in san francisco",
+   "gn": "wi fi in san francisco",
+   "gd": "wi fi in san francisco",
+   "gf": "wi fi in san francisco",
+   "sd": "wi fi in san francisco",
+   "gs": "wi fi in san francisco",
+   "sq": "wi fi in san francisco"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/7",
+  "body": {
+   "s": "x y z xyz and more",
+   "g": "x y z xyz and more",
+   "gn": "x y z xyz and more",
+   "gd": "x y z xyz and more",
+   "gf": "x y z xyz and more",
+   "sd": "x y z xyz and more",
+   "gs": "x y z xyz and more",
+   "sq": "x y z xyz and more"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-synq/_doc/8",
+  "body": {
+   "s": "the new york city of hi",
+   "g": "the new york city of hi",
+   "gn": "the new york city of hi",
+   "gd": "the new york city of hi",
+   "gf": "the new york city of hi",
+   "sd": "the new york city of hi",
+   "gs": "the new york city of hi",
+   "sq": "the new york city of hi"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_refresh"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "g": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gn": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gn": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gd": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gd": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gf": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gf": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sd": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sd": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "gs": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "gs": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "quick hello"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "new york city"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "big apple fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "tv nyc hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "i love nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "sf"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "wifi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "xyz"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "fast car"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "big apple and"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": "york"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": {
+      "query": "hi world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": {
+      "query": "i love nyc",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": {
+      "query": "tv nyc hi",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "sq": {
+      "query": "big apple and",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "hello world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "hi world"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "quick fox"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "rapid tv"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "hello hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "the hi"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "of hey"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "love the nyc"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "x y z"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "sq": "wifi in"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "café"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "café"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "café",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "cafe"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "cafe"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "cafe",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "café résumé"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "café résumé"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "café résumé",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "naïve café"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "naïve café"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "naïve café",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "Café au"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "Café au"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "Café au",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "cafe au lait"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "cafe au lait"
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "cafe au lait",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": {
+      "query": "hi world",
+      "boost": 2.5,
+      "_name": "m1"
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": {
+      "query": "hello world",
+      "_name": "p1",
+      "boost": 3
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "match": {
+        "g": "nyc"
+       }
+      },
+      {
+       "match": {
+        "s": "hey"
+       }
+      }
+     ],
+     "filter": [
+      {
+       "match": {
+        "g": "tv"
+       }
+      }
+     ]
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "dis_max": {
+     "queries": [
+      {
+       "match": {
+        "g": "nyc"
+       }
+      },
+      {
+       "match": {
+        "s": "television"
+       }
+      }
+     ],
+     "tie_breaker": 0.3
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "constant_score": {
+     "filter": {
+      "match": {
+       "g": "new york city"
+      }
+     }
+    }
+   },
+   "size": 10
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g": "nyc"
+    }
+   },
+   "size": 10,
+   "track_total_hits": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "hi"
+    }
+   },
+   "size": 10,
+   "sort": [
+    "_score",
+    {
+     "_doc": "asc"
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-synq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "hi"
+    }
+   },
+   "size": 0
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-synq/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-synq"
+ }
+]

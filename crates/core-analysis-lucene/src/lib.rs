@@ -4,6 +4,7 @@
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/core/ (core.rs)
 //   lucene/suggest/src/java/org/apache/lucene/search/spell/ (string_distance.rs)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/synonym/ (synonym.rs)
+//   lucene/core/src/java/org/apache/lucene/util/graph/ (graph.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -13,6 +14,7 @@
 mod ascii_folding_table;
 pub mod chain;
 pub mod core;
+pub mod graph;
 mod java_char_tables;
 pub mod standard;
 mod standard_tables;

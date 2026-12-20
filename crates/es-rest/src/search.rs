@@ -551,7 +551,7 @@ impl Translated {
     fn uses_term_statistics(&self) -> bool {
         fn scored(q: &Query) -> bool {
             match q {
-                Query::Term { .. } | Query::Phrase { .. } => true,
+                Query::Term { .. } | Query::Phrase { .. } | Query::Synonym { .. } | Query::MultiPhrase { .. } => true,
                 Query::Bool { must, should, .. } => must.iter().chain(should).any(scored),
                 Query::Boost { query, .. } => scored(query),
                 Query::DisMax { disjuncts, .. } => disjuncts.iter().any(scored),

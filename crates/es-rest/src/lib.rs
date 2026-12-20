@@ -48,6 +48,7 @@ pub mod json;
 pub mod knn;
 pub mod legacy_templates;
 pub mod local_node;
+pub mod match_query;
 pub mod media_type;
 pub mod multi_get;
 pub mod multi_term;
