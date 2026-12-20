@@ -143,7 +143,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     let dimension = Param::flag("time_series_dimension", Equal, f.time_series_dimension);
     let metric = Param::nullable("time_series_metric", f.time_series_metric.map(str::to_string));
     match &f.kind {
-        LeafKind::Keyword { null_value, norms, index_options, .. } => vec![
+        LeafKind::Keyword { null_value, norms, index_options, normalizer, skip_original_value, .. } => vec![
             index,
             doc_values(false),
             store,
@@ -153,6 +153,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::new("index_options", Equal, index_options_name(*index_options)),
             Param::flag("norms", NormsOff, *norms),
             Param::nullable("similarity", e.similarity.clone()),
+            Param::nullable("normalizer", normalizer.clone()),
+            Param::flag("normalizer_skip_store_original_value", Equal, *skip_original_value),
             Param::updateable("split_queries_on_whitespace"),
             Param::updateable("meta"),
             dimension,

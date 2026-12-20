@@ -662,11 +662,16 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
 }
 
 /// KeywordFieldMapper.syntheticFieldLoaderLayers, None when the field
-/// keeps its values neither stored nor in doc values (FALLBACK).
+/// keeps its values neither stored nor in doc values, or keeps only what
+/// its normalizer made of them and not the original values
+/// (syntheticSourceSupport: FALLBACK).
 fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
     let LeafKind::Keyword { ignore_above, .. } = &f.kind else {
         return None;
     };
+    if !keeps_original_values(f) {
+        return None;
+    }
     let full = &f.full_path;
     let mut layers = if f.store {
         vec![Layer::Stored { field: full.clone(), conv: StoredConv::Utf8Bytes }]
@@ -687,7 +692,19 @@ fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
 /// the first keyword multi-field that keeps its values (doc values or
 /// stored).
 pub fn text_delegate(f: &FieldMapping) -> Option<&FieldMapping> {
-    f.multi_fields.iter().find(|m| matches!(m.kind, LeafKind::Keyword { .. }) && (m.doc_values || m.store))
+    f.multi_fields
+        .iter()
+        .find(|m| matches!(m.kind, LeafKind::Keyword { .. }) && keeps_original_values(m) && (m.doc_values || m.store))
+}
+
+/// A keyword field without a normalizer, or one that skips storing the
+/// original values (normalizer_skip_store_original_value): its doc values
+/// or stored values are what synthetic source shows.
+fn keeps_original_values(f: &FieldMapping) -> bool {
+    match &f.kind {
+        LeafKind::Keyword { normalizer, skip_original_value, .. } => normalizer.is_none() || *skip_original_value,
+        _ => true,
+    }
 }
 
 /// FieldMapper.syntheticSourceMode() == FALLBACK: every value of the field

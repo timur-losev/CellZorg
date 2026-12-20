@@ -191,8 +191,9 @@ enum SourceParse {
     ToString,
     /// SourceValueFetcher.identity (binary)
     Identity,
-    /// KeywordFieldType: toString, then ignore_above
-    Keyword { ignore_above: Option<usize> },
+    /// KeywordFieldType: toString, then ignore_above, then the normalizer
+    /// (applyIgnoreAboveAndNormalizer)
+    Keyword { ignore_above: Option<usize>, normalizer: Option<std::sync::Arc<es_data::analysis::NamedAnalyzer>> },
     /// NumberType.parse(value, coerce) of the integer types ("" is the
     /// null value)
     Integer { ty: NumberType, coerce: bool, null_value: Option<i64> },
@@ -323,7 +324,7 @@ impl FieldFetcher {
             let fetcher = match source {
                 Resolved::Metadata => metadata_fetcher(&field, format.as_deref(), index)?,
                 Resolved::Mapped(fm, source_path) => {
-                    value_fetcher(fm, source_path, format.as_deref()).map_err(|e| match e {
+                    value_fetcher(fm, &mapping.analysis, source_path, format.as_deref()).map_err(|e| match e {
                         BuildError::Invalid(message) => fetch_error(&field, pattern.as_deref(), message),
                         BuildError::NotSupported(reason) => EsException::not_supported(reason),
                     })?
@@ -421,7 +422,12 @@ fn metadata_fetcher(field: &str, format: Option<&str>, index: &str) -> Result<Va
 }
 
 /// MappedFieldType.valueFetcher(context, format) of a mapped field.
-fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> Result<ValueFetcher, BuildError> {
+fn value_fetcher(
+    fm: &FieldMapping,
+    analysis: &es_data::analysis::IndexAnalyzers,
+    source_path: &str,
+    format: Option<&str>,
+) -> Result<ValueFetcher, BuildError> {
     let name = fm.full_path.as_str();
     let ty = fm.kind.type_name();
     let no_format = |with_type: bool| -> Result<(), BuildError> {
@@ -443,9 +449,10 @@ fn value_fetcher(fm: &FieldMapping, source_path: &str, format: Option<&str>) -> 
             no_format(false)?;
             source(None, SourceParse::Identity)
         }
-        LeafKind::Keyword { ignore_above, null_value, .. } => {
+        LeafKind::Keyword { ignore_above, null_value, normalizer, .. } => {
             no_format(true)?;
-            source(null_value.clone().map(Value::Str), SourceParse::Keyword { ignore_above: *ignore_above })
+            let normalizer = analysis.keyword_normalizer(normalizer.as_deref());
+            source(null_value.clone().map(Value::Str), SourceParse::Keyword { ignore_above: *ignore_above, normalizer })
         }
         LeafKind::Number { ty: nt, coerce, null_value, .. } => {
             no_format(true)?;
@@ -638,13 +645,16 @@ impl SourceParse {
         Ok(Some(match self {
             SourceParse::ToString => Fetched::Str(java_to_string(v)),
             SourceParse::Identity => Fetched::Source(v.clone()),
-            SourceParse::Keyword { ignore_above } => {
+            SourceParse::Keyword { ignore_above, normalizer } => {
                 let s = java_to_string(v);
                 // IgnoreAbove.isIgnored: more UTF-16 units than the limit
                 if ignore_above.is_some_and(|limit| s.encode_utf16().count() > limit) {
                     return Ok(None);
                 }
-                Fetched::Str(s)
+                match normalizer {
+                    Some(n) => Fetched::Str(es_data::document::normalize_keyword(n, &s)?),
+                    None => Fetched::Str(s),
+                }
             }
             SourceParse::Integer { ty, coerce, null_value } => {
                 if matches!(v, Value::Str(s) if s.is_empty()) {

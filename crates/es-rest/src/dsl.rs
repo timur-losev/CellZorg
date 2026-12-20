@@ -33,7 +33,9 @@
 //     getMaxTermsCount, getMaxRegexLength: the limits a query reads as it is built)
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,BooleanFieldMapper,
 //     KeywordFieldMapper}.java (the term queries of a field that indexes no terms;
-//     BooleanFieldType.termsQuery)
+//     BooleanFieldType.termsQuery; KeywordFieldType.indexedValueForSearch)
+//   server/src/main/java/org/elasticsearch/index/search/MatchQueryParser.java (getAnalyzer, parse:
+//     the keyword analyzer's single term, the term queries of other analyzers' tokens)
 //   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
 //     (rangeQuery: no relation, the time zone and format ignored; the default refusal)
 //   server/src/main/java/org/elasticsearch/index/mapper/{TimeSeriesIdFieldMapper,
@@ -54,8 +56,10 @@
 // Lucene field infos. Text analysis is the standard analyzer restricted to
 // ASCII alphanumeric input (explicit error otherwise).
 
+use std::sync::Arc;
+
 use core_analysis_lucene::Analyzer;
-use es_data::analysis::{IndexAnalyzers, Resolved};
+use es_data::analysis::{IndexAnalyzers, NamedAnalyzer, Resolved};
 use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
@@ -193,6 +197,11 @@ pub struct MappedField {
     pub exists: ExistsVia,
     pub search_analyzer: Analyzer,
     pub search_quote_analyzer: Analyzer,
+    /// a keyword field's search and quote analyzers when they are not
+    /// Lucene.KEYWORD_ANALYZER (a normalizer, or the whitespace analyzer
+    /// of split_queries_on_whitespace)
+    pub keyword_search: Option<Arc<NamedAnalyzer>>,
+    pub keyword_quote: Option<Arc<NamedAnalyzer>>,
     pub indexed: bool,
     pub doc_values: bool,
     pub type_name: &'static str,
@@ -205,6 +214,8 @@ impl MappedField {
             exists,
             search_analyzer: Analyzer::Standard,
             search_quote_analyzer: Analyzer::Standard,
+            keyword_search: None,
+            keyword_quote: None,
             indexed: true,
             doc_values: true,
             type_name: "",
@@ -619,7 +630,29 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
             _ => f.kind = FieldKind::Unsupported,
         }
     }
+    if ty == "keyword" {
+        let normalizer = def.get("normalizer").and_then(Value::as_str);
+        let split = def.get("split_queries_on_whitespace").and_then(Value::as_bool).unwrap_or(false);
+        f.keyword_search = analysis.keyword_search_analyzer(normalizer, split);
+        f.keyword_quote = analysis.keyword_quote_analyzer(normalizer);
+    }
     f
+}
+
+/// KeywordFieldType.indexedValueForSearch: a keyword field's value through
+/// its search analyzer's normalize() unless that is the keyword analyzer;
+/// other string fields search for the value as it is.
+pub(crate) fn indexed_value_for_search(field: &str, text: String, types: &FieldTypes) -> String {
+    match types.mapped(field).and_then(|m| m.keyword_search.as_deref()) {
+        Some(a) => a.normalize(&text),
+        None => text,
+    }
+}
+
+/// A keyword (or text) field's term query for a value
+/// (TermBasedFieldType.termQuery over indexedValueForSearch).
+fn string_term_query(field: &str, text: String, types: &FieldTypes) -> Result<Query, DslError> {
+    crate::multi_term::string_terms_query(field, vec![indexed_value_for_search(field, text, types).into_bytes()], true, types)
 }
 
 fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis: &IndexAnalyzers, out: &mut FieldMap) {
@@ -974,7 +1007,9 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let q = match kind {
                 FieldKind::Keyword | FieldKind::Text => crate::multi_term::string_terms_query(
                     field,
-                    arr.iter().map(|v| value_to_string(v).map(String::into_bytes)).collect::<Result<_, _>>()?,
+                    arr.iter()
+                        .map(|v| value_to_string(v).map(|s| indexed_value_for_search(field, s, types).into_bytes()))
+                        .collect::<Result<_, _>>()?,
                     false,
                     types,
                 )?,
@@ -1077,6 +1112,39 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                         match operator.as_str() {
                             "or" => Query::Bool { must: vec![], should: terms, must_not: vec![], filter: vec![] },
                             _ => Query::Bool { must: terms, should: vec![], must_not: vec![], filter: vec![] },
+                        }
+                    }
+                }
+                // MatchQueryParser: the keyword analyzer makes one term of
+                // the whole value; another search analyzer (a normalizer,
+                // the whitespace analyzer) makes term queries of its tokens
+                // (createBooleanQuery; a phrase of one term is a term query)
+                FieldKind::Keyword => {
+                    let phrase = name == "match_phrase";
+                    let analyzer = types
+                        .mapped(field)
+                        .and_then(|m| if phrase { m.keyword_quote.clone() } else { m.keyword_search.clone() });
+                    match analyzer {
+                        None => term_query(field, text, types)?,
+                        Some(a) => {
+                            let mut terms = a
+                                .analyze(&value_to_string(text)?)
+                                .tokens
+                                .into_iter()
+                                .map(|t| string_term_query(field, t.term, types))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            match terms.len() {
+                                // zero_terms_query: none
+                                0 => return named(cx, name, query_name, Query::MatchNone),
+                                1 => terms.pop().expect("one"),
+                                _ if phrase => {
+                                    return Err(unsupported(format!("[match_phrase] of several terms on keyword field [{field}]")));
+                                }
+                                _ => match operator.as_str() {
+                                    "or" => Query::Bool { must: vec![], should: terms, must_not: vec![], filter: vec![] },
+                                    _ => Query::Bool { must: terms, should: vec![], must_not: vec![], filter: vec![] },
+                                },
+                            }
                         }
                     }
                 }
@@ -1445,9 +1513,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
     match types.kind(field) {
         // termQuery is termsQuery of the one value
         FieldKind::Id => id_terms(std::slice::from_ref(value)),
-        FieldKind::Keyword | FieldKind::Text => {
-            crate::multi_term::string_terms_query(field, vec![value_to_string(value)?.into_bytes()], true, types)
-        }
+        FieldKind::Keyword | FieldKind::Text => string_term_query(field, value_to_string(value)?, types),
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
             crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)

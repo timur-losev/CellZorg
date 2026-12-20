@@ -349,8 +349,12 @@ fn field_analyzer(analysis: &IndexAnalyzers, mapping: &Mapping, field: &str) -> 
             a
         }
         LeafKind::MatchOnlyText => (*analysis.analyzer(fm.echo.index_analyzer_name())).clone(),
-        // a keyword field without a normalizer
-        LeafKind::Keyword { .. } => keyword_analyzer(),
+        // KeywordFieldMapper.indexAnalyzers: the normalizer, else
+        // Lucene.KEYWORD_ANALYZER
+        LeafKind::Keyword { normalizer, .. } => match analysis.keyword_normalizer(normalizer.as_deref()) {
+            Some(n) => (*n).clone(),
+            None => keyword_analyzer(),
+        },
         _ => return Err(not_tokenized()),
     }))
 }

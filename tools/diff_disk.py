@@ -316,6 +316,44 @@ MAPPINGS["custom_analyzers"] = {"properties": {
 }}
 
 
+# keyword normalizers: the normalized value is what the terms, the doc
+# values and a stored field hold; ignore_above looks at the value as sent;
+# a keyword multi-field of a text field normalizes too
+def _normalizer_bulk():
+    vals = [
+        "Cr\u00e8me BR\u00dbL\u00c9E", ["  Padded  ", "x", "X"], "", ["Same", "SAME", "same"],
+        "\u0130STANBUL stra\u00dfe", "Ab" * 20, ["one", "Two"],
+    ]
+    lines = []
+    for i, v in enumerate(vals):
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps({"l": v, "u": v, "t": v, "ia": v, "st": v, "dv": v, "txt": v}))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["keyword_normalizers"] = [
+    ("index 0..6", "POST", "/_bulk", None, _normalizer_bulk()),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("one more", "PUT", "/_doc/7", {"l": "Last ONE", "u": ["fold \u00e7a", "ok"], "txt": "Mixed Text"}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+SETTINGS["keyword_normalizers"] = {"index.analysis": {
+    "normalizer": {
+        "up": {"type": "custom", "filter": ["asciifolding", "uppercase"]},
+        "tl": {"type": "custom", "filter": ["trim", "lowercase"]},
+    },
+}}
+MAPPINGS["keyword_normalizers"] = {"properties": {
+    "l": {"type": "keyword", "normalizer": "lowercase"},
+    "u": {"type": "keyword", "normalizer": "up"},
+    "t": {"type": "keyword", "normalizer": "tl"},
+    "ia": {"type": "keyword", "normalizer": "up", "ignore_above": 8},
+    "st": {"type": "keyword", "normalizer": "lowercase", "store": True},
+    "dv": {"type": "keyword", "normalizer": "up", "index": False},
+    "txt": {"type": "text", "fields": {"raw": {"type": "keyword", "normalizer": "lowercase"}}},
+}}
+
+
 def _vector_bulk(start, n, every):
     """Deterministic vectors (an LCG); `every` chooses which documents hold
     each field, so segments come out dense and sparse."""

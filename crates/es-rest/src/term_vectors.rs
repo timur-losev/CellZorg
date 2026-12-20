@@ -831,14 +831,26 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
             offset_gap: index_analyzer().offset_gap.max(0) as u32,
             mapper: Some((fm, source_path)),
         },
-        // Lucene.KEYWORD_ANALYZER: a NamedAnalyzer keeping KeywordAnalyzer's gap
-        LeafKind::Keyword { .. } => TvFieldType {
-            valid: fm.index,
-            stores_term_vectors: false,
-            analyzer: Analyzer::Keyword,
-            position_increment_gap: 0,
-            offset_gap: OFFSET_GAP,
-            mapper: Some((fm, source_path)),
+        // the field's normalizer (KeywordFieldMapper.indexAnalyzers), or
+        // Lucene.KEYWORD_ANALYZER: a NamedAnalyzer keeping KeywordAnalyzer's
+        // gap
+        LeafKind::Keyword { normalizer, .. } => match mapping.analysis.keyword_normalizer(normalizer.as_deref()) {
+            Some(n) => TvFieldType {
+                valid: fm.index,
+                stores_term_vectors: false,
+                analyzer: n.analyzer.clone(),
+                position_increment_gap: n.position_increment_gap.max(0) as u32,
+                offset_gap: n.offset_gap.max(0) as u32,
+                mapper: Some((fm, source_path)),
+            },
+            None => TvFieldType {
+                valid: fm.index,
+                stores_term_vectors: false,
+                analyzer: Analyzer::Keyword,
+                position_increment_gap: 0,
+                offset_gap: OFFSET_GAP,
+                mapper: Some((fm, source_path)),
+            },
         },
         _ => TvFieldType {
             valid: false,

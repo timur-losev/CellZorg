@@ -163,7 +163,15 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
     };
     put("type", f.kind.type_name().into());
     match &f.kind {
-        LeafKind::Keyword { ignore_above, null_value, norms, index_options } => {
+        LeafKind::Keyword {
+            ignore_above,
+            null_value,
+            norms,
+            index_options,
+            normalizer,
+            skip_original_value,
+            skip_original_value_default,
+        } => {
             put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
@@ -192,6 +200,12 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
+            }
+            if let Some(n) = normalizer {
+                put("normalizer", n.clone().into());
+            }
+            if skip_original_value != skip_original_value_default {
+                put("normalizer_skip_store_original_value", (*skip_original_value).into());
             }
             if e.split_queries_on_whitespace {
                 put("split_queries_on_whitespace", true.into());

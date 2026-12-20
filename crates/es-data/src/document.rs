@@ -2901,10 +2901,28 @@ fn decode_base64_mime(s: &str) -> Result<Vec<u8>, String> {
 
 // ---------------- parseCreateField per type ----------------
 
+/// KeywordFieldMapper.normalizeValue: the one token the field's normalizer
+/// makes of the value. The ported normalizers (the keyword tokenizer and
+/// filters that map a token to one token) always make one; the failure's
+/// message would print the analyzer's Java toString, which has no
+/// counterpart here.
+pub fn normalize_keyword(normalizer: &crate::analysis::NamedAnalyzer, value: &str) -> Result<String, DocError> {
+    normalizer.normalize_value(value).map_err(|n| {
+        let got = if n == 0 { "0" } else { "2+" };
+        DocError::new(
+            "illegal_state_exception",
+            format!(
+                "The normalization token stream is expected to produce exactly 1 token, but got {got} for analyzer [{}] and input \"{value}\"",
+                normalizer.name
+            ),
+        )
+    })
+}
+
 fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
     let name = f.full_path.as_str();
     match &f.kind {
-        LeafKind::Keyword { ignore_above, null_value, norms, index_options } => {
+        LeafKind::Keyword { ignore_above, null_value, norms, index_options, normalizer, .. } => {
             let value = match &node.val {
                 JVal::Null => null_value.clone(),
                 _ => Some(text_of(node)?),
@@ -2934,10 +2952,16 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     return Ok(());
                 }
             }
+            // indexValue: the value the normalizer makes of it is what the
+            // field indexes, keeps in doc values and stores; the array
+            // offsets record the value as sent (parseCreateField)
+            let (bytes, original) = match ctx.mapping.analysis.keyword_normalizer(normalizer.as_deref()) {
+                Some(n) => (normalize_keyword(&n, &value)?.into_bytes(), Some(value.into_bytes())),
+                None => (value.into_bytes(), None),
+            };
             if let Some(dims) = ctx.dimension_values(f) {
-                dims.add_string(name, value.as_bytes()).map_err(|e| DocError::new("feature_not_supported", e))?;
+                dims.add_string(name, &bytes).map_err(|e| DocError::new("feature_not_supported", e))?;
             }
-            let bytes = value.into_bytes();
             if bytes.len() > MAX_TERM_LENGTH {
                 let prefix: Vec<String> = bytes.iter().take(30).map(|b| (*b as i8).to_string()).collect();
                 return Err(DocError::iae(format!(
@@ -2957,7 +2981,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 field.doc_value = Some(DocValue::SortedSet(bytes.clone()));
                 field.dv_skip_index = ctx.skip_index(f);
             }
-            let key = OffsetKey::Bytes(bytes.clone());
+            let key = OffsetKey::Bytes(original.unwrap_or_else(|| bytes.clone()));
             if f.store {
                 field.stored = Some(StoredW::Bin(bytes));
             }

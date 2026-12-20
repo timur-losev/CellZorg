@@ -17,6 +17,9 @@
 //     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider}.java
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getGroups, getAsInt,
 //     getAsBoolean, getAsList, loadFromMap, toString)
+//   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (buildFieldType: a
+//     keyword field's normalizer and search analyzers; normalizer_skip_store_original_value's default)
+//   server/src/main/java/org/elasticsearch/common/lucene/Lucene.java (WHITESPACE_ANALYZER)
 //
 // The analyzers and normalizers of an index: the components its
 // `index.analysis.*` settings define (char filters, tokenizers, token
@@ -647,6 +650,18 @@ impl NamedAnalyzer {
         out.tokens.into_iter().next().map(|t| t.term).unwrap_or_default()
     }
 
+    /// KeywordFieldMapper.normalizeValue: the one token this analyzer (a
+    /// normalizer) makes of a value; Err with the number of tokens it made
+    /// instead (none or more than one).
+    pub fn normalize_value(&self, value: &str) -> Result<String, usize> {
+        let mut tokens = self.analyze(value).tokens.into_iter();
+        match (tokens.next(), tokens.next()) {
+            (Some(t), None) => Ok(t.term),
+            (None, _) => Err(0),
+            (Some(_), Some(_)) => Err(2),
+        }
+    }
+
     /// NamedAnalyzer.checkAllowedInMode
     pub fn check_allowed_in_mode(&self, mode: AnalysisMode) -> Result<(), AnalysisError> {
         if self.mode == AnalysisMode::All || self.mode == mode {
@@ -1154,8 +1169,11 @@ impl IndexAnalyzers {
                 // LowercaseNormalizerProvider
                 Some(_) => lowercase_normalizer(name),
             };
+            // processNormalizerFactory with the whitespace tokenizer: a
+            // CustomNormalizerProvider builds with it, a LowercaseNormalizer
+            // keeps its keyword tokenizer
             let mut whitespace = normalizer.clone();
-            if let Analyzer::Chain(chain) = &normalizer.analyzer {
+            if let (Analyzer::Chain(chain), Some(_)) = (&normalizer.analyzer, &normalizer.components) {
                 let mut chain = (**chain).clone();
                 chain.tokenizer = Tokenizer::Whitespace { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 };
                 whitespace.analyzer = Analyzer::Chain(Arc::new(chain));
@@ -1214,7 +1232,7 @@ impl IndexAnalyzers {
     pub fn get_normalizer(&self, name: &str) -> Resolved {
         match self.normalizers.get(name) {
             Some(n) => Resolved::Found(n.clone()),
-            None if name == "lowercase" => Resolved::Found(Arc::new(lowercase_normalizer(name))),
+            None if name == "lowercase" => Resolved::Found(builtin_lowercase()),
             None => Resolved::Missing,
         }
     }
@@ -1223,16 +1241,51 @@ impl IndexAnalyzers {
     pub fn get_whitespace_normalizer(&self, name: &str) -> Resolved {
         match self.whitespace_normalizers.get(name) {
             Some(n) => Resolved::Found(n.clone()),
-            None if name == "lowercase" => {
-                let mut n = lowercase_normalizer(name);
-                n.analyzer = Analyzer::Chain(Arc::new(Chain {
-                    tokenizer: Tokenizer::Whitespace { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 },
-                    filters: vec![TokenFilter::LowerCase],
-                }));
-                Resolved::Found(Arc::new(n))
-            }
+            // a LowercaseNormalizer keeps its keyword tokenizer
+            None if name == "lowercase" => Resolved::Found(builtin_lowercase()),
             None => Resolved::Missing,
         }
+    }
+
+    /// The default of a keyword field's normalizer_skip_store_original_value
+    /// (KeywordFieldMapper.Builder): its normalizer is named `lowercase`
+    /// and is a LowercaseNormalizer (not a custom normalizer the index
+    /// defines under that name).
+    pub fn skips_original_value_by_default(&self, normalizer: &str) -> bool {
+        normalizer == "lowercase" && matches!(self.get_normalizer(normalizer), Resolved::Found(n) if n.components.is_none())
+    }
+
+    /// The normalizer a keyword field indexes with
+    /// (KeywordFieldType.normalizer()); None for Lucene.KEYWORD_ANALYZER,
+    /// a field without one. A mapping names only normalizers that resolve.
+    pub fn keyword_normalizer(&self, normalizer: Option<&str>) -> Option<Arc<NamedAnalyzer>> {
+        match self.get_normalizer(normalizer?) {
+            Resolved::Found(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The search analyzer of a keyword field's TextSearchInfo
+    /// (KeywordFieldMapper.Builder.buildFieldType): its normalizer, the
+    /// whitespace variant of it with split_queries_on_whitespace, or
+    /// Lucene.WHITESPACE_ANALYZER for a field without a normalizer that
+    /// splits; None for Lucene.KEYWORD_ANALYZER.
+    pub fn keyword_search_analyzer(&self, normalizer: Option<&str>, split_on_whitespace: bool) -> Option<Arc<NamedAnalyzer>> {
+        match (normalizer, split_on_whitespace) {
+            (Some(n), true) => match self.get_whitespace_normalizer(n) {
+                Resolved::Found(a) => Some(a),
+                _ => None,
+            },
+            (Some(_), false) => self.keyword_normalizer(normalizer),
+            (None, true) => Some(whitespace_analyzer()),
+            (None, false) => None,
+        }
+    }
+
+    /// The quote analyzer of a keyword field's TextSearchInfo: its
+    /// normalizer; None for Lucene.KEYWORD_ANALYZER.
+    pub fn keyword_quote_analyzer(&self, normalizer: Option<&str>) -> Option<Arc<NamedAnalyzer>> {
+        self.keyword_normalizer(normalizer)
     }
 
     /// The analyzer of a name that resolves (a mapping admits no other).
@@ -1242,6 +1295,21 @@ impl IndexAnalyzers {
             _ => panic!("analyzer [{name}] was resolved when the mapping was parsed"),
         }
     }
+}
+
+/// The LowercaseNormalizer every index has under `lowercase` unless it
+/// defines a normalizer of that name; built once (it depends on no
+/// setting). It is its own whitespace variant: only a custom normalizer
+/// takes the tokenizer AnalysisRegistry hands it.
+fn builtin_lowercase() -> Arc<NamedAnalyzer> {
+    static A: OnceLock<Arc<NamedAnalyzer>> = OnceLock::new();
+    A.get_or_init(|| Arc::new(lowercase_normalizer("lowercase"))).clone()
+}
+
+/// Lucene.WHITESPACE_ANALYZER: WhitespaceAnalyzer as `_whitespace`.
+fn whitespace_analyzer() -> Arc<NamedAnalyzer> {
+    static A: OnceLock<Arc<NamedAnalyzer>> = OnceLock::new();
+    A.get_or_init(|| Arc::new(NamedAnalyzer::built_in("_whitespace", Analyzer::Whitespace, Vec::new()))).clone()
 }
 
 /// LowercaseNormalizer: KeywordTokenizer then LowerCaseFilter.
@@ -1271,6 +1339,42 @@ mod tests {
 
     fn err(pairs: &[(&str, &str)]) -> AnalysisError {
         IndexAnalyzers::build(&settings(pairs), "i").unwrap_err()
+    }
+
+    fn tokens(a: &NamedAnalyzer, text: &str) -> Vec<String> {
+        a.analyze(text).tokens.into_iter().map(|t| t.term).collect()
+    }
+
+    #[test]
+    fn whitespace_normalizers_split_only_custom_normalizers() {
+        let a = IndexAnalyzers::build(
+            &settings(&[
+                ("index.analysis.normalizer.c.type", "custom"),
+                ("index.analysis.normalizer.c.filter", "uppercase"),
+                ("index.analysis.normalizer.l.type", "lowercase"),
+            ]),
+            "i",
+        )
+        .unwrap();
+        let ws = |name: &str| match a.get_whitespace_normalizer(name) {
+            Resolved::Found(n) => n,
+            _ => panic!("{name}"),
+        };
+        assert_eq!(tokens(&ws("c"), "a B"), ["A", "B"]);
+        // a LowercaseNormalizer keeps its keyword tokenizer
+        assert_eq!(tokens(&ws("l"), "a B"), ["a b"]);
+        assert_eq!(tokens(&ws("lowercase"), "a B"), ["a b"]);
+        assert!(matches!(a.get_whitespace_normalizer("nope"), Resolved::Missing));
+        // normalizer_skip_store_original_value's default
+        assert!(a.skips_original_value_by_default("lowercase"));
+        assert!(!a.skips_original_value_by_default("l"));
+        assert!(!a.skips_original_value_by_default("c"));
+        // the search analyzers of keyword fields
+        assert!(a.keyword_search_analyzer(None, false).is_none());
+        assert_eq!(tokens(&a.keyword_search_analyzer(None, true).unwrap(), "a  B"), ["a", "B"]);
+        assert_eq!(tokens(&a.keyword_search_analyzer(Some("c"), true).unwrap(), "a b"), ["A", "B"]);
+        assert_eq!(tokens(&a.keyword_quote_analyzer(Some("c")).unwrap(), "a b"), ["A B"]);
+        assert_eq!(a.keyword_normalizer(Some("c")).unwrap().normalize_value(" x "), Ok(" X ".to_string()));
     }
 
     #[test]

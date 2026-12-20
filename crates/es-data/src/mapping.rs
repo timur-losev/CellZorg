@@ -20,7 +20,8 @@
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java (lenient values)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (root parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
-//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java ("Failed to parse mapping")
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java ("Failed to parse mapping";
+//     doMerge: a mapping update's builders merge before they build), MappingParser.java (parseToBuilder)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (SourceKeepMode)
 //   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (config must be an object,
 //     Builder.parseMetadataField, FixedTypeParser)
@@ -175,7 +176,18 @@ pub enum IndexOptionsParam {
 pub enum LeafKind {
     /// `term_vector`: TextParams.termVectors' value ("no" by default)
     Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam, term_vector: &'static str },
-    Keyword { ignore_above: Option<usize>, null_value: Option<String>, norms: bool, index_options: IndexOptionsParam },
+    Keyword {
+        ignore_above: Option<usize>,
+        null_value: Option<String>,
+        norms: bool,
+        index_options: IndexOptionsParam,
+        /// the normalizer's name (resolved when the mapping is parsed)
+        normalizer: Option<String>,
+        /// normalizer_skip_store_original_value, and its default (true for
+        /// the built-in `lowercase` normalizer)
+        skip_original_value: bool,
+        skip_original_value_default: bool,
+    },
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
     FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
     /// `date` and `date_nanos` (DateFieldMapper with its Resolution):
@@ -758,6 +770,15 @@ impl Pending {
             (None, None) => Ok(value),
         }
     }
+
+    /// The parsed value with the failure its build would report held back.
+    fn finish_builders<T>(self, value: T) -> Result<(T, Option<MappingError>), MappingError> {
+        match (self.build, self.unsupported) {
+            (Some(e), _) => Ok((value, Some(e))),
+            (None, Some(e)) => Err(e),
+            (None, None) => Ok((value, None)),
+        }
+    }
 }
 
 /// Booleans.parseBoolean(node.toString()), as XContentMapValues
@@ -1260,11 +1281,25 @@ impl Mapping {
 
     /// A put mapping request's mapping for an index with these analyzers.
     pub fn parse_put_with(v: &Value, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
+        match Self::parse_put_builders(v, analysis)? {
+            (m, None) => Ok(m),
+            (_, Some(e)) => Err(e),
+        }
+    }
+
+    /// MappingParser.parseToBuilder of a mapping update: the update, and
+    /// the failure building its mappers would report, which
+    /// MapperService.merge reports only once the update's builders merged
+    /// into the index's (their conflicts come first).
+    pub fn parse_put_builders(
+        v: &Value,
+        analysis: &Arc<IndexAnalyzers>,
+    ) -> Result<(Mapping, Option<MappingError>), MappingError> {
         let empty = serde_json::Map::new();
         let obj = v.as_object().unwrap_or(&empty);
         match obj.iter().next() {
             Some((k, inner)) if k == "_doc" => match inner {
-                Value::Object(inner) => Self::parse_root(inner, analysis),
+                Value::Object(inner) => Self::parse_root_builders(inner, analysis),
                 // RootObjectMapper.parse removes "subobjects" from the null map
                 Value::Null => Err(failed(
                     "null_pointer_exception",
@@ -1280,13 +1315,24 @@ impl Mapping {
                     ))
                 }
             },
-            _ => Self::parse_root(obj, analysis),
+            _ => Self::parse_root_builders(obj, analysis),
         }
     }
 
     /// RootObjectMapper.parse and MappingParser.parseToBuilder on the root
-    /// object's own map.
+    /// object's own map, then the build.
     fn parse_root(obj: &serde_json::Map<String, Value>, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
+        match Self::parse_root_builders(obj, analysis)? {
+            (m, None) => Ok(m),
+            (_, Some(e)) => Err(e),
+        }
+    }
+
+    /// parse_root with the build's failure held back.
+    fn parse_root_builders(
+        obj: &serde_json::Map<String, Value>,
+        analysis: &Arc<IndexAnalyzers>,
+    ) -> Result<(Mapping, Option<MappingError>), MappingError> {
         let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
         let mut root = ObjectMapping::new("");
         let mut m = Mapping {
@@ -1421,7 +1467,7 @@ impl Mapping {
             return Err(mpe(format!("Root mapping definition has unsupported parameters: {}", remaining_fields(&rest))));
         }
         m.root = root;
-        pending.finish(m)
+        pending.finish_builders(m)
     }
 
     /// RootObjectMapper.dateDetection()
@@ -2098,7 +2144,15 @@ fn parse_leaf(
                 term_vector: "no",
             },
             "keyword" => {
-                LeafKind::Keyword { ignore_above: None, null_value: None, norms: false, index_options: IndexOptionsParam::Docs }
+                LeafKind::Keyword {
+                    ignore_above: None,
+                    null_value: None,
+                    norms: false,
+                    index_options: IndexOptionsParam::Docs,
+                    normalizer: None,
+                    skip_original_value: false,
+                    skip_original_value_default: false,
+                }
             }
             "long" | "integer" | "short" | "byte" => LeafKind::Number {
                 ty: match ty {
@@ -2167,6 +2221,7 @@ fn parse_leaf(
     // asks for it
     let mut configured: Vec<&'static str> = Vec::new();
     let mut ignore_above: Option<i32> = None;
+    let mut skip_original_value: Option<bool> = None;
     let mut gap: Option<i32> = None;
     let mut index_terms = false;
     let mut format_supported = true;
@@ -2273,11 +2328,16 @@ fn parse_leaf(
             }
             ("ignore_above", _) => ignore_above = Some(int_param(v)?),
             ("null_value", LeafKind::Keyword { null_value, .. }) => *null_value = (!v.is_null()).then(|| java_text(v)),
-            ("normalizer", _) => {
-                if !v.is_null() {
+            ("normalizer", LeafKind::Keyword { normalizer, .. }) => {
+                // Parameter.stringParam(...).acceptsNull(): a null is no
+                // normalizer
+                *normalizer = (!v.is_null()).then(|| java_text(v));
+                if normalizer.is_some() {
                     configured.push("normalizer");
-                    pending.unsupported(unsupported(k));
                 }
+            }
+            ("normalizer_skip_store_original_value", LeafKind::Keyword { .. }) => {
+                skip_original_value = Some(bool_param(v, k)?);
             }
             ("time_series_dimension", _) => {
                 f.time_series_dimension = bool_param(v, k)?;
@@ -2285,7 +2345,7 @@ fn parse_leaf(
                     configured.push("time_series_dimension");
                 }
             }
-            ("normalizer_skip_store_original_value" | "index_phrases", _) => {
+            ("index_phrases", _) => {
                 if bool_param(v, k)? {
                     pending.unsupported(unsupported(k));
                 }
@@ -2510,6 +2570,19 @@ fn parse_leaf(
     }
     if let (Some(n), LeafKind::Keyword { ignore_above: slot, .. }) = (ignore_above, &mut f.kind) {
         *slot = Some(n as usize);
+    }
+    if let LeafKind::Keyword { normalizer, skip_original_value: skip, skip_original_value_default: default, .. } = &mut f.kind {
+        // the boolParam's default, from the normalizer as given
+        *default = normalizer.as_deref().is_some_and(|n| pending.analysis.skips_original_value_by_default(n));
+        *skip = skip_original_value.unwrap_or(*default);
+        // KeywordFieldMapper.Builder.buildFieldType (a build-time failure)
+        if let Some(n) = normalizer.as_deref() {
+            match pending.analysis.get_normalizer(n) {
+                Resolved::Found(_) => {}
+                Resolved::NotSupported(e) => pending.unsupported(e.reason()),
+                Resolved::Missing => pending.build(mpe(format!("normalizer [{n}] not found for field [{name}]"))),
+            }
+        }
     }
     if let (Some(g), LeafKind::Text { position_increment_gap, .. }) = (gap, &mut f.kind) {
         *position_increment_gap = g as u32;
@@ -2923,8 +2996,57 @@ mod tests {
         assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "token_count"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
-        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "normalizer": "lowercase"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "english"}}})).is_err());
+    }
+
+    fn keyword_normalizer_of(m: &Mapping, field: &str) -> (Option<String>, bool, bool) {
+        match &m.lookup(field).unwrap().kind {
+            LeafKind::Keyword { normalizer, skip_original_value, skip_original_value_default, .. } => {
+                (normalizer.clone(), *skip_original_value, *skip_original_value_default)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn keyword_normalizers() {
+        let m = Mapping::parse(&json!({"properties": {
+            "k": {"type": "keyword", "normalizer": "lowercase"},
+            "k2": {"type": "keyword", "normalizer": "lowercase", "normalizer_skip_store_original_value": false},
+            "k3": {"type": "keyword", "normalizer": null},
+            "k4": {"type": "keyword", "normalizer_skip_store_original_value": true}}}))
+        .unwrap();
+        // the built-in lowercase normalizer skips storing the original
+        // values by default
+        assert_eq!(keyword_normalizer_of(&m, "k"), (Some("lowercase".into()), true, true));
+        assert_eq!(keyword_normalizer_of(&m, "k2"), (Some("lowercase".into()), false, true));
+        assert_eq!(keyword_normalizer_of(&m, "k3"), (None, false, false));
+        assert_eq!(keyword_normalizer_of(&m, "k4"), (None, true, false));
+        // a custom normalizer the index names `lowercase` does not
+        let settings: BTreeMap<String, es_codec::index_metadata::SettingValue> = [
+            ("index.analysis.normalizer.lowercase.type", "custom"),
+            ("index.analysis.normalizer.lowercase.filter", "lowercase"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string())))
+        .collect();
+        let analysis = Arc::new(IndexAnalyzers::build(&settings, "i").unwrap());
+        let m = Mapping::parse_with(&json!({"properties": {"k": {"type": "keyword", "normalizer": "lowercase"}}}), &analysis).unwrap();
+        assert_eq!(keyword_normalizer_of(&m, "k"), (Some("lowercase".into()), false, false));
+        // a missing normalizer fails the build, after every parse failure
+        let e = Mapping::parse(&json!({"properties": {"o": {"properties": {"k": {"type": "keyword", "normalizer": "nope"}}}}}))
+            .unwrap_err();
+        assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: normalizer [nope] not found for field [k]", "mapper_parsing_exception"));
+        let e = Mapping::parse(&json!({"properties": {
+            "k": {"type": "keyword", "normalizer": "nope"}, "n": {"type": "long", "bogus": 1}}}))
+        .unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: unknown parameter [bogus] on mapper [n] of type [long]");
+        // a mapping update holds it back for the merge
+        let (update, failure) =
+            Mapping::parse_put_builders(&json!({"properties": {"k": {"type": "keyword", "normalizer": "nope"}}}), &IndexAnalyzers::none())
+                .unwrap();
+        assert_eq!(keyword_normalizer_of(&update, "k"), (Some("nope".into()), false, false));
+        assert_eq!(failure.unwrap().reason, "Failed to parse mapping: normalizer [nope] not found for field [k]");
     }
 
     #[test]

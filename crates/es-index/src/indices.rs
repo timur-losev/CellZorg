@@ -2198,7 +2198,9 @@ impl IndicesService {
             let meta = svc.metadata();
             // MapperService.merge(MAPPING_UPDATE): the update parsed with
             // the index's analyzers
-            let incoming = &Mapping::parse_put_with(body, &svc.mapping().analysis).map_err(mapping_exception)?;
+            let (incoming, build_failure) =
+                Mapping::parse_put_builders(body, &svc.mapping().analysis).map_err(mapping_exception)?;
+            let incoming = &incoming;
             // the update's _source mapper as built for the index
             let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
             crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
@@ -2211,6 +2213,10 @@ impl IndicesService {
                 None => Mapping::first_update(&update),
             }
             .map_err(merge_exception)?;
+            // buildMapping: the merged builders build
+            if let Some(e) = build_failure {
+                return Err(mapping_exception(e));
+            }
             merged.take_index_settings(&svc.mapping());
             // the merged builders build with the index (the update parses
             // with the index's metadata mappers: DateFieldMapper.Builder

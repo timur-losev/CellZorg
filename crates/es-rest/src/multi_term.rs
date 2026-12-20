@@ -396,17 +396,18 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             check_length(p.kind, &p.value, types)?;
             let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
             let lookup = multi_term_lookup(p.kind, field, types)?;
+            let value = crate::dsl::indexed_value_for_search(field, p.value.clone(), types);
             let q = match (lookup, p.case_insensitive) {
                 // PrefixQuery: a binary automaton of the prefix's bytes
-                (_, false) => automaton_query(field, lookup, ops::prefix_automaton(p.value.as_bytes()), true),
+                (_, false) => automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true),
                 // CaseInsensitivePrefixQuery over the terms
                 (Lookup::Terms, true) => {
-                    automaton_query(field, lookup, case_insensitive_prefix(&p.value).map_err(automaton_error)?, false)
+                    automaton_query(field, lookup, case_insensitive_prefix(&value).map_err(automaton_error)?, false)
                 }
                 // StringScriptFieldPrefixQuery over the doc values
                 (Lookup::DocValues, true) => Query::DocValues {
                     field: field.into(),
-                    matcher: DvMatcher::StartsWithIgnoreCase(p.value.clone()),
+                    matcher: DvMatcher::StartsWithIgnoreCase(value),
                 },
             };
             check_rewrite(p, lookup, rewrite)?;
@@ -418,14 +419,18 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             }
             let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
             let lookup = multi_term_lookup(p.kind, field, types)?;
-            // a keyword field's pattern goes through its normalizer, the
-            // keyword analyzer here (no normalizer is served), which
-            // leaves what it matches as it is
+            // a keyword field's pattern goes through its search analyzer
+            // (normalizeWildcardPattern); with the keyword analyzer that
+            // leaves what the pattern matches as it is
+            let pattern = match types.mapped(field).and_then(|m| m.keyword_search.as_deref()) {
+                Some(a) => normalize_wildcard_pattern(&p.value, a),
+                None => p.value.clone(),
+            };
             let automaton = if p.case_insensitive {
-                ops::wildcard_nfa(&p.value, ops::make_case_insensitive_char)
+                ops::wildcard_nfa(&pattern, ops::make_case_insensitive_char)
                     .and_then(|nfa| ops::determinize(nfa, DEFAULT_DETERMINIZE_WORK_LIMIT))
             } else {
-                ops::wildcard_automaton(&p.value, DEFAULT_DETERMINIZE_WORK_LIMIT)
+                ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT)
             };
             let automaton = automaton.map_err(automaton_error)?;
             check_rewrite(p, lookup, rewrite)?;
@@ -439,7 +444,9 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             // complement kept
             let syntax_flags = p.flags & (regexp::ALL | (p.flags & regexp::DEPRECATED_COMPLEMENT));
             let lookup = if unmapped { None } else { Some(multi_term_lookup(p.kind, field, types)?) };
-            let pattern = collapse_consecutive_quantifiers(&p.value);
+            // StringFieldType.regexpQuery: the collapsed pattern through
+            // indexedValueForSearch (a keyword field's normalizer)
+            let pattern = crate::dsl::indexed_value_for_search(field, collapse_consecutive_quantifiers(&p.value), types);
             let automaton =
                 regexp::regexp_automaton(&pattern, syntax_flags, match_flags, p.max_determinized_states).map_err(automaton_error)?;
             Ok(match lookup {
@@ -452,6 +459,47 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             })
         }
     }
+}
+
+/// StringFieldType.normalizeWildcardPattern: each run of literal text (an
+/// escaped character is literal) normalized as a whole, the `?` and `*`
+/// operators kept, and any operator or backslash the normalizer made
+/// escaped again.
+pub(crate) fn normalize_wildcard_pattern(value: &str, normalizer: &es_data::analysis::NamedAnalyzer) -> String {
+    fn append_normalized(out: &mut String, normalizer: &es_data::analysis::NamedAnalyzer, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        for c in normalizer.normalize(chunk).chars() {
+            if matches!(c, '*' | '?' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut literal = String::new();
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // (\\.): an escape (DOTALL: any character); a lone trailing
+            // backslash is literal text
+            '\\' if chars.peek().is_some() => literal.push(chars.next().expect("peeked")),
+            // ([?*]+): the operators, verbatim
+            '?' | '*' => {
+                append_normalized(&mut out, normalizer, &literal);
+                literal.clear();
+                out.push(c);
+                while let Some(&op) = chars.peek().filter(|&&n| n == '?' || n == '*') {
+                    out.push(op);
+                    chars.next();
+                }
+            }
+            _ => literal.push(c),
+        }
+    }
+    append_normalized(&mut out, normalizer, &literal);
+    out
 }
 
 /// AutomatonQueries.caseInsensitivePrefix: each code point in either case,
@@ -510,7 +558,7 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
     match types.kind(field) {
         FieldKind::Unmapped => Ok(Query::MatchNone),
         FieldKind::Keyword | FieldKind::Text => {
-            let text = value_to_string(value)?;
+            let text = crate::dsl::indexed_value_for_search(field, value_to_string(value)?, types);
             Ok(match field_lookup(field, types)? {
                 // TermBasedFieldType: an empty value is a plain term query
                 Lookup::Terms if text.is_empty() => Query::Term { field: field.into(), term: Vec::new() },
@@ -563,6 +611,23 @@ fn case_insensitive_term(field: &str, text: &str) -> Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_patterns_normalize_their_literal_runs() {
+        let Some(lowercase) = es_data::analysis::IndexAnalyzers::none().keyword_normalizer(Some("lowercase")) else {
+            panic!("the built-in lowercase normalizer");
+        };
+        let n = |p: &str| normalize_wildcard_pattern(p, &lowercase);
+        assert_eq!(n("F?o Ba*"), "f?o ba*");
+        assert_eq!(n("**?A"), "**?a");
+        // an escape is literal: the operator it escapes is escaped again,
+        // another character loses its backslash
+        assert_eq!(n("A\\*B*"), "a\\*b*");
+        assert_eq!(n("C\\Eme"), "ceme");
+        // a lone trailing backslash is literal text, escaped again
+        assert_eq!(n("X\\"), "x\\\\");
+        assert_eq!(n(""), "");
+    }
     use serde_json::json;
 
     #[test]
