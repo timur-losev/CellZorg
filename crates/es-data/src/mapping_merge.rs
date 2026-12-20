@@ -26,6 +26,8 @@
 //     AbstractGeometryFieldMapper.java (getParameters order, updateable flags)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java (neither updateable)
 //   (dense_vector's merge rules: mapping/dense_vector.rs)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (Builder.getParameters,
+//     mergeFromBuilder: the mapped sub-fields)
 //
 // A put-mapping update (MergeReason.MAPPING_UPDATE) merged into the current
 // mapping. Elasticsearch re-parses the stored mapping into builders and
@@ -302,7 +304,10 @@ impl Budget {
     }
 }
 
-/// Mapper.Builder.getTotalFieldsCount
+/// Mapper.Builder.getTotalFieldsCount, what a new mapper takes from the
+/// budget: a field and its multi-fields (FieldMapper.Builder: a flattened
+/// field's mapped sub-fields are not counted, though the built mapper's
+/// count, which sizes the budget, has them), an object and its children.
 fn total_fields(m: &Mapper) -> usize {
     match m {
         Mapper::Leaf(f) => 1 + f.multi_fields.len(),
@@ -379,6 +384,34 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
     }
     // MultiFields: built sorted by full path (String.compareTo)
     subs.sort_by(|a, b| a.full_path.encode_utf16().cmp(b.full_path.encode_utf16()));
+    // FlattenedFieldMapper.Builder.mergeFromBuilder: after the parameters,
+    // each incoming mapped sub-field merges into the one of its key or is
+    // added, outside the fields budget (withUnlimitedParseFieldLimitsBudget);
+    // a TreeMap, so in key order. They merge in the flattened field's own
+    // context, not a child one: their failures name the key below the
+    // flattened field's parent (`status_code` for `labels.status_code` at
+    // the root).
+    let properties = match (&existing.kind, &incoming.kind) {
+        (LeafKind::Flattened(mine), LeafKind::Flattened(theirs)) => {
+            let parent = full.rfind('.').map_or("", |dot| &full[..=dot]);
+            let mut props = mine.properties.clone();
+            for sub in &theirs.properties {
+                match props.iter().position(|p| p.full_path == sub.full_path) {
+                    Some(i) => {
+                        let key = leaf_name(sub, full);
+                        let named = |f: &FieldMapping| FieldMapping { full_path: format!("{parent}{key}"), ..f.clone() };
+                        let mut merged = merge_field(&named(&props[i]), &named(sub), &mut Budget::new(i64::MAX, i64::MAX))?;
+                        merged.full_path = props[i].full_path.clone();
+                        props[i] = merged;
+                    }
+                    None => props.push(sub.clone()),
+                }
+            }
+            props.sort_by(|a, b| a.full_path.encode_utf16().cmp(b.full_path.encode_utf16()));
+            Some(props)
+        }
+        _ => None,
+    };
     // validate(): the incoming builder passed it when parsed, and where
     // the merged parameters hold the incoming values it passes again; a
     // dense_vector field's parameters that conflict keep their own values,
@@ -395,7 +428,11 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
             conflicts.join("\n\t")
         )));
     }
-    Ok(FieldMapping { full_path: existing.full_path.clone(), multi_fields: subs, seq: existing.seq, ..incoming.clone() })
+    let mut merged = FieldMapping { full_path: existing.full_path.clone(), multi_fields: subs, seq: existing.seq, ..incoming.clone() };
+    if let (Some(props), LeafKind::Flattened(fl)) = (properties, &mut merged.kind) {
+        fl.properties = props;
+    }
+    Ok(merged)
 }
 
 /// ObjectMapper.Builder.merge: `enabled` when given, `dynamic` when given,
@@ -533,7 +570,8 @@ impl Mapping {
     /// index, which `incoming` carries), every failure wrapped.
     pub fn first_update(incoming: &Mapping) -> Result<Mapping, MergeError> {
         let limit = incoming.field_limits.total;
-        if incoming.total_fields_count() as i64 > limit {
+        // applyFieldsBudget: the builders merged into an empty one
+        if incoming.root.properties.values().map(total_fields).sum::<usize>() as i64 > limit {
             return Err(MergeError::Parse(MappingError::parse_iae(format!(
                 "Failed to parse mapping: Limit of total fields [{limit}] has been exceeded"
             ))));

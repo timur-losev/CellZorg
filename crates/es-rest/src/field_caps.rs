@@ -306,6 +306,12 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
         for sub in &f.multi_fields {
             leaf(sub, true, time_series, out);
         }
+        // a flattened field's mapped sub-fields are fields of their own
+        if let LeafKind::Flattened(fl) = &f.kind {
+            for sub in &fl.properties {
+                leaf(sub, false, time_series, out);
+            }
+        }
     }
     fn walk<'m>(o: &'m ObjectMapping, time_series: bool, out: &mut Vec<FieldType<'m>>) {
         for m in o.properties.values() {
@@ -435,7 +441,9 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
             if map.contains_key(parent) {
                 break;
             }
-            if !names.contains(parent) {
+            // getFieldType: a key below a flattened field has the keyed
+            // field type, so it is no object
+            if !names.contains(parent) && mapping.flattened_child(parent).is_none() {
                 let nested = mapping.nested_object(parent).is_some();
                 order.insert(parent);
                 map.insert(

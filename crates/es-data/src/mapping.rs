@@ -40,6 +40,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java (dimensionParam,
 //     metricParam; the field mappers' doValidate: dimensions in nested fields)
 //   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (nested fields limit)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (Builder parameters, build,
+//     parseProperties and ALLOWED_SUB_FIELD_TYPES, iterator, getTotalFieldsCount)
 //   (FieldMapper.java also: Parameter.indexParam, useTimeSeriesDocValuesSkippers; the number, date and
 //     geo_point mappers' index defaults and indexType(): the index-mode dependent parts)
 //
@@ -221,7 +223,7 @@ pub enum LeafKind {
 }
 
 /// FlattenedFieldMapper.Builder's own parameters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Flattened {
     /// depth_limit (Defaults.DEPTH_LIMIT)
     pub depth_limit: i32,
@@ -233,6 +235,17 @@ pub struct Flattened {
     pub index_options: IndexOptionsParam,
     /// preserve_leaf_arrays as given: exact (true) or lossy
     pub preserve_leaf_arrays_exact: Option<bool>,
+    /// The mapped sub-fields (`properties`): each key (which may hold
+    /// dots) a field of its own, full path `<name>.<key>`, in key order
+    /// (a TreeMap). Their values are indexed by them, not as keyed values.
+    pub properties: Vec<FieldMapping>,
+}
+
+impl Flattened {
+    /// The mapped sub-field of a key (mappedSubFields.get).
+    pub fn mapped_sub_field(&self, root: &str, key: &str) -> Option<&FieldMapping> {
+        self.properties.iter().find(|p| p.full_path.strip_prefix(root).and_then(|r| r.strip_prefix('.')) == Some(key))
+    }
 }
 
 /// FlattenedFieldMapper.Defaults.DEPTH_LIMIT
@@ -246,6 +259,7 @@ impl Default for Flattened {
             ignore_above: None,
             index_options: IndexOptionsParam::Docs,
             preserve_leaf_arrays_exact: None,
+            properties: Vec::new(),
         }
     }
 }
@@ -303,6 +317,33 @@ pub struct FieldMapping {
     /// java.util.HashMap filled in this order iterates
     /// (ObjectMapper.Builder.mergeChildMappers, MultiFields.Builder.mergeFrom).
     pub seq: u32,
+}
+
+impl FieldMapping {
+    /// FieldMapper.iterator: the field mappers below this one, its
+    /// multi-fields and then (FlattenedFieldMapper) its mapped sub-fields.
+    pub fn sub_fields(&self) -> impl Iterator<Item = &FieldMapping> {
+        let props: &[FieldMapping] = match &self.kind {
+            LeafKind::Flattened(fl) => &fl.properties,
+            _ => &[],
+        };
+        self.multi_fields.iter().chain(props)
+    }
+
+    /// The same, to change them in place.
+    pub fn sub_fields_mut(&mut self) -> impl Iterator<Item = &mut FieldMapping> {
+        let props: &mut [FieldMapping] = match &mut self.kind {
+            LeafKind::Flattened(fl) => &mut fl.properties,
+            _ => &mut [],
+        };
+        self.multi_fields.iter_mut().chain(props)
+    }
+
+    /// Mapper.getTotalFieldsCount of a field mapper: itself, its
+    /// multi-fields and its mapped sub-fields.
+    pub fn total_fields_count(&self) -> usize {
+        1 + self.sub_fields().map(FieldMapping::total_fields_count).sum::<usize>()
+    }
 }
 
 impl Echo {
@@ -445,7 +486,7 @@ impl ObjectMapping {
         self.properties
             .values()
             .map(|m| match m {
-                Mapper::Leaf(f) => 1 + f.multi_fields.len(),
+                Mapper::Leaf(f) => f.total_fields_count(),
                 Mapper::Object(child) => 1 + child.total_fields_count(),
             })
             .sum()
@@ -588,7 +629,8 @@ pub struct Mapping {
 /// MappingParserContext.tryAddFields over a definition's properties
 /// (ObjectMapper.TypeParser.parseProperties): each property claims itself
 /// and its multi-fields (an object, after its own properties); the
-/// objects a dotted name implies are not counted.
+/// objects a dotted name implies are not counted, nor a flattened field's
+/// mapped sub-fields (its own parser reads them).
 fn declared_fields(properties: Option<&Value>) -> usize {
     let Some(Value::Object(props)) = properties else {
         return 0;
@@ -597,7 +639,9 @@ fn declared_fields(properties: Option<&Value>) -> usize {
         .values()
         .map(|def| match def {
             Value::Object(d) => {
-                1 + d.get("fields").and_then(Value::as_object).map_or(0, |f| f.len()) + declared_fields(d.get("properties"))
+                let object = d.get("type").and_then(Value::as_str).is_none_or(|t| NON_FIELD_TYPES.contains(&t));
+                1 + d.get("fields").and_then(Value::as_object).map_or(0, |f| f.len())
+                    + if object { declared_fields(d.get("properties")) } else { 0 }
             }
             _ => 0,
         })
@@ -1172,7 +1216,7 @@ impl Mapping {
             }
             Mapper::Leaf(f) => {
                 apply(self, f);
-                for sub in &mut f.multi_fields {
+                for sub in f.sub_fields_mut() {
                     apply(self, sub);
                 }
             }
@@ -1560,7 +1604,7 @@ impl Mapping {
     /// (D-0022's caveat on the walk order applies).
     pub fn dimension_in_nested(&self) -> Option<String> {
         fn check(m: &Mapping, f: &FieldMapping) -> Option<String> {
-            for sub in &f.multi_fields {
+            for sub in f.sub_fields() {
                 if let Some(e) = check(m, sub) {
                     return Some(e);
                 }
@@ -1642,7 +1686,7 @@ impl Mapping {
     pub fn field_dimensions(&self) -> Vec<(&str, bool)> {
         fn leaf<'m>(f: &'m FieldMapping, out: &mut Vec<(&'m str, bool)>) {
             out.push((&f.full_path, f.time_series_dimension));
-            for sub in &f.multi_fields {
+            for sub in f.sub_fields() {
                 leaf(sub, out);
             }
         }
@@ -1684,7 +1728,7 @@ impl Mapping {
                         if f.full_path == path {
                             return Some(f);
                         }
-                        if let Some(sub) = f.multi_fields.iter().find(|s| s.full_path == path) {
+                        if let Some(sub) = f.sub_fields().find(|s| s.full_path == path) {
                             return Some(sub);
                         }
                     }
@@ -2292,6 +2336,8 @@ fn parse_leaf(
     let mut gap: Option<i32> = None;
     let mut index_terms = false;
     let mut format_supported = true;
+    // flattened: passthrough's priority, when given
+    let mut passthrough: Option<i32> = None;
     for (k, v) in obj {
         if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, &mut f.source_keep, pending, &unsupported)? {
             continue;
@@ -2374,16 +2420,24 @@ fn parse_leaf(
                     pending.unsupported(unsupported(k));
                 }
             }
-            ("properties", LeafKind::Flattened(_)) => {
-                if !matches!(v, Value::Object(o) if o.is_empty()) {
-                    pending.unsupported(unsupported(k));
+            ("properties", LeafKind::Flattened(fl)) => fl.properties = parse_flattened_properties(full, name, v, pending)?,
+            // FlattenedFieldMapper.Builder.passthrough: an object with a
+            // priority, which its validator wants non-negative
+            ("passthrough", LeafKind::Flattened(_)) => match v {
+                Value::Null => {}
+                Value::Object(o) => {
+                    let Some(priority) = o.get("priority") else {
+                        return Err(mpe("[passthrough] requires a [priority] field"));
+                    };
+                    passthrough = Some(int_param(priority)?);
                 }
-            }
-            ("passthrough", LeafKind::Flattened(_)) => {
-                if !v.is_null() {
-                    pending.unsupported(unsupported(k));
+                other => {
+                    return Err(mpe(format!(
+                        "[passthrough] must be an object with a [priority] field, got [{}]",
+                        java_class_and_text(other).1
+                    )))
                 }
-            }
+            },
             ("preserve_leaf_arrays", LeafKind::Flattened(fl)) => {
                 fl.preserve_leaf_arrays_exact = Some(restricted(v, k, &["lossy", "exact"])? == "exact");
             }
@@ -2693,6 +2747,16 @@ fn parse_leaf(
         if in_multi_field {
             pending.unsupported(format!("a multi-field [{full}] of type [flattened] is not supported yet"));
         }
+        if let Some(priority) = passthrough {
+            if priority < 0 {
+                pending.build(iae(format!("[passthrough.priority] must be non-negative, got [{priority}]")));
+            }
+            if fl.properties.is_empty() {
+                pending.build(mpe(format!("Flattened field [{name}] has [passthrough] set but no [properties] defined")));
+            }
+            // the sub-fields' names resolved at the root (FieldTypeLookup)
+            pending.unsupported(unsupported("passthrough"));
+        }
     }
     if let LeafKind::Keyword { normalizer, skip_original_value: skip, skip_original_value_default: default, .. } = &mut f.kind {
         // the boolParam's default, from the normalizer as given
@@ -2790,6 +2854,63 @@ fn parse_leaf(
         a.full_path.encode_utf16().cmp(b.full_path.encode_utf16())
     });
     Ok(f)
+}
+
+/// FlattenedFieldMapper.ALLOWED_SUB_FIELD_TYPES, as a Set.of (whose
+/// iteration order, and so the message listing it, varies from one JVM
+/// to the next) prints them.
+const FLATTENED_SUB_FIELD_TYPES: &[&str] = &[
+    "keyword", "constant_keyword", "wildcard", "text", "long", "integer", "short", "byte", "double", "float", "half_float",
+    "scaled_float", "unsigned_long", "date", "date_nanos", "boolean", "ip",
+];
+
+/// FlattenedFieldMapper.Builder.parseProperties of the flattened field
+/// `name` at `full`: each property a field of an allowed type, without
+/// copy_to or multi-fields, named by its key (dots and all), in key order.
+fn parse_flattened_properties(
+    full: &str,
+    name: &str,
+    v: &Value,
+    pending: &mut Pending,
+) -> Result<Vec<FieldMapping>, MappingError> {
+    let props = match v {
+        Value::Array(a) if a.is_empty() => return Ok(Vec::new()),
+        Value::Object(o) => o,
+        _ => return Err(mpe(format!("[properties] on flattened field [{name}] must be a map"))),
+    };
+    let mut out: Vec<FieldMapping> = Vec::new();
+    for (key, def) in props {
+        let Value::Object(def) = def else {
+            return Err(mpe(format!("Expected map for property [{key}] in flattened field [{name}]")));
+        };
+        let ty = match def.get("type") {
+            None | Some(Value::Null) => {
+                return Err(mpe(format!("No type specified for property [{key}] in flattened field [{name}]")))
+            }
+            Some(t) => java_text(t),
+        };
+        if !FLATTENED_SUB_FIELD_TYPES.contains(&ty.as_str()) {
+            return Err(mpe(format!(
+                "Type [{ty}] is not supported as a mapped sub-field of flattened field [{name}]. Supported types: [{}]",
+                FLATTENED_SUB_FIELD_TYPES.join(", ")
+            )));
+        }
+        if def.contains_key("copy_to") {
+            return Err(mpe(format!("[copy_to] is not supported on properties of flattened field [{name}]")));
+        }
+        if def.contains_key("fields") {
+            return Err(mpe(format!("[fields] (multi-fields) is not supported on properties of flattened field [{name}]")));
+        }
+        let sub_full = format!("{full}.{key}");
+        if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
+            out.push(parse_leaf(&sub_full, key, &ty, def, false, pending)?);
+        } else {
+            pending.unsupported(format!("field type [{ty}] on field [{sub_full}] is not supported yet"));
+        }
+    }
+    // a TreeMap by key: String.compareTo, UTF-16 code unit order
+    out.sort_by(|a, b| a.full_path.encode_utf16().cmp(b.full_path.encode_utf16()));
+    Ok(out)
 }
 
 /// TypeParsers.parseMultiField for the field `name` at `full`.

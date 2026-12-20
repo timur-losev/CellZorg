@@ -8,6 +8,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java,
 //   RoutingFieldMapper.java (the metadata mappers' parameters)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (getParameters order,
+//     doXContentBody: the mapped sub-fields)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (doXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (toXContent, serializeMappers)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (toXContent)
@@ -445,6 +447,20 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         // FieldMapper.doXContentBody: copy_to, then synthetic_source_keep
         if let Some(keep) = f.source_keep {
             out.insert("synthetic_source_keep".into(), keep.as_str().into());
+        }
+    }
+    // FlattenedFieldMapper.doXContentBody: then the mapped sub-fields, by
+    // key
+    if let LeafKind::Flattened(fl) = &f.kind {
+        if !fl.properties.is_empty() {
+            let mut props = Map::new();
+            for sub in &fl.properties {
+                let key = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
+                let mut body = Map::new();
+                field_body(m, sub, &mut body);
+                props.insert(key.to_string(), Value::Object(body));
+            }
+            out.insert("properties".into(), Value::Object(props));
         }
     }
 }

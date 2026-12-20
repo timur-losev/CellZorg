@@ -7,6 +7,8 @@
 //     RootFlattenedFieldType: termQuery, termsQuery, existsQuery, rangeQuery, prefixQuery,
 //     termQueryCaseInsensitive, keyedQuery, fuzzy/regexp/wildcardQuery, indexedValueForSearch)
 //   index/mapper/flattened/FlattenedFieldParser.java (createKeyedValue)
+//   index/mapper/flattened/KeyedFlattenedLeafFieldData.java (getKeyFilteredSortedSetDocValues:
+//     a key's values for sorting and aggregations)
 //   index/mapper/{StringFieldType,TermBasedFieldType,MappedFieldType}.java (rangeQuery,
 //     prefixQuery, termQuery, termsQuery, failIfNotIndexed,
 //     failIfNotIndexedNorDocValuesFallback)
@@ -34,6 +36,26 @@ use crate::multi_term::failed;
 
 /// FlattenedFieldMapper.KEYED_FIELD_SUFFIX
 pub(crate) const KEYED_FIELD_SUFFIX: &str = "._keyed";
+
+/// KeyedFlattenedLeafFieldData.getKeyFilteredSortedSetDocValues over a
+/// segment's keyed ordinals (`key\0value` terms, sorted): the ordinals
+/// of the terms whose key is `key` (a contiguous run, as \0 sorts first),
+/// renumbered from 0, with the key and separator stripped from the terms
+/// (KeyedFlattenedDocValues.lookupOrd).
+pub(crate) fn key_filtered_ordinals(ords: Vec<Vec<u64>>, terms: Vec<Vec<u8>>, key: &str) -> (Vec<Vec<u64>>, Vec<Vec<u8>>) {
+    let prefix_len = key.len() + 1;
+    let of_key = |t: &[u8]| t.len() >= prefix_len && t[..key.len()] == *key.as_bytes() && t[key.len()] == 0;
+    let Some(min) = terms.iter().position(|t| of_key(t)) else {
+        return (vec![Vec::new(); ords.len()], Vec::new());
+    };
+    let max = min + terms[min..].iter().take_while(|t| of_key(t)).count() - 1;
+    let ords = ords
+        .into_iter()
+        .map(|doc| doc.into_iter().filter(|&o| o as usize >= min && o as usize <= max).map(|o| o - min as u64).collect())
+        .collect();
+    let terms = terms[min..=max].iter().map(|t| t[prefix_len..].to_vec()).collect();
+    (ords, terms)
+}
 
 /// A key of a flattened field and how its root field is indexed.
 #[derive(Debug, Clone, Copy)]

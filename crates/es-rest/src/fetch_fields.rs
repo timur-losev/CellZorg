@@ -246,7 +246,8 @@ fn fetch_error(field: &str, pattern: Option<&str>, message: impl std::fmt::Displ
 }
 
 /// The mapped fields, with the source path each reads (a multi-field
-/// reads its parent's), in mapping order.
+/// reads its parent's, a flattened field's mapped sub-field its own), in
+/// mapping order.
 pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
     fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<(&'m FieldMapping, &'m str)>) {
         for m in o.properties.values() {
@@ -255,6 +256,9 @@ pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
                     out.push((f, f.full_path.as_str()));
                     for sub in &f.multi_fields {
                         out.push((sub, f.full_path.as_str()));
+                    }
+                    if let LeafKind::Flattened(fl) = &f.kind {
+                        out.extend(fl.properties.iter().map(|sub| (sub, sub.full_path.as_str())));
                     }
                 }
                 Mapper::Object(child) => walk(child, out),

@@ -796,6 +796,8 @@ fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
     let bytes_source = match kind {
         FieldKind::Keyword => Some((types.mapped(&spec.field).map_or("keyword", |m| m.type_name), KeyFormat::Raw)),
         FieldKind::Ip => Some(("ip", KeyFormat::Ip)),
+        // a key of a flattened field (KeyedFlattenedFieldData)
+        FieldKind::FlattenedKeyed => Some(("flattened", KeyFormat::Raw)),
         FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
         FieldKind::Unsupported if spec.field == es_data::document::TS_ROUTING_HASH_FIELD => {
             Some(("_ts_routing_hash", KeyFormat::RoutingHash))
@@ -811,7 +813,19 @@ fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
         )));
     }
     // (MappedFieldType.failIfNoDocValues for keyword, ip, numeric and date
-    // fields)
+    // fields, and for a key of a flattened field: named <root>._keyed)
+    if let Some(k) = types.flattened_key(&spec.field).filter(|k| !k.doc_values) {
+        return Err(DslError {
+            kind: "illegal_argument_exception",
+            reason: format!(
+                "Can't load fielddata on [{}{}] because fielddata is unsupported on fields of type [flattened]. Use doc values instead.",
+                k.root,
+                crate::flattened_query::KEYED_FIELD_SUFFIX
+            ),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+        });
+    }
     if let Some(m) = types.mapped(&spec.field) {
         if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Ip | FieldKind::Number(_) | FieldKind::Date(..)) {
             return Err(DslError {
@@ -850,9 +864,13 @@ fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
             if !counting {
                 return Err(DslError {
                     kind: "illegal_argument_exception",
+                    // a key's field type is named <root>._keyed
                     reason: format!(
                         "Field [{}] of type [{type_name}] is not supported for aggregation [{}]",
-                        spec.field,
+                        types.flattened_key(&spec.field).map_or_else(
+                            || spec.field.clone(),
+                            |k| format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX)
+                        ),
                         spec.kind.name()
                     ),
                     to_query_cause: None,
@@ -970,6 +988,26 @@ fn numeric_keys(
     Ok(keyed)
 }
 
+/// The ordinal doc values of a field in a segment (each doc's ordinals
+/// and the terms): a flattened field's key reads its keyed field's, of
+/// that key only (KeyedFlattenedLeafFieldData).
+#[allow(clippy::type_complexity)]
+fn ordinals_of(
+    leaf: &Leaf,
+    field: &str,
+    types: &FieldTypes,
+) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, DslError> {
+    match types.flattened_key(field) {
+        Some(k) => {
+            let keyed = format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX);
+            Ok(leaf.seg.ordinal_dv_by_doc(&keyed).map_err(internal)?.map(|(ords, terms)| {
+                crate::flattened_query::key_filtered_ordinals(ords, terms, k.key)
+            }))
+        }
+        None => leaf.seg.ordinal_dv_by_doc(field).map_err(internal),
+    }
+}
+
 /// A terms aggregation's shard result (TermsAggregatorFactory and its
 /// MapStringTermsAggregator, GlobalOrdinalsStringTermsAggregator and
 /// NumericTermsAggregator, which agree on the result).
@@ -991,7 +1029,7 @@ fn collect_terms(
             let mut keyed = Vec::with_capacity(matching.len());
             for (leaf, docs) in reader.leaves.iter().zip(matching) {
                 let mut pairs = Vec::new();
-                if let Some((ords, terms)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? {
+                if let Some((ords, terms)) = ordinals_of(leaf, &spec.field, types)? {
                     let doc_counts = DocCounts::load(leaf).map_err(internal)?;
                     for &d in docs {
                         for o in &ords[d as usize] {
@@ -1080,7 +1118,7 @@ fn collect_metric(
         Source::Bytes(_) => {
             let mut count = 0u64;
             for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                let Some((ords, _)) = leaf.seg.ordinal_dv_by_doc(&spec.field).map_err(internal)? else {
+                let Some((ords, _)) = ordinals_of(leaf, &spec.field, types)? else {
                     continue;
                 };
                 count += docs.iter().map(|d| ords[*d as usize].len() as u64).sum::<u64>();

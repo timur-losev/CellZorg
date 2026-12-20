@@ -38,6 +38,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parseCreateField, CustomBinaryDocValuesField)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldParser.java (parse, parseObject,
+//     parseFieldValue, addField, addNull: mapped sub-fields), FlattenedFieldMapper.java (parseCreateField)
+//   server/src/main/java/org/elasticsearch/index/mapper/FallbackPostMapper.java (parseField)
 //   (NumberFieldMapper.java also: HALF_FLOAT parse, validateFiniteValue and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/IndexType.java (skippers; the mappers' standard-mode rule)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java, SourceFieldMapper.java,
@@ -355,7 +358,7 @@ impl DynamicMappers {
                 // properties
                 1 + o.total_fields_count() as i64
             }
-            Mapper::Leaf(f) => 1 + f.multi_fields.len() as i64,
+            Mapper::Leaf(f) => f.total_fields_count() as i64,
         };
         if self.budget < cost {
             if self.limits.ignore_dynamic_beyond_limit {
@@ -2352,7 +2355,9 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     let mut node = node;
     let result = match &f.kind {
         LeafKind::Flattened(fl) => match parse_flattened(ctx, f, fl, node) {
-            // what this port does not serve is not a parse failure
+            // what this port does not serve is not a parse failure (a
+            // mapped sub-field's failure is wrapped like any other: the
+            // value it stood on previewed)
             Err((cause, _)) if cause.error_type == "feature_not_supported" => return Err(cause),
             other => other.map_err(|(cause, at)| {
                 node = at;
@@ -2918,6 +2923,9 @@ fn flatten_value<'n>(
         JVal::Arr(items) => items.iter().try_for_each(|item| flatten_value(ctx, f, fl, name, item, path)),
         JVal::Null => {
             let key = flattened_key(path, name).map_err(at)?;
+            if let Some(sub) = fl.mapped_sub_field(&f.full_path, &key) {
+                return parse_mapped_sub_field(ctx, sub, node).map_err(at);
+            }
             match &fl.null_value {
                 Some(v) => add_flattened_value(ctx, f, fl, &key, v).map_err(at),
                 None => Ok(()),
@@ -2925,9 +2933,21 @@ fn flatten_value<'n>(
         }
         _ => {
             let key = flattened_key(path, name).map_err(at)?;
+            if let Some(sub) = fl.mapped_sub_field(&f.full_path, &key) {
+                return parse_mapped_sub_field(ctx, sub, node).map_err(at);
+            }
             add_flattened_value(ctx, f, fl, &key, &text_of(node).map_err(at)?).map_err(at)
         }
     }
+}
+
+/// FlattenedFieldParser.addField and addNull of a key that is a mapped
+/// sub-field: FallbackPostMapper.parseField, the sub-field's mapper
+/// parsing the value (or null) the parser stands on, kept for synthetic
+/// source first when the sub-field cannot rebuild it. An array's
+/// elements come one by one.
+fn parse_mapped_sub_field(ctx: &mut Ctx, sub: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    parse_leaf(ctx, sub, node, node)
 }
 
 /// ContentPath.pathAsText: the keys joined by dots; a key may not hold

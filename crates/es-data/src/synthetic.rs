@@ -19,6 +19,8 @@
 //   server/src/main/java/org/elasticsearch/index/fielddata/MultiValuedSortableBinaryDocValues.java (SeparateCount reading)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (syntheticFieldLoader), DocCountFieldMapper.java
 //     (SyntheticFieldLoader)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/{FlattenedDocValuesSyntheticFieldLoader,
+//     FlattenedFieldSyntheticWriterHelper}.java (sorted-set doc values and the ignore_above copies)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -387,12 +389,61 @@ fn stored_text(conv: StoredConv, v: &StoredValue) -> String {
 enum FieldLoader {
     Composite { leaf: String, full: String, layers: Vec<Layer> },
     CustomBinary { leaf: String, full: String },
+    /// FlattenedDocValuesSyntheticFieldLoader over the field's keyed
+    /// sorted-set doc values (`key\0value`), with the stored copies of
+    /// the values ignore_above left out when it may leave any out, and
+    /// the loaders of its mapped sub-fields (each named by its key)
+    Flattened { leaf: String, full: String, ignored: Option<String>, subs: Vec<FieldLoader> },
 }
 
 impl FieldLoader {
     fn full(&self) -> &str {
         match self {
-            FieldLoader::Composite { full, .. } | FieldLoader::CustomBinary { full, .. } => full,
+            FieldLoader::Composite { full, .. } | FieldLoader::CustomBinary { full, .. } | FieldLoader::Flattened { full, .. } => full,
+        }
+    }
+
+    /// The same loader writing under another name (a mapped sub-field's
+    /// leaf name is its key, dots and all).
+    fn with_leaf(mut self, name: &str) -> FieldLoader {
+        match &mut self {
+            FieldLoader::Composite { leaf, .. } | FieldLoader::CustomBinary { leaf, .. } | FieldLoader::Flattened { leaf, .. } => {
+                *leaf = name.to_string()
+            }
+        }
+        self
+    }
+
+    /// The doc values columns the loader reads (numeric, sorted-set and
+    /// binary field names).
+    fn doc_values_fields(&self, out: &mut (Vec<String>, Vec<String>, Vec<String>)) {
+        match self {
+            FieldLoader::CustomBinary { full, .. } => out.2.push(full.clone()),
+            FieldLoader::Flattened { full, subs, .. } => {
+                out.1.push(format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX));
+                for sub in subs {
+                    sub.doc_values_fields(out);
+                }
+            }
+            FieldLoader::Composite { layers, .. } => {
+                for l in layers {
+                    match l {
+                        Layer::SortedNumeric { field, offsets, .. } => {
+                            out.0.push(field.clone());
+                            out.1.extend(offsets.iter().cloned());
+                        }
+                        Layer::SortedSet { field, offsets, .. } => {
+                            out.1.push(field.clone());
+                            out.1.extend(offsets.iter().cloned());
+                        }
+                        Layer::Binary { field, .. } => {
+                            out.2.push(field.clone());
+                            out.0.push(format!("{field}{COUNT_SUFFIX}"));
+                        }
+                        Layer::Stored { .. } => {}
+                    }
+                }
+            }
         }
     }
 
@@ -428,6 +479,34 @@ impl FieldLoader {
                 let count = values.len();
                 (leaf, values, count)
             }
+            FieldLoader::Flattened { leaf, full, ignored, subs } => {
+                // FlattenedFieldSyntheticWriterHelper.writeNested: the
+                // keyed values' objects, then each mapped sub-field that
+                // has values, in key order
+                let mut members: Vec<String> = Vec::new();
+                for sub in subs {
+                    members.extend(sub.render(doc)?);
+                }
+                let keyed = flattened_object(doc, full, ignored.as_deref())?;
+                if keyed.is_none() && members.is_empty() {
+                    return Ok(None);
+                }
+                let mut object = match keyed {
+                    Some(mut k) => {
+                        k.pop();
+                        k
+                    }
+                    None => String::from("{"),
+                };
+                for m in members {
+                    if object.len() > 1 {
+                        object.push(',');
+                    }
+                    object.push_str(&m);
+                }
+                object.push('}');
+                return Ok(Some(format!("{}:{object}", json::string(leaf))));
+            }
         };
         Ok(match count {
             0 => None,
@@ -435,6 +514,121 @@ impl FieldLoader {
             _ => Some(format!("{}:[{}]", json::string(leaf), values.join(","))),
         })
     }
+}
+
+/// FlattenedDocValuesSyntheticFieldLoader.write: the object of a
+/// flattened field rebuilt from its keyed values in sorted order (the
+/// doc values merged with the stored copies ignore_above kept, each kind
+/// sorted), None without any.
+fn flattened_object(doc: &DocView, full: &str, ignored: Option<&str>) -> Result<Option<String>, SynthError> {
+    let keyed_name = format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX);
+    // DocValuesWithIgnoredSortedKeyedValues: an ignored value goes first
+    // on a tie
+    let mut keyed: Vec<&[u8]> = Vec::new();
+    if let Some(name) = ignored {
+        let mut copies: Vec<&[u8]> = Vec::new();
+        for v in doc.stored_values(name) {
+            match v {
+                StoredValue::Binary(b) => copies.push(b),
+                _ => return Err(SynthError::Corrupt(format!("a stored value of [{name}] that is not binary"))),
+            }
+        }
+        copies.sort();
+        copies.dedup();
+        keyed.extend(copies);
+    }
+    if let Some(values) = doc.sorted_set.get(&keyed_name) {
+        keyed.extend(values.iter().map(Vec::as_slice));
+    }
+    if keyed.is_empty() {
+        return Ok(None);
+    }
+    keyed.sort();
+    // the fields: each path with its values (consecutive equal paths)
+    let mut fields: Vec<(String, Vec<String>)> = Vec::new();
+    for kv in keyed {
+        let split = kv.iter().position(|&b| b == 0).unwrap_or(kv.len());
+        let key = String::from_utf8_lossy(&kv[..split]).into_owned();
+        let value = String::from_utf8_lossy(kv.get(split + 1..).unwrap_or(&[])).into_owned();
+        match fields.last_mut() {
+            Some((k, values)) if *k == key => values.push(value),
+            _ => fields.push((key, vec![value])),
+        }
+    }
+    Ok(Some(write_flattened_nested(&fields)))
+}
+
+/// FlattenedFieldSyntheticWriterHelper.writeNested with its
+/// NestedFlattenedPathXContentWriter: each key split on `.` (trailing
+/// empty parts kept), objects opened along the path and closed as the
+/// next key's prefix leaves them; a key below a leaf that already holds a
+/// value in the open object is written whole from there as a dotted name.
+fn write_flattened_nested(fields: &[(String, Vec<String>)]) -> String {
+    let split = |k: &str| -> Vec<String> { k.split('.').map(str::to_string).collect() };
+    let mut out = String::from("{");
+    // per open object (the field's own first): whether a member was written
+    let mut written: Vec<bool> = vec![false];
+    let mut open: Vec<String> = Vec::new();
+    let mut last_scalar_leaf: Option<String> = None;
+    fn name(out: &mut String, written: &mut [bool], n: &str) {
+        let last = written.last_mut().expect("an open object");
+        if *last {
+            out.push(',');
+        }
+        *last = true;
+        out.push_str(&json::string(n));
+        out.push(':');
+    }
+    fn field(out: &mut String, written: &mut Vec<bool>, n: &str, values: &[String]) {
+        name(out, written, n);
+        if values.len() > 1 {
+            out.push('[');
+            out.push_str(&values.iter().map(|v| json::string(v)).collect::<Vec<_>>().join(","));
+            out.push(']');
+        } else {
+            out.push_str(&json::string(&values[0]));
+        }
+    }
+    for (i, (key, values)) in fields.iter().enumerate() {
+        let parts = split(key);
+        let (prefix, leaf) = parts.split_at(parts.len() - 1);
+        let leaf = &leaf[0];
+        // Prefix.diff: the part of the prefix below the open objects
+        let common = prefix.iter().zip(&open).take_while(|(a, b)| a == b).count();
+        let start: Vec<String> = prefix[common..].to_vec();
+        if !start.is_empty() && Some(&start[0]) == last_scalar_leaf.as_ref() {
+            let mut dotted = start.join(".");
+            dotted.push('.');
+            dotted.push_str(leaf);
+            field(&mut out, &mut written, &dotted, values);
+        } else {
+            for part in start {
+                name(&mut out, &mut written, &part);
+                out.push('{');
+                written.push(false);
+                open.push(part);
+            }
+            field(&mut out, &mut written, leaf, values);
+            last_scalar_leaf = Some(leaf.clone());
+        }
+        // Prefix.numObjectsToEnd against the next key's prefix
+        let next_prefix: Vec<String> = match fields.get(i + 1) {
+            Some((k, _)) => {
+                let mut p = split(k);
+                p.pop();
+                p
+            }
+            None => Vec::new(),
+        };
+        let keep = open.iter().zip(&next_prefix).take_while(|(a, b)| a == b).count();
+        while open.len() > keep {
+            out.push('}');
+            written.pop();
+            open.pop();
+        }
+    }
+    out.push('}');
+    out
 }
 
 /// ObjectMapper.SyntheticSourceFieldLoader
@@ -658,7 +852,28 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         LeafKind::GeoPoint { .. } => Err(format!("synthetic _source of [geo_point] field [{full}] with doc values is not supported yet")),
         LeafKind::DenseVector(_) => Err(format!("synthetic _source of [dense_vector] field [{full}] is not supported yet")),
         LeafKind::MatchOnlyText => Err(format!("synthetic _source of [match_only_text] field [{full}] is not supported yet")),
-        LeafKind::Flattened(_) => Err(format!("synthetic _source of [flattened] field [{full}] is not supported yet")),
+        // FlattenedFieldMapper.syntheticSourceSupport: native over its doc
+        // values (and the stored copies of what ignore_above leaves out),
+        // else a fallback
+        LeafKind::Flattened(_) if !f.doc_values => Ok(Support::Fallback),
+        LeafKind::Flattened(fl) => {
+            // toSubFieldLoaders: a sub-field without a loader of its own
+            // (NOTHING) is left out
+            let mut subs = Vec::new();
+            for p in &fl.properties {
+                if let Support::Native(loader) = field_support(p, offsets)? {
+                    let key = p.full_path.strip_prefix(&format!("{full}.")).unwrap_or(&p.full_path);
+                    subs.push(loader.with_leaf(key));
+                }
+            }
+            Ok(Support::Native(FieldLoader::Flattened {
+                leaf,
+                ignored: fl.ignore_above.is_some_and(|n| n != i32::MAX as usize)
+                    .then(|| format!("{full}{}", crate::document::FLATTENED_KEYED_IGNORED_SUFFIX)),
+                full,
+                subs,
+            }))
+        }
     }
 }
 
@@ -861,26 +1076,7 @@ impl SyntheticSource {
             for c in &o.children {
                 match c {
                     Child::Object(child) => walk(child, out),
-                    Child::Field(FieldLoader::CustomBinary { full, .. }) => out.2.push(full.clone()),
-                    Child::Field(FieldLoader::Composite { layers, .. }) => {
-                        for l in layers {
-                            match l {
-                                Layer::SortedNumeric { field, offsets, .. } => {
-                                    out.0.push(field.clone());
-                                    out.1.extend(offsets.iter().cloned());
-                                }
-                                Layer::SortedSet { field, offsets, .. } => {
-                                    out.1.push(field.clone());
-                                    out.1.extend(offsets.iter().cloned());
-                                }
-                                Layer::Binary { field, .. } => {
-                                    out.2.push(field.clone());
-                                    out.0.push(format!("{field}{COUNT_SUFFIX}"));
-                                }
-                                Layer::Stored { .. } => {}
-                            }
-                        }
-                    }
+                    Child::Field(f) => f.doc_values_fields(out),
                 }
             }
         }
@@ -1091,6 +1287,128 @@ mod tests {
     fn disabled_root_keeps_the_whole_document() {
         let m = synthetic(serde_json::json!({"enabled": false}));
         assert_eq!(round_trip(&m, r#"{"b": 1, "a": [true]}"#), r#"{"b":1,"a":[true]}"#);
+    }
+
+    #[test]
+    fn flattened_objects_rebuilt_from_keyed_values() {
+        let m = synthetic(serde_json::json!({"properties": {"field": {"type": "flattened", "ignore_above": 10}}}));
+        let doc = r#"{"field": [
+            {"key1": {"key2": "key2", "key3": "key3_ignored"}, "key4": "key4_ignored", "key5": {"key6": "key6_ignored"}, "key7": "key7"},
+            {"key1": {"key2": "key12", "key13": "key13_ignored"}, "key4": "key14_ignored", "key15": {"key16": "key16_ignored"}, "key17": ["key17", "key18"]}
+        ]}"#;
+        assert_eq!(
+            round_trip(&m, doc),
+            r#"{"field":{"key1":{"key13":"key13_ignored","key2":["key12","key2"],"key3":"key3_ignored"},"key15":{"key16":"key16_ignored"},"key17":["key17","key18"],"key4":["key14_ignored","key4_ignored"],"key5":{"key6":"key6_ignored"},"key7":"key7"}}"#
+        );
+        // a key below a leaf holding a value is written whole, dotted
+        let m = synthetic(serde_json::json!({"properties": {"f": {"type": "flattened"}}}));
+        assert_eq!(
+            round_trip(&m, r#"{"f": {"a": "1", "a.b": "2", "a.b.c": "3", "x": {"y": "4"}}}"#),
+            r#"{"f":{"a":"1","a.b":"2","a.b.c":"3","x":{"y":"4"}}}"#
+        );
+        let m = synthetic(serde_json::json!({"properties": {"f": {"type": "flattened", "doc_values": false}}}));
+        assert_eq!(round_trip(&m, r#"{"f": {"b": 1, "a": [true, null]}}"#), r#"{"f":{"b":1,"a":[true,null]}}"#);
+    }
+
+    /// FlattenedFieldMapperTests (server/src/test, ES 9.6.0): the
+    /// synthetic source cases over sorted-set doc values and stored fields.
+    #[test]
+    fn flattened_synthetic_source_as_elasticsearch_tests_expect() {
+        let plain = synthetic(serde_json::json!({"properties": {"field": {"type": "flattened"}}}));
+        let ignore_above = synthetic(serde_json::json!({"properties": {"field": {"type": "flattened", "ignore_above": 1}}}));
+        let cases: [(&Mapping, &str, &str); 6] = [
+            // testSyntheticSourceWithOnlyIgnoredValuesStoredFields
+            (
+                &ignore_above,
+                r#"{"field": {"key1": "val1", "obj1": {"key2": "val2", "key3": ["val3", "val4"]}}}"#,
+                r#"{"field":{"key1":"val1","obj1":{"key2":"val2","key3":["val3","val4"]}}}"#,
+            ),
+            // testSyntheticSourceWithCommonLeafField
+            (&plain, r#"{"field": {"obj1": {"key": "foo"}, "obj2": {"key": "bar"}}}"#, r#"{"field":{"obj1":{"key":"foo"},"obj2":{"key":"bar"}}}"#),
+            // testSyntheticSourceWithScalarObjectMismatch
+            (
+                &plain,
+                r#"{"field": {"key1.key2": "foo", "key1": {"key2": {"key3": "bar"}, "key4": "baz"}, "key5": "qux"}}"#,
+                r#"{"field":{"key1":{"key2":"foo","key2.key3":"bar","key4":"baz"},"key5":"qux"}}"#,
+            ),
+            // testSyntheticSourceWithScalarObjectMismatchArray
+            (
+                &plain,
+                r#"{"field": {"key1.key2": ["qux", "foo"], "key1": {"key2.key3": "baz", "key2": "bar"}}}"#,
+                r#"{"field":{"key1":{"key2":["bar","foo","qux"],"key2.key3":"baz"}}}"#,
+            ),
+            // testSyntheticSourceWithEmptyObject
+            (&plain, r#"{"field": {"key1": "foo", "key2": {}}}"#, r#"{"field":{"key1":"foo"}}"#),
+            // testSyntheticSourceWithMatchesInNestedPath
+            (&plain, r#"{"field": {"a": {"b": {"c": "1"}}, "b": {"b": {"d": "2"}}}}"#, r#"{"field":{"a":{"b":{"c":"1"}},"b":{"b":{"d":"2"}}}}"#),
+        ];
+        for (m, doc, want) in cases {
+            assert_eq!(round_trip(m, doc), want, "{doc}");
+        }
+        // testSyntheticSourceWithMappedProperties
+        let m = synthetic(serde_json::json!({"properties": {"field": {"type": "flattened", "properties": {"host.name": {"type": "keyword"}}}}}));
+        assert_eq!(
+            round_trip(&m, r#"{"field": {"host": {"name": "server-a"}, "unmapped_key": "some_value"}}"#),
+            r#"{"field":{"unmapped_key":"some_value","host.name":"server-a"}}"#
+        );
+        // testSyntheticSourceWithMappedPropertiesOnly
+        let m = synthetic(serde_json::json!({"properties": {"field": {"type": "flattened", "properties": {
+            "status": {"type": "keyword"}, "code": {"type": "long"}
+        }}}}));
+        assert_eq!(round_trip(&m, r#"{"field": {"status": "ok", "code": 200}}"#), r#"{"field":{"code":200,"status":"ok"}}"#);
+        // testSyntheticSourceMappedPropertyFieldOrdering
+        let m = synthetic(serde_json::json!({"properties": {"field": {"type": "flattened", "properties": {"c_mapped": {"type": "keyword"}}}}}));
+        assert_eq!(
+            round_trip(&m, r#"{"field": {"a_unmapped": "val_a", "c_mapped": "val_c", "e_unmapped": "val_e"}}"#),
+            r#"{"field":{"a_unmapped":"val_a","e_unmapped":"val_e","c_mapped":"val_c"}}"#
+        );
+        // testSyntheticSourceMappedSubFieldStoredValues, with and without
+        // the root's ignore_above
+        for root in [serde_json::json!({"type": "flattened"}), serde_json::json!({"type": "flattened", "ignore_above": 100})] {
+            let mut root = root;
+            root["properties"] = serde_json::json!({"name": {"type": "keyword", "ignore_above": 3}, "desc": {"type": "text"}});
+            let m = synthetic(serde_json::json!({"properties": {"field": root}}));
+            assert_eq!(round_trip(&m, r#"{"field": {"name": "too_long"}}"#), r#"{"field":{"name":"too_long"}}"#);
+            assert_eq!(round_trip(&m, r#"{"field": {"desc": "some text"}}"#), r#"{"field":{"desc":"some text"}}"#);
+        }
+    }
+
+    #[test]
+    fn flattened_mapped_sub_fields_are_fields_of_their_own() {
+        let m = synthetic(serde_json::json!({"properties": {"labels": {"type": "flattened", "properties": {
+            "status_code": {"type": "long"},
+            "host.name": {"type": "keyword"}
+        }}}}));
+        // in key order, by full path, counted as fields
+        let f = m.lookup("labels").unwrap();
+        let subs: Vec<&str> = f.sub_fields().map(|s| s.full_path.as_str()).collect();
+        assert_eq!(subs, ["labels.host.name", "labels.status_code"]);
+        assert_eq!(m.total_fields_count(), 3);
+        assert!(matches!(m.lookup("labels.host.name").unwrap().kind, LeafKind::Keyword { .. }));
+        assert!(m.flattened_child("labels.host.name").is_none());
+        assert_eq!(m.flattened_child("labels.region").unwrap().1, "region");
+        assert_eq!(
+            crate::mapping_source::mapping_source(&m)["_doc"]["properties"]["labels"],
+            serde_json::json!({"type": "flattened", "properties": {"host.name": {"type": "keyword"}, "status_code": {"type": "long"}}})
+        );
+        // a mapped key's values go to its field, not to the keyed values;
+        // synthetic source writes it after the keyed objects, by its key
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let src = r#"{"labels": {"host": {"name": "b"}, "status_code": [200, 7], "region": "x", "host.name": "a"}}"#;
+        let parsed = parse_document(&m, "1", src.as_bytes(), &seq).unwrap();
+        let keyed: Vec<&DocField> = parsed.fields.iter().filter(|f| f.name == "labels._keyed").collect();
+        assert_eq!(keyed.len(), 1);
+        assert!(parsed.fields.iter().any(|f| f.name == "labels.status_code"));
+        assert_eq!(
+            round_trip(&m, src),
+            r#"{"labels":{"region":"x","host.name":["a","b"],"status_code":[7,200]}}"#
+        );
+        assert_eq!(round_trip(&m, r#"{"labels": {"status_code": 1}}"#), r#"{"labels":{"status_code":1}}"#);
+        // the sub-field's failure, wrapped in the flattened field's
+        let e = parse_document(&m, "1", br#"{"labels": {"status_code": "x"}}"#, &seq).unwrap_err();
+        assert!(e.reason.contains("failed to parse field [labels] of type [flattened]"), "{}", e.reason);
+        let cause = e.caused_by.unwrap();
+        assert!(cause.reason.contains("failed to parse field [labels.status_code] of type [long]"), "{}", cause.reason);
     }
 
     #[test]

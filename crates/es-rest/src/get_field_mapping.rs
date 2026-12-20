@@ -10,6 +10,7 @@
 //     (shardOperation, checkRequestBlock, findFieldMappings, addFieldMapper)
 //   action/admin/indices/mapping/get/GetFieldMappingsResponse.java (toXContent, FieldMappingMetadata)
 //   index/mapper/MappingLookup.java (fromMapping, collect: the field mappers by full path)
+//   index/mapper/flattened/FlattenedFieldMapper.java (iterator: the mapped sub-fields)
 //   index/mapper/MetadataFieldMapper.java (toXContent: nothing for default parameters)
 //   indices/IndicesModule.java (the built-in metadata mappers, in registration order)
 //
@@ -64,6 +65,10 @@ pub(crate) const METADATA_FIELDS: &[&str] = &[
     "_data_stream_timestamp",
     "_field_names",
 ];
+
+/// The metadata mappers of the default distribution that this node does
+/// not register (D-0030): mapper-extras' and x-pack's.
+const ABSENT_METADATA_FIELDS: &[&str] = &["_feature", "_tier", "_inference_fields"];
 
 /// The metadata mappers only a time_series index has, registered after
 /// _routing.
@@ -129,9 +134,13 @@ pub fn get_field_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsE
 fn find_field_mappings(mapping: Option<&Value>, time_series: bool, fields: &[String]) -> Vec<(String, String, Value)> {
     let mappers = field_mappers(mapping, time_series);
     // MappingLookup.fieldMappers(): a HashMap's values, filled in
-    // collection order
+    // collection order. The metadata mappers this node does not register
+    // (D-0030) are in Elasticsearch's map too, and their number decides
+    // its capacity, so the order its other entries iterate in: they hold
+    // their places here and are never answered.
     let mut lookup = JavaHashSet::new();
-    for (path, _) in &mappers {
+    let absent: Vec<String> = if mappers.is_empty() { Vec::new() } else { ABSENT_METADATA_FIELDS.iter().map(|s| s.to_string()).collect() };
+    for path in mappers.iter().map(|(path, _)| path).chain(&absent) {
         lookup.insert(path);
     }
     let by_path = |p: &str| mappers.iter().find(|(path, _)| path == p).map(|(_, m)| m);
@@ -144,12 +153,14 @@ fn find_field_mappings(mapping: Option<&Value>, time_series: bool, fields: &[Str
     for field in fields {
         if is_match_all_pattern(field) {
             for path in lookup.iter() {
-                add(path, path, by_path(path).expect("collected"));
+                if let Some(mapping) = by_path(path) {
+                    add(path, path, mapping);
+                }
             }
         } else if is_simple_match_pattern(field) {
             for path in lookup.iter() {
-                if glob_match(field, path) {
-                    add(path, path, by_path(path).expect("collected"));
+                if let Some(mapping) = by_path(path).filter(|_| glob_match(field, path)) {
+                    add(path, path, mapping);
                 }
             }
         } else if let Some(mapping) = by_path(field) {
@@ -191,7 +202,8 @@ fn field_mappers(mapping: Option<&Value>, time_series: bool) -> Vec<(String, Val
 }
 
 /// MappingLookup.collect over serialized properties: an object's children
-/// are visited, a field mapper is added with its multi-fields.
+/// are visited, a field mapper is added with the mappers it iterates (its
+/// multi-fields, and a flattened field's mapped sub-fields).
 fn collect(prefix: &str, props: &Map<String, Value>, out: &mut Vec<(String, Value)>) {
     for (leaf, body) in props {
         let full = if prefix.is_empty() { leaf.clone() } else { format!("{prefix}.{leaf}") };
@@ -208,6 +220,11 @@ fn collect(prefix: &str, props: &Map<String, Value>, out: &mut Vec<(String, Valu
         out.push((full.clone(), Value::Object(one)));
         if let Some(Value::Object(multi)) = b.get("fields") {
             collect(&full, multi, out);
+        }
+        if ty == Some("flattened") {
+            if let Some(Value::Object(subs)) = b.get("properties") {
+                collect(&full, subs, out);
+            }
         }
     }
 }

@@ -700,6 +700,9 @@ enum Source {
         missing: Option<Vec<u8>>,
         /// every doc's value (ConstantIndexFieldData: the _index field)
         constant: Option<Vec<u8>>,
+        /// a flattened field's key: the keyed field's values of that key
+        /// (KeyedFlattenedFieldData)
+        key: Option<String>,
     },
 }
 
@@ -911,6 +914,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     // _ts_routing_hash are field types of time_series indices only)
     let time_series_field =
         f.field == es_data::document::TSID_FIELD || f.field == es_data::document::TS_ROUTING_HASH_FIELD;
+    // a key of a flattened field (FieldTypeLookup.getDynamicField)
+    let mut flattened_key: Option<String> = None;
     let resolved = if METADATA_FIELDS.contains(&f.field.as_str()) && (mapping.time_series.is_some() || !time_series_field) {
         match f.field.as_str() {
             // TsidExtractingIdFieldMapper's field type in a time_series
@@ -947,12 +952,6 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 )));
             }
         }
-        if let Some((root, _)) = mapping.flattened_child(&f.field) {
-            return Err(EsException::not_supported(format!(
-                "sorting on [{}], a key of the flattened field [{}], is not supported yet",
-                f.field, root.full_path
-            )));
-        }
         if let Some(fm) = mapping.lookup(&f.field).filter(|fm| matches!(fm.kind, LeafKind::Flattened(_)) && !fm.index && fm.doc_values) {
             // without root doc values: RootFlattenedFromKeyedFieldData
             return Err(EsException::not_supported(format!(
@@ -961,6 +960,18 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             )));
         }
         match mapping.lookup(&f.field) {
+            // KeyedFlattenedFieldType: named <root>._keyed
+            None if mapping.flattened_child(&f.field).is_some() => {
+                let (root, key) = mapping.flattened_child(&f.field).expect("a key");
+                flattened_key = Some(key.to_string());
+                Resolved {
+                    name: format!("{}{}", root.full_path, crate::flattened_query::KEYED_FIELD_SUFFIX),
+                    type_name: "flattened".into(),
+                    kind: Kind::Keyword,
+                    doc_values: root.doc_values,
+                    stored: true,
+                }
+            }
             Some(fm) => Resolved {
                 name: fm.full_path.clone(),
                 type_name: fm.kind.type_name().to_string(),
@@ -1037,7 +1048,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 _ => None,
             };
             let constant = matches!(resolved.kind, Kind::Index).then(|| index.as_bytes().to_vec());
-            (SortType::String, Source::Terms { field, max: mode == Mode::Max, missing, constant })
+            (SortType::String, Source::Terms { field, max: mode == Mode::Max, missing, constant, key: flattened_key.clone() })
         }
         Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
             let data = match &resolved.kind {
@@ -1348,8 +1359,14 @@ impl SortField {
                 Some(v) => LeafData::Numeric(v),
                 None => LeafData::Empty,
             },
-            Source::Terms { field: Some(f), constant: None, .. } => match seg.ordinal_dv_by_doc(f).map_err(internal)? {
-                Some((ords, terms)) => LeafData::Terms(ords, terms),
+            Source::Terms { field: Some(f), constant: None, key, .. } => match seg.ordinal_dv_by_doc(f).map_err(internal)? {
+                Some((ords, terms)) => match key {
+                    Some(key) => {
+                        let (ords, terms) = crate::flattened_query::key_filtered_ordinals(ords, terms, key);
+                        LeafData::Terms(ords, terms)
+                    }
+                    None => LeafData::Terms(ords, terms),
+                },
                 None => LeafData::Empty,
             },
             _ => LeafData::Empty,
