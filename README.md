@@ -21,11 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 56af567 (YAML run 57), with the desired nodes APIs (`_internal/desired_nodes`): updates checked as Elasticsearch checks them (roles, processors, memory and storage sizes, history ids and versions), dry runs, the status of each node, and deletes, all kept in the cluster state across restarts. Since then, the field capabilities API (`_field_caps`) is in as well; run 58 will count it.*
+*Last updated 2026-12-20, at commit 503b6bc (YAML run 58), with the field capabilities API (`_field_caps`): the request with its filters, types and indices options, the index filter rewritten per index, empty fields found from the field infos of each shard, and the results merged across indices as Elasticsearch merges them.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,072 of 2,595 (41.3%)**, run on 88a4151 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,096 of 2,595 (42.2%)**, run on 7ac17f8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 118,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -73,6 +73,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | histogram and date_histogram | 1002 (38.6%) |
 | 2026-12-20 | cluster state and nodes info | 1029 (39.7%) |
 | 2026-12-20 | desired nodes | 1072 (41.3%) |
+| 2026-12-20 | field capabilities | 1096 (42.2%) |
 
 ## Milestones
 
