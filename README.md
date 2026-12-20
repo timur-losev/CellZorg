@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 670c0e9 (YAML run 70), with keyword normalizers. Since then, the synonym and synonym_graph filters with inline rules and the synonym queries of `match` and `match_phrase` are in, which run 71 will count.*
+*Last updated 2026-12-20, at commit b6cba81 (YAML run 71), with the synonym and synonym_graph filters with inline rules and the synonym queries of `match` and `match_phrase`.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,328 of 2,595 (51.2%)**, run on 43579db against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,328 of 2,595 (51.2%)**, run on 830fc2d against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -88,6 +88,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | node statistics | 1312 (50.6%) |
 | 2026-12-20 | custom analyzers | 1323 (51.0%) |
 | 2026-12-20 | keyword normalizers | 1328 (51.2%) |
+| 2026-12-20 | synonym filters with inline rules, synonym queries | 1328 (51.2%) |
 
 ## Milestones
 
