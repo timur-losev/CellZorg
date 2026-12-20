@@ -451,7 +451,7 @@ pub fn alias_filter(project: &Project, index: &str, aliases: &[String], types: &
     Ok(match filters.len() {
         0 => None,
         1 => filters.pop(),
-        _ => Some(Query::Bool { must: Vec::new(), should: filters, must_not: Vec::new(), filter: Vec::new() }),
+        _ => Some(Query::Bool { must: Vec::new(), should: filters, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }),
     })
 }
 

@@ -180,7 +180,9 @@ pub(crate) fn collect(
                 }
             }
         } else {
-            let rewritten = rewrite(query);
+            // IndexSearcher.rewrite, multi-term queries expanded over the
+            // reader (a failure fails the search that follows)
+            let rewritten = core_codec_lucene::search::searcher_rewrite(reader, query).unwrap_or_else(|_| rewrite(query));
             let threshold = if shape.by_score && has_inf_max_score(&rewritten) {
                 TRACK_TOTAL_HITS_ACCURATE
             } else if shape.up_to == TRACK_TOTAL_HITS_DISABLED {
@@ -210,7 +212,7 @@ pub(crate) fn collect(
         }
     }
     let matches = live_matches_by_leaf(reader, query, sim).map_err(|e| {
-        crate::intervals_query::search_failure(e.as_ref(), query)
+        crate::search::runtime_failure(e.as_ref(), query)
             .unwrap_or_else(|| EsException::new("exception", e.to_string(), 500))
     })?;
     let shortcut_total = shortcut.then(|| matches.iter().map(Vec::len).sum());
@@ -258,9 +260,9 @@ mod tests {
         };
         assert!(has_inf_max_score(&nested(ScoreMode::Avg)));
         assert!(!has_inf_max_score(&nested(ScoreMode::None)));
-        let should = Query::Bool { must: vec![], should: vec![nested(ScoreMode::Avg)], must_not: vec![], filter: vec![] };
+        let should = Query::Bool { must: vec![], should: vec![nested(ScoreMode::Avg)], must_not: vec![], filter: vec![], minimum_should_match: 0 };
         assert!(!has_inf_max_score(&should));
-        let must = Query::Bool { must: vec![nested(ScoreMode::Max)], should: vec![], must_not: vec![], filter: vec![] };
+        let must = Query::Bool { must: vec![nested(ScoreMode::Max)], should: vec![], must_not: vec![], filter: vec![], minimum_should_match: 0 };
         assert!(has_inf_max_score(&must));
         assert!(!has_inf_max_score(&Query::ConstantScore(Box::new(must))));
     }

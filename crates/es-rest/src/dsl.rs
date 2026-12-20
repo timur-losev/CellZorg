@@ -62,7 +62,6 @@ use core_analysis_lucene::Analyzer;
 use es_data::analysis::{IndexAnalyzers, NamedAnalyzer, Resolved};
 use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
-use crate::match_query::{MatchType, TextField};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use serde_json::Value;
@@ -531,6 +530,7 @@ fn exists_query(pattern: &str, types: &FieldTypes) -> Result<Query, DslError> {
             should: queries,
             must_not: vec![],
             filter: vec![],
+            minimum_should_match: 0,
         })),
     })
 }
@@ -1125,80 +1125,17 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             };
             named(cx, "terms", name, Query::boosted(q, boost))
         }
-        "match" | "match_phrase" => {
-            let (field, spec) = single_field(name, body)?;
-            let (text, operator, (boost, query_name)) = match spec {
-                Value::Object(o) => {
-                    if name == "match" {
-                        check_keys("match", o, &["query", "operator", "boost", "_name"])?;
-                    } else {
-                        check_keys("match_phrase", o, &["query", "boost", "_name"])?;
-                    }
-                    let q = o.get("query").ok_or_else(|| err("parsing_exception", "[match] requires query"))?;
-                    let op = match o.get("operator") {
-                        None => "or".to_string(),
-                        Some(v) => operator_from_string(v)?,
-                    };
-                    (q, op, standard_fields(name, o, body)?)
-                }
-                other => (other, "or".to_string(), (1.0, None)),
-            };
-            let q = match types.kind(field) {
-                FieldKind::Text => {
-                    // MatchQueryParser.getAnalyzer: the search quote analyzer
-                    // for phrases, else the search analyzer
-                    let mapped = types.mapped(field).expect("a text field is mapped");
-                    let analyzer =
-                        if name == "match_phrase" { &mapped.search_quote_analyzer } else { &mapped.search_analyzer };
-                    let tokens = analyzer.analyze(&value_to_string(text)?).tokens;
-                    let kind = if name == "match_phrase" { MatchType::Phrase } else { MatchType::Boolean };
-                    let target = TextField { name: field, has_positions: mapped.has_positions };
-                    // createPhraseQuery: the operator of a phrase is MUST
-                    let must = name == "match_phrase" || operator != "or";
-                    match crate::match_query::field_query(target, &tokens, kind, must, true).map_err(to_query_failure)? {
-                        Some(q) => q,
-                        // zero_terms_query: none
-                        None => return named(cx, name, query_name, Query::MatchNone),
-                    }
-                }
-                // MatchQueryParser: the keyword analyzer makes one term of
-                // the whole value; another search analyzer (a normalizer,
-                // the whitespace analyzer) makes term queries of its tokens
-                // (createBooleanQuery; a phrase of one term is a term query)
-                FieldKind::Keyword | FieldKind::FlattenedKeyed => {
-                    let phrase = name == "match_phrase";
-                    // a key searches with its root's analyzers
-                    let analyzer = types
-                        .mapped(field)
-                        .or_else(|| types.flattened_key(field).and_then(|k| types.mapped(k.root)))
-                        .and_then(|m| if phrase { m.keyword_quote.clone() } else { m.keyword_search.clone() });
-                    match analyzer {
-                        None => term_query(field, text, types)?,
-                        Some(a) => {
-                            let mut terms = a
-                                .analyze(&value_to_string(text)?)
-                                .tokens
-                                .into_iter()
-                                .map(|t| term_query(field, &Value::String(t.term), types))
-                                .collect::<Result<Vec<_>, _>>()?;
-                            match terms.len() {
-                                // zero_terms_query: none
-                                0 => return named(cx, name, query_name, Query::MatchNone),
-                                1 => terms.pop().expect("one"),
-                                _ if phrase => {
-                                    return Err(unsupported(format!("[match_phrase] of several terms on keyword field [{field}]")));
-                                }
-                                _ => match operator.as_str() {
-                                    "or" => Query::Bool { must: vec![], should: terms, must_not: vec![], filter: vec![] },
-                                    _ => Query::Bool { must: terms, should: vec![], must_not: vec![], filter: vec![] },
-                                },
-                            }
-                        }
-                    }
-                }
-                _ => term_query(field, text, types)?,
-            };
-            named(cx, name, query_name, Query::boosted(q, boost))
+        "match" => {
+            let (q, name) = crate::match_builders::match_query(body, types)?;
+            named(cx, "match", name, q)
+        }
+        "match_phrase" => {
+            let (q, name) = crate::match_builders::match_phrase_query(body, types)?;
+            named(cx, "match_phrase", name, q)
+        }
+        "match_bool_prefix" => {
+            let (q, name) = crate::match_builders::match_bool_prefix_query(body, types)?;
+            named(cx, "match_bool_prefix", name, q)
         }
         "range" => {
             let (field, spec) = single_field("range", body)?;
@@ -1307,11 +1244,17 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         }
         "bool" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[bool] malformed"))?;
-            check_keys("bool", o, &["must", "should", "must_not", "filter", "boost", "_name"])?;
+            check_keys(
+                "bool",
+                o,
+                &["must", "should", "must_not", "filter", "boost", "_name", "minimum_should_match", "adjust_pure_negative"],
+            )?;
             // an ObjectParser: the fields in document order, the boost
             // checked where it stands
             let (mut must, mut should, mut must_not, mut filter) = (vec![], vec![], vec![], vec![]);
             let mut boost = 1.0;
+            let mut minimum_should_match = None;
+            let mut adjust_pure_negative = true;
             for (key, v) in o {
                 let clauses = match key.as_str() {
                     "must" => &mut must,
@@ -1321,6 +1264,15 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     "boost" => {
                         boost = boost_value("bool", v)?;
                         check_boost("bool", body, boost)?;
+                        continue;
+                    }
+                    // declareField(textOrNull, VALUE)
+                    "minimum_should_match" => {
+                        minimum_should_match = crate::multi_term::text_or_null("bool", key, v)?;
+                        continue;
+                    }
+                    "adjust_pure_negative" => {
+                        adjust_pure_negative = crate::multi_term::boolean_value("bool", key, v)?;
                         continue;
                     }
                     _ => continue,
@@ -1337,7 +1289,8 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                 }
             }
             let name = o.get("_name").map(|v| name_text("bool", v)).transpose()?;
-            named(cx, "bool", name, Query::boosted(bool_query(must, should, must_not, filter), boost))
+            let q = bool_query(must, should, must_not, filter, minimum_should_match.as_deref(), adjust_pure_negative)?;
+            named(cx, "bool", name, Query::boosted(q, boost))
         }
         "nested" => parse_nested(body, types, cx),
         "prefix" | "wildcard" | "regexp" => {
@@ -1366,33 +1319,13 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             }
             None => Err(unsupported("the [knn] query is not supported yet")),
         },
-        // FuzzyQueryBuilder, for a plain value (its `value`, `boost` and
-        // `_name` at most): an unmapped field rewrites to match_none
-        // (doRewrite), a key of a flattened field refuses it (fuzzyQuery);
-        // the query is not ported otherwise
         "intervals" => {
             let (q, name) = crate::intervals_query::parse(body, types)?;
             named(cx, "intervals", name, q)
         }
         "fuzzy" => {
-            let simple = body.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()).and_then(|(field, spec)| {
-                let plain = |v: &Value| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_));
-                let well_formed = match spec {
-                    Value::Object(opts) => {
-                        opts.get("value").is_some_and(plain)
-                            && opts.get("boost").is_none_or(Value::is_number)
-                            && opts.get("_name").is_none_or(Value::is_string)
-                            && opts.keys().all(|k| ["value", "boost", "_name"].contains(&k.as_str()))
-                    }
-                    v => plain(v),
-                };
-                well_formed.then(|| (field.as_str(), spec.get("_name").and_then(Value::as_str).map(str::to_string)))
-            });
-            match simple.map(|(field, name)| (types.kind(field), name)) {
-                Some((FieldKind::Unmapped, name)) => named(cx, "fuzzy", name, Query::MatchNone),
-                Some((FieldKind::FlattenedKeyed, _)) => Err(crate::flattened_query::unsupported_on_keyed("fuzzy")),
-                _ => Err(unsupported("the [fuzzy] query is not supported yet")),
-            }
+            let (q, name) = crate::match_builders::fuzzy_query(body, types)?;
+            named(cx, "fuzzy", name, q)
         }
         other if REGISTERED_QUERIES.contains(&other) => Err(unsupported(format!("the [{other}] query is not supported yet"))),
         other => Err(err(
@@ -1492,24 +1425,45 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
     named(cx, "nested", query_name, q)
 }
 
-/// BoolQueryBuilder.doToQuery with the rewrites ES and Lucene apply: no
-/// clause -> MatchAllDocs; purely negative -> + MatchAllDocs FILTER
-/// (fixNegativeQueryIfNeeded); a single MUST or SHOULD clause -> the clause
-/// itself (BooleanQuery.rewrite).
-fn bool_query(must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query>, mut filter: Vec<Query>) -> Query {
+/// BoolQueryBuilder.doToQuery: no clause matches everything; the minimum
+/// should match (Queries.applyMinimumShouldMatch, its failure wrapped by
+/// SearchExecutionContext.toQuery); a pure negative query matching every
+/// other document (fixNegativeQueryIfNeeded, with adjust_pure_negative).
+/// One clause stands for the query as BooleanQuery.rewrite would let it: a
+/// SHOULD or MUST clause with no minimum, a SHOULD clause with a minimum
+/// of 1.
+fn bool_query(
+    must: Vec<Query>,
+    should: Vec<Query>,
+    must_not: Vec<Query>,
+    mut filter: Vec<Query>,
+    minimum_should_match: Option<&str>,
+    adjust_pure_negative: bool,
+) -> Result<Query, DslError> {
     if must.is_empty() && should.is_empty() && must_not.is_empty() && filter.is_empty() {
-        return Query::MatchAll; // ALL_DOCS_INSTANCE
+        return Ok(Query::MatchAll); // ALL_DOCS_INSTANCE
     }
-    if must.is_empty() && should.is_empty() && filter.is_empty() {
+    let msm = match minimum_should_match {
+        None => 0,
+        Some(spec) => crate::queries::calculate_min_should_match(should.len() as i32, spec).map_err(to_query_failure)?.max(0),
+    };
+    if adjust_pure_negative && must.is_empty() && should.is_empty() && filter.is_empty() {
         filter.push(Query::MatchAll); // fixNegativeQueryIfNeeded
     }
     if must.len() + should.len() + must_not.len() + filter.len() == 1 {
-        if let Some(q) = must.into_iter().chain(should).next() {
-            return q;
+        let single_should = should.len() == 1;
+        match msm {
+            0 => {
+                if let Some(q) = must.into_iter().chain(should).next() {
+                    return Ok(q);
+                }
+            }
+            1 if single_should => return Ok(should.into_iter().next().expect("one")),
+            _ => {}
         }
-        return Query::Bool { must: vec![], should: vec![], must_not, filter };
+        return Ok(Query::Bool { must: vec![], should: vec![], must_not, filter, minimum_should_match: msm });
     }
-    Query::Bool { must, should, must_not, filter }
+    Ok(Query::Bool { must, should, must_not, filter, minimum_should_match: msm })
 }
 
 /// ConstantScoreQueryBuilder.fromXContent, then doToQuery: the filter's
@@ -1589,7 +1543,7 @@ fn parse_dis_max(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query,
 
 /// Operator.fromString on the parser's text: valueOf of the upper-cased
 /// name ("or" or "and" here).
-fn operator_from_string(v: &Value) -> Result<String, DslError> {
+pub(crate) fn operator_from_string(v: &Value) -> Result<String, DslError> {
     let text = match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -1734,7 +1688,7 @@ pub(crate) fn default_terms_query(
         return Ok(Query::MatchNone);
     }
     let should = distinct.into_iter().map(&mut term).collect::<Result<Vec<_>, _>>()?;
-    Ok(Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![] })))
+    Ok(Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 })))
 }
 
 /// URI search `q=field:value` (a single query_string clause).
@@ -2019,7 +1973,7 @@ mod tests {
         assert_eq!(
             parsed.query,
             // an ObjectParser: the clauses in document order
-            Query::Bool { must: vec![], should: vec![rw(1), rw(2)], must_not: vec![rw(3)], filter: vec![rw(0)] }
+            Query::Bool { must: vec![], should: vec![rw(1), rw(2)], must_not: vec![rw(3)], filter: vec![rw(0)], minimum_should_match: 0 }
         );
         let one = parse_search_query(&knn, &types).unwrap();
         assert_eq!((one.query, one.knn_count), (rw(0), 1));
@@ -2142,6 +2096,7 @@ mod tests {
             should: vec![Query::FieldExists { field: "o.x".into() }, names("o.y")],
             must_not: vec![],
             filter: vec![],
+            minimum_should_match: 0,
         }));
         assert_eq!(q("o").unwrap(), both);
         assert_eq!(q("o.*").unwrap(), both);
@@ -2188,7 +2143,7 @@ mod tests {
         let q = |v: Value| parse_query(&v, &types);
         let dv = |f: &str, lo, hi| Query::SortedNumericRange { field: f.into(), lo, hi };
         let constant_or = |should: Vec<Query>| {
-            Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![] }))
+            Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 }))
         };
         assert_eq!(q(json!({"term": {"n": 5}})).unwrap(), dv("n", 5, 5));
         assert_eq!(q(json!({"range": {"n": {"gt": 1, "lte": 9}}})).unwrap(), dv("n", 2, 9));
@@ -2240,7 +2195,7 @@ mod tests {
         // the stop words leave a gap of one position
         assert_eq!(
             parse_query(&json!({"match_phrase": {"t": "Quick and Fox"}}), &types).unwrap(),
-            Query::Phrase { field: "t".into(), terms: vec![b"quick".to_vec(), b"fox".to_vec()], positions: vec![0, 2] }
+            Query::Phrase { field: "t".into(), terms: vec![b"quick".to_vec(), b"fox".to_vec()], positions: vec![0, 2], slop: 0 }
         );
         assert_eq!(parse_query(&json!({"match": {"w": "Fox"}}), &types).unwrap(), term("w", "Fox"));
         assert_eq!(parse_query(&json!({"match": {"t": "the"}}), &types).unwrap(), Query::MatchNone);

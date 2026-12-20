@@ -171,7 +171,33 @@ fn internal(e: impl std::fmt::Display) -> EsException {
 /// A failure of the search runtime running `query`: an interval rule's
 /// expansion limit as Elasticsearch reports it, anything else internal.
 fn search_failure(query: &Query) -> impl Fn(core_codec_lucene::reader::BoxErr) -> EsException + '_ {
-    move |e| crate::intervals_query::search_failure(e.as_ref(), query).unwrap_or_else(|| internal(e))
+    move |e| runtime_failure(e.as_ref(), query).unwrap_or_else(|| internal(e))
+}
+
+/// The failures of the search runtime Elasticsearch reports as its own:
+/// an interval rule's expansion limit; IndexSearcher.TooManyClauses, which
+/// ContextIndexSearcher.rewrite turns into an IllegalArgumentException;
+/// the IllegalArgumentException (or NullPointerException) a multi-term
+/// rewrite throws.
+pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static), query: &Query) -> Option<EsException> {
+    if let Some(f) = crate::intervals_query::search_failure(e, query) {
+        return Some(f);
+    }
+    if let Some(t) = e.downcast_ref::<core_codec_lucene::search::TooManyClauses>() {
+        return Some(
+            EsException::illegal_argument("Query rewrite failed: too many clauses")
+                .with_cause(EsException::java("too_many_clauses", t.to_string())),
+        );
+    }
+    if let Some(m) = e.downcast_ref::<core_codec_lucene::search::MultiTermError>() {
+        return Some(match m {
+            core_codec_lucene::search::MultiTermError::IllegalArgument(reason) => EsException::illegal_argument(reason.clone()),
+            core_codec_lucene::search::MultiTermError::NullPointer(reason) => {
+                EsException::new("null_pointer_exception", reason.clone(), 500)
+            }
+        });
+    }
+    None
 }
 
 type Kinds = dsl::FieldMap;
@@ -535,7 +561,7 @@ impl Translated {
         let combined = match clauses.len() {
             0 => Query::MatchAll,
             1 => clauses.pop().expect("one"),
-            _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new() },
+            _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 },
         };
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let named = self
@@ -575,9 +601,13 @@ fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
     let all = |clauses: &[Query]| clauses.iter().map(|c| substitute_knn(c, inner)).collect::<Vec<_>>();
     match q {
         Query::Rewrite(i) => inner[*i].clone(),
-        Query::Bool { must, should, must_not, filter } => {
-            Query::Bool { must: all(must), should: all(should), must_not: all(must_not), filter: all(filter) }
-        }
+        Query::Bool { must, should, must_not, filter, minimum_should_match } => Query::Bool {
+            must: all(must),
+            should: all(should),
+            must_not: all(must_not),
+            filter: all(filter),
+            minimum_should_match: *minimum_should_match,
+        },
         Query::ConstantScore(q) => Query::ConstantScore(Box::new(substitute_knn(q, inner))),
         // BoostQuery.rewrite: a boost over a rewritten boost multiplies in
         Query::Boost { query, boost } => Query::boosted(substitute_knn(query, inner), *boost),

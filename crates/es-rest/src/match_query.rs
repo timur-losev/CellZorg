@@ -4,171 +4,467 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/search/MatchQueryParser.java
-//     (MatchQueryBuilder: its constructor, createFieldQuery, analyzeTerm,
-//     add, analyzeMultiBoolean, analyzePhrase, analyzeMultiPhrase,
-//     analyzeGraphBoolean)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java
 //     (TextFieldType.phraseQuery, multiPhraseQuery, checkForPositions;
 //     createPhraseQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java
+//     (phraseQuery, multiPhraseQuery, phrasePrefixQuery: the refusals)
+//   server/src/main/java/org/elasticsearch/index/query/ZeroTermsQueryOption.java
 //
-// The query a match or match_phrase query makes of the tokens a text
-// field's search analyzer gives: a term query for one token, and for more
-// a query shaped by what the analysis did, synonyms stacked at a position
-// (SynonymQuery, MultiPhraseQuery) or a token graph (a query per stretch
-// of the graph between its articulation points).
+// MatchQueryParser: the query a match, match_phrase or match_bool_prefix
+// query makes of a field and a value. The value goes through the field's
+// search analyzer (its search quote analyzer for phrases, or the analyzer
+// the query names); the query is shaped by what the analysis gave: a term
+// query for one token, a boolean query of a clause per position, synonyms
+// stacked at a position (SynonymQuery, MultiPhraseQuery), or a token graph
+// (a clause per stretch of the graph between its articulation points). A
+// field searched with Lucene.KEYWORD_ANALYZER (a keyword field without a
+// normalizer, the numeric, date, ip and boolean fields) makes one term of
+// the whole value. The field type builds each term, fuzzy, prefix and
+// phrase query (`MatchField`).
 //
-// Not ported: a phrase over a token graph (analyzeGraphPhrase builds span
-// queries), which answers feature_not_supported; the prefix types
-// (match_bool_prefix, match_phrase_prefix) and fuzziness, which this
-// server's match does not take. Graph queries are never disabled here:
-// the one filter that disables them (shingle) is not ported.
+// Not ported: phrase prefixes (match_phrase_prefix, and the phrase prefix
+// a match_bool_prefix query makes of a multi-word synonym at its end),
+// whose MultiPhrasePrefixQuery expands the prefix over the index's terms;
+// a phrase without slop over a token graph (analyzeGraphPhrase builds span
+// queries); both answer feature_not_supported. Graph queries are never
+// disabled here: the one filter that disables them (shingle) is not
+// ported. Text fields that answer from their values (strict columnar
+// indices) are not served.
 
 use core_analysis_lucene::graph::TokenGraph;
-use core_analysis_lucene::Token;
-use core_codec_lucene::search::Query;
+use core_analysis_lucene::{Analyzed, Token};
+use core_codec_lucene::search::{Query, RewriteMethod};
 
 use crate::dsl::{err, unsupported, DslError};
+use crate::fuzziness::Fuzziness;
 
-/// MatchQueryParser.Type, of the types ported.
+/// MatchQueryParser.Type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchType {
     Boolean,
     Phrase,
+    PhrasePrefix,
+    BooleanPrefix,
 }
 
-/// The text field a match query targets: what MatchQueryBuilder reads of
-/// its type.
-#[derive(Debug, Clone, Copy)]
-pub struct TextField<'a> {
-    pub name: &'a str,
-    /// TextSearchInfo.hasPositions: the field indexes positions
-    pub has_positions: bool,
-}
-
-/// MatchQueryBuilder: the query of a text field's tokens, None when there
-/// are none (the zero_terms_query decides). `must` is the operator
-/// (Occur.MUST for `and`, else SHOULD). A failure the field type throws is
-/// the illegal_argument_exception SearchExecutionContext.toQuery wraps.
-pub fn field_query(
-    field: TextField,
-    tokens: &[Token],
-    kind: MatchType,
-    must: bool,
-    auto_generate_synonyms_phrase_query: bool,
-) -> Result<Option<Query>, DslError> {
-    // the constructor: a field without positions never makes phrases of a
-    // multi-word synonym
-    let auto_phrase = auto_generate_synonyms_phrase_query && field.has_positions;
-    create_field_query(field, tokens, kind, must, auto_phrase)
-}
-
-/// MatchQueryBuilder.createFieldQuery(TokenStream, ...)
-fn create_field_query(
-    field: TextField,
-    tokens: &[Token],
-    kind: MatchType,
-    must: bool,
-    auto_phrase: bool,
-) -> Result<Option<Query>, DslError> {
-    // phase 1: the tokens, the positions and whether any is stacked
-    let mut position_count: u64 = 0;
-    let mut has_synonyms = false;
-    let mut is_graph = false;
-    for t in tokens {
-        if t.position_increment != 0 {
-            position_count += u64::from(t.position_increment);
-        } else {
-            has_synonyms = true;
-        }
-        if t.position_length > 1 {
-            is_graph = true;
+impl MatchType {
+    /// Type.getQueryName
+    pub fn query_name(self) -> &'static str {
+        match self {
+            MatchType::Boolean => "match",
+            MatchType::Phrase => "match_phrase",
+            MatchType::PhrasePrefix => "match_phrase_prefix",
+            MatchType::BooleanPrefix => "match_bool_prefix",
         }
     }
-    // phase 2: a term, boolean, or phrase query
-    let q = match tokens {
-        [] => return Ok(None),
-        // analyzeTerm
-        [t] => term(field, t),
-        _ if is_graph => match kind {
-            MatchType::Phrase => {
-                return Err(unsupported(format!(
-                    "[match_phrase] of a value its analyzer turns into a token graph (a multi-word synonym), on field [{}]",
-                    field.name
-                )))
-            }
-            MatchType::Boolean => graph_boolean(field, tokens, must, auto_phrase)?,
-        },
-        _ if kind == MatchType::Phrase && position_count > 1 => {
-            if has_synonyms {
-                multi_phrase(field, tokens)?
-            } else {
-                phrase(field, tokens)?
-            }
-        }
-        // QueryBuilder.analyzeBoolean: one position, with synonyms
-        _ if position_count == 1 => Query::synonym(field.name, tokens.iter().map(|t| t.term.as_bytes().to_vec()).collect()),
-        _ => multi_boolean(field, tokens, must),
-    };
-    Ok(Some(q))
+
+    /// The types getAnalyzer gives the search quote analyzer.
+    pub fn quoted(self) -> bool {
+        matches!(self, MatchType::Phrase | MatchType::PhrasePrefix)
+    }
 }
 
-/// newTermQuery: TextFieldType.termQuery, a TermQuery of an indexed field.
-fn term(field: TextField, t: &Token) -> Query {
-    Query::Term { field: field.name.to_string(), term: t.term.as_bytes().to_vec() }
+/// The fuzzy options of a match query's term queries: fuzziness,
+/// fuzzyPrefixLength, maxExpansions, transpositions, fuzzyRewriteMethod
+/// (None: FuzzyQuery.defaultRewriteMethod(maxExpansions)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FuzzyOptions {
+    pub(crate) fuzziness: Fuzziness,
+    pub prefix_length: i32,
+    pub max_expansions: i32,
+    pub transpositions: bool,
+    pub rewrite: Option<RewriteMethod>,
+}
+
+/// The factories of a field's type MatchQueryParser calls, each failing as
+/// the type does (an IllegalArgumentException or other runtime failure the
+/// lenient option turns into a query matching nothing).
+pub trait MatchField {
+    /// MappedFieldType.name
+    fn name(&self) -> &str;
+    /// MappedFieldType.typeName
+    fn type_name(&self) -> &str;
+    /// TextSearchInfo.hasPositions
+    fn has_positions(&self) -> bool;
+    /// a TextFieldType or KeywordFieldType: the types whose whole value
+    /// (Lucene.KEYWORD_ANALYZER) match_bool_prefix makes a prefix query of
+    fn is_text_or_keyword(&self) -> bool;
+    /// a TextFieldType: the type whose phrase queries are served
+    fn is_text(&self) -> bool;
+    /// termQuery(term.bytes())
+    fn term_query(&self, term: &str) -> Result<Query, DslError>;
+    /// fuzzyQuery(term.text(), fuzziness, ...)
+    fn fuzzy_query(&self, term: &str, fuzzy: &FuzzyOptions) -> Result<Query, DslError>;
+    /// prefixQuery(term.text(), null, context)
+    fn prefix_query(&self, term: &str) -> Result<Query, DslError>;
+}
+
+/// What getAnalyzer gives for a field, applied to the value.
+pub enum Analysis {
+    /// TextSearchInfo.NONE: the field searches no text
+    NoText,
+    /// Lucene.KEYWORD_ANALYZER, the analyzer of the field's search info
+    /// (no analyzer named by the query)
+    KeywordAnalyzer,
+    /// any other analyzer's tokens of the value
+    Analyzed(Analyzed),
+}
+
+/// ZeroTermsQueryOption, of the two the match queries take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroTermsQuery {
+    None,
+    All,
+}
+
+impl ZeroTermsQuery {
+    /// asQuery
+    pub fn as_query(self) -> Query {
+        match self {
+            ZeroTermsQuery::None => Query::MatchNone,
+            ZeroTermsQuery::All => Query::MatchAll,
+        }
+    }
+}
+
+/// MatchQueryParser, with what its builders set on it.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchQueryParser {
+    /// Occur.MUST (operator `and`), else SHOULD
+    pub must: bool,
+    pub phrase_slop: i32,
+    pub fuzzy: Option<FuzzyOptions>,
+    pub lenient: bool,
+    pub zero_terms_query: ZeroTermsQuery,
+    pub auto_generate_synonyms_phrase_query: bool,
+}
+
+impl Default for MatchQueryParser {
+    fn default() -> Self {
+        MatchQueryParser {
+            must: false,
+            phrase_slop: 0,
+            fuzzy: None,
+            lenient: false,
+            zero_terms_query: ZeroTermsQuery::None,
+            auto_generate_synonyms_phrase_query: true,
+        }
+    }
+}
+
+/// A failure the lenient option leaves to fail: one this port answers
+/// for what it does not serve.
+fn is_unserved(e: &DslError) -> bool {
+    matches!(e.kind, "unsupported_query_exception" | "feature_not_supported_exception")
+}
+
+impl MatchQueryParser {
+    /// Queries.newLenientFieldQuery: a query matching nothing in place of
+    /// the failure, when lenient.
+    fn lenient_or(&self, r: Result<Query, DslError>) -> Result<Query, DslError> {
+        match r {
+            Err(e) if self.lenient && !is_unserved(&e) => Ok(Query::MatchNone),
+            r => r,
+        }
+    }
+
+    /// parse: the query of a mapped field (an unmapped one matches
+    /// nothing: newUnmappedFieldQuery), the zero terms query when the
+    /// analysis gives no token.
+    pub fn parse(&self, kind: MatchType, field: &dyn MatchField, analysis: Analysis, value: &str) -> Result<Query, DslError> {
+        let tokens = match analysis {
+            Analysis::NoText => {
+                let e = err(
+                    "illegal_argument_exception",
+                    format!(
+                        "Field [{}] of type [{}] does not support {} queries",
+                        field.name(),
+                        field.type_name(),
+                        kind.query_name()
+                    ),
+                );
+                return self.lenient_or(Err(e));
+            }
+            // the whole value as one term: a prefix of it (a text or
+            // keyword field's match_bool_prefix), else its term query
+            Analysis::KeywordAnalyzer if kind != MatchType::PhrasePrefix => {
+                return if kind == MatchType::BooleanPrefix && field.is_text_or_keyword() {
+                    self.new_prefix_query(field, value)
+                } else {
+                    self.new_term_query(field, value)
+                };
+            }
+            Analysis::KeywordAnalyzer => {
+                return Err(unsupported("the [match_phrase_prefix] query is not supported yet"));
+            }
+            Analysis::Analyzed(a) => a,
+        };
+        let builder = Builder { parser: self, field, auto_phrase: self.auto_generate_synonyms_phrase_query && field.has_positions() };
+        match builder.create_field_query(&tokens, kind, self.must, self.phrase_slop)? {
+            Some(q) => Ok(q),
+            None => Ok(self.zero_terms_query.as_query()),
+        }
+    }
+
+    /// MatchQueryBuilder.newTermQuery: the field's fuzzy query when the
+    /// query is fuzzy, else its term query.
+    fn new_term_query(&self, field: &dyn MatchField, term: &str) -> Result<Query, DslError> {
+        let q = match &self.fuzzy {
+            Some(f) => field.fuzzy_query(term, f),
+            None => field.term_query(term),
+        };
+        self.lenient_or(q)
+    }
+
+    /// newPrefixQuery
+    fn new_prefix_query(&self, field: &dyn MatchField, term: &str) -> Result<Query, DslError> {
+        self.lenient_or(field.prefix_query(term))
+    }
+}
+
+/// MatchQueryParser.MatchQueryBuilder (Lucene's QueryBuilder with the
+/// parser's factories): the analysis of one value.
+struct Builder<'a> {
+    parser: &'a MatchQueryParser,
+    field: &'a dyn MatchField,
+    /// autoGenerateMultiTermSynonymsPhraseQuery: on only for a field with
+    /// positions
+    auto_phrase: bool,
+}
+
+impl Builder<'_> {
+    /// createFieldQuery(TokenStream, ...): None when the analysis gives no
+    /// token.
+    fn create_field_query(&self, analyzed: &Analyzed, kind: MatchType, must: bool, slop: i32) -> Result<Option<Query>, DslError> {
+        let tokens = analyzed.tokens.as_slice();
+        // phase 1: the tokens, the positions and whether any is stacked
+        let mut position_count: u64 = 0;
+        let mut has_synonyms = false;
+        let mut is_graph = false;
+        for t in tokens {
+            if t.position_increment != 0 {
+                position_count += u64::from(t.position_increment);
+            } else {
+                has_synonyms = true;
+            }
+            if t.position_length > 1 {
+                is_graph = true;
+            }
+        }
+        // phase 2: a term, boolean, or phrase query
+        let q = match tokens {
+            [] => return Ok(None),
+            [_] if kind == MatchType::PhrasePrefix => self.phrase_prefix()?,
+            [t] => self.analyze_term(t, analyzed.final_offset, kind == MatchType::BooleanPrefix)?,
+            _ if is_graph => match kind {
+                MatchType::Phrase | MatchType::PhrasePrefix => self.analyze_graph_phrase(tokens, kind, slop)?,
+                _ => self.analyze_graph_boolean(tokens, must, kind == MatchType::BooleanPrefix)?,
+            },
+            _ if kind == MatchType::Phrase && position_count > 1 => {
+                if has_synonyms {
+                    self.analyze_multi_phrase(tokens, slop)?
+                } else {
+                    self.analyze_phrase(tokens, slop)?
+                }
+            }
+            _ if kind == MatchType::PhrasePrefix => self.phrase_prefix()?,
+            // QueryBuilder.analyzeBoolean: one position, with synonyms
+            _ if position_count == 1 => self.new_synonym_query(tokens.iter()),
+            _ => self.analyze_multi_boolean(tokens, analyzed.final_offset, must, kind == MatchType::BooleanPrefix)?,
+        };
+        Ok(Some(q))
+    }
+
+    /// analyzePhrasePrefix
+    fn phrase_prefix(&self) -> Result<Query, DslError> {
+        Err(unsupported("the [match_phrase_prefix] query is not supported yet"))
+    }
+
+    fn new_term_query(&self, t: &Token) -> Result<Query, DslError> {
+        self.parser.new_term_query(self.field, &t.term)
+    }
+
+    fn new_prefix_query(&self, t: &Token) -> Result<Query, DslError> {
+        self.parser.new_prefix_query(self.field, &t.term)
+    }
+
+    /// newSynonymQuery: every term boosted 1
+    fn new_synonym_query<'t>(&self, tokens: impl Iterator<Item = &'t Token>) -> Query {
+        Query::synonym(self.field.name(), tokens.map(|t| t.term.as_bytes().to_vec()).collect())
+    }
+
+    /// analyzeTerm: a prefix query of the one token when prefixes are
+    /// asked for and nothing follows it in the value (the end offset of
+    /// the stream is the token's)
+    fn analyze_term(&self, t: &Token, final_offset: usize, is_prefix: bool) -> Result<Query, DslError> {
+        if is_prefix && t.end_offset == final_offset {
+            self.new_prefix_query(t)
+        } else {
+            self.new_term_query(t)
+        }
+    }
+
+    /// add: the query of the terms at one position, a term (or prefix)
+    /// query for one and a SynonymQuery for more (never a prefix).
+    fn add(&self, clauses: &mut Vec<Query>, current: &[&Token], is_prefix: bool) -> Result<(), DslError> {
+        match current {
+            [] => {}
+            [t] if is_prefix => clauses.push(self.new_prefix_query(t)?),
+            [t] => clauses.push(self.new_term_query(t)?),
+            _ => clauses.push(self.new_synonym_query(current.iter().copied())),
+        }
+        Ok(())
+    }
+
+    /// analyzeMultiBoolean: a clause per position, with the operator; the
+    /// last position a prefix when prefixes are asked for and nothing
+    /// follows its last token in the value.
+    fn analyze_multi_boolean(&self, tokens: &[Token], final_offset: usize, must: bool, is_prefix: bool) -> Result<Query, DslError> {
+        let mut clauses = Vec::new();
+        let mut current: Vec<&Token> = Vec::new();
+        let mut last_offset = 0;
+        for t in tokens {
+            if t.position_increment != 0 {
+                self.add(&mut clauses, &current, false)?;
+                current.clear();
+            }
+            current.push(t);
+            last_offset = t.end_offset;
+        }
+        self.add(&mut clauses, &current, is_prefix && last_offset == final_offset)?;
+        Ok(boolean(clauses, must))
+    }
+
+    /// analyzePhrase: the field's phrase query (IllegalArgumentException
+    /// and IllegalStateException lenient)
+    fn analyze_phrase(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+        self.parser.lenient_or(self.phrase_query(tokens, slop, false))
+    }
+
+    /// analyzeMultiPhrase
+    fn analyze_multi_phrase(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+        self.parser.lenient_or(self.phrase_query(tokens, slop, true))
+    }
+
+    /// The field type's phraseQuery or multiPhraseQuery: TextFieldType's,
+    /// MappedFieldType's refusal otherwise.
+    fn phrase_query(&self, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError> {
+        if !self.field.is_text() {
+            return Err(err(
+                "illegal_argument_exception",
+                format!(
+                    "Can only use phrase queries on text fields - not on [{}] which is of type [{}]",
+                    self.field.name(),
+                    self.field.type_name()
+                ),
+            ));
+        }
+        check_for_positions(self.field, multi)?;
+        Ok(if multi { multi_phrase(self.field.name(), tokens, slop) } else { phrase(self.field.name(), tokens, slop) })
+    }
+
+    /// analyzeGraphBoolean: a clause, with the operator, per stretch of
+    /// the graph between two articulation points: the query of each path
+    /// through a stretch with side paths (a phrase of a multi-word path
+    /// when the field has positions and auto_generate_synonyms_phrase_query
+    /// is on, a phrase prefix in the last stretch of a prefix query), else
+    /// the terms at its start (a prefix of one in the last stretch).
+    fn analyze_graph_boolean(&self, tokens: &[Token], must: bool, is_prefix: bool) -> Result<Query, DslError> {
+        let graph = TokenGraph::new(tokens).map_err(graph_failure)?;
+        let points = graph.articulation_points().map_err(graph_failure)?;
+        let mut clauses = Vec::new();
+        let mut last_state = 0;
+        for i in 0..=points.len() {
+            let start = last_state;
+            let end = points.get(i).copied();
+            if let Some(e) = end {
+                last_state = e;
+            }
+            let use_prefix = is_prefix && end.is_none();
+            let query_pos = if graph.has_side_path(start) {
+                let kind = match (self.auto_phrase, use_prefix) {
+                    (true, true) => MatchType::PhrasePrefix,
+                    (true, false) => MatchType::Phrase,
+                    (false, _) => MatchType::Boolean,
+                };
+                let mut queries = Vec::new();
+                for path in graph.finite_strings(start, end).map_err(graph_failure)? {
+                    let analyzed = path_analysis(path);
+                    if let Some(q) = self.create_field_query(&analyzed, kind, true, 0)? {
+                        queries.push(q);
+                    }
+                }
+                Query::graph_synonym(queries)
+            } else {
+                let terms = graph.terms(start);
+                match terms.as_slice() {
+                    [t] if use_prefix => self.new_prefix_query(t)?,
+                    [t] => self.new_term_query(t)?,
+                    _ => self.new_synonym_query(terms.iter().copied()),
+                }
+            };
+            clauses.push(query_pos);
+        }
+        Ok(boolean(clauses, must))
+    }
+
+    /// analyzeGraphPhrase: with slop, a disjunction of the phrase of each
+    /// path through the graph; without, a span near query (not served).
+    fn analyze_graph_phrase(&self, tokens: &[Token], kind: MatchType, slop: i32) -> Result<Query, DslError> {
+        let graph = TokenGraph::new(tokens).map_err(graph_failure)?;
+        if self.parser.phrase_slop > 0 {
+            let mut clauses = Vec::new();
+            for path in graph.finite_strings(0, None).map_err(graph_failure)? {
+                let analyzed = path_analysis(path);
+                if let Some(q) = self.create_field_query(&analyzed, kind, true, slop)? {
+                    clauses.push(q);
+                }
+            }
+            return Ok(boolean(clauses, false));
+        }
+        Err(unsupported(format!(
+            "[{}] without slop of a value its analyzer turns into a token graph (a multi-word synonym), on field [{}]",
+            kind.query_name(),
+            self.field.name()
+        )))
+    }
+}
+
+/// A path through a token graph as the token stream it is read as: its
+/// end offset is its last token's (the graph's streams report no final
+/// offset of their own beyond the last token's).
+fn path_analysis(tokens: Vec<Token>) -> Analyzed {
+    let final_offset = tokens.last().map_or(0, |t| t.end_offset);
+    Analyzed { tokens, final_offset, final_position_increment: 0 }
 }
 
 fn boolean(clauses: Vec<Query>, must: bool) -> Query {
     if must {
-        Query::Bool { must: clauses, should: Vec::new(), must_not: Vec::new(), filter: Vec::new() }
+        Query::Bool { must: clauses, should: Vec::new(), must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }
     } else {
-        Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new() }
+        Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }
     }
-}
-
-/// add: the query of the terms at one position, a term query for one and
-/// a SynonymQuery for more.
-fn add(clauses: &mut Vec<Query>, field: TextField, current: &[&Token]) {
-    match current {
-        [] => {}
-        [t] => clauses.push(term(field, t)),
-        _ => clauses.push(Query::synonym(field.name, current.iter().map(|t| t.term.as_bytes().to_vec()).collect())),
-    }
-}
-
-/// analyzeMultiBoolean: a clause per position, with the operator.
-fn multi_boolean(field: TextField, tokens: &[Token], must: bool) -> Query {
-    let mut clauses = Vec::new();
-    let mut current: Vec<&Token> = Vec::new();
-    for t in tokens {
-        if t.position_increment != 0 {
-            add(&mut clauses, field, &current);
-            current.clear();
-        }
-        current.push(t);
-    }
-    add(&mut clauses, field, &current);
-    boolean(clauses, must)
 }
 
 /// TextFieldType.checkForPositions
-fn check_for_positions(field: TextField, multi: bool) -> Result<(), DslError> {
-    if field.has_positions {
+fn check_for_positions(field: &dyn MatchField, multi: bool) -> Result<(), DslError> {
+    if field.has_positions() {
         return Ok(());
     }
     Err(err(
         "illegal_argument_exception",
         format!(
             "field:[{}] was indexed without position data; cannot run {}",
-            field.name,
+            field.name(),
             if multi { "MultiPhraseQuery" } else { "PhraseQuery" }
         ),
     ))
 }
 
-/// analyzePhrase, TextFieldType.phraseQuery: each term at the position its
-/// increments add up to.
-fn phrase(field: TextField, tokens: &[Token]) -> Result<Query, DslError> {
-    check_for_positions(field, false)?;
+/// TextFieldType.phraseQuery: each term at the position its increments add
+/// up to, with the slop.
+fn phrase(field: &str, tokens: &[Token], slop: i32) -> Query {
     let mut position = -1i32;
     let positions = tokens
         .iter()
@@ -177,18 +473,17 @@ fn phrase(field: TextField, tokens: &[Token]) -> Result<Query, DslError> {
             position
         })
         .collect();
-    Ok(Query::Phrase {
-        field: field.name.to_string(),
+    Query::Phrase {
+        field: field.to_string(),
         terms: tokens.iter().map(|t| t.term.as_bytes().to_vec()).collect(),
         positions,
-    })
+        slop,
+    }
 }
 
-/// analyzeMultiPhrase, TextFieldType.multiPhraseQuery, createPhraseQuery:
-/// the terms stacked at a position, at the position the increments add up
-/// to.
-fn multi_phrase(field: TextField, tokens: &[Token]) -> Result<Query, DslError> {
-    check_for_positions(field, true)?;
+/// TextFieldType.multiPhraseQuery, createPhraseQuery: the terms stacked at
+/// a position, at the position the increments add up to, with the slop.
+fn multi_phrase(field: &str, tokens: &[Token], slop: i32) -> Query {
     let mut terms: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut positions = Vec::new();
     let mut position = -1i32;
@@ -203,7 +498,7 @@ fn multi_phrase(field: TextField, tokens: &[Token]) -> Result<Query, DslError> {
     }
     terms.push(multi_terms);
     positions.push(position);
-    Ok(Query::multi_phrase(field.name, terms, positions))
+    Query::multi_phrase(field, terms, positions, slop)
 }
 
 /// A failure of GraphTokenStreamFiniteStrings: an
@@ -212,43 +507,6 @@ fn multi_phrase(field: TextField, tokens: &[Token]) -> Result<Query, DslError> {
 fn graph_failure(reason: String) -> DslError {
     let kind = if reason.starts_with("Malformed") { "illegal_state_exception" } else { "illegal_argument_exception" };
     err(kind, reason)
-}
-
-/// analyzeGraphBoolean: a clause, with the operator, per stretch of the
-/// graph between two articulation points: the query of each path through a
-/// stretch with side paths (a phrase of a multi-word path when the field
-/// has positions and auto_generate_synonyms_phrase_query is on), else the
-/// terms at its start.
-fn graph_boolean(field: TextField, tokens: &[Token], must: bool, auto_phrase: bool) -> Result<Query, DslError> {
-    let graph = TokenGraph::new(tokens).map_err(graph_failure)?;
-    let points = graph.articulation_points().map_err(graph_failure)?;
-    let mut clauses = Vec::new();
-    let mut last_state = 0;
-    for i in 0..=points.len() {
-        let start = last_state;
-        let end = points.get(i).copied();
-        if let Some(e) = end {
-            last_state = e;
-        }
-        let query_pos = if graph.has_side_path(start) {
-            let kind = if auto_phrase { MatchType::Phrase } else { MatchType::Boolean };
-            let mut queries = Vec::new();
-            for path in graph.finite_strings(start, end).map_err(graph_failure)? {
-                if let Some(q) = create_field_query(field, &path, kind, true, auto_phrase)? {
-                    queries.push(q);
-                }
-            }
-            Query::graph_synonym(queries)
-        } else {
-            let terms = graph.terms(start);
-            match terms.as_slice() {
-                [t] => term(field, t),
-                _ => Query::synonym(field.name, terms.iter().map(|t| t.term.as_bytes().to_vec()).collect()),
-            }
-        };
-        clauses.push(query_pos);
-    }
-    Ok(boolean(clauses, must))
 }
 
 #[cfg(test)]
@@ -271,66 +529,159 @@ mod tests {
         Query::Term { field: "f".into(), term: term.as_bytes().to_vec() }
     }
 
-    const F: TextField = TextField { name: "f", has_positions: true };
+    fn pq(term: &str) -> Query {
+        Query::Automaton {
+            field: "f".into(),
+            automaton: std::sync::Arc::new(core_codec_lucene::automaton::prefix_automaton(term.as_bytes())),
+            binary: true,
+        }
+    }
+
+    struct F {
+        positions: bool,
+    }
+
+    impl MatchField for F {
+        fn name(&self) -> &str {
+            "f"
+        }
+        fn type_name(&self) -> &str {
+            "text"
+        }
+        fn has_positions(&self) -> bool {
+            self.positions
+        }
+        fn is_text_or_keyword(&self) -> bool {
+            true
+        }
+        fn is_text(&self) -> bool {
+            true
+        }
+        fn term_query(&self, term: &str) -> Result<Query, DslError> {
+            Ok(tq(term))
+        }
+        fn fuzzy_query(&self, term: &str, _: &FuzzyOptions) -> Result<Query, DslError> {
+            if term == "bad" {
+                return Err(err("illegal_argument_exception", "bad"));
+            }
+            Ok(Query::Boost { query: Box::new(tq(term)), boost: 2.0 })
+        }
+        fn prefix_query(&self, term: &str) -> Result<Query, DslError> {
+            Ok(pq(term))
+        }
+    }
+
+    const P: F = F { positions: true };
+
+    fn analyzed(tokens: Vec<Token>) -> Analysis {
+        let final_offset = tokens.last().map_or(0, |t| t.end_offset);
+        Analysis::Analyzed(Analyzed { tokens, final_offset, final_position_increment: 0 })
+    }
+
+    fn parse(p: &MatchQueryParser, kind: MatchType, f: &F, tokens: Vec<Token>) -> Result<Query, DslError> {
+        p.parse(kind, f, analyzed(tokens), "")
+    }
+
+    fn bool_of(must: Vec<Query>, should: Vec<Query>) -> Query {
+        Query::Bool { must, should, must_not: vec![], filter: vec![], minimum_should_match: 0 }
+    }
 
     #[test]
     fn stacked_synonyms_make_synonym_queries() {
-        let one = [t("hi", 1, 1), t("hello", 0, 1)];
+        let p = MatchQueryParser::default();
+        let one = || vec![t("hi", 1, 1), t("hello", 0, 1)];
         assert_eq!(
-            field_query(F, &one, MatchType::Boolean, false, true).unwrap(),
-            Some(Query::Synonym { field: "f".into(), terms: vec![b"hello".to_vec(), b"hi".to_vec()] })
+            parse(&p, MatchType::Boolean, &P, one()).unwrap(),
+            Query::Synonym { field: "f".into(), terms: vec![b"hello".to_vec(), b"hi".to_vec()] }
         );
         // a phrase of one position is the same SynonymQuery
-        assert_eq!(field_query(F, &one, MatchType::Phrase, false, true).unwrap(), field_query(F, &one, MatchType::Boolean, false, true).unwrap());
-        let two = [t("say", 1, 1), t("hi", 1, 1), t("hello", 0, 1)];
+        assert_eq!(parse(&p, MatchType::Phrase, &P, one()).unwrap(), parse(&p, MatchType::Boolean, &P, one()).unwrap());
+        let two = || vec![t("say", 1, 1), t("hi", 1, 1), t("hello", 0, 1)];
+        let and = MatchQueryParser { must: true, ..p };
         assert_eq!(
-            field_query(F, &two, MatchType::Boolean, true, true).unwrap(),
-            Some(Query::Bool {
-                must: vec![tq("say"), Query::Synonym { field: "f".into(), terms: vec![b"hello".to_vec(), b"hi".to_vec()] }],
-                should: vec![],
-                must_not: vec![],
-                filter: vec![],
-            })
+            parse(&and, MatchType::Boolean, &P, two()).unwrap(),
+            bool_of(vec![tq("say"), Query::Synonym { field: "f".into(), terms: vec![b"hello".to_vec(), b"hi".to_vec()] }], vec![])
         );
         assert_eq!(
-            field_query(F, &two, MatchType::Phrase, false, true).unwrap(),
-            Some(Query::MultiPhrase {
-                field: "f".into(),
-                terms: vec![vec![b"say".to_vec()], vec![b"hi".to_vec(), b"hello".to_vec()]],
-                positions: vec![0, 1],
-            })
+            parse(&p, MatchType::Phrase, &P, two()).unwrap(),
+            Query::multi_phrase("f", vec![vec![b"say".to_vec()], vec![b"hi".to_vec(), b"hello".to_vec()]], vec![0, 1], 0)
         );
-        let no_positions = TextField { name: "f", has_positions: false };
-        let e = field_query(no_positions, &two, MatchType::Phrase, false, true).unwrap_err();
+        let e = parse(&p, MatchType::Phrase, &F { positions: false }, two()).unwrap_err();
         assert_eq!(e.reason, "field:[f] was indexed without position data; cannot run MultiPhraseQuery");
+        // lenient: a query matching nothing
+        let lenient = MatchQueryParser { lenient: true, ..p };
+        assert_eq!(parse(&lenient, MatchType::Phrase, &F { positions: false }, two()).unwrap(), Query::MatchNone);
     }
 
     #[test]
     fn graphs_make_a_clause_per_stretch() {
+        let p = MatchQueryParser::default();
         // "ny city" with ny => new york
-        let g = [t("ny", 1, 2), t("new", 0, 1), t("york", 1, 1), t("city", 1, 1)];
-        let phrase = Query::Phrase { field: "f".into(), terms: vec![b"new".to_vec(), b"york".to_vec()], positions: vec![0, 1] };
+        let g = || vec![t("ny", 1, 2), t("new", 0, 1), t("york", 1, 1), t("city", 1, 1)];
+        let phrase = Query::Phrase { field: "f".into(), terms: vec![b"new".to_vec(), b"york".to_vec()], positions: vec![0, 1], slop: 0 };
         assert_eq!(
-            field_query(F, &g, MatchType::Boolean, false, true).unwrap(),
-            Some(Query::Bool {
-                must: vec![],
-                should: vec![
-                    Query::Bool { must: vec![], should: vec![tq("ny"), phrase], must_not: vec![], filter: vec![] },
-                    tq("city"),
-                ],
-                must_not: vec![],
-                filter: vec![],
-            })
+            parse(&p, MatchType::Boolean, &P, g()).unwrap(),
+            bool_of(vec![], vec![bool_of(vec![], vec![tq("ny"), phrase]), tq("city")])
         );
         // without positions, or with auto_generate_synonyms_phrase_query
         // off, a path is a conjunction
-        let conj = Query::Bool { must: vec![tq("new"), tq("york")], should: vec![], must_not: vec![], filter: vec![] };
-        for (f, auto) in [(TextField { name: "f", has_positions: false }, true), (F, false)] {
-            let Some(Query::Bool { should, .. }) = field_query(f, &g, MatchType::Boolean, false, auto).unwrap() else {
+        let conj = bool_of(vec![tq("new"), tq("york")], vec![]);
+        let no_auto = MatchQueryParser { auto_generate_synonyms_phrase_query: false, ..p };
+        for (f, parser) in [(F { positions: false }, p), (F { positions: true }, no_auto)] {
+            let Query::Bool { should, .. } = parse(&parser, MatchType::Boolean, &f, g()).unwrap() else {
                 panic!("a boolean query")
             };
-            assert_eq!(should[0], Query::Bool { must: vec![], should: vec![tq("ny"), conj.clone()], must_not: vec![], filter: vec![] });
+            assert_eq!(should[0], bool_of(vec![], vec![tq("ny"), conj.clone()]));
         }
-        assert_eq!(field_query(F, &g, MatchType::Phrase, false, true).unwrap_err().kind, "unsupported_query_exception");
+        assert_eq!(parse(&p, MatchType::Phrase, &P, g()).unwrap_err().kind, "unsupported_query_exception");
+        // with slop: the phrase of each path
+        let sloppy = MatchQueryParser { phrase_slop: 1, ..p };
+        let Query::Bool { should, .. } = parse(&sloppy, MatchType::Phrase, &P, g()).unwrap() else { panic!("a disjunction") };
+        assert_eq!(should.len(), 2);
+    }
+
+    #[test]
+    fn prefixes_go_to_a_last_token_nothing_follows() {
+        let p = MatchQueryParser::default();
+        let tok = |term: &str, start: usize, end: usize| Token { start_offset: start, end_offset: end, ..t(term, 1, 1) };
+        // "quick br": the last term a prefix
+        let tokens = vec![tok("quick", 0, 5), tok("br", 6, 8)];
+        let a = Analysis::Analyzed(Analyzed { tokens: tokens.clone(), final_offset: 8, final_position_increment: 0 });
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap(), bool_of(vec![], vec![tq("quick"), pq("br")]));
+        // "quick br ": a term
+        let a = Analysis::Analyzed(Analyzed { tokens, final_offset: 9, final_position_increment: 0 });
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap(), bool_of(vec![], vec![tq("quick"), tq("br")]));
+        // one token
+        let a = Analysis::Analyzed(Analyzed { tokens: vec![tok("br", 0, 2)], final_offset: 2, final_position_increment: 0 });
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap(), pq("br"));
+        // the whole value of a keyword field
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, Analysis::KeywordAnalyzer, "Br").unwrap(), pq("Br"));
+        assert_eq!(p.parse(MatchType::Boolean, &P, Analysis::KeywordAnalyzer, "Br").unwrap(), tq("Br"));
+    }
+
+    #[test]
+    fn fuzzy_terms_lenient_and_zero_terms() {
+        let fuzzy = Some(FuzzyOptions {
+            fuzziness: Fuzziness::AUTO,
+            prefix_length: 0,
+            max_expansions: 50,
+            transpositions: true,
+            rewrite: None,
+        });
+        let p = MatchQueryParser { fuzzy, ..MatchQueryParser::default() };
+        assert_eq!(
+            parse(&p, MatchType::Boolean, &P, vec![t("a", 1, 1), t("b", 1, 1)]).unwrap(),
+            bool_of(vec![], vec![Query::Boost { query: Box::new(tq("a")), boost: 2.0 }, Query::Boost { query: Box::new(tq("b")), boost: 2.0 }])
+        );
+        assert_eq!(parse(&p, MatchType::Boolean, &P, vec![t("bad", 1, 1)]).unwrap_err().reason, "bad");
+        let lenient = MatchQueryParser { lenient: true, ..p };
+        assert_eq!(parse(&lenient, MatchType::Boolean, &P, vec![t("bad", 1, 1)]).unwrap(), Query::MatchNone);
+        assert_eq!(parse(&p, MatchType::Boolean, &P, vec![]).unwrap(), Query::MatchNone);
+        let all = MatchQueryParser { zero_terms_query: ZeroTermsQuery::All, ..p };
+        assert_eq!(parse(&all, MatchType::Boolean, &P, vec![]).unwrap(), Query::MatchAll);
+        // a field searching no text
+        let e = p.parse(MatchType::Phrase, &P, Analysis::NoText, "x").unwrap_err();
+        assert_eq!(e.reason, "Field [f] of type [text] does not support match_phrase queries");
+        assert_eq!(lenient.parse(MatchType::Phrase, &P, Analysis::NoText, "x").unwrap(), Query::MatchNone);
     }
 }

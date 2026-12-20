@@ -48,7 +48,7 @@ pub fn nested_type_filter(path: &str) -> Query {
 /// Queries.filtered: the query as a MUST clause and the filter as a FILTER
 /// clause of one boolean query.
 pub fn filtered(query: Query, filter: Query) -> Query {
-    Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: vec![filter] }
+    Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: vec![filter], minimum_should_match: 0 }
 }
 
 /// Whether a block join joins to the root documents (its path is null).
@@ -157,7 +157,7 @@ pub fn build_filtered_query(query: Query, alias_filter: Option<Query>, types: &F
     if filters.is_empty() {
         return query;
     }
-    Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: filters }
+    Query::Bool { must: vec![query], should: Vec::new(), must_not: Vec::new(), filter: filters, minimum_should_match: 0 }
 }
 
 #[cfg(test)]
@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(build_filtered_query(term("k"), None, &types), term("k"));
         assert_eq!(
             build_filtered_query(Query::MatchAll, None, &types),
-            Query::Bool { must: vec![Query::MatchAll], should: vec![], must_not: vec![], filter: vec![non_nested_filter()] }
+            Query::Bool { must: vec![Query::MatchAll], should: vec![], must_not: vec![], filter: vec![non_nested_filter()], minimum_should_match: 0 }
         );
     }
 }

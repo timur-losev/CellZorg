@@ -634,6 +634,6 @@ mod tests {
         // termsQuery: each distinct value's term query, in a constant-score disjunction
         let terms = dv_terms_query(NumberType::Long, "f", &[json!(1), json!(2.5), json!(1)]).unwrap();
         let should = vec![dv(1, 1), Query::MatchNone];
-        assert_eq!(terms, Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![] })));
+        assert_eq!(terms, Query::ConstantScore(Box::new(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 })));
     }
 }

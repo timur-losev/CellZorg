@@ -20,7 +20,7 @@ fn parse_spec(spec: &str) -> Query {
             return Query::Term { field: field.to_string(), term: terms[0].clone() };
         }
         let positions = (0..terms.len() as i32).collect();
-        return Query::Phrase { field: field.to_string(), terms, positions };
+        return Query::Phrase { field: field.to_string(), terms, positions, slop: 0 };
     }
     if let Some((field, range)) = spec.split_once('#') {
         let (lo, hi) = range.split_once("..").expect("range must be lo..hi");
@@ -71,7 +71,7 @@ fn main() {
     } else if kinds.len() == 1 && kinds[0] == "should" {
         should.pop().expect("one")
     } else {
-        Query::Bool { must, should, must_not, filter }
+        Query::Bool { must, should, must_not, filter, minimum_should_match: 0 }
     };
 
     let mut reader = IndexReader::open(dir, Some("__soft_deletes")).expect("open index");

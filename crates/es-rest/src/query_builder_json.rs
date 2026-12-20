@@ -8,6 +8,7 @@
 //     boostAndQueryNameToXContent)
 //   server/src/main/java/org/elasticsearch/index/query/{BaseTermQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
+//   MatchBoolPrefixQueryBuilder,FuzzyQueryBuilder,
 //   RangeQueryBuilder,ExistsQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,BoolQueryBuilder,NestedQueryBuilder,ConstantScoreQueryBuilder,
 //   DisMaxQueryBuilder,PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder}.java
@@ -67,6 +68,8 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "terms" => terms(body, stage)?,
         "match" => match_query(body, stage)?,
         "match_phrase" => match_phrase(body, stage)?,
+        "match_bool_prefix" => match_bool_prefix(body, stage)?,
+        "fuzzy" => fuzzy(body, stage)?,
         "range" => range(body, stage)?,
         "exists" => exists(body, stage)?,
         "match_all" => standard_only(body, stage)?,
@@ -247,31 +250,207 @@ fn terms(body: &Value, stage: Stage) -> Option<String> {
     Some(out.done())
 }
 
-/// MatchQueryBuilder.doXContent (query and operator served); the name is
-/// set before the boost.
+/// An option the builder keeps as text (parser.text(), textOrNull()).
+fn option_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(_) | Value::Bool(_) => Some(json_value(v)),
+        _ => None,
+    }
+}
+
+/// An int option (parser.intValue()).
+fn option_int(q: &str, key: &str, v: &Value) -> Option<i32> {
+    crate::multi_term::int_value(q, key, v).ok()
+}
+
+/// A boolean option (parser.booleanValue()).
+fn option_bool(q: &str, key: &str, v: &Value) -> Option<bool> {
+    crate::multi_term::boolean_value(q, key, v).ok()
+}
+
+/// The fuzziness as Fuzziness.toXContent prints it.
+fn option_fuzziness(q: &str, v: &Value) -> Option<String> {
+    Some(string(&crate::fuzziness::Fuzziness::parse(q, v).ok()?.as_string()))
+}
+
+/// Operator.toString of the operator given: Some("AND") when it is not
+/// the default.
+fn option_and(v: Option<&Value>) -> Option<Option<String>> {
+    match v {
+        None => Some(None),
+        Some(v) => {
+            let op = crate::dsl::operator_from_string(v).ok()?;
+            Some((op == "and").then(|| string("AND")))
+        }
+    }
+}
+
+/// The zero_terms_query given: Some("ALL") when it is not the default.
+fn option_all(v: Option<&Value>) -> Option<Option<String>> {
+    match v {
+        None => Some(None),
+        Some(v) => {
+            let t = option_text(v)?;
+            if t.eq_ignore_ascii_case("all") {
+                Some(Some(string("ALL")))
+            } else if t.eq_ignore_ascii_case("none") {
+                Some(None)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// MatchQueryBuilder.doXContent: every option but the boost and the name
+/// is set before the boost, the name too.
 fn match_query(body: &Value, stage: Stage) -> Option<String> {
+    const Q: &str = "match";
     let (field, o) = field_query(body, "query")?;
     let mut f = Obj::new();
     f.field("query", scalar(o.get("query")?)?);
-    if let Some(op) = o.get("operator") {
-        let op = match op {
-            Value::String(s) => s.to_uppercase(),
-            _ => return None,
-        };
-        if op != "OR" {
-            f.field("operator", string(&op));
+    if let Some(op) = option_and(o.get("operator"))? {
+        f.field("operator", op);
+    }
+    if let Some(a) = o.get("analyzer") {
+        f.field("analyzer", string(&option_text(a)?));
+    }
+    if let Some(v) = o.get("fuzziness") {
+        f.field("fuzziness", option_fuzziness(Q, v)?);
+    }
+    if let Some(v) = o.get("prefix_length") {
+        let n = option_int(Q, "prefix_length", v)?;
+        if n != 0 {
+            f.field("prefix_length", n.to_string());
+        }
+    }
+    if let Some(v) = o.get("max_expansions") {
+        let n = option_int(Q, "max_expansions", v)?;
+        if n != 50 {
+            f.field("max_expansions", n.to_string());
+        }
+    }
+    for key in ["minimum_should_match", "fuzzy_rewrite"] {
+        if let Some(v) = o.get(key).filter(|v| !v.is_null()) {
+            f.field(key, string(&option_text(v)?));
+        }
+    }
+    if let Some(v) = o.get("fuzzy_transpositions") {
+        if !option_bool(Q, "fuzzy_transpositions", v)? {
+            f.field("fuzzy_transpositions", "false".into());
+        }
+    }
+    if let Some(v) = o.get("lenient") {
+        if option_bool(Q, "lenient", v)? {
+            f.field("lenient", "true".into());
+        }
+    }
+    if let Some(all) = option_all(o.get("zero_terms_query"))? {
+        f.field("zero_terms_query", all);
+    }
+    if let Some(v) = o.get("auto_generate_synonyms_phrase_query") {
+        if !option_bool(Q, "auto_generate_synonyms_phrase_query", v)? {
+            f.field("auto_generate_synonyms_phrase_query", "false".into());
         }
     }
     boost_and_name(&mut f, &o, stage, true)?;
     Some(Obj::new().field(&field, f.done()).done())
 }
 
-/// MatchPhraseQueryBuilder.doXContent (query served); name before boost.
+/// MatchPhraseQueryBuilder.doXContent: the analyzer, slop, zero terms
+/// query and name are set before the boost.
 fn match_phrase(body: &Value, stage: Stage) -> Option<String> {
     let (field, o) = field_query(body, "query")?;
     let mut f = Obj::new();
     f.field("query", scalar(o.get("query")?)?);
+    if let Some(a) = o.get("analyzer") {
+        f.field("analyzer", string(&option_text(a)?));
+    }
+    if let Some(v) = o.get("slop") {
+        let n = option_int("match_phrase", "slop", v)?;
+        if n != 0 {
+            f.field("slop", n.to_string());
+        }
+    }
+    if let Some(all) = option_all(o.get("zero_terms_query"))? {
+        f.field("zero_terms_query", all);
+    }
     boost_and_name(&mut f, &o, stage, true)?;
+    Some(Obj::new().field(&field, f.done()).done())
+}
+
+/// MatchBoolPrefixQueryBuilder.doXContent: the analyzer, operator and
+/// minimum should match are set before the boost; the name and the fuzzy
+/// options after it.
+fn match_bool_prefix(body: &Value, stage: Stage) -> Option<String> {
+    const Q: &str = "match_bool_prefix";
+    let built = stage == Stage::Built;
+    let (field, o) = field_query(body, "query")?;
+    let mut f = Obj::new();
+    f.field("query", scalar(o.get("query")?)?);
+    if let Some(a) = o.get("analyzer") {
+        f.field("analyzer", string(&option_text(a)?));
+    }
+    if let Some(op) = option_and(o.get("operator"))? {
+        f.field("operator", op);
+    }
+    if let Some(v) = o.get("minimum_should_match").filter(|v| !v.is_null()) {
+        f.field("minimum_should_match", string(&option_text(v)?));
+    }
+    if built {
+        if let Some(v) = o.get("fuzziness") {
+            f.field("fuzziness", option_fuzziness(Q, v)?);
+        }
+        if let Some(v) = o.get("prefix_length") {
+            let n = option_int(Q, "prefix_length", v)?;
+            if n != 0 {
+                f.field("prefix_length", n.to_string());
+            }
+        }
+        if let Some(v) = o.get("max_expansions") {
+            let n = option_int(Q, "max_expansions", v)?;
+            if n != 50 {
+                f.field("max_expansions", n.to_string());
+            }
+        }
+        if let Some(v) = o.get("fuzzy_transpositions") {
+            if !option_bool(Q, "fuzzy_transpositions", v)? {
+                f.field("fuzzy_transpositions", "false".into());
+            }
+        }
+        if let Some(v) = o.get("fuzzy_rewrite").filter(|v| !v.is_null()) {
+            f.field("fuzzy_rewrite", string(&option_text(v)?));
+        }
+    }
+    boost_and_name(&mut f, &o, stage, false)?;
+    Some(Obj::new().field(&field, f.done()).done())
+}
+
+/// FuzzyQueryBuilder.doXContent: the value (given as `term` or `value`,
+/// the last one winning), the fuzzy options always, the rewrite when
+/// given; the name is set after the boost, which is always printed.
+fn fuzzy(body: &Value, stage: Stage) -> Option<String> {
+    const Q: &str = "fuzzy";
+    let (field, o) = field_query(body, "value")?;
+    let mut f = Obj::new();
+    let value = o.iter().filter(|(k, _)| *k == "value" || *k == "term").last()?.1;
+    f.field("value", scalar(value)?);
+    let fuzziness = match o.get("fuzziness") {
+        Some(v) => option_fuzziness(Q, v)?,
+        None => string("AUTO"),
+    };
+    f.field("fuzziness", fuzziness);
+    let prefix_length = o.get("prefix_length").map_or(Some(0), |v| option_int(Q, "prefix_length", v))?;
+    f.field("prefix_length", prefix_length.to_string());
+    let max_expansions = o.get("max_expansions").map_or(Some(50), |v| option_int(Q, "max_expansions", v))?;
+    f.field("max_expansions", max_expansions.to_string());
+    let transpositions = o.get("transpositions").map_or(Some(true), |v| option_bool(Q, "transpositions", v))?;
+    f.field("transpositions", transpositions.to_string());
+    if let Some(v) = o.get("rewrite").filter(|v| !v.is_null()) {
+        f.field("rewrite", string(&option_text(v)?));
+    }
+    print_boost_and_name(&mut f, &o, stage, false)?;
     Some(Obj::new().field(&field, f.done()).done())
 }
 
@@ -371,6 +550,14 @@ fn bool_query(body: &Value, stage: Stage) -> Option<String> {
         }
         let rendered = clauses.into_iter().map(render_query).collect::<Option<Vec<_>>>()?;
         out.field(key, format!("[{}]", rendered.join(",")));
+    }
+    if let Some(v) = seen.get("adjust_pure_negative") {
+        if !option_bool("bool", "adjust_pure_negative", v)? {
+            out.field("adjust_pure_negative", "false".into());
+        }
+    }
+    if let Some(v) = seen.get("minimum_should_match").filter(|v| !v.is_null()) {
+        out.field("minimum_should_match", string(&option_text(v)?));
     }
     print_boost_and_name(&mut out, &seen, Stage::Built, false)?;
     Some(out.done())

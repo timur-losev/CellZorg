@@ -20,11 +20,12 @@
 // and the term queries of a keyword field that indexes no terms.
 //
 // On a keyword or text field that indexes terms, each is an automaton query
-// over the field's terms under a constant-score rewrite (the default,
-// constant_score_blended, or constant_score); the scoring rewrites
-// (scoring_boolean, top_terms_*) and constant_score_boolean (whose clause
-// limit Elasticsearch derives from the node's heap) are refused. On a
-// keyword field with doc values only, the queries read the doc values, as
+// over the field's terms under its rewrite method: a constant-score one
+// (the default, constant_score_blended, or constant_score), or Lucene's
+// boolean and top-terms rewrites (core_codec_lucene::multi_term), whose
+// clause limit is 1024 here (DIVERGENCES D-0045). On a key of a flattened
+// field the scoring rewrites are refused. On a keyword field with doc
+// values only, the queries read the doc values, as
 // Elasticsearch's DOC_VALUES_REWRITE and string script-field queries do
 // (the rewrite parameter is read and ignored there, as there). A prefix or
 // wildcard query on an unmapped field matches nothing before anything is
@@ -40,7 +41,7 @@ use std::sync::Arc;
 
 use core_codec_lucene::automaton::{self as ops, Automaton, AutomatonError, DEFAULT_DETERMINIZE_WORK_LIMIT};
 use core_codec_lucene::regexp;
-use core_codec_lucene::search::{DvMatcher, Query};
+use core_codec_lucene::search::{DvMatcher, Query, RewriteMethod, TermSelector};
 use serde_json::Value;
 
 use crate::dsl::{boost_value, check_boost, err, name_text, unsupported, value_to_string, DslError, FieldKind, FieldTypes};
@@ -153,7 +154,7 @@ fn value_text(kind: MultiTerm, key: &str, v: &Value) -> Result<Option<String>, D
 /// XContentParser.textOrNull() of a value token. (The parser's error on
 /// an object or array names its location in the request, which is not
 /// modeled.)
-fn text_or_null(q: &str, key: &str, v: &Value) -> Result<Option<String>, DslError> {
+pub(crate) fn text_or_null(q: &str, key: &str, v: &Value) -> Result<Option<String>, DslError> {
     match v {
         Value::Null => Ok(None),
         Value::String(_) | Value::Number(_) | Value::Bool(_) => value_to_string(v).map(Some),
@@ -195,7 +196,7 @@ fn java_is_whitespace(c: char) -> bool {
 }
 
 /// XContentParser.intValue() (coercing).
-fn int_value(q: &str, key: &str, v: &Value) -> Result<i32, DslError> {
+pub(crate) fn int_value(q: &str, key: &str, v: &Value) -> Result<i32, DslError> {
     crate::aggs::coerce_int(v).ok_or_else(|| unsupported(format!("[{q}] a [{key}] of [{v}] is not supported yet")))
 }
 
@@ -235,27 +236,15 @@ pub(crate) fn automaton_error(e: AutomatonError) -> DslError {
     }
 }
 
-/// The rewrite methods QueryParsers.parseRewriteMethod knows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Rewrite {
-    /// none given, constant_score or constant_score_blended
-    ConstantScore,
-    /// constant_score_boolean: a boolean query of the terms, as many as
-    /// IndexSearcher's clause limit allows
-    ConstantScoreBoolean,
-    /// scoring_boolean and the top_terms_* methods
-    Scoring,
-}
-
-/// QueryParsers.parseRewriteMethod, with no default.
-fn parse_rewrite_method(rewrite: Option<&str>) -> Result<Rewrite, DslError> {
-    let Some(r) = rewrite else {
-        return Ok(Rewrite::ConstantScore);
-    };
+/// QueryParsers.parseRewriteMethod of a named method: Lucene's rewrite
+/// method, or the IllegalArgumentException (a NumberFormatException for a
+/// size that is not an int) SearchExecutionContext.toQuery wraps.
+pub(crate) fn rewrite_method(r: &str) -> Result<RewriteMethod, DslError> {
     match r {
-        "constant_score" | "constant_score_blended" => return Ok(Rewrite::ConstantScore),
-        "scoring_boolean" => return Ok(Rewrite::Scoring),
-        "constant_score_boolean" => return Ok(Rewrite::ConstantScoreBoolean),
+        "constant_score" => return Ok(RewriteMethod::ConstantScore),
+        "scoring_boolean" => return Ok(RewriteMethod::ScoringBoolean),
+        "constant_score_boolean" => return Ok(RewriteMethod::ConstantScoreBoolean),
+        "constant_score_blended" => return Ok(RewriteMethod::ConstantScoreBlended),
         _ => {}
     }
     // Character.isDigit and Integer.parseInt read any Unicode decimal
@@ -265,28 +254,29 @@ fn parse_rewrite_method(rewrite: Option<&str>) -> Result<Rewrite, DslError> {
     }
     if let Some(first_digit) = r.find(|c: char| c.is_ascii_digit()) {
         let size = &r[first_digit..];
-        if !size.bytes().all(|b| b.is_ascii_digit()) || size.parse::<i32>().is_err() {
-            return Err(failed(format!("For input string: \"{size}\"")));
-        }
-        if matches!(&r[..first_digit], "top_terms_" | "top_terms_boost_" | "top_terms_blended_freqs_") {
-            return Ok(Rewrite::Scoring);
+        let size = match size.parse::<i32>() {
+            Ok(n) if size.bytes().all(|b| b.is_ascii_digit()) => n as usize,
+            _ => return Err(failed(format!("For input string: \"{size}\""))),
+        };
+        match &r[..first_digit] {
+            "top_terms_" => return Ok(RewriteMethod::TopTerms(size)),
+            "top_terms_boost_" => return Ok(RewriteMethod::TopTermsBoost(size)),
+            "top_terms_blended_freqs_" => return Ok(RewriteMethod::TopTermsBlendedFreqs(size)),
+            _ => {}
         }
     }
     Err(failed(format!("Failed to parse rewrite_method [{r}]")))
 }
 
-/// A query over a field's terms scores as its rewrite method says: the
-/// constant-score ones are served. (Over doc values the method is not
-/// used.)
-fn check_rewrite(p: &Parsed, lookup: Lookup, rewrite: Rewrite) -> Result<(), DslError> {
-    match (lookup, rewrite) {
-        (Lookup::DocValues, _) | (_, Rewrite::ConstantScore) => Ok(()),
-        _ => Err(unsupported(format!(
-            "[{}] a [rewrite] of [{}] is not supported yet",
-            p.kind.name(),
-            p.rewrite.as_deref().unwrap_or_default()
-        ))),
-    }
+/// QueryParsers.parseRewriteMethod(rewrite, CONSTANT_SCORE_BLENDED_REWRITE)
+fn method_of(p: &Parsed) -> Result<RewriteMethod, DslError> {
+    Ok(p.rewrite.as_deref().map(rewrite_method).transpose()?.unwrap_or(RewriteMethod::ConstantScoreBlended))
+}
+
+/// A constant-score method: the automaton query matches its terms' documents
+/// with a constant score.
+fn is_constant_score(method: RewriteMethod) -> bool {
+    matches!(method, RewriteMethod::ConstantScore | RewriteMethod::ConstantScoreBlended)
 }
 
 /// Where a string field's queries look.
@@ -358,11 +348,25 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
     }
 }
 
-/// The automaton query over the field's terms or doc values.
-fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton, binary: bool) -> Query {
+/// MappedFieldType.prefixQuery(value, null, false, context): the field's
+/// prefix query under the default rewrite (the index.max_regex_length
+/// check is PrefixQueryBuilder's, not the field type's).
+pub(crate) fn field_prefix_query(field: &str, value: &str, types: &FieldTypes) -> Result<Query, DslError> {
+    if let Some(keyed) = types.flattened_key(field) {
+        return keyed.prefix(value, false);
+    }
+    let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
+    let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
+    Ok(automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, RewriteMethod::ConstantScoreBlended))
+}
+
+/// The automaton query over the field's terms, rewritten by its method,
+/// or over its doc values (where the method is read and not used).
+fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton, binary: bool, method: RewriteMethod) -> Query {
     let automaton = Arc::new(automaton);
     match lookup {
-        Lookup::Terms => Query::Automaton { field: field.into(), automaton, binary },
+        Lookup::Terms if is_constant_score(method) => Query::Automaton { field: field.into(), automaton, binary },
+        Lookup::Terms => Query::MultiTerm { field: field.into(), terms: TermSelector::Automaton { automaton, binary }, method },
         Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::Automaton { automaton, binary } },
     }
 }
@@ -402,15 +406,15 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                 return Ok(Query::MatchNone);
             }
             check_length(p.kind, &p.value, types)?;
-            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let method = method_of(p)?;
             let lookup = multi_term_lookup(p.kind, field, types)?;
             let value = crate::dsl::indexed_value_for_search(field, p.value.clone(), types);
             let q = match (lookup, p.case_insensitive) {
                 // PrefixQuery: a binary automaton of the prefix's bytes
-                (_, false) => automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true),
+                (_, false) => automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method),
                 // CaseInsensitivePrefixQuery over the terms
                 (Lookup::Terms, true) => {
-                    automaton_query(field, lookup, case_insensitive_prefix(&value).map_err(automaton_error)?, false)
+                    automaton_query(field, lookup, case_insensitive_prefix(&value).map_err(automaton_error)?, false, method)
                 }
                 // StringScriptFieldPrefixQuery over the doc values
                 (Lookup::DocValues, true) => Query::DocValues {
@@ -418,14 +422,13 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                     matcher: DvMatcher::StartsWithIgnoreCase(value),
                 },
             };
-            check_rewrite(p, lookup, rewrite)?;
             Ok(q)
         }
         MultiTerm::Wildcard => {
             if unmapped {
                 return Ok(Query::MatchNone);
             }
-            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let method = method_of(p)?;
             let lookup = multi_term_lookup(p.kind, field, types)?;
             // a keyword field's pattern goes through its search analyzer
             // (normalizeWildcardPattern); with the keyword analyzer that
@@ -441,12 +444,11 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                 ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT)
             };
             let automaton = automaton.map_err(automaton_error)?;
-            check_rewrite(p, lookup, rewrite)?;
-            Ok(automaton_query(field, lookup, automaton, false))
+            Ok(automaton_query(field, lookup, automaton, false, method))
         }
         MultiTerm::Regexp => {
             check_length(p.kind, &p.value, types)?;
-            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let method = method_of(p)?;
             let match_flags = if p.case_insensitive { regexp::CASE_INSENSITIVE } else { 0 };
             // for BWC the irrelevant bits are masked, the deprecated
             // complement kept
@@ -460,10 +462,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             Ok(match lookup {
                 // an AutomatonQuery over a field with no terms
                 None => Query::MatchNone,
-                Some(lookup) => {
-                    check_rewrite(p, lookup, rewrite)?;
-                    automaton_query(field, lookup, automaton, false)
-                }
+                Some(lookup) => automaton_query(field, lookup, automaton, false, method),
             })
         }
     }
@@ -476,19 +475,23 @@ fn keyed_query(p: &Parsed, keyed: crate::flattened_query::KeyedField, types: &Fi
     match p.kind {
         MultiTerm::Prefix => {
             check_length(p.kind, &p.value, types)?;
-            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let method = method_of(p)?;
             let q = keyed.prefix(&p.value, p.case_insensitive)?;
-            let lookup = if keyed.indexed { Lookup::Terms } else { Lookup::DocValues };
-            check_rewrite(p, lookup, rewrite)?;
+            if keyed.indexed && !is_constant_score(method) {
+                return Err(unsupported(format!(
+                    "[prefix] a [rewrite] of [{}] on a key of a flattened field is not supported yet",
+                    p.rewrite.as_deref().unwrap_or_default()
+                )));
+            }
             Ok(q)
         }
         MultiTerm::Wildcard => {
-            parse_rewrite_method(p.rewrite.as_deref())?;
+            method_of(p)?;
             Err(crate::flattened_query::unsupported_on_keyed("wildcard"))
         }
         MultiTerm::Regexp => {
             check_length(p.kind, &p.value, types)?;
-            parse_rewrite_method(p.rewrite.as_deref())?;
+            method_of(p)?;
             Err(crate::flattened_query::unsupported_on_keyed("regexp"))
         }
     }
@@ -683,12 +686,13 @@ mod tests {
 
     #[test]
     fn rewrite_methods_parse() {
-        assert_eq!(parse_rewrite_method(None).unwrap(), Rewrite::ConstantScore);
-        assert_eq!(parse_rewrite_method(Some("constant_score_blended")).unwrap(), Rewrite::ConstantScore);
-        assert_eq!(parse_rewrite_method(Some("top_terms_boost_10")).unwrap(), Rewrite::Scoring);
-        assert_eq!(parse_rewrite_method(Some("foo5")).unwrap_err().reason, "failed to create query: Failed to parse rewrite_method [foo5]");
-        assert_eq!(parse_rewrite_method(Some("top_terms_5x")).unwrap_err().reason, "failed to create query: For input string: \"5x\"");
-        assert_eq!(parse_rewrite_method(Some("x")).unwrap_err().reason, "failed to create query: Failed to parse rewrite_method [x]");
+        assert_eq!(rewrite_method("constant_score_blended").unwrap(), RewriteMethod::ConstantScoreBlended);
+        assert_eq!(rewrite_method("constant_score").unwrap(), RewriteMethod::ConstantScore);
+        assert_eq!(rewrite_method("top_terms_boost_10").unwrap(), RewriteMethod::TopTermsBoost(10));
+        assert_eq!(rewrite_method("top_terms_blended_freqs_3").unwrap(), RewriteMethod::TopTermsBlendedFreqs(3));
+        assert_eq!(rewrite_method("foo5").unwrap_err().reason, "failed to create query: Failed to parse rewrite_method [foo5]");
+        assert_eq!(rewrite_method("top_terms_5x").unwrap_err().reason, "failed to create query: For input string: \"5x\"");
+        assert_eq!(rewrite_method("x").unwrap_err().reason, "failed to create query: Failed to parse rewrite_method [x]");
     }
 
     #[test]

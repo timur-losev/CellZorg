@@ -11,6 +11,12 @@
 //   DisjunctionMaxQuery,DisjunctionMaxScorer,AutomatonQuery,MultiTermQuery,
 //   MultiTermQueryConstantScoreBlendedWrapper,DocValuesRewriteMethod,SynonymQuery,
 //   MultiPhraseQuery,ExactPhraseMatcher}.java
+//   lucene/core/src/java/org/apache/lucene/search/{PhraseQuery,PhraseWeight,
+//   PhraseScorer}.java (the sloppy matcher lives in sloppy_phrase.rs)
+//   lucene/core/src/java/org/apache/lucene/search/{BooleanWeight,
+//   BooleanScorerSupplier,WANDScorer,BooleanScorer}.java (minShouldMatch: the
+//   SHOULD clauses without a scorer dropped per leaf, as many left as the
+//   minimum required, the matching count and the sums)
 //   lucene/core/src/java/org/apache/lucene/document/SortedSetDocValuesField.java
 //     (newSlowExactQuery, newSlowSetQuery, newSlowRangeQuery)
 //   lucene/core/src/java/org/apache/lucene/search/SortedSetDocValuesRangeQuery.java
@@ -22,6 +28,12 @@
 //     the leaves in order, each collected in docID order)
 //   lucene/queries/src/java/org/apache/lucene/queries/intervals/{IntervalQuery,
 //     IntervalScorer}.java (the iterators and the scoring live in intervals.rs)
+//   lucene/core/src/java/org/apache/lucene/search/TermQuery.java (TermWeight over given
+//     TermStates), lucene/core/src/java/org/apache/lucene/index/TermStates.java,
+//   lucene/core/src/java/org/apache/lucene/search/{MultiTermQuery,FuzzyQuery}.java (the
+//     rewrites live in multi_term.rs)
+//   tests: lucene/core/src/test/org/apache/lucene/search/{TestBooleanMinShouldMatch,
+//   TestBoolean2,TestBooleanRewrites}.java (randBoolQuery, testRandom)
 //
 // Search runtime over IndexReader leaves:
 // - TermQuery scored with BM25 (k1 1.2, b 0.75) using corpus-wide stats
@@ -44,18 +56,31 @@
 //   the others' sum (in f64);
 // - SynonymQuery: the docs of any of its terms, scored as one pseudo-term
 //   (the largest docFreq; a doc's freq is the sum of the terms' freqs);
-// - MultiPhraseQuery, exact (slop 0): a phrase whose positions each take
-//   any of several terms, the positions of a doc's terms at one query
-//   position merged (duplicates kept, as UnionPostingsEnum keeps them);
+// - MultiPhraseQuery: a phrase whose positions each take any of several
+//   terms, the positions of a doc's terms at one query position merged
+//   (duplicates kept, as UnionPostingsEnum keeps them);
+// - PhraseQuery and MultiPhraseQuery with a slop: SloppyPhraseMatcher, the
+//   freq being the float sum of the matches' 1 / (1 + matchLength);
 // - BooleanQuery: conjunction of MUST (+ FILTER, unscored) clauses summed
 //   in f64 then cast to f32; SHOULD disjunction summed in f64 then cast;
 //   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
+//   With a minimumNumberShouldMatch, a leaf's SHOULD clauses without a
+//   scorer drop out; as many left as the minimum become MUST clauses (their
+//   scores join the MUST sum), fewer match nothing; else a doc needs that
+//   many SHOULD matches, their f64 sum cast to f32 and f32-added to the
+//   required part's (ConjunctionScorer of the two: the double sum of two
+//   floats rounds to their float sum).
 // - ToParentBlockJoinQuery: each child match joins the next parent of its
 //   block, the parent scoring its children per the ScoreMode.
 // - IntervalQuery: the docs with an interval of the source, scored by the
 //   saturation function (pivot 1) of IntervalScorer's sloppy frequency.
-// Every entry point first rewrites the query (rewrite.rs), as IndexSearcher
-// does before it builds a weight.
+// - MultiTermQuery (AutomatonQuery, FuzzyQuery) under any rewrite method:
+//   rewritten against the reader into term queries (multi_term.rs); a
+//   TermQuery built with TermStates whose statistics BlendedTermQuery
+//   adjusted scores with that docFreq.
+// Every entry point first rewrites the query against the reader
+// (rewrite.rs, multi_term.rs), as IndexSearcher does before it builds a
+// weight; a rewrite's TooManyClauses comes back as a typed error.
 // Top-k by (score desc, global docID asc). Scores are bit-equal to Lucene.
 
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +89,8 @@ use std::sync::Arc;
 use crate::automaton::Automaton;
 
 use crate::reader::{BoxErr, IndexReader};
+
+pub use crate::multi_term::{MultiTermError, RewriteMethod, TermSelector, TooManyClauses};
 
 // ---------------- SmallFloat decode ----------------
 
@@ -157,23 +184,27 @@ pub enum Query {
     /// PointInSetQuery over 1D points: the docs with a point equal to one
     /// of the packed values; constant score 1.0
     PointSet { field: String, points: Vec<Vec<u8>> },
-    /// Exact PhraseQuery: term i at query position positions[i] (ascending;
-    /// gaps where the analyzer removed tokens)
-    Phrase { field: String, terms: Vec<Vec<u8>>, positions: Vec<i32> },
+    /// PhraseQuery: term i at query position positions[i] (ascending;
+    /// gaps where the analyzer removed tokens), exact for slop 0 (the
+    /// rewrite turns one term into a TermQuery and shifts the positions to
+    /// start at 0)
+    Phrase { field: String, terms: Vec<Vec<u8>>, positions: Vec<i32>, slop: i32 },
     /// SynonymQuery with every term boosted 1 (sorted, duplicates kept).
     /// Build it with `Query::synonym`, which rewrites as SynonymQuery does.
     Synonym { field: String, terms: Vec<Vec<u8>> },
-    /// Exact MultiPhraseQuery: any of terms[i] at query position
-    /// positions[i] (ascending). Build it with `Query::multi_phrase`, which
-    /// rewrites as MultiPhraseQuery does.
-    MultiPhrase { field: String, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32> },
+    /// MultiPhraseQuery: any of terms[i] at query position positions[i]
+    /// (ascending), exact for slop 0. Build it with `Query::multi_phrase`,
+    /// which rewrites as MultiPhraseQuery does.
+    MultiPhrase { field: String, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32>, slop: i32 },
     /// MatchAllDocsQuery: every live doc, constant score 1.0
     MatchAll,
     /// MatchNoDocsQuery
     MatchNone,
     /// TermInSetQuery: union of exact terms, constant score 1.0
     TermSet { field: String, terms: Vec<Vec<u8>> },
-    Bool { must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query>, filter: Vec<Query> },
+    /// BooleanQuery; `minimum_should_match` is its
+    /// minimumNumberShouldMatch (0: none)
+    Bool { must: Vec<Query>, should: Vec<Query>, must_not: Vec<Query>, filter: Vec<Query>, minimum_should_match: i32 },
     /// FieldExistsQuery: the docs with norms, else doc values, for the field;
     /// constant score 1.0
     FieldExists { field: String },
@@ -217,6 +248,20 @@ pub enum Query {
     /// function (pivot 1): the docs with at least one interval, scored
     /// `boost * (1 - 1 / (1 + freq))` from IntervalScorer's sloppy freq
     Intervals { field: String, source: Arc<crate::intervals::IntervalsSource> },
+    /// MultiTermQuery (AutomatonQuery, FuzzyQuery) under a rewrite method:
+    /// the terms `terms` selects in `field`, rewritten by `method`
+    /// (MultiTermQuery.rewrite)
+    /// into a BooleanQuery of term queries (the constant-score methods: a
+    /// `Query::Automaton`, or a `Query::TermSet` of FuzzyQuery's single
+    /// term at 0 edits). The search entry points rewrite it against their
+    /// reader (IndexSearcher.rewrite: `searcher_rewrite`).
+    MultiTerm { field: String, terms: TermSelector, method: RewriteMethod },
+    /// TermQuery(term, TermStates) whose statistics BlendedTermQuery
+    /// adjusted (TopTermsBlendedFreqScoringRewrite builds these): the
+    /// term's docs, BM25 reading `doc_freq` in place of the term's own
+    /// docFreq (`total_term_freq` is the adjusted totalTermFreq, which BM25
+    /// does not read). Equal to the plain `Query::Term` in `rewrite::same`.
+    TermWithStates { field: String, term: Vec<u8>, doc_freq: u64, total_term_freq: u64 },
 }
 
 /// Which doc values a `Query::DocValues` accepts.
@@ -256,14 +301,18 @@ impl Query {
     /// Whether IndexSearcher.rewrite turns this into a MatchAllDocsQuery:
     /// match_all itself, a BoostQuery of 1 around one that does (its
     /// rewrite drops a boost of 1), or a BooleanQuery of a single MUST or
-    /// SHOULD clause that does (BooleanQuery.rewrite returns that clause).
+    /// SHOULD clause that does (BooleanQuery.rewrite returns that clause:
+    /// without a minimum, or a single SHOULD clause with a minimum of 1).
     pub fn rewrites_to_match_all(&self) -> bool {
         match self {
             Query::MatchAll => true,
             Query::Boost { query, boost } => *boost == 1.0 && query.rewrites_to_match_all(),
-            Query::Bool { must, should, must_not, filter } if must_not.is_empty() && filter.is_empty() => {
+            Query::Bool { must, should, must_not, filter, minimum_should_match: msm }
+                if must_not.is_empty() && filter.is_empty() =>
+            {
                 match (must.as_slice(), should.as_slice()) {
-                    ([only], []) | ([], [only]) => only.rewrites_to_match_all(),
+                    ([only], []) if *msm == 0 => only.rewrites_to_match_all(),
+                    ([], [only]) if *msm == 0 || *msm == 1 => only.rewrites_to_match_all(),
                     _ => false,
                 }
             }
@@ -304,7 +353,7 @@ impl Query {
             return Ok(disjuncts.pop().unwrap_or(Query::MatchNone));
         }
         if tie_breaker == 1.0 {
-            return Ok(Query::Bool { must: vec![], should: disjuncts, must_not: vec![], filter: vec![] });
+            return Ok(Query::Bool { must: vec![], should: disjuncts, must_not: vec![], filter: vec![], minimum_should_match: 0 });
         }
         disjuncts.retain(|q| *q != Query::MatchNone);
         Ok(match disjuncts.len() {
@@ -376,6 +425,14 @@ type ScorerMap = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
 const PHRASE_KEY_MARK: u8 = 0xFF;
 const SYNONYM_KEY_MARK: u8 = 0xFE;
 const MULTI_PHRASE_KEY_MARK: u8 = 0xFD;
+const TERM_STATES_KEY_MARK: u8 = 0xFC;
+
+/// A term scored with given statistics: (field, TERM_STATES_KEY_MARK +
+/// docFreq + the term, length-prefixed).
+fn term_states_key(field: &str, term: &[u8], doc_freq: u64, boost: f32) -> (String, Vec<u8>, u32) {
+    let df = doc_freq.to_le_bytes().to_vec();
+    marked_key(TERM_STATES_KEY_MARK, field, [&df, &term.to_vec()].into_iter(), boost)
+}
 
 fn phrase_key(field: &str, terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
     marked_key(PHRASE_KEY_MARK, field, terms.iter(), boost)
@@ -437,12 +494,13 @@ impl Query {
         if queries.len() == 1 {
             return queries.pop().expect("one");
         }
-        Query::Bool { must: Vec::new(), should: queries, must_not: Vec::new(), filter: Vec::new() }
+        Query::Bool { must: Vec::new(), should: queries, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }
     }
 
-    /// MultiPhraseQuery.rewrite: no position matches nothing, one position
-    /// is a disjunction of its terms.
-    pub fn multi_phrase(field: &str, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32>) -> Query {
+    /// MultiPhraseQuery (its Builder's slop) after MultiPhraseQuery.rewrite:
+    /// no position matches nothing, one position is a disjunction of its
+    /// terms (whatever the slop).
+    pub fn multi_phrase(field: &str, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32>, slop: i32) -> Query {
         match terms.len() {
             0 => Query::MatchNone,
             1 => Query::Bool {
@@ -456,8 +514,9 @@ impl Query {
                     .collect(),
                 must_not: Vec::new(),
                 filter: Vec::new(),
+                minimum_should_match: 0,
             },
-            _ => Query::MultiPhrase { field: field.to_string(), terms, positions },
+            _ => Query::MultiPhrase { field: field.to_string(), terms, positions, slop },
         }
     }
 }
@@ -506,6 +565,18 @@ fn build_scorers(
                 .then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
+        Query::TermWithStates { field, term, doc_freq, .. } => {
+            let key = term_states_key(field, term, *doc_freq, boost);
+            if out.contains_key(&key) {
+                return Ok(());
+            }
+            // TermWeight: the field's collection statistics, the given
+            // TermStates' docFreq
+            let (_, doc_count, sum_ttf) = field_term_stats(reader, field, &[])?;
+            let scorer = (*doc_freq > 0 && doc_count > 0)
+                .then(|| Bm25Scorer::new(boost * sim.boost, *doc_freq, doc_count, sum_ttf));
+            out.insert(key, scorer);
+        }
         Query::Phrase { field, terms, .. } => {
             let key = phrase_key(field, terms, boost);
             if out.contains_key(&key) {
@@ -550,8 +621,9 @@ fn build_scorers(
         | Query::DocValues { .. }
         | Query::SortedNumericRange { .. }
         | Query::Intervals { .. } => {}
+        Query::MultiTerm { .. } => return Err(not_rewritten()),
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
-        Query::Bool { must, should, must_not, filter } => {
+        Query::Bool { must, should, must_not, filter, .. } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
                 build_scorers(reader, sub, sim, boost, out)?;
             }
@@ -609,6 +681,134 @@ fn range_matches(
     Ok(out)
 }
 
+/// A `Query::MultiTerm` reached a weight: the entry points rewrite it first.
+fn not_rewritten() -> BoxErr {
+    "a multi-term query was not rewritten against the reader before the search".into()
+}
+
+/// TermScorer over one segment: the term's docs, each scored from its
+/// freq and norm (nothing without a scorer: the term is in no segment).
+fn term_leaf(
+    seg: &mut crate::reader::SegmentHandle,
+    field: &str,
+    term: &[u8],
+    scorer: Option<&Bm25Scorer>,
+) -> Result<Matches, BoxErr> {
+    let mut out = Matches::new();
+    let Some(scorer) = scorer else {
+        return Ok(out);
+    };
+    let state = match seg.field_data(field)? {
+        Some(data) => match data.terms.get(term) {
+            Some(s) => s.clone(),
+            None => return Ok(out),
+        },
+        None => return Ok(out),
+    };
+    let plist = seg.postings(field, &state)?;
+    let data = seg.field_data(field)?.expect("loaded above");
+    for (doc, freq) in plist {
+        out.insert(doc, scorer.score(freq as f32, data.norms[doc as usize]));
+    }
+    Ok(out)
+}
+
+/// PhraseScorer over a SloppyPhraseMatcher: the docs holding every
+/// position's term(s) (the approximation), in docID order, each scored
+/// from its sloppy freq when it has a match within the slop.
+fn sloppy_matches(
+    mut matcher: crate::sloppy_phrase::SloppyPhraseMatcher,
+    per_position: &[BTreeMap<i32, Vec<i32>>],
+    scorer: &Bm25Scorer,
+    norms: &[i64],
+) -> Matches {
+    let mut out = Matches::new();
+    'docs: for doc in per_position[0].keys() {
+        let mut positions = Vec::with_capacity(per_position.len());
+        for m in per_position {
+            match m.get(doc) {
+                Some(p) => positions.push(p.clone()),
+                None => continue 'docs,
+            }
+        }
+        if let Some(freq) = matcher.freq(positions) {
+            out.insert(*doc, scorer.score(freq, norms[*doc as usize]));
+        }
+    }
+    out
+}
+
+/// Whether the query's Weight supplies a scorer on this leaf
+/// (Weight.scorerSupplier is not null), which BooleanWeight reads to drop
+/// SHOULD clauses when a minimum of them must match. A term-based query
+/// has one when its terms are in the leaf (a phrase: all of them, a
+/// multi-phrase: one per position; SynonymWeight always supplies one, an
+/// empty one without its terms); a boolean query by BooleanWeight's rules;
+/// the other queries (constant-score ones, intervals, joins, ...) are
+/// taken to have one when they match a document of the leaf, deleted ones
+/// included (`matches`, when known, are the query's matches here).
+fn has_scorer(
+    seg: &mut crate::reader::SegmentHandle,
+    q: &Query,
+    scorers: &ScorerMap,
+    boost: f32,
+    matches: Option<&Matches>,
+) -> Result<bool, BoxErr> {
+    Ok(match q {
+        Query::Term { field, term } | Query::TermWithStates { field, term, .. } => {
+            seg.field_data(field)?.is_some_and(|d| d.terms.contains_key(term))
+        }
+        Query::Phrase { field, terms, .. } => {
+            seg.field_data(field)?.is_some_and(|d| terms.iter().all(|t| d.terms.contains_key(t)))
+        }
+        Query::MultiPhrase { field, terms, .. } => seg
+            .field_data(field)?
+            .is_some_and(|d| terms.iter().all(|slot| slot.iter().any(|t| d.terms.contains_key(t)))),
+        Query::Synonym { .. } | Query::MatchAll => true,
+        Query::MatchNone => false,
+        Query::Boost { query, boost: b } => has_scorer(seg, query, scorers, b * boost, None)?,
+        Query::ConstantScore(inner) => has_scorer(seg, inner, scorers, 1.0, None)?,
+        // DisjunctionMaxWeight: the disjuncts' scorers, none without one
+        Query::DisMax { disjuncts, .. } => {
+            let mut any = false;
+            for sub in disjuncts {
+                if has_scorer(seg, sub, scorers, boost, None)? {
+                    any = true;
+                    break;
+                }
+            }
+            any
+        }
+        // BooleanWeight.scorerSupplier
+        Query::Bool { must, should, filter, minimum_should_match, .. } => {
+            for sub in must.iter().chain(filter) {
+                if !has_scorer(seg, sub, scorers, boost, None)? {
+                    return Ok(false);
+                }
+            }
+            let mut optional = 0i64;
+            for sub in should {
+                if has_scorer(seg, sub, scorers, boost, None)? {
+                    optional += 1;
+                }
+            }
+            let mut msm = *minimum_should_match as i64;
+            let mut required = (must.len() + filter.len()) as i64;
+            if optional == msm {
+                // any optional clauses are in fact required
+                required += optional;
+                optional = 0;
+                msm = 0;
+            }
+            !(required == 0 && optional == 0) && optional >= msm
+        }
+        _ => match matches {
+            Some(m) => !m.is_empty(),
+            None => !eval_leaf(seg, q, scorers, boost)?.is_empty(),
+        },
+    })
+}
+
 /// The query's matches in one segment, scored with the boost its parents
 /// hand down (a constant-score query scores the boost itself).
 fn eval_leaf(
@@ -619,25 +819,15 @@ fn eval_leaf(
 ) -> Result<Matches, BoxErr> {
     match q {
         Query::Term { field, term } => {
-            let mut out = Matches::new();
-            let Some(Some(scorer)) = scorers.get(&(field.clone(), term.clone(), boost.to_bits())) else {
-                return Ok(out);
-            };
-            let state = match seg.field_data(field)? {
-                Some(data) => match data.terms.get(term) {
-                    Some(s) => s.clone(),
-                    None => return Ok(out),
-                },
-                None => return Ok(out),
-            };
-            let plist = seg.postings(field, &state)?;
-            let data = seg.field_data(field)?.expect("loaded above");
-            for (doc, freq) in plist {
-                out.insert(doc, scorer.score(freq as f32, data.norms[doc as usize]));
-            }
-            Ok(out)
+            let scorer = scorers.get(&(field.clone(), term.clone(), boost.to_bits())).and_then(Option::as_ref);
+            term_leaf(seg, field, term, scorer)
         }
-        Query::Phrase { field, terms, positions } => {
+        Query::TermWithStates { field, term, doc_freq, .. } => {
+            let scorer = scorers.get(&term_states_key(field, term, *doc_freq, boost)).and_then(Option::as_ref);
+            term_leaf(seg, field, term, scorer)
+        }
+        Query::MultiTerm { .. } => Err(not_rewritten()),
+        Query::Phrase { field, terms, positions, slop } => {
             let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&phrase_key(field, terms, boost)) else {
                 return Ok(out);
@@ -663,6 +853,14 @@ fn eval_leaf(
                 per_term.push(plist.iter().map(|(d, _)| *d).zip(pos).collect());
             }
             let data = seg.field_data(field)?.expect("loaded above");
+            if *slop != 0 {
+                // SloppyPhraseMatcher: a PhrasePositions per term
+                let matcher = crate::sloppy_phrase::SloppyPhraseMatcher::new(
+                    terms.iter().zip(positions).map(|(t, p)| (*p, vec![t.clone()])).collect(),
+                    *slop,
+                );
+                return Ok(sloppy_matches(matcher, &per_term, scorer, &data.norms));
+            }
             'docs: for (doc, lead_positions) in &per_term[0] {
                 let mut others = Vec::with_capacity(per_term.len() - 1);
                 for m in &per_term[1..] {
@@ -711,7 +909,7 @@ fn eval_leaf(
             }
             Ok(out)
         }
-        Query::MultiPhrase { field, terms, positions } => {
+        Query::MultiPhrase { field, terms, positions, slop } => {
             let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&multi_phrase_key(field, terms, boost)) else {
                 return Ok(out);
@@ -749,6 +947,15 @@ fn eval_leaf(
                 per_slot.push(merged);
             }
             let data = seg.field_data(field)?.expect("loaded above");
+            if *slop != 0 {
+                // SloppyPhraseMatcher: a PhrasePositions per position, with
+                // all its terms (those not in this segment too)
+                let matcher = crate::sloppy_phrase::SloppyPhraseMatcher::new(
+                    terms.iter().zip(positions).map(|(slot, p)| (*p, slot.clone())).collect(),
+                    *slop,
+                );
+                return Ok(sloppy_matches(matcher, &per_slot, scorer, &data.norms));
+            }
             'docs: for (doc, lead_positions) in &per_slot[0] {
                 let mut others = Vec::with_capacity(per_slot.len() - 1);
                 for m in &per_slot[1..] {
@@ -932,11 +1139,40 @@ fn eval_leaf(
             }
             Ok(out)
         }
-        Query::Bool { must, should, must_not, filter } => {
+        Query::Bool { must, should, must_not, filter, minimum_should_match } => {
+            // BooleanWeight.scorerSupplier: with a minimum, the SHOULD
+            // clauses without a scorer on this leaf drop out; when as many
+            // are left as the minimum, they are required (scored MUST
+            // clauses after the others); fewer match nothing
+            let mut msm = *minimum_should_match;
+            let mut optional = Vec::with_capacity(should.len());
+            for sub in should {
+                let m = eval_leaf(seg, sub, scorers, boost)?;
+                if msm == 0 || has_scorer(seg, sub, scorers, boost, Some(&m))? {
+                    optional.push(m);
+                }
+            }
+            let mut required = Vec::with_capacity(must.len() + filter.len());
+            for sub in must {
+                required.push((eval_leaf(seg, sub, scorers, boost)?, true));
+            }
+            if optional.len() as i64 == msm as i64 {
+                required.extend(optional.drain(..).map(|m| (m, true)));
+                msm = 0;
+            }
+            for sub in filter {
+                required.push((eval_leaf(seg, sub, scorers, boost)?, false));
+            }
+            if (required.is_empty() && optional.is_empty()) || (optional.len() as i64) < msm as i64 {
+                return Ok(Matches::new());
+            }
+            if msm < 0 {
+                // BooleanScorerSupplier's check
+                return Err(format!("minShouldMatch must be positive, but got: {msm}").into());
+            }
             // required part: MUST (scored) and FILTER (unscored), summed in f64
             let mut req: Option<BTreeMap<i32, f64>> = None;
-            for (sub, scored) in must.iter().map(|q| (q, true)).chain(filter.iter().map(|q| (q, false))) {
-                let m = eval_leaf(seg, sub, scorers, boost)?;
+            for (m, scored) in required {
                 req = Some(match req {
                     None => m.into_iter().map(|(d, s)| (d, if scored { s as f64 } else { 0.0 })).collect(),
                     Some(prev) => prev
@@ -947,26 +1183,36 @@ fn eval_leaf(
                         .collect(),
                 });
             }
-            // optional part: SHOULD disjunction summed in f64
-            let mut opt: BTreeMap<i32, f64> = BTreeMap::new();
-            for sub in should {
-                for (d, s) in eval_leaf(seg, sub, scorers, boost)? {
-                    *opt.entry(d).or_insert(0.0) += s as f64;
+            // optional part: SHOULD disjunction summed in f64, with the
+            // number of clauses matching; with a minimum, a doc needs that
+            // many (WANDScorer, BooleanScorer)
+            let mut opt: BTreeMap<i32, (f64, i32)> = BTreeMap::new();
+            for m in optional {
+                for (d, s) in m {
+                    let (sum, n) = opt.entry(d).or_insert((0.0, 0));
+                    *sum += s as f64;
+                    *n += 1;
                 }
+            }
+            if msm > 0 {
+                opt.retain(|_, (_, n)| *n >= msm);
             }
             let mut result: Matches = match req {
                 Some(req) => req
                     .into_iter()
-                    .map(|(d, acc)| {
+                    .filter_map(|(d, acc)| {
                         let req_score = acc as f32;
                         match opt.get(&d) {
-                            // ReqOptSumScorer: float add of the two partial scores
-                            Some(o) => (d, req_score + *o as f32),
-                            None => (d, req_score),
+                            // ReqOptSumScorer, or with a minimum a
+                            // ConjunctionScorer of both parts: a float add of
+                            // the two partial scores
+                            Some((o, _)) => Some((d, req_score + *o as f32)),
+                            None if msm > 0 => None,
+                            None => Some((d, req_score)),
                         }
                     })
                     .collect(),
-                None => opt.into_iter().map(|(d, s)| (d, s as f32)).collect(),
+                None => opt.into_iter().map(|(d, (s, _))| (d, s as f32)).collect(),
             };
             for sub in must_not {
                 for d in eval_leaf(seg, sub, scorers, boost)?.keys() {
@@ -976,6 +1222,21 @@ fn eval_leaf(
             Ok(result)
         }
     }
+}
+
+/// IndexSearcher.rewrite against the reader: rewritten to its fixed point,
+/// every multi-term query rewritten against the reader's leaves where
+/// IndexSearcher meets it (MultiTermQuery.rewrite), with
+/// IndexSearcher.getMaxClauseCount (`crate::intervals::max_clause_count`).
+/// Fails with what the rewrites throw (`TooManyClauses`, `MultiTermError`).
+pub fn searcher_rewrite(reader: &mut IndexReader, q: &Query) -> Result<Query, BoxErr> {
+    searcher_rewrite_with(reader, q, crate::intervals::max_clause_count())
+}
+
+/// `searcher_rewrite` with a given maxClauseCount.
+pub fn searcher_rewrite_with(reader: &mut IndexReader, q: &Query, max_clause_count: usize) -> Result<Query, BoxErr> {
+    let mut cx = crate::multi_term::ReaderSearcher { reader, max_clause_count };
+    crate::rewrite::rewrite_in(q, &mut cx)
 }
 
 /// Run a query over all leaves with Lucene's default BM25, returning top-k.
@@ -990,7 +1251,7 @@ pub fn search_with(
     k: usize,
     sim: Similarity,
 ) -> Result<Vec<Hit>, BoxErr> {
-    let q = &crate::rewrite::rewrite(q);
+    let q = &searcher_rewrite(reader, q)?;
     let mut scorers = ScorerMap::new();
     build_scorers(reader, q, sim, 1.0, &mut scorers)?;
     let mut hits: Vec<Hit> = Vec::new();
@@ -1014,7 +1275,7 @@ pub fn search_with(
 /// Weight's scorer over each leaf, as MatchedQueriesPhase runs a named
 /// query against the hits).
 pub fn scores_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity) -> Result<Vec<BTreeMap<i32, f32>>, BoxErr> {
-    let q = &crate::rewrite::rewrite(q);
+    let q = &searcher_rewrite(reader, q)?;
     let mut scorers = ScorerMap::new();
     build_scorers(reader, q, sim, 1.0, &mut scorers)?;
     let mut out = Vec::with_capacity(reader.leaves.len());
@@ -1026,7 +1287,7 @@ pub fn scores_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity) -> R
 
 /// Live matching local docIDs per leaf (aggregations run over these).
 pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
-    let q = &crate::rewrite::rewrite(q);
+    let q = &searcher_rewrite(reader, q)?;
     let mut scorers = ScorerMap::new();
     build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
     let mut out = Vec::with_capacity(reader.leaves.len());
@@ -1043,7 +1304,7 @@ pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>
 /// The matching local docIDs per leaf, deleted documents included (what a
 /// Weight's iterator yields; live docs are applied by the caller).
 pub fn matching_docs_with_deleted(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
-    let q = &crate::rewrite::rewrite(q);
+    let q = &searcher_rewrite(reader, q)?;
     let mut scorers = ScorerMap::new();
     build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
     let mut out = Vec::with_capacity(reader.leaves.len());
@@ -1057,7 +1318,7 @@ pub fn matching_docs_with_deleted(reader: &mut IndexReader, q: &Query) -> Result
 /// collector is handed by IndexSearcher.search, leaf after leaf, when no
 /// scorer skips documents (local docIDs).
 pub fn live_matches_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity) -> Result<Vec<Vec<(i32, f32)>>, BoxErr> {
-    let q = &crate::rewrite::rewrite(q);
+    let q = &searcher_rewrite(reader, q)?;
     let mut scorers = ScorerMap::new();
     build_scorers(reader, q, sim, 1.0, &mut scorers)?;
     let mut out = Vec::with_capacity(reader.leaves.len());
@@ -1073,7 +1334,7 @@ pub fn live_matches_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity
 
 /// Number of live docs matching the query (like IndexSearcher.count).
 pub fn count(reader: &mut IndexReader, q: &Query) -> Result<usize, BoxErr> {
-    let q = &crate::rewrite::rewrite(q);
+    let q = &searcher_rewrite(reader, q)?;
     let mut scorers = ScorerMap::new();
     build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
     let mut n = 0usize;
@@ -1093,7 +1354,7 @@ mod tests {
 
     #[test]
     fn match_all_rewrites() {
-        let bool_of = |must: Vec<Query>, should: Vec<Query>, filter: Vec<Query>| Query::Bool { must, should, must_not: vec![], filter };
+        let bool_of = |must: Vec<Query>, should: Vec<Query>, filter: Vec<Query>| Query::Bool { must, should, must_not: vec![], filter, minimum_should_match: 0 };
         assert!(Query::MatchAll.rewrites_to_match_all());
         assert!(Query::Boost { query: Box::new(Query::MatchAll), boost: 1.0 }.rewrites_to_match_all());
         assert!(!Query::Boost { query: Box::new(Query::MatchAll), boost: 2.0 }.rewrites_to_match_all());
@@ -1104,5 +1365,347 @@ mod tests {
         assert!(!bool_of(vec![], vec![], vec![Query::MatchAll]).rewrites_to_match_all());
         assert!(!bool_of(vec![Query::MatchAll], vec![Query::MatchAll], vec![]).rewrites_to_match_all());
         assert!(!Query::MatchNone.rewrites_to_match_all());
+    }
+}
+
+/// TestBooleanMinShouldMatch, TestBooleanRewrites.testRandom: written
+/// indexes searched with a minimum number of SHOULD clauses.
+#[cfg(test)]
+mod min_should_match_tests {
+    use super::*;
+    use crate::sloppy_phrase::tests::{index, keyword, pq, text, Rng, TestField, TestIndex};
+
+    fn t(field: &str, term: &str) -> Query {
+        Query::Term { field: field.into(), term: term.as_bytes().to_vec() }
+    }
+
+    fn d(term: &str) -> Query {
+        t("data", term)
+    }
+
+    /// A BooleanQuery of (occur, clause): '+' MUST, '#' FILTER, '-'
+    /// MUST_NOT, ' ' SHOULD.
+    fn bq(clauses: Vec<(char, Query)>, msm: i32) -> Query {
+        let (mut must, mut should, mut must_not, mut filter) = (vec![], vec![], vec![], vec![]);
+        for (occur, q) in clauses {
+            match occur {
+                '+' => must.push(q),
+                '#' => filter.push(q),
+                '-' => must_not.push(q),
+                _ => should.push(q),
+            }
+        }
+        Query::Bool { must, should, must_not, filter, minimum_should_match: msm }
+    }
+
+    const DATA: [Option<&str>; 8] = [
+        Some("A 1 2 3 4 5 6"),
+        Some("Z       4 5 6"),
+        None,
+        Some("B   2   4 5 6"),
+        Some("Y     3   5 6"),
+        None,
+        Some("C     3     6"),
+        Some("X       4 5 6"),
+    ];
+
+    /// TestBooleanMinShouldMatch's index: id and all StringFields, the data
+    /// TextField (MockAnalyzer lower-cases); a new segment at each split.
+    fn msm_index(name: &str, splits: &[usize]) -> TestIndex {
+        let mut segments: Vec<Vec<Vec<TestField>>> = vec![Vec::new()];
+        for (i, data) in DATA.iter().enumerate() {
+            if splits.contains(&i) {
+                segments.push(Vec::new());
+            }
+            let mut doc = vec![keyword("id", &i.to_string()), keyword("all", "all")];
+            if let Some(data) = data {
+                doc.push(text("data", &data.to_lowercase()));
+            }
+            segments.last_mut().expect("one").push(doc);
+        }
+        index(name, segments, 0)
+    }
+
+    #[test]
+    fn nr_hits() {
+        for (name, splits) in [("msm-hits-1", &[][..]), ("msm-hits-3", &[3, 6][..])] {
+            let mut ix = msm_index(name, splits);
+            let mut verify = |q: Query, expected: usize| assert_eq!(ix.docs(&q).len(), expected, "{q:?} ({name})");
+            let all = || t("all", "all");
+            // all optional
+            verify(bq(vec![(' ', d("1")), (' ', d("2")), (' ', d("3")), (' ', d("4"))], 2), 2);
+            // one required, some optional
+            verify(bq(vec![('+', all()), (' ', d("5")), (' ', d("4")), (' ', d("3"))], 2), 5);
+            // two required, some optional
+            verify(bq(vec![('+', all()), ('+', d("6")), (' ', d("5")), (' ', d("4")), (' ', d("3"))], 2), 5);
+            // one prohibited, some optional
+            verify(bq(vec![(' ', d("1")), (' ', d("2")), ('-', d("3")), (' ', d("4"))], 2), 1);
+            // two prohibited, some optional
+            verify(bq(vec![(' ', d("1")), (' ', d("2")), ('-', d("3")), (' ', d("4")), ('-', d("C"))], 2), 1);
+            // one required, one prohibited, some optional
+            let opt = || vec![(' ', d("5")), (' ', d("4")), ('-', d("3")), (' ', d("2")), (' ', d("1"))];
+            let with = |head: Vec<(char, Query)>, tail: Vec<(char, Query)>, msm| {
+                bq(head.into_iter().chain(opt()).chain(tail).collect(), msm)
+            };
+            verify(with(vec![('+', d("6"))], vec![], 3), 1);
+            // some required, one prohibited, some optional
+            verify(with(vec![('+', all()), ('+', d("6"))], vec![], 3), 1);
+            // one required, some prohibited, some optional
+            verify(with(vec![('+', d("6"))], vec![('-', d("C"))], 3), 1);
+            // some required, some prohibited, some optional
+            verify(with(vec![('+', all()), ('+', d("6"))], vec![('-', d("C"))], 3), 1);
+            // a minimum higher than the number of optional clauses
+            verify(with(vec![('+', all()), ('+', d("6"))], vec![('-', d("C"))], 90), 0);
+            // a minimum equal to the number of optional clauses
+            verify(bq(vec![(' ', all()), (' ', d("2")), ('+', d("6")), ('+', d("3"))], 2), 1);
+            // one optional clause, a minimum of one
+            verify(bq(vec![('+', all()), (' ', d("3")), ('+', d("2"))], 1), 1);
+            // no optional clause but a minimum
+            verify(bq(vec![('+', all()), ('+', d("2"))], 1), 0);
+            verify(bq(vec![('+', all())], 1), 0);
+            // inner disjunctions are not flattened into a minimum
+            verify(bq(vec![(' ', all()), (' ', d("1")), ('+', d("2"))], 2), 1);
+            let inner = bq(vec![(' ', all()), (' ', d("1"))], 0);
+            verify(bq(vec![(' ', inner), ('+', d("2"))], 2), 0);
+        }
+    }
+
+    #[test]
+    fn scores_sum_the_matching_clauses() {
+        let mut ix = msm_index("msm-scores", &[]);
+        let ix = &mut ix;
+        let s = |ix: &mut TestIndex, q: &Query, doc| ix.score(q, doc).expect("a match");
+        let sum = |scores: &[f32]| scores.iter().map(|s| *s as f64).sum::<f64>() as f32;
+        // (1 2 3 4)~2: the matching SHOULD clauses summed in f64
+        let q = bq(vec![(' ', d("1")), (' ', d("2")), (' ', d("3")), (' ', d("4"))], 2);
+        let expected0 = sum(&[s(ix, &d("1"), 0), s(ix, &d("2"), 0), s(ix, &d("3"), 0), s(ix, &d("4"), 0)]);
+        let expected3 = sum(&[s(ix, &d("2"), 3), s(ix, &d("4"), 3)]);
+        assert_eq!(ix.hits(&q), [(0, expected0), (3, expected3)]);
+        // +all (5 4 3)~2: a float add of the required and the optional part
+        // (a ConjunctionScorer of both)
+        let q = bq(vec![('+', t("all", "all")), (' ', d("5")), (' ', d("4")), (' ', d("3"))], 2);
+        let all = s(ix, &t("all", "all"), 0);
+        let mut expected = vec![
+            (0, all + sum(&[s(ix, &d("5"), 0), s(ix, &d("4"), 0), s(ix, &d("3"), 0)])),
+            (1, all + sum(&[s(ix, &d("5"), 1), s(ix, &d("4"), 1)])),
+            (3, all + sum(&[s(ix, &d("5"), 3), s(ix, &d("4"), 3)])),
+            (4, all + sum(&[s(ix, &d("5"), 4), s(ix, &d("3"), 4)])),
+            (7, all + sum(&[s(ix, &d("5"), 7), s(ix, &d("4"), 7)])),
+        ];
+        expected.sort_by(|a, b| b.1.partial_cmp(&a.1).expect("finite").then(a.0.cmp(&b.0)));
+        assert_eq!(ix.hits(&q), expected);
+        // as many SHOULD clauses as the minimum are MUST clauses: one f64 sum
+        let q = bq(vec![(' ', t("all", "all")), (' ', d("2")), ('+', d("6")), ('+', d("3"))], 2);
+        let expected = sum(&[s(ix, &t("all", "all"), 0), s(ix, &d("2"), 0), s(ix, &d("6"), 0), s(ix, &d("3"), 0)]);
+        assert_eq!(ix.hits(&q), [(0, expected)]);
+    }
+
+    #[test]
+    fn missing_terms_drop_should_clauses_per_segment() {
+        // in the 2nd and 3rd segments "1" has no scorer: (1 2 4)~2 has two
+        // SHOULD clauses there, both required; the hits do not change
+        let q = bq(vec![(' ', d("1")), (' ', d("2")), (' ', d("4"))], 2);
+        let q2 = bq(vec![(' ', d("1")), (' ', d("2")), (' ', d("4")), ('+', t("all", "all"))], 2);
+        let mut one = msm_index("msm-drop-1", &[]);
+        let mut three = msm_index("msm-drop-3", &[3, 6]);
+        assert_eq!(three.reader().leaves.len(), 3);
+        for q in [&q, &q2] {
+            assert_eq!(three.hits(q), one.hits(q));
+        }
+        assert_eq!(three.docs(&q), [0, 3]);
+        // no scorer for "w" anywhere: (w 2)~2 matches nothing, (w 2)~1 is "2"
+        assert_eq!(three.docs(&bq(vec![(' ', d("w")), (' ', d("2"))], 2)), Vec::<i32>::new());
+        assert_eq!(three.hits(&bq(vec![(' ', d("w")), (' ', d("2"))], 1)), three.hits(&d("2")));
+    }
+
+    #[test]
+    fn negative_minimum_is_an_error() {
+        let mut ix = msm_index("msm-negative", &[]);
+        let q = bq(vec![(' ', d("1")), (' ', d("2"))], -1);
+        let err = super::search(ix.reader(), &q, 10).err().expect("an error");
+        assert_eq!(err.to_string(), "minShouldMatch must be positive, but got: -1");
+    }
+
+    /// Math.ulp(float)
+    fn ulp(x: f32) -> f32 {
+        let a = x.abs();
+        f32::from_bits(a.to_bits() + 1) - a
+    }
+
+    /// TestBooleanMinShouldMatch.assertSubsetOfSameScores: the constrained
+    /// hits are a subset, with the same scores but an ulp per scoring
+    /// clause.
+    fn assert_subset_of_same_scores(q: &Query, top1: &[(i32, f32)], top2: &[(i32, f32)]) {
+        assert!(top2.len() <= top1.len(), "not a subset: {top1:?} {top2:?} for {q:?}");
+        let Query::Bool { must, should, .. } = q else { panic!("a boolean query") };
+        let n = (must.len() + should.len()) as f32;
+        for (doc, score) in top2 {
+            let other = top1.iter().find(|(d, _)| d == doc).unwrap_or_else(|| panic!("doc {doc} not found for {q:?}"));
+            assert!((score - other.1).abs() <= ulp(*score) * n, "doc {doc}: {score} vs {} for {q:?}", other.1);
+        }
+    }
+
+    const VALS: [&str; 13] = ["1", "2", "3", "4", "5", "6", "A", "Z", "B", "Y", "Z", "X", "foo"];
+
+    /// TestBoolean2.randBoolQuery (allowMust): terms, sloppy phrases, a
+    /// term no document has (the wildcard w*), nested queries.
+    fn rand_bool_query(rng: &mut Rng, level: i32) -> Query {
+        let mut clauses = Vec::new();
+        for _ in 0..rng.below(VALS.len()) + 1 {
+            let q_type = if level > 0 { rng.below(10) } else { 0 };
+            let q = if q_type < 3 {
+                d(VALS[rng.below(VALS.len())])
+            } else if q_type < 4 {
+                let (t1, t2) = (VALS[rng.below(VALS.len())], VALS[rng.below(VALS.len())]);
+                pq("data", &format!("{t1} {t2}"), 10)
+            } else if q_type < 7 {
+                d("w*")
+            } else {
+                rand_bool_query(rng, level - 1)
+            };
+            let r = rng.below(10);
+            clauses.push((if r < 2 { '-' } else if r < 5 { '+' } else { ' ' }, q));
+        }
+        bq(clauses, 0)
+    }
+
+    /// Mostly SHOULD clauses over terms the documents have (the
+    /// lower-cased values), so that a minimum constrains the hits.
+    fn rand_should_query(rng: &mut Rng, level: i32) -> Query {
+        const LOWER: [&str; 12] = ["1", "2", "3", "4", "5", "6", "a", "z", "b", "y", "c", "x"];
+        let mut clauses = Vec::new();
+        for _ in 0..rng.between(1, 6) {
+            let q = match rng.below(10) {
+                0 if level > 0 => rand_should_query(rng, level - 1),
+                1 => pq("data", &format!("{} {}", LOWER[rng.below(12)], LOWER[rng.below(12)]), 10),
+                _ => d(LOWER[rng.below(12)]),
+            };
+            let r = rng.below(10);
+            clauses.push((if r < 1 { '-' } else if r < 2 { '+' } else { ' ' }, q));
+        }
+        bq(clauses, 0)
+    }
+
+    #[test]
+    fn random_queries() {
+        let mut ix = msm_index("msm-random", &[2, 5]);
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut constrained = 0;
+        for i in 0..600 {
+            let level = rng.below(4) as i32;
+            let q1 = if i % 2 == 0 { rand_bool_query(&mut rng, level) } else { rand_should_query(&mut rng, level) };
+            // only the top level gets a minimum (and maybe a negation)
+            let Query::Bool { must, should, mut must_not, filter, .. } = q1.clone() else { unreachable!() };
+            let msm = rng.below(should.len() + 2) as i32;
+            if rng.below(2) == 0 {
+                must_not.push(d(VALS[rng.below(VALS.len())]));
+            }
+            let q2 = Query::Bool { must, should, must_not, filter, minimum_should_match: msm };
+            let (top1, top2) = (ix.hits(&q1), ix.hits(&q2));
+            assert_subset_of_same_scores(&q2, &top1, &top2);
+            if msm > 1 && !top2.is_empty() && top2.len() < top1.len() {
+                constrained += 1;
+            }
+        }
+        // a minimum of two or more SHOULD clauses keeps some of the hits
+        assert!(constrained > 20, "{constrained}");
+    }
+
+    #[test]
+    fn rewrite_msm1_and_negate() {
+        let mut ix = msm_index("msm-rewrite", &[]);
+        let top1 = ix.hits(&bq(vec![(' ', d("1"))], 0));
+        let q2 = bq(vec![(' ', d("1"))], 1);
+        assert_subset_of_same_scores(&q2, &top1, &ix.hits(&q2));
+        let q2 = bq(vec![(' ', d("1")), ('-', d("Z"))], 0);
+        assert_subset_of_same_scores(&q2, &top1, &ix.hits(&q2));
+    }
+
+    // ---- TestBooleanRewrites.testRandom: rewriting changes no hit ----
+
+    /// IndexSearcher.search without rewriting the query.
+    fn unrewritten(reader: &mut IndexReader, q: &Query) -> BTreeMap<i32, f32> {
+        let mut scorers = ScorerMap::new();
+        build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers).unwrap();
+        let mut out = BTreeMap::new();
+        for leaf in reader.leaves.iter_mut() {
+            for (doc, score) in eval_leaf(&mut leaf.seg, q, &scorers, 1.0).unwrap() {
+                out.insert(leaf.doc_base + doc, score);
+            }
+        }
+        out
+    }
+
+    fn random_wrapper(rng: &mut Rng, q: Query) -> Query {
+        // (RandomApproximationQuery changes nothing here)
+        match rng.below(3) {
+            0 => Query::Boost { query: Box::new(q), boost: rng.below(5) as f32 },
+            1 => Query::ConstantScore(Box::new(q)),
+            _ => q,
+        }
+    }
+
+    fn random_query(rng: &mut Rng) -> Query {
+        if rng.below(5) == 0 {
+            let q = random_query(rng);
+            return random_wrapper(rng, q);
+        }
+        match rng.below(6) {
+            0 => Query::MatchAll,
+            1 => t("body", "a"),
+            2 => t("body", "b"),
+            3 => t("body", "c"),
+            4 => t("body", "d"),
+            _ => random_boolean_query(rng),
+        }
+    }
+
+    fn random_boolean_query(rng: &mut Rng) -> Query {
+        let mut clauses = Vec::new();
+        let mut num_shoulds = 0;
+        for _ in 0..rng.below(5) {
+            // Occur.values(): MUST, FILTER, SHOULD, MUST_NOT
+            let occur = ['+', '#', ' ', '-'][rng.below(4)];
+            if occur == ' ' {
+                num_shoulds += 1;
+            }
+            clauses.push((occur, random_query(rng)));
+        }
+        let msm = if rng.below(2) == 0 { 0 } else { rng.below(num_shoulds + 2) as i32 };
+        let q = bq(clauses, msm);
+        if rng.below(2) == 0 {
+            random_wrapper(rng, q)
+        } else {
+            q
+        }
+    }
+
+    #[test]
+    fn rewrites_keep_hits_and_scores() {
+        let mut rng = Rng(0x0123_4567_89AB_CDEF);
+        let mut docs: Vec<Vec<TestField>> =
+            ["a b c", "", "a b", "b c", "a", "c"].iter().map(|s| vec![text("body", s)]).collect();
+        for _ in 0..10 {
+            let n = rng.below(20);
+            let body: Vec<String> = (0..n).map(|_| ((b'a' + rng.below(4) as u8) as char).to_string()).collect();
+            docs.push(vec![text("body", &body.join(" "))]);
+        }
+        let more = docs.split_off(8);
+        let mut ix = index("msm-rewrites-random", vec![docs, more], 0);
+        let mut matching = 0;
+        for _ in 0..1000 {
+            let q = random_boolean_query(&mut rng);
+            let rewritten: BTreeMap<i32, f32> = ix.hits(&q).into_iter().collect();
+            let plain = unrewritten(ix.reader(), &q);
+            assert_eq!(rewritten.keys().collect::<Vec<_>>(), plain.keys().collect::<Vec<_>>(), "{q:?}");
+            for (doc, expected) in &rewritten {
+                let actual = plain[doc];
+                assert!((expected - actual).abs() <= expected / 100.0, "doc {doc}: {expected} vs {actual} for {q:?}");
+            }
+            if !rewritten.is_empty() {
+                matching += 1;
+            }
+        }
+        assert!(matching > 300, "{matching}");
     }
 }

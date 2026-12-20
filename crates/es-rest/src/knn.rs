@@ -570,7 +570,7 @@ pub(crate) fn translate(
     }
     let filter = match filters.len() {
         0 => None,
-        _ => Some(Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: filters }),
+        _ => Some(Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: filters, minimum_should_match: 0 }),
     };
     if hnsw && filter.is_some() {
         let ty = dv.index_options.as_ref().map_or("hnsw", |io| io.ty.name());
