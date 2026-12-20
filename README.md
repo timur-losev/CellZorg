@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit fb044b0 (YAML run 55), with the `histogram` and `date_histogram` aggregations: fixed and calendar intervals, offsets, fixed-offset time zones, extended and hard bounds, empty buckets, keyed output and sub-aggregations, reduced across shards in Elasticsearch's order, with the same parse and shard errors. The aggregations module's own 641 YAML tests: 54 pass (46 before).*
+*Last updated 2026-12-20, at commit 58f82f3 (YAML run 56), with the cluster state and nodes info APIs: every metric and index filter of `GET /_cluster/state` (metadata with templates, aliases and settings, the routing table and routing nodes, blocks), `GET /_nodes` with its metrics, and the local node as both describe it. Since then, the desired nodes APIs (`_internal/desired_nodes`) are in as well; run 57 will count them.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,002 of 2,595 (38.6%)**, run on 4e221ca against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,029 of 2,595 (39.7%)**, run on 3a505eb against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 115,000 lines of Rust |
+| Code | 7 crates, about 118,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -71,6 +71,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-19 | logsdb index mode | 994 (38.3%) |
 | 2026-12-20 | sub-aggregations | 1001 (38.6%) |
 | 2026-12-20 | histogram and date_histogram | 1002 (38.6%) |
+| 2026-12-20 | cluster state and nodes info | 1029 (39.7%) |
 
 ## Milestones
 
@@ -101,7 +102,7 @@ A single node with one copy of each shard (primaries only).
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers |
-| Cluster APIs | Partial | `GET /`, cluster health. No transport, no second node (M2) |
+| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes. No transport, no second node (M2) |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
@@ -110,8 +111,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The cluster state, nodes info and desired nodes APIs (about 140
-   failing YAML tests use them, mostly in their setup).
+1. The field capabilities API (`_field_caps`, about 40 failing YAML
+   tests).
 2. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
