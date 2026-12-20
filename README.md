@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 190e56e (YAML run 67), with the cat APIs for the master, node attributes, plugins, pending tasks, repositories, snapshots, recovery and allocation, and the shard recovery APIs.*
+*Last updated 2026-12-20, at commit 190e56e (YAML run 67), with the cat APIs for the master, node attributes, plugins, pending tasks, repositories, snapshots, recovery and allocation, and the shard recovery APIs. Since then, node statistics (`GET /_nodes/stats`) are in, which run 68 will count.*
 
 
 
@@ -115,7 +115,7 @@ A single node with one copy of each shard (primaries only).
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers; the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: custom analyzers from index settings, so synonym filters do not read the sets yet |
-| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
+| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation. Missing: nodes, thread pools, field data, circuit breakers, tasks |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
@@ -125,13 +125,13 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The remaining cat APIs (segments, nodes, allocation, recovery, thread
-   pools and the others; about 40 failing YAML tests).
-2. Custom analyzers from index settings (`index.analysis.*`, about 40
-   failing YAML tests), the synonym filters that read synonym sets
-   included.
-3. Node and cluster statistics (`_nodes/stats`, `_cluster/stats`) on top
-   of the index statistics, and the shard request cache.
+1. Custom analyzers from index settings (`index.analysis.*`, about 25
+   failing YAML tests, most of them synonyms tests), the synonym filters
+   that read synonym sets included.
+2. Cluster statistics (`_cluster/stats`) on top of the node statistics,
+   and the shard request cache.
+3. The remaining cat APIs (nodes, thread pools, field data, circuit
+   breakers, tasks), as far as this node can report them truthfully.
 4. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
