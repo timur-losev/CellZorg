@@ -19,6 +19,9 @@
 //     ESWordnetSynonymParser}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/TokenFilterFactory.java
 //     (getChainAwareTokenFilterFactory, getSynonymFilter, IDENTITY_FILTER)
+//   server/src/main/java/org/elasticsearch/index/analysis/{Analysis,ReloadableCustomAnalyzer,
+//     CustomAnalyzerProvider,IndexAnalyzers}.java (getReaderFromIndex, usesResource, reload) and
+//     AnalysisRegistry.reloadAnalyzerInPlace (one analyzer at a time)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getGroups, getAsInt,
 //     getAsBoolean, getAsList, loadFromMap, toString)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (buildFieldType: a
@@ -40,7 +43,10 @@
 //
 // JVM artifacts not carried over: the node-level cache that shares
 // analyzers between indices (behind a feature flag, off in releases), the
-// factories' sharing keys, and reference counting. The circuit breaker
+// factories' sharing keys, and reference counting. A reload builds new
+// analyzers for the index to swap in rather than mutating shared ones in
+// place (ReloadableCustomAnalyzer's components, reload tokens): what each
+// index's searches see after it is the same. The circuit breaker
 // ESSynonymMapBuilder checks while it adds and builds rules guards the
 // JVM heap: this port's map has no such limit.
 
@@ -87,6 +93,33 @@ pub enum AnalysisError {
     /// an exception of another type (`kind`, as Elasticsearch names it),
     /// with the one it wraps
     Wrapped { kind: &'static str, reason: String, cause: Option<Box<AnalysisError>> },
+}
+
+/// What a synonym filter reads its `synonyms_set` rules with
+/// (SynonymsManagementAPIService.getSynonymSetRules over the `.synonyms`
+/// index, as Analysis.getReaderFromIndex calls it).
+pub trait SynonymSetsReader {
+    /// The rules of the sets, those of every set that exists in the order
+    /// the service reads them. A missing set fails (a
+    /// resource_not_found_exception) unless `ignore_missing`, and when no
+    /// set exists.
+    fn rules(&self, sets: &[String], ignore_missing: bool) -> Result<Vec<String>, AnalysisError>;
+}
+
+/// IndexService.IndexCreationContext, as the synonym filters read it.
+#[derive(Clone, Copy)]
+pub enum BuildContext<'a> {
+    /// CREATE_INDEX and METADATA_VERIFICATION: a `synonyms_set` filter has
+    /// no rules (none are read on the master thread)
+    CreateIndex,
+    /// RELOAD_ANALYZERS (a shard's recovery, a reload, the _analyze API):
+    /// the rules are read from the synonyms sets
+    Reload(&'a dyn SynonymSetsReader),
+}
+
+/// Java's AbstractCollection.toString of a set of names: "[a, b]".
+fn set_string(names: &[String]) -> String {
+    format!("[{}]", names.join(", "))
 }
 
 impl AnalysisError {
@@ -678,6 +711,7 @@ impl TokenFilterFactory {
         self,
         tokenizer: Result<&Tokenizer, &AnalysisError>,
         previous: &[TokenFilterFactory],
+        context: BuildContext,
     ) -> Result<TokenFilterFactory, AnalysisError> {
         let Some(factory) = self.synonyms.clone() else { return Ok(self) };
         let chain = tokenizer.map_err(|e| e.reason().to_string()).and_then(|tokenizer| {
@@ -690,7 +724,7 @@ impl TokenFilterFactory {
             }
             Ok(Chain { tokenizer: tokenizer.clone(), filters })
         });
-        let (rules, origin) = factory.rules(&self.name, self.mode)?;
+        let (rules, origin) = factory.rules(&self.name, self.mode, context)?;
         let mut parser = RuleAnalyzer { chain, builder: SynonymMapBuilder::new(true), lenient: factory.lenient };
         let parsed = if factory.wordnet {
             synonym::parse_wordnet(&rules, factory.expand, &mut parser)
@@ -735,10 +769,28 @@ impl TokenFilterFactory {
     }
 }
 
+/// SynonymTokenFilterFactory.MAX_SYNONYM_SETS_PER_FILTER
+const MAX_SYNONYM_SETS_PER_FILTER: usize = 100;
+
 impl SynonymFactory {
+    /// The synonyms sets a `synonyms_set` filter reads (the setting's
+    /// list, a repeated name once: a LinkedHashSet), its resources.
+    fn sets(&self) -> Option<Vec<String>> {
+        if self.source != SynonymsSource::Index {
+            return None;
+        }
+        let mut sets: Vec<String> = Vec::new();
+        for s in get_as_list(&self.settings, "synonyms_set") {
+            if !sets.contains(&s) {
+                sets.push(s);
+            }
+        }
+        Some(sets)
+    }
+
     /// getRulesReader: the rules and their origin, as the build failure
     /// names it.
-    fn rules(&self, name: &str, mode: AnalysisMode) -> Result<(String, String), AnalysisError> {
+    fn rules(&self, name: &str, mode: AnalysisMode, context: BuildContext) -> Result<(String, String), AnalysisError> {
         match self.source {
             SynonymsSource::Inline => {
                 // Analysis.getWordList: a `synonyms_path` comes first
@@ -759,7 +811,36 @@ impl SynonymFactory {
                         "Can't apply [synonyms_set]! Loading synonyms from index is supported only for search time synonyms!",
                     ));
                 }
-                Err(AnalysisError::NotSupported("[synonyms_set] is not supported yet".into()))
+                let sets = self.sets().expect("a synonyms_set filter");
+                if sets.is_empty() {
+                    return Ok((String::new(), format!("empty synonyms_set {}", set_string(&sets))));
+                }
+                if sets.len() > MAX_SYNONYM_SETS_PER_FILTER {
+                    return Err(AnalysisError::iae(format!(
+                        "At most {MAX_SYNONYM_SETS_PER_FILTER} synonym sets may be specified in [synonyms_set]"
+                    )));
+                }
+                match context {
+                    // empty synonyms on index creation and metadata checks
+                    BuildContext::CreateIndex => {
+                        Ok((String::new(), format!("fake empty {} synonyms_set in .synonyms index", set_string(&sets))))
+                    }
+                    // Analysis.getReaderFromIndex: a lenient filter reads
+                    // no rules from sets that fail to load
+                    BuildContext::Reload(reader) => {
+                        let rules = match reader.rules(&sets, self.lenient) {
+                            Ok(rules) => rules,
+                            Err(_) if self.lenient => Vec::new(),
+                            Err(e) => return Err(e),
+                        };
+                        let mut text = String::new();
+                        for rule in rules {
+                            text.push_str(&rule);
+                            text.push('\n');
+                        }
+                        Ok((text, format!("{} synonyms_sets in .synonyms index", set_string(&sets))))
+                    }
+                }
             }
             SynonymsSource::LocalFile => {
                 Err(AnalysisError::NotSupported("[synonyms_path] is not supported yet".into()))
@@ -829,6 +910,9 @@ pub struct NamedAnalyzer {
     /// the components of a CustomAnalyzer (AnalyzerComponentsProvider),
     /// which the _analyze API's explain shows one by one
     pub components: Option<Arc<AnalyzerComponents>>,
+    /// the external resources its filters read (the synonyms sets of
+    /// `synonyms_set` filters), a ReloadableCustomAnalyzer's resources
+    pub resources: Vec<String>,
 }
 
 /// AnalyzerComponents: a custom analyzer's tokenizer and token filters
@@ -856,6 +940,22 @@ impl NamedAnalyzer {
             mode: AnalysisMode::All,
             filter_modes: Vec::new(),
             components: None,
+            resources: Vec::new(),
+        }
+    }
+
+    /// CustomAnalyzerProvider: a custom analyzer for search time only is a
+    /// ReloadableCustomAnalyzer.
+    pub fn reloadable(&self) -> bool {
+        self.mode == AnalysisMode::SearchTime && self.components.is_some()
+    }
+
+    /// ReloadableCustomAnalyzer.usesResource: every one for no resource,
+    /// else whether its filters read it.
+    pub fn uses_resource(&self, resource: Option<&str>) -> bool {
+        match resource {
+            None => true,
+            Some(r) => self.resources.iter().any(|x| x == r),
         }
     }
 
@@ -1020,6 +1120,7 @@ fn custom_chain(
     name: &str,
     s: &ComponentSettings,
     normalizer: bool,
+    context: BuildContext,
 ) -> Result<NamedAnalyzer, AnalysisError> {
     let label = if normalizer { "Custom normalizer" } else { "Custom Analyzer" };
     let (tokenizer_name, tokenizer) = if normalizer {
@@ -1060,6 +1161,7 @@ fn custom_chain(
     let mut mode = AnalysisMode::All;
     let mut filter_modes = Vec::new();
     let mut previous: Vec<TokenFilterFactory> = Vec::new();
+    let mut resources: Vec<String> = Vec::new();
     for filter_name in get_as_list(s, "filter") {
         let Some(factory) = factories.filter(&filter_name) else {
             // CustomNormalizerProvider says "Custom Analyzer" here too
@@ -1071,7 +1173,12 @@ fn custom_chain(
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer [{name}] may not use filter [{filter_name}]")));
         }
-        let factory = factory.chain_aware(Ok(&tokenizer), &previous)?;
+        for set in factory.synonyms.as_ref().and_then(|f| f.sets()).unwrap_or_default() {
+            if !resources.contains(&set) {
+                resources.push(set);
+            }
+        }
+        let factory = factory.chain_aware(Ok(&tokenizer), &previous, context)?;
         previous.push(factory.clone());
         mode = mode.merge(factory.mode)?;
         filter_modes.push((factory.name.clone(), factory.mode));
@@ -1104,6 +1211,7 @@ fn custom_chain(
         mode,
         filter_modes,
         components: Some(Arc::new(components)),
+        resources,
     })
 }
 
@@ -1251,6 +1359,7 @@ pub fn build_custom_analyzer(
     tokenizer: &NameOrDefinition,
     char_filters: &[NameOrDefinition],
     filters: &[NameOrDefinition],
+    context: BuildContext,
 ) -> Result<NamedAnalyzer, AnalysisError> {
     let tokenizer_factory = analyze_component(
         index,
@@ -1270,7 +1379,7 @@ pub fn build_custom_analyzer(
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
         }
-        let factory = factory.chain_aware(created_tokenizer.as_ref(), &factories)?;
+        let factory = factory.chain_aware(created_tokenizer.as_ref(), &factories, context)?;
         factories.push(factory);
     }
     // CustomAnalyzer.createComponents: each factory's create()
@@ -1304,7 +1413,20 @@ pub fn build_custom_analyzer(
         mode: AnalysisMode::All,
         filter_modes: factories.iter().map(|f| (f.name.clone(), f.mode)).collect(),
         components: Some(Arc::new(components)),
+        resources: Vec::new(),
     })
+}
+
+/// IndexAnalyzers.reload's outcome.
+pub struct Reloaded {
+    /// the analyzers that use the resource
+    pub names: Vec<String>,
+    /// the analyzers with those that were rebuilt swapped in: None when none
+    /// was (a preview, or the first failed)
+    pub analyzers: Option<IndexAnalyzers>,
+    /// the failure of the analyzer that failed to rebuild; the ones after it
+    /// were not rebuilt, the ones before it were
+    pub failure: Option<AnalysisError>,
 }
 
 /// The analyzers and normalizers of an index (IndexAnalyzers): those its
@@ -1342,27 +1464,8 @@ impl IndexAnalyzers {
         if analysis.is_empty() {
             return Ok(IndexAnalyzers::default());
         }
-        // buildCharFilterFactories, buildTokenizerFactories,
-        // buildTokenFilterFactories, buildAnalyzerFactories,
-        // buildNormalizerFactories: every definition is built
-        // no char filter type is ported: a definition fails once its type
-        // is known
-        for (name, s) in java_order(get_groups(&analysis, INDEX_ANALYSIS_CHAR_FILTER)?) {
-            let kind = component_type(Component::CharFilter, &name, &s)?;
-            return Err(not_supported(Component::CharFilter, &kind));
-        }
-        let char_filters = BTreeMap::new();
-        let mut tokenizers = BTreeMap::new();
-        for (name, s) in java_order(get_groups(&analysis, INDEX_ANALYSIS_TOKENIZER)?) {
-            let kind = component_type(Component::Tokenizer, &name, &s)?;
-            tokenizers.insert(name.clone(), tokenizer_factory(&kind, &name, &s)?);
-        }
-        let mut filters = BTreeMap::new();
-        for (name, s) in java_order(get_groups(&analysis, INDEX_ANALYSIS_FILTER)?) {
-            let kind = component_type(Component::Filter, &name, &s)?;
-            filters.insert(name.clone(), filter_factory(&kind, &name, &s)?);
-        }
-        let factories = Factories { char_filters, tokenizers, filters };
+        let factories = Self::factories(&analysis)?;
+        let context = BuildContext::CreateIndex;
 
         let analyzer_settings = java_order(get_groups(&analysis, INDEX_ANALYSIS_ANALYZER)?);
         // buildMapping(ANALYZER): a definition without a type needs a
@@ -1394,7 +1497,7 @@ impl IndexAnalyzers {
         let mut analyzers = HashMap::new();
         for (name, s) in &analyzer_settings {
             let analyzer = match get(s, "type").as_deref() {
-                None | Some("custom") => custom_chain(&factories, name, s, false)?,
+                None | Some("custom") => custom_chain(&factories, name, s, false, context)?,
                 Some(kind) => analyzer_of_type(kind, name, s)?,
             };
             analyzers.insert(name.clone(), Arc::new(analyzer));
@@ -1403,7 +1506,7 @@ impl IndexAnalyzers {
         let mut whitespace_normalizers = HashMap::new();
         for (name, s) in &normalizer_settings {
             let normalizer = match get(s, "type").as_deref() {
-                None | Some("custom") => custom_chain(&factories, name, s, true)?,
+                None | Some("custom") => custom_chain(&factories, name, s, true, context)?,
                 // LowercaseNormalizerProvider
                 Some(_) => lowercase_normalizer(name),
             };
@@ -1431,6 +1534,75 @@ impl IndexAnalyzers {
             return Err(AnalysisError::iae(format!("analyzer name must not start with '_'. got \"{name}\"")));
         }
         Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis })
+    }
+
+    /// buildCharFilterFactories, buildTokenizerFactories,
+    /// buildTokenFilterFactories: every definition is built.
+    fn factories(analysis: &BTreeMap<String, SettingValue>) -> Result<Factories, AnalysisError> {
+        // no char filter type is ported: a definition fails once its type
+        // is known
+        for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_CHAR_FILTER)?) {
+            let kind = component_type(Component::CharFilter, &name, &s)?;
+            return Err(not_supported(Component::CharFilter, &kind));
+        }
+        let char_filters = BTreeMap::new();
+        let mut tokenizers = BTreeMap::new();
+        for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_TOKENIZER)?) {
+            let kind = component_type(Component::Tokenizer, &name, &s)?;
+            tokenizers.insert(name.clone(), tokenizer_factory(&kind, &name, &s)?);
+        }
+        let mut filters = BTreeMap::new();
+        for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_FILTER)?) {
+            let kind = component_type(Component::Filter, &name, &s)?;
+            filters.insert(name.clone(), filter_factory(&kind, &name, &s)?);
+        }
+        Ok(Factories { char_filters, tokenizers, filters })
+    }
+
+    /// IndexAnalyzers.reload: the reloadable analyzers that use `resource`
+    /// (all of them for none), in the order the analyzers map iterates them,
+    /// and unless `preview` each rebuilt in turn
+    /// (AnalysisRegistry.reloadAnalyzerInPlace; RELOAD_ANALYZERS: their
+    /// synonyms sets read with `sets`) until one fails.
+    pub fn reload(&self, resource: Option<&str>, preview: bool, sets: &dyn SynonymSetsReader) -> Reloaded {
+        let candidates: Vec<&str> = self
+            .analyzers
+            .iter()
+            .filter(|(_, a)| a.reloadable() && a.uses_resource(resource))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let names: Vec<String> = core_codec_lucene::java_hash::hash_map_order(&candidates)
+            .into_iter()
+            .map(|i| candidates[i].to_string())
+            .collect();
+        let mut out = Reloaded { names, analyzers: None, failure: None };
+        if out.names.is_empty() || preview {
+            return out;
+        }
+        let built = Self::factories(&self.settings)
+            .and_then(|f| Ok((f, get_groups(&self.settings, INDEX_ANALYSIS_ANALYZER)?)));
+        let (factories, groups) = match built {
+            Ok(b) => b,
+            Err(e) => {
+                out.failure = Some(e);
+                return out;
+            }
+        };
+        let mut reloaded = self.clone();
+        for name in &out.names {
+            let s = groups.get(name).expect("a configured analyzer has settings");
+            match custom_chain(&factories, name, s, false, BuildContext::Reload(sets)) {
+                Ok(analyzer) => {
+                    reloaded.analyzers.insert(name.clone(), Arc::new(analyzer));
+                    out.analyzers = Some(reloaded.clone());
+                }
+                Err(e) => {
+                    out.failure = Some(e);
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// The index's analysis settings (`index.analysis.*`).
@@ -1564,6 +1736,7 @@ fn lowercase_normalizer(name: &str) -> NamedAnalyzer {
         mode: AnalysisMode::All,
         filter_modes: Vec::new(),
         components: None,
+        resources: Vec::new(),
     }
 }
 
@@ -1680,6 +1853,80 @@ mod tests {
                 "synonym requires either `synonyms`, `synonyms_set` or `synonyms_path` to be configured".into()
             )
         );
+    }
+
+    /// Synonyms sets by name.
+    struct Sets(Vec<(&'static str, Vec<&'static str>)>);
+
+    impl SynonymSetsReader for Sets {
+        fn rules(&self, sets: &[String], ignore_missing: bool) -> Result<Vec<String>, AnalysisError> {
+            let missing = sets.iter().filter(|s| !self.0.iter().any(|(n, _)| n == s)).count();
+            if missing == sets.len() || (missing > 0 && !ignore_missing) {
+                return Err(AnalysisError::Wrapped { kind: "resource_not_found_exception", reason: "not found".into(), cause: None });
+            }
+            Ok(self.0.iter().filter(|(n, _)| sets.iter().any(|s| s == n)).flat_map(|(_, r)| r.iter().map(|r| r.to_string())).collect())
+        }
+    }
+
+    #[test]
+    fn synonyms_sets_load_when_analyzers_reload() {
+        let list = |v: &[&str]| SettingValue::List(v.iter().map(|s| s.to_string()).collect());
+        let mut s = settings(&[
+            ("index.analysis.analyzer.a.tokenizer", "whitespace"),
+            ("index.analysis.analyzer.b.tokenizer", "whitespace"),
+            ("index.analysis.analyzer.c.tokenizer", "whitespace"),
+            ("index.analysis.filter.s.type", "synonym"),
+            ("index.analysis.filter.s.updateable", "true"),
+            ("index.analysis.filter.t.type", "synonym_graph"),
+            ("index.analysis.filter.t.updateable", "true"),
+            ("index.analysis.filter.t.lenient", "false"),
+        ]);
+        s.insert("index.analysis.analyzer.a.filter".into(), list(&["s"]));
+        s.insert("index.analysis.analyzer.b.filter".into(), list(&["t"]));
+        s.insert("index.analysis.filter.s.synonyms_set".into(), list(&["one", "two", "one"]));
+        s.insert("index.analysis.filter.t.synonyms_set".into(), SettingValue::Str("two".into()));
+        // created without the sets' rules
+        let ia = IndexAnalyzers::build(&s, "i").unwrap();
+        let Resolved::Found(a) = ia.get("a") else { panic!() };
+        assert_eq!(tokens(&a, "hi"), ["hi"]);
+        assert_eq!(a.resources, ["one", "two"]);
+        assert!(a.reloadable());
+        let Resolved::Found(c) = ia.get("c") else { panic!() };
+        assert!(!c.reloadable());
+
+        let sets = Sets(vec![("one", vec!["hi, hello"]), ("two", vec!["bye => ciao"])]);
+        let r = ia.reload(Some("none"), false, &sets);
+        assert!(r.names.is_empty() && r.analyzers.is_none() && r.failure.is_none());
+        let r = ia.reload(Some("two"), true, &sets);
+        assert_eq!(r.names, ["a", "b"]);
+        assert!(r.analyzers.is_none() && r.failure.is_none());
+        let r = ia.reload(Some("one"), false, &sets);
+        assert_eq!(r.names, ["a"]);
+        assert!(r.failure.is_none());
+        let reloaded = r.analyzers.unwrap();
+        let Resolved::Found(a) = reloaded.get("a") else { panic!() };
+        assert_eq!(tokens(&a, "hi bye"), ["hi", "hello", "ciao"]);
+        let Resolved::Found(b) = reloaded.get("b") else { panic!() };
+        assert_eq!(tokens(&b, "bye"), ["bye"]);
+        // a lenient filter reads no rules from sets that fail to load; a
+        // strict one fails
+        let one = Sets(vec![("one", vec!["hi, hey"])]);
+        let r = ia.reload(Some("one"), false, &one);
+        let Resolved::Found(a) = r.analyzers.unwrap().get("a") else { panic!() };
+        assert_eq!(tokens(&a, "hi"), ["hi", "hey"]);
+        // the analyzers before the one that fails keep their rebuild
+        let r = ia.reload(None, false, &one);
+        assert_eq!(r.names, ["a", "b"]);
+        assert!(r.failure.is_some());
+        let Resolved::Found(a) = r.analyzers.unwrap().get("a") else { panic!() };
+        assert_eq!(tokens(&a, "hi"), ["hi", "hey"]);
+        let r = ia.reload(Some("two"), false, &Sets(vec![("two", vec!["x, y"])]));
+        assert!(r.failure.is_none());
+        // a lenient filter loads nothing from sets that fail to load
+        let r = r.analyzers.unwrap().reload(Some("two"), false, &Sets(vec![]));
+        assert!(r.failure.is_some());
+        let Resolved::Found(a) = r.analyzers.unwrap().get("a") else { panic!() };
+        assert_eq!(tokens(&a, "hi x"), ["hi", "x"]);
     }
 
     #[test]

@@ -10,7 +10,11 @@
 //   action/synonyms/{AbstractSynonymsPagedResultAction,SynonymUpdateResponse}.java and the
 //     Transport*Action.java of each API
 //   rest/action/synonyms/Rest*.java (routes and parameters)
-//   action/admin/indices/analyze/{TransportReloadAnalyzersAction,ReloadAnalyzersResponse}.java
+//   action/admin/indices/analyze/{TransportReloadAnalyzersAction,ReloadAnalyzersResponse,
+//     ReloadAnalyzersRequest}.java, rest/action/admin/indices/RestReloadAnalyzersAction.java
+//   rest/action/RestActions.java (buildBroadcastShardsHeader),
+//     action/support/DefaultShardOperationFailedException.java (toXContent)
+//   indices/IndicesService.java (the beforeIndexShardRecovery listener)
 //   action/support/broadcast/node/TransportBroadcastByNodeAction.java (shard counts)
 //   action/admin/indices/create/AutoCreateAction.java (buildSystemIndexUpdateRequest)
 //   indices/SystemIndexDescriptor.java (DEFAULT_SETTINGS)
@@ -33,23 +37,26 @@
 //   only): the filters aggregation is not ported.
 // - The wait for a green `.synonyms` (30s) before analyzers reload: the
 //   index is green as soon as this node created it.
-// - Analyzer reloads: no analyzer here uses an updateable synonym filter,
-//   so a reload has no details; its _shards count what
-//   TransportReloadAnalyzersAction targets over the open indices "*"
-//   expands to (one copy per node per index; an unassigned copy counts as
-//   unavailable).
+// - Analyzer reloads: TransportReloadAnalyzersAction's shard operation runs
+//   once per index (one copy per node per index; an unassigned replica
+//   counts as an unavailable copy).
+// - The rules a synonym filter reads (getSynonymSetRules over a point in
+//   time): searches of the one-shard index sorted by rule id then _doc
+//   (the _shard_doc tiebreak of a single shard), paged with search_after,
+//   the fields read from _source (the values fetched fields give).
 //
-// JVM artifacts: the listener chains and the PIT-based loader of synonym
-// filters (no filter reads sets here yet).
+// JVM artifacts: the listener chains, the point in time kept open across
+// the pages, and the futures a synonym filter blocks on.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use es_codec::index_metadata::AliasMetadata;
+use es_data::analysis::{AnalysisError, SynonymSetsReader};
 use es_data::json::{parse as parse_json, JVal, Node as JNode};
 use es_index::engine::DocResult;
 use es_index::errors::EsException;
-use es_index::indices::{CreateIndexRequest, IndexService};
+use es_index::indices::{CreateIndexRequest, IndexService, ShardStartHook};
 use es_index::settings::SettingRaw;
 use serde_json::{json, Value};
 
@@ -84,6 +91,8 @@ const MAX_SYNONYMS_RESULTS: i64 = 10_000;
 const DELETE_BATCH_SIZE: usize = 1000;
 /// Build.current().version(): the version this node states
 const BUILD_VERSION: &str = "9.6.0";
+/// SynonymsManagementAPIService.PIT_BATCH_SIZE
+const PIT_BATCH_SIZE: usize = 10_000;
 
 /// A synonym rule (SynonymRule): its id defaults to a base64 UUID.
 #[derive(Debug, Clone, PartialEq)]
@@ -400,6 +409,99 @@ fn ensure_index(node: &Node) -> Result<(), EsException> {
     }
 }
 
+/// Java's AbstractCollection.toString of a HashSet of names: "[a, b]" in
+/// the order the set iterates them.
+fn hash_set_string(names: &[String]) -> String {
+    let keys: Vec<&str> = names.iter().map(String::as_str).collect();
+    let order = core_codec_lucene::java_hash::hash_map_order(&keys);
+    format!("[{}]", order.into_iter().map(|i| keys[i]).collect::<Vec<_>>().join(", "))
+}
+
+/// A failure reading synonyms sets as a synonym filter sees it.
+fn rules_failure(e: EsException) -> AnalysisError {
+    AnalysisError::IllegalState(format!("synonyms sets could not be loaded: {}", e.reason))
+}
+
+/// getSynonymSetRules(Set, ignoreMissing) over this node's `.synonyms`:
+/// what synonym filters read their `synonyms_set` rules with.
+pub struct IndexSynonymSets<'a>(pub &'a Node);
+
+impl SynonymSetsReader for IndexSynonymSets<'_> {
+    fn rules(&self, sets: &[String], ignore_missing: bool) -> Result<Vec<String>, AnalysisError> {
+        let node = self.0;
+        // DelegatingIndexNotFoundActionListener: no index, no set
+        let not_found = |reason: String| AnalysisError::Wrapped { kind: "resource_not_found_exception", reason, cause: None };
+        let requested = format!("[{}]", sets.join(", "));
+        if synonyms_index(node).is_none() {
+            return Err(not_found(format!("synonyms sets {requested} not found")));
+        }
+        // checkExistingSetsThenFetchRules: one query for the sets that exist
+        let response = search(
+            node,
+            json!({
+                "query": {"bool": {"must": [{"terms": {SET_FIELD: sets}}], "filter": [{"term": {TYPE_FIELD: SET_TYPE}}]}},
+                "size": sets.len(),
+                "_source": [SET_FIELD]
+            }),
+        )
+        .map_err(rules_failure)?;
+        let existing: Vec<String> =
+            hits(&response).iter().filter_map(|h| h["_source"][SET_FIELD].as_str().map(str::to_string)).collect();
+        let missing: Vec<String> = sets.iter().filter(|s| !existing.contains(s)).cloned().collect();
+        if !missing.is_empty() {
+            if existing.is_empty() {
+                return Err(not_found(format!("synonyms sets {requested} not found")));
+            }
+            if !ignore_missing {
+                return Err(not_found(format!("synonyms sets {} not found", hash_set_string(&missing))));
+            }
+        }
+        // fetchPagesWithPit: the rules by id, at most max_synonym_rules
+        let max = node.indices_service().map_err(rules_failure)?.cluster_settings().max_synonym_rules().max(0) as usize;
+        let mut rules = Vec::new();
+        let mut after: Option<Value> = None;
+        loop {
+            let mut body = json!({
+                "query": {"bool": {"must": [{"terms": {SET_FIELD: existing}}], "filter": [{"term": {TYPE_FIELD: RULE_TYPE}}]}},
+                "size": PIT_BATCH_SIZE,
+                "sort": [{ID_FIELD: {"order": "asc"}}, {"_doc": {"order": "asc"}}],
+                "track_total_hits": true,
+                "_source": [SYNONYMS_FIELD]
+            });
+            if let Some(a) = &after {
+                body["search_after"] = a.clone();
+            }
+            let response = search(node, body).map_err(rules_failure)?;
+            let page = hits(&response);
+            let Some(last) = page.last() else { break };
+            for hit in page {
+                rules.push(hit["_source"][SYNONYMS_FIELD].as_str().unwrap_or_default().to_string());
+                if rules.len() >= max {
+                    return Ok(rules);
+                }
+            }
+            after = Some(last["sort"].clone());
+        }
+        Ok(rules)
+    }
+}
+
+/// The beforeIndexShardRecovery listener of this node: an index's shards
+/// load the synonyms sets of its search analyzers before they recover. Run
+/// now for the indices the node started with (their shards recovered
+/// before this node could search `.synonyms`).
+pub fn install(node: &Arc<Node>) {
+    let Some(indices) = node.indices.clone() else { return };
+    let weak = Arc::downgrade(node);
+    let hook: ShardStartHook = Arc::new(move |svc: &IndexService| {
+        let Some(node) = weak.upgrade() else { return Ok(()) };
+        svc.reload_search_analyzers(None, false, &IndexSynonymSets(&node)).map(|_| ())
+    });
+    for (index, e) in indices.set_shard_start_hook(hook) {
+        eprintln!("[{index}] its shards recovered without the synonyms sets of its search analyzers: {}", e.reason);
+    }
+}
+
 /// A search on `.synonyms` sent with the synonyms origin: the response.
 fn search(node: &Node, body: Value) -> Result<Value, EsException> {
     let req = RestRequest::internal("POST", &format!("/{ALIAS}/_search"), &[("index", ALIAS)], Some(body.to_string()), ORIGIN);
@@ -579,25 +681,142 @@ fn bulk_update_set(node: &Node, set: &str, rules: &[Rule]) -> Result<(), EsExcep
     }
 }
 
-/// The reload of the analyzers that use a set (ReloadAnalyzersRequest(set,
-/// preview, "*")): ReloadAnalyzersResponse's XContent.
-fn reload_analyzers(node: &Node) -> Result<String, EsException> {
-    let project = Project::from_node(node)?;
-    let names = concrete_index_names(&project, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED, true, &["*".to_string()])?;
-    let (mut total, mut successful) = (0, 0);
+/// TransportReloadAnalyzersAction's outcome (ReloadAnalyzersResponse).
+#[derive(Default)]
+struct Reload {
+    total: u32,
+    successful: u32,
+    /// the shard operations that failed: index, shard, failure
+    failures: Vec<(String, u32, EsException)>,
+    /// by index, the analyzers reloaded (those that would be on a preview)
+    details: Vec<(String, Vec<String>)>,
+}
+
+/// TransportReloadAnalyzersAction over concrete indices: on each index, the
+/// shard operation (MapperService.reloadSearchAnalyzers) of the first copy
+/// on each node: this node's, and an unassigned replica as a copy on no
+/// node, which counts as unavailable. An index's details are kept when it
+/// reloaded an analyzer, or when the request names no resource.
+fn reload(node: &Node, resource: Option<&str>, preview: bool, names: &[String]) -> Reload {
+    let sets = IndexSynonymSets(node);
+    let mut out = Reload::default();
     for name in names {
-        let Some(Resolved::Managed(svc)) = node.resolve(&name) else {
+        let Some(Resolved::Managed(svc)) = node.resolve(name) else {
             continue;
         };
-        // TransportReloadAnalyzersAction.shards: per index, the first copy
-        // on each node; the unassigned replicas share a null node
-        total += 1;
-        successful += 1;
+        out.total += 1;
         if svc.number_of_replicas() > 0 {
-            total += 1;
+            out.total += 1;
+        }
+        match svc.reload_search_analyzers(resource, preview, &sets) {
+            Ok(analyzers) => {
+                out.successful += 1;
+                if !analyzers.is_empty() || resource.is_none() {
+                    out.details.push((name.clone(), analyzers));
+                }
+            }
+            Err(e) => out.failures.push((name.clone(), 0, e)),
         }
     }
-    Ok(format!(r#"{{"_shards":{{"total":{total},"successful":{successful},"failed":0}},"reload_details":[]}}"#))
+    out
+}
+
+impl Reload {
+    /// ReloadAnalyzersResponse's XContent: the broadcast shards header
+    /// (buildBroadcastShardsHeader), then the details by index in the order
+    /// the HashMap of details iterates them, each with its analyzers and
+    /// node ids as their HashSets iterate them.
+    fn json(&self, node_id: &str) -> String {
+        let failures = if self.failures.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = self
+                .failures
+                .iter()
+                .map(|(index, shard, e)| {
+                    format!(
+                        r#"{{"shard":{shard},"index":{},"status":"{}","reason":{{{}}}}}"#,
+                        string(index),
+                        crate::index_block::status_name(e.status),
+                        crate::rest::exception_fields(e, false)
+                    )
+                })
+                .collect();
+            format!(r#","failures":[{}]"#, items.join(","))
+        };
+        let keys: Vec<&str> = self.details.iter().map(|(i, _)| i.as_str()).collect();
+        let details: Vec<String> = core_codec_lucene::java_hash::hash_map_order(&keys)
+            .into_iter()
+            .map(|i| {
+                let (index, analyzers) = &self.details[i];
+                let names: Vec<&str> = analyzers.iter().map(String::as_str).collect();
+                let names: Vec<String> =
+                    core_codec_lucene::java_hash::hash_map_order(&names).into_iter().map(|j| string(names[j])).collect();
+                format!(
+                    r#"{{"index":{},"reloaded_analyzers":[{}],"reloaded_node_ids":[{}]}}"#,
+                    string(index),
+                    names.join(","),
+                    string(node_id)
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"_shards":{{"total":{},"successful":{},"failed":{}{failures}}},"reload_details":[{}]}}"#,
+            self.total,
+            self.successful,
+            self.failures.len(),
+            details.join(",")
+        )
+    }
+}
+
+/// The open indices "*" expands to (ReloadAnalyzersRequest(set, preview,
+/// "*") with its default options).
+fn all_open_indices(node: &Node) -> Result<Vec<String>, EsException> {
+    let project = Project::from_node(node)?;
+    concrete_index_names(&project, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED, true, &["*".to_string()])
+}
+
+/// The reload of the analyzers that use a set: ReloadAnalyzersResponse's
+/// XContent.
+fn reload_analyzers(node: &Node, set: &str) -> Result<String, EsException> {
+    let names = all_open_indices(node)?;
+    Ok(reload(node, Some(set), false, &names).json(node.indices_service()?.node_id()))
+}
+
+/// GET|POST /{index}/_reload_search_analyzers: RestReloadAnalyzersAction,
+/// TransportReloadAnalyzersAction (BroadcastRequest's options: open
+/// indices, closed ones forbidden).
+pub fn reload_search_analyzers(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let resource = req.param("resource");
+    let preview = req.param_as_bool("preview", false)?;
+    let expressions = crate::indices_options::split_string_by_comma(&req.param("index").unwrap_or_default());
+    let options = IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED)?;
+    req.finish_prepare()?;
+    let project = Project::from_node(node)?;
+    let names = concrete_index_names(&project, options, true, &expressions)?;
+    let outcome = reload(node, resource.as_deref(), preview, &names);
+    Ok(Response::json(200, outcome.json(node.indices_service()?.node_id())))
+}
+
+/// Whether reopening indices loads the synonyms sets of their search
+/// analyzers: the failure of the first that would not (its shards would
+/// fail to start, which this node does not model).
+pub fn check_shards_can_start(node: &Node, names: &[String]) -> Result<(), EsException> {
+    for name in names {
+        let Some(Resolved::Managed(svc)) = node.resolve(name) else { continue };
+        if !svc.is_closed() {
+            continue;
+        }
+        let analysis = es_index::settings::index_analyzers(&svc.metadata().settings, name)?;
+        if let Some(e) = analysis.reload(None, false, &IndexSynonymSets(node)).failure {
+            return Err(EsException::not_supported(format!(
+                "an index whose shards fail to start is not supported yet: the search analyzers of [{name}] fail to load: {}",
+                es_index::settings::analysis_exception(e).reason
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// UpdateSynonymsResultStatus
@@ -608,15 +827,17 @@ enum Status {
     Deleted,
 }
 
-/// SynonymUpdateResponse (with RestToXContentListener's status).
-fn update_response(node: &Node, status: Status, reload: bool) -> Result<Response, EsException> {
+/// SynonymUpdateResponse (with RestToXContentListener's status): with the
+/// reload of the analyzers that use the set, unless the request asked for
+/// no refresh.
+fn update_response(node: &Node, status: Status, set: &str, reload: bool) -> Result<Response, EsException> {
     let result = match status {
         Status::Created => "created",
         Status::Updated => "updated",
         Status::Deleted => "deleted",
     };
     let body = if reload {
-        format!(r#"{{"result":"{result}","reload_analyzers_details":{}}}"#, reload_analyzers(node)?)
+        format!(r#"{{"result":"{result}","reload_analyzers_details":{}}}"#, reload_analyzers(node, set)?)
     } else {
         format!(r#"{{"result":"{result}"}}"#)
     };
@@ -652,7 +873,7 @@ pub fn put_synonym(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     check_rule_count(node, rules.len() as i64)?;
     let created = delete_set_objects(node, &set)? == 0;
     bulk_update_set(node, &set, &rules)?;
-    update_response(node, if created { Status::Created } else { Status::Updated }, refresh)
+    update_response(node, if created { Status::Created } else { Status::Updated }, &set, refresh)
 }
 
 /// addToSynonymsSet: a get (not a search, which may be stale) decides
@@ -666,7 +887,7 @@ fn add_to_set(node: &Node, set: &str, rules: &[Rule], refresh: bool) -> Result<R
     let existing = if exists { count_rules(node, set, None)? } else { 0 };
     check_rule_count(node, existing + rules.len() as i64)?;
     bulk_update_set(node, set, rules)?;
-    update_response(node, if exists { Status::Updated } else { Status::Created }, refresh)
+    update_response(node, if exists { Status::Updated } else { Status::Created }, set, refresh)
 }
 
 /// The rules of a set (all but `except`), by a search counting its hits.
@@ -807,13 +1028,23 @@ pub fn get_synonyms_sets(node: &Node, req: &RestRequest) -> Result<Response, EsE
     Ok(Response::json(200, format!(r#"{{"count":{},"results":[{}]}}"#, sets.len(), results.join(","))))
 }
 
-/// DELETE /_synonyms/{id}: deleteSynonymsSet (refused while an index's
-/// analyzers use the set: never here, no analyzer reads sets yet).
+/// DELETE /_synonyms/{id}: deleteSynonymsSet, refused while an index's
+/// analyzers use the set (a preview of their reload names them).
 pub fn delete_synonym(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let set = req.param("id").unwrap_or_default();
     req.finish_prepare()?;
     if set.is_empty() {
         return Err(EsException::validation(&["synonyms set must be specified".to_string()]));
+    }
+    let names = all_open_indices(node)?;
+    let preview = reload(node, Some(&set), true, &names);
+    if !preview.details.is_empty() {
+        let indices: Vec<String> = preview.details.iter().map(|(i, _)| i.clone()).collect();
+        let listed = hash_set_string(&indices);
+        return Err(EsException::illegal_argument(format!(
+            "synonyms set [{set}] cannot be deleted as it is used in the following indices: {}",
+            &listed[1..listed.len() - 1]
+        )));
     }
     if delete_set_objects(node, &set)? == 0 {
         return Err(set_not_found(&set));
@@ -846,7 +1077,7 @@ pub fn put_synonym_rule(node: &Node, req: &RestRequest) -> Result<Response, EsEx
     check_rule_count(node, size + 1)?;
     let outcomes = bulk(node, vec![rule_item(&set, &rule)], RefreshPolicy::Immediate)?;
     let created = matches!(&outcomes[0].result, Ok((r, _)) if r.result == DocResult::Created);
-    update_response(node, if created { Status::Created } else { Status::Updated }, refresh)
+    update_response(node, if created { Status::Created } else { Status::Updated }, &set, refresh)
 }
 
 /// GET /_synonyms/{set_id}/{rule_id}: getSynonymRule.
@@ -881,7 +1112,7 @@ pub fn delete_synonym_rule(node: &Node, req: &RestRequest) -> Result<Response, E
             check_set_exists(node, &set)?;
             Err(resource_not_found(format!("synonym rule [{rule_id}] not found on synonyms set [{set}]")))
         }
-        _ => update_response(node, Status::Deleted, refresh),
+        _ => update_response(node, Status::Deleted, &set, refresh),
     }
 }
 

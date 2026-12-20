@@ -89,7 +89,7 @@ fn ensure_managed(node: &Node, names: &[String], what: &str) -> Result<(), EsExc
 }
 
 /// RestStatus.name() of an error status.
-fn status_name(status: u16) -> &'static str {
+pub(crate) fn status_name(status: u16) -> &'static str {
     match status {
         400 => "BAD_REQUEST",
         401 => "UNAUTHORIZED",

@@ -13,6 +13,9 @@
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex, stats,
 //     statsByIndex, statsByShard, OldShardsStats.beforeIndexShardClosed)
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (reloadSearchAnalyzers),
+//     index/analysis/AnalysisRegistry.java (reloadAnalyzerInPlace), and the load of search analyzers
+//     before a shard recovers (IndicesService's beforeIndexShardRecovery listener)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java
@@ -846,6 +849,42 @@ impl IndexService {
         Ok(())
     }
 
+    /// MapperService.reloadSearchAnalyzers: the names of the reloadable
+    /// search analyzers that use `resource` (every one for none), rebuilt
+    /// with the synonyms sets `sets` reads unless `preview`. The index's
+    /// mapping and its shards' engines take the rebuilt analyzers (the
+    /// in-place reload of ReloadableCustomAnalyzer, which every reference
+    /// to the analyzer observes).
+    pub fn reload_search_analyzers(
+        &self,
+        resource: Option<&str>,
+        preview: bool,
+        sets: &dyn es_data::analysis::SynonymSetsReader,
+    ) -> Result<Vec<String>, EsException> {
+        let current = self.mapping().analysis.clone();
+        let outcome = current.reload(resource, preview, sets);
+        if let Some(reloaded) = outcome.analyzers {
+            let reloaded = Arc::new(reloaded);
+            let mapping = {
+                let mut guard = self.mapping.write().unwrap();
+                let mut mapping = (*guard.0).clone();
+                mapping.analysis = reloaded;
+                let mapping = Arc::new(mapping);
+                guard.0 = mapping.clone();
+                mapping
+            };
+            for id in 0..self.number_of_shards() {
+                if let Ok(mut shard) = self.shard(id) {
+                    shard.engine.set_mapping(mapping.clone());
+                }
+            }
+        }
+        match outcome.failure {
+            Some(e) => Err(crate::settings::analysis_exception(e)),
+            None => Ok(outcome.names),
+        }
+    }
+
     /// Take a merged mapping and the index metadata that records it.
     fn apply_mapping(&self, mapping: Mapping, metadata: IndexMetadata) -> Result<(), BoxErr> {
         let source = match &metadata.mapping {
@@ -1235,7 +1274,14 @@ pub struct IndicesService {
     /// OldShardsStats index event listener)
     old_shards_stats: Mutex<OldShardsStats>,
     stopped: AtomicBool,
+    /// what loads an index's search-time resources once its shards start
+    shard_start_hook: RwLock<Option<ShardStartHook>>,
 }
+
+/// IndicesService's beforeIndexShardRecovery listener: what an index's
+/// shards do before they recover (MapperService.reloadSearchAnalyzers with
+/// no resource: the synonyms sets of its search analyzers are read).
+pub type ShardStartHook = Arc<dyn Fn(&IndexService) -> Result<(), EsException> + Send + Sync>;
 
 /// Why an index of the cluster state is not reopened as a writable primary
 /// here (it is then served read-only).
@@ -1403,9 +1449,45 @@ impl IndicesService {
             cluster_settings: RwLock::new(cluster_settings),
             old_shards_stats: Mutex::new(OldShardsStats::default()),
             stopped: AtomicBool::new(false),
+            shard_start_hook: RwLock::new(None),
         };
         svc.write_node_metadata(oldest)?;
         Ok(Arc::new(svc))
+    }
+
+    /// Install what an index's shards run before they recover, and run it
+    /// for the open indices whose shards recovered as the node started: the
+    /// failures, by index (their shards serve without what failed to load).
+    pub fn set_shard_start_hook(&self, hook: ShardStartHook) -> Vec<(String, EsException)> {
+        *self.shard_start_hook.write().unwrap() = Some(hook);
+        let mut failures = Vec::new();
+        for svc in self.all() {
+            if let Err(e) = self.run_shard_start_hook(&svc) {
+                failures.push((svc.name().to_string(), e));
+            }
+        }
+        failures
+    }
+
+    /// The shard-start hook of an open index.
+    fn run_shard_start_hook(&self, svc: &IndexService) -> Result<(), EsException> {
+        if svc.is_closed() {
+            return Ok(());
+        }
+        let hook = self.shard_start_hook.read().unwrap().clone();
+        match hook {
+            Some(hook) => hook(svc),
+            None => Ok(()),
+        }
+    }
+
+    /// The failure of a new index whose shards could not start: a shard
+    /// that fails to start is not modelled here.
+    fn shards_failed_to_start(name: &str, e: EsException) -> EsException {
+        EsException::not_supported(format!(
+            "an index whose shards fail to start is not supported yet: the search analyzers of [{name}] fail to load: {}",
+            e.reason
+        ))
     }
 
     /// The metadata's cluster settings.
@@ -1948,6 +2030,14 @@ impl IndicesService {
             Ok(svc) => {
                 let svc = Arc::new(svc);
                 self.indices.write().unwrap().insert(req.name.clone(), svc.clone());
+                drop(gateway);
+                // the shards' recovery loads the search analyzers' resources;
+                // a shard that cannot is a failed shard in Elasticsearch,
+                // which this node does not model: the index goes again
+                if let Err(e) = self.run_shard_start_hook(&svc) {
+                    let _ = self.delete_index(&req.name);
+                    return Err(Self::shards_failed_to_start(&req.name, e));
+                }
                 Ok(svc)
             }
             Err(e) => {
@@ -2404,6 +2494,12 @@ impl IndicesService {
             svc.closed_shards.lock().unwrap().clear();
         }
         self.reassign(&mut gateway, &targets, opened)?;
+        drop(gateway);
+        for target in &targets {
+            if let Some(svc) = self.get(target.name()) {
+                self.run_shard_start_hook(&svc).map_err(|e| Self::shards_failed_to_start(target.name(), e))?;
+            }
+        }
         Ok(true)
     }
 

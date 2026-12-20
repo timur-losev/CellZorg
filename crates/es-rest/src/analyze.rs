@@ -20,7 +20,8 @@ use std::sync::Arc;
 use core_analysis_lucene::chain::{Chain, Tokenizer};
 use core_analysis_lucene::{Analyzed, Analyzer};
 use es_data::analysis::{
-    build_custom_analyzer, definition_settings, AnalysisError, AnalysisMode, IndexAnalyzers, NameOrDefinition, NamedAnalyzer,
+    build_custom_analyzer, definition_settings, AnalysisError, AnalysisMode, BuildContext, IndexAnalyzers, NameOrDefinition,
+    NamedAnalyzer, SynonymSetsReader,
     Resolved,
 };
 use es_data::json::parse_prefix;
@@ -114,10 +115,10 @@ pub fn analyze(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
                 max_char_count: search_limit(&get, INDEX_ANALYZE_MAX_CHAR_COUNT),
             };
             let mapping = svc.mapping();
-            run(&r, Some((&mapping.analysis, &mapping)), limits)?
+            run(&crate::synonyms::IndexSynonymSets(node), &r, Some((&mapping.analysis, &mapping)), limits)?
         }
         // the node's settings (no index setting can be given to a node)
-        None => run(&r, None, Limits { max_token_count: 10_000, max_char_count: 1_000_000 })?,
+        None => run(&crate::synonyms::IndexSynonymSets(node), &r, None, Limits { max_token_count: 10_000, max_char_count: 1_000_000 })?,
     };
     Ok(Response::json(200, body.to_string()))
 }
@@ -253,15 +254,22 @@ struct Limits {
     max_char_count: i64,
 }
 
-/// TransportAnalyzeAction.analyze: a chain the request builds, else the
-/// analyzer it names (or the field's, or the default one).
-fn run(r: &AnalyzeRequest, index: Option<(&Arc<IndexAnalyzers>, &Mapping)>, limits: Limits) -> Result<Value, EsException> {
+/// TransportAnalyzeAction.analyze: a chain the request builds (in
+/// RELOAD_ANALYZERS: its synonym filters read their synonyms sets), else
+/// the analyzer it names (or the field's, or the default one).
+fn run(
+    sets: &dyn SynonymSetsReader,
+    r: &AnalyzeRequest,
+    index: Option<(&Arc<IndexAnalyzers>, &Mapping)>,
+    limits: Limits,
+) -> Result<Value, EsException> {
     let analysis = index.map(|(a, _)| a.as_ref());
+    let context = BuildContext::Reload(sets);
     let custom = if let Some(tokenizer) = &r.tokenizer {
-        Some(build_custom_analyzer(analysis, false, tokenizer, &r.char_filters, &r.filters))
+        Some(build_custom_analyzer(analysis, false, tokenizer, &r.char_filters, &r.filters, context))
     } else if !r.filters.is_empty() || !r.char_filters.is_empty() {
         let keyword = NameOrDefinition::Name("keyword".into());
-        Some(build_custom_analyzer(analysis, true, &keyword, &r.char_filters, &r.filters))
+        Some(build_custom_analyzer(analysis, true, &keyword, &r.char_filters, &r.filters, context))
     } else {
         None
     };
@@ -370,6 +378,7 @@ fn keyword_analyzer() -> NamedAnalyzer {
         mode: AnalysisMode::All,
         filter_modes: Vec::new(),
         components: None,
+        resources: Vec::new(),
     }
 }
 
@@ -519,6 +528,15 @@ fn tokenize(tokenizer: &Tokenizer, text: &str) -> Analyzed {
 mod tests {
     use super::*;
 
+    /// No synonyms set exists.
+    struct NoSets;
+
+    impl SynonymSetsReader for NoSets {
+        fn rules(&self, sets: &[String], _: bool) -> Result<Vec<String>, AnalysisError> {
+            Err(AnalysisError::IllegalState(format!("no synonyms sets {sets:?}")))
+        }
+    }
+
     fn request(body: &str) -> Result<AnalyzeRequest, String> {
         let root = parse_prefix(body.as_bytes()).unwrap().0;
         let mut r = AnalyzeRequest::default();
@@ -534,7 +552,7 @@ mod tests {
 
     fn tokens(body: &str) -> Value {
         let r = request(body).unwrap();
-        run(&r, None, Limits { max_token_count: 10_000, max_char_count: 1_000_000 }).unwrap()
+        run(&NoSets, &r, None, Limits { max_token_count: 10_000, max_char_count: 1_000_000 }).unwrap()
     }
 
     #[test]
@@ -592,7 +610,7 @@ mod tests {
     #[test]
     fn filters_without_a_tokenizer_make_a_normalizer() {
         let r = request(r#"{"text":"Foo","filter":["stop"]}"#).unwrap();
-        let e = run(&r, None, Limits { max_token_count: 10, max_char_count: 10 }).unwrap_err();
+        let e = run(&NoSets, &r, None, Limits { max_token_count: 10, max_char_count: 10 }).unwrap_err();
         assert_eq!(e.reason, "Custom normalizer may not use filter [stop]");
         let out = tokens(r#"{"text":"Foo BAR","filter":["lowercase"]}"#);
         assert_eq!(out["tokens"][0]["token"], "foo bar");
@@ -602,9 +620,9 @@ mod tests {
     #[test]
     fn the_limits_hold() {
         let r = request(r#"{"text":"a b c d","analyzer":"standard"}"#).unwrap();
-        let e = run(&r, None, Limits { max_token_count: 3, max_char_count: 100 }).unwrap_err();
+        let e = run(&NoSets, &r, None, Limits { max_token_count: 3, max_char_count: 100 }).unwrap_err();
         assert!(e.reason.starts_with("The number of tokens produced by calling _analyze has exceeded the allowed maximum of [3]."));
-        let e = run(&r, None, Limits { max_token_count: 30, max_char_count: 5 }).unwrap_err();
+        let e = run(&NoSets, &r, None, Limits { max_token_count: 30, max_char_count: 5 }).unwrap_err();
         assert!(e.reason.starts_with("The number of characters produced by calling _analyze has exceeded the allowed maximum of [5]."));
         assert_eq!(e.status, 400);
     }

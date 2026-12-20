@@ -1003,10 +1003,11 @@ pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
         // MapperException: an ElasticsearchException without a status
         AnalysisError::Mapper(r) => EsException::new("mapper_exception", r, 500),
         AnalysisError::Wrapped { kind, reason, cause } => {
-            let e = if kind == "illegal_argument_exception" {
-                EsException::illegal_argument(reason)
-            } else {
-                EsException::java(kind, reason)
+            let e = match kind {
+                "illegal_argument_exception" => EsException::illegal_argument(reason),
+                // ResourceNotFoundException (a missing synonyms set)
+                "resource_not_found_exception" => EsException::new(kind, reason, 404),
+                _ => EsException::java(kind, reason),
             };
             match cause {
                 Some(cause) => e.with_cause(analysis_exception(*cause)),

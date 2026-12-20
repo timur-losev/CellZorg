@@ -278,7 +278,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery",
+    "cat.recovery", "indices.reload_search_analyzers",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -767,6 +767,11 @@ impl Node {
             ("GET", [index, "_mapping", "field", fields]) => {
                 bind(r, &[("index", index), ("fields", fields)]);
                 ("indices.get_field_mapping", Box::new(|r| crate::get_field_mapping::get_field_mapping(self, r)))
+            }
+            // RestReloadAnalyzersAction
+            ("GET" | "POST", [index, "_reload_search_analyzers"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.reload_search_analyzers", Box::new(|r| crate::synonyms::reload_search_analyzers(self, r)))
             }
             // RestAnalyzeAction
             ("GET" | "POST", ["_analyze"]) => ("indices.analyze", Box::new(|r| crate::analyze::analyze(self, r))),

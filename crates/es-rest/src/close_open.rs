@@ -140,6 +140,7 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
     // every concrete index is waited for, open already or not; the copies
     // of the indices opened now are initializing when first looked at
     let reachable = reachable(&project, wait_for, &names);
+    crate::synonyms::check_shards_can_start(node, &names)?;
     let started = Instant::now();
     let opened = node.indices_service()?.open_indices(&names)?;
     let acknowledged = acknowledged(ack_timeout, opened, started.elapsed());

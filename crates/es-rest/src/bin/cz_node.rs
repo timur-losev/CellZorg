@@ -80,6 +80,8 @@ fn main() {
         Node { indices: None, statics: indices, settings, local }
     };
     let node = Arc::new(node);
+    // the shards' recovery: search analyzers load their synonyms sets
+    es_rest::synonyms::install(&node);
     eprintln!("cz-node listening on {}", args[0]);
     serve(&args[0], Arc::new(move |req| node.handle(req))).expect("serve");
 }
