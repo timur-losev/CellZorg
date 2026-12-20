@@ -181,7 +181,14 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
     // Collectors.toMap: a HashMap of the aliases by name
     let names: Vec<&str> = aliases.iter().map(|(n, _)| n.as_str()).collect();
     let aliases = hash_map_order(&names).into_iter().map(|i| aliases[i].clone()).collect();
-    let mapping = compose_mappings(&mappings)?
+    // withTempIndexService: the simulated index builds its analyzers
+    let analysis_settings = template_settings
+        .iter()
+        .filter(|(k, _)| k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX))
+        .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+        .collect();
+    let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;
+    let mapping = compose_mappings(&mappings, &analysis)?
         .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON"));
     let mut settings = additional;
     settings.extend(template_settings);

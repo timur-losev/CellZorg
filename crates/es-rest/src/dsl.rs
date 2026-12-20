@@ -55,6 +55,8 @@
 // ASCII alphanumeric input (explicit error otherwise).
 
 use core_analysis_lucene::Analyzer;
+use es_data::analysis::{IndexAnalyzers, Resolved};
+use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
@@ -185,7 +187,7 @@ pub enum ExistsVia {
 /// TextSearchInfo, whether it indexes terms (or points) and has doc
 /// values, and its type's name (MappedFieldType.typeName; empty when not
 /// known, a field inferred from field infos).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MappedField {
     pub kind: FieldKind,
     pub exists: ExistsVia,
@@ -488,10 +490,15 @@ pub fn mapping_has_dense_vector(mapping: &Value) -> bool {
 }
 
 pub fn kinds_from_mapping(mapping: &Value) -> FieldMap {
+    kinds_from_mapping_with(mapping, &IndexAnalyzers::none())
+}
+
+/// The field map of a mapping source, for an index with these analyzers.
+pub fn kinds_from_mapping_with(mapping: &Value, analysis: &IndexAnalyzers) -> FieldMap {
     let mut out = FieldMap::new();
     let root = mapping.get("_doc").unwrap_or(mapping);
     if let Some(props) = root.get("properties").and_then(Value::as_object) {
-        flatten_props("", props, &mut out);
+        flatten_props("", props, analysis, &mut out);
     }
     out
 }
@@ -591,20 +598,23 @@ fn date_kind(ty: &str, def: &Value) -> FieldKind {
 /// A mapped field from its mapping source. A text field's analyzers follow
 /// the defaults of TextParams.Analyzers (the source names every analyzer
 /// that differs from them); one cz does not port makes it unqueryable.
-fn mapped_field(ty: &str, def: &Value) -> MappedField {
+fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField {
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
     f.indexed = ty != "binary" && mapped_indexed(def);
     f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     if ty == "text" {
-        let name = |k: &str, default: &'static str| def.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
-        let index = name("analyzer", "default");
-        let search = def.get("search_analyzer").and_then(Value::as_str).unwrap_or(&index).to_string();
-        let quote = def.get("search_quote_analyzer").and_then(Value::as_str).unwrap_or(&search).to_string();
-        match (es_data::mapping::lucene_analyzer(&search), es_data::mapping::lucene_analyzer(&quote)) {
-            (Some(s), Some(q)) => {
-                f.search_analyzer = s;
-                f.search_quote_analyzer = q;
+        let given = |k: &str| def.get(k).and_then(Value::as_str).map(str::to_string);
+        let echo = Echo {
+            analyzer: given("analyzer"),
+            search_analyzer: given("search_analyzer"),
+            search_quote_analyzer: given("search_quote_analyzer"),
+            ..Echo::default()
+        };
+        match (analysis.get(echo.search_analyzer_name(analysis)), analysis.get(echo.search_quote_analyzer_name(analysis))) {
+            (Resolved::Found(s), Resolved::Found(q)) => {
+                f.search_analyzer = s.analyzer.clone();
+                f.search_quote_analyzer = q.analyzer.clone();
             }
             _ => f.kind = FieldKind::Unsupported,
         }
@@ -612,8 +622,8 @@ fn mapped_field(ty: &str, def: &Value) -> MappedField {
     f
 }
 
-fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, out: &mut FieldMap) {
-    let field = mapped_field;
+fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis: &IndexAnalyzers, out: &mut FieldMap) {
+    let field = |ty: &str, def: &Value| mapped_field(ty, def, analysis);
     for (name, def) in props {
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
         match def.get("type").and_then(Value::as_str) {
@@ -630,7 +640,7 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, out: &mut
             _ => {}
         }
         if let Some(sub) = def.get("properties").and_then(Value::as_object) {
-            flatten_props(&path, sub, out);
+            flatten_props(&path, sub, analysis, out);
         }
         if let Some(multi) = def.get("fields").and_then(Value::as_object) {
             for (sub, sdef) in multi {
@@ -1035,7 +1045,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     // for phrases, else the search analyzer
                     let mapped = types.mapped(field).expect("a text field is mapped");
                     let analyzer =
-                        if name == "match_phrase" { mapped.search_quote_analyzer } else { mapped.search_analyzer };
+                        if name == "match_phrase" { &mapped.search_quote_analyzer } else { &mapped.search_analyzer };
                     let tokens = analyzer.analyze(&value_to_string(text)?).tokens;
                     let mut terms: Vec<Query> = tokens
                         .iter()
@@ -1996,7 +2006,7 @@ mod tests {
             "x": {"type": "long", "index": false, "doc_values": false},
             "xd": {"type": "date", "index": false, "doc_values": false},
         });
-        flatten_props("", props.as_object().unwrap(), &mut m);
+        flatten_props("", props.as_object().unwrap(), &IndexAnalyzers::none(), &mut m);
         let types = FieldTypes::Mapping(&m);
         let q = |v: Value| parse_query(&v, &types);
         let dv = |f: &str, lo, hi| Query::SortedNumericRange { field: f.into(), lo, hi };
@@ -2043,8 +2053,9 @@ mod tests {
             "w": {"type": "text", "analyzer": "whitespace"},
             "x": {"type": "text", "analyzer": "english"},
         });
-        flatten_props("", props.as_object().unwrap(), &mut m);
-        assert_eq!(m["t"].search_analyzer, Analyzer::Stop);
+        flatten_props("", props.as_object().unwrap(), &IndexAnalyzers::none(), &mut m);
+        // StopAnalyzerProvider: the stop analyzer as a chain
+        assert_eq!(m["t"].search_analyzer.analyze("The Fox, a hound"), Analyzer::Stop.analyze("The Fox, a hound"));
         assert_eq!(m["w"].search_quote_analyzer, Analyzer::Whitespace);
         assert_eq!(m["x"].kind, FieldKind::Unsupported);
         let types = FieldTypes::Mapping(&m);

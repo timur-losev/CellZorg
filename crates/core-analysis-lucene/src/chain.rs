@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: apache/lucene releases/lucene/10.5.2
+//   lucene/core/src/java/org/apache/lucene/analysis/{Analyzer,TokenFilter,FilteringTokenFilter,
+//     StopFilter,LowerCaseFilter,CharArraySet,CharArrayMap,CharacterUtils}.java, standard/StandardTokenizer.java
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/{core/{KeywordTokenizer,WhitespaceTokenizer,
+//     LetterTokenizer,UpperCaseFilter},util/CharTokenizer,miscellaneous/{ASCIIFoldingFilter,TrimFilter}}.java
+// Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
+// Method: direct-port
+//
+// An analysis chain: a tokenizer and the token filters after it, as a
+// Lucene Analyzer's TokenStreamComponents wire them. Lucene pulls tokens
+// one at a time through reused attributes; a field value is short and is
+// analyzed whole, so each stage here maps the whole token list of the stage
+// before it (JVM artifact: attribute reuse and captured states). What each
+// stage emits - terms, offsets, position increments and lengths, types,
+// and the end() state - is Lucene's.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::ascii_folding_table::FOLDING;
+use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
+use crate::standard::{java_to_lower, java_to_upper, Analyzed, StandardTokenizer};
+
+/// StandardTokenizer.MAX_TOKEN_LENGTH_LIMIT (also CharTokenizer's and
+/// KeywordTokenizer's limit)
+pub const MAX_TOKEN_LENGTH_LIMIT: usize = 1024 * 1024;
+
+/// A tokenizer and its configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tokenizer {
+    /// StandardTokenizer with setMaxTokenLength
+    Standard { max_token_length: i64 },
+    /// KeywordTokenizer(bufferSize): the buffer is a JVM artifact, its
+    /// bounds check is not
+    Keyword { buffer_size: i64 },
+    /// WhitespaceTokenizer(factory, maxTokenLen)
+    Whitespace { max_token_length: i64 },
+    /// LetterTokenizer (CharTokenizer's default maximum, 255)
+    Letter,
+}
+
+impl Tokenizer {
+    /// The checks the tokenizer's constructor makes (an
+    /// IllegalArgumentException with this message).
+    pub fn validate(&self) -> Result<(), String> {
+        match *self {
+            Tokenizer::Standard { max_token_length } => {
+                if max_token_length < 1 {
+                    Err("maxTokenLength must be greater than zero".into())
+                } else if max_token_length > MAX_TOKEN_LENGTH_LIMIT as i64 {
+                    Err(format!("maxTokenLength may not exceed {MAX_TOKEN_LENGTH_LIMIT}"))
+                } else {
+                    Ok(())
+                }
+            }
+            Tokenizer::Keyword { buffer_size: len } | Tokenizer::Whitespace { max_token_length: len } => {
+                if len > MAX_TOKEN_LENGTH_LIMIT as i64 || len <= 0 {
+                    Err(format!("maxTokenLen must be greater than 0 and less than {MAX_TOKEN_LENGTH_LIMIT} passed: {len}"))
+                } else {
+                    Ok(())
+                }
+            }
+            Tokenizer::Letter => Ok(()),
+        }
+    }
+
+    /// The tokens of a value and the end() state. The tokenizer must be
+    /// valid.
+    pub fn tokenize(&self, text: &str) -> Analyzed {
+        match *self {
+            Tokenizer::Standard { max_token_length } => {
+                let mut tokenizer =
+                    StandardTokenizer::new(text, max_token_length as usize).expect("a validated tokenizer");
+                let mut tokens = Vec::new();
+                while let Some(t) = tokenizer.next_token() {
+                    tokens.push(t);
+                }
+                let (final_offset, final_position_increment) = tokenizer.end();
+                Analyzed { tokens, final_offset, final_position_increment }
+            }
+            Tokenizer::Keyword { .. } => keyword_analyze(text),
+            Tokenizer::Whitespace { max_token_length } => {
+                let (tokens, final_offset) = char_tokenize(text, max_token_length as usize, |c| !java_is_whitespace(c));
+                Analyzed { tokens, final_offset, final_position_increment: 0 }
+            }
+            Tokenizer::Letter => {
+                let (tokens, final_offset) =
+                    char_tokenize(text, crate::standard::DEFAULT_MAX_TOKEN_LENGTH, java_is_letter);
+                Analyzed { tokens, final_offset, final_position_increment: 0 }
+            }
+        }
+    }
+}
+
+/// CharArraySet: a set of words, matched exactly or, when it ignores case,
+/// after Character.toLowerCase of every code point (of the words as they
+/// are added and of the term looked up).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CharArraySet {
+    words: HashSet<String>,
+    ignore_case: bool,
+}
+
+impl CharArraySet {
+    pub fn new<'a>(words: impl IntoIterator<Item = &'a str>, ignore_case: bool) -> CharArraySet {
+        let mut set = CharArraySet { words: HashSet::new(), ignore_case };
+        for w in words {
+            set.add(w);
+        }
+        set
+    }
+
+    pub fn add(&mut self, word: &str) {
+        let key = if self.ignore_case { lower(word) } else { word.to_string() };
+        self.words.insert(key);
+    }
+
+    pub fn contains(&self, term: &str) -> bool {
+        if self.ignore_case {
+            self.words.contains(&lower(term))
+        } else {
+            self.words.contains(term)
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+}
+
+fn lower(s: &str) -> String {
+    s.chars().map(java_to_lower).collect()
+}
+
+/// A token filter and its configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenFilter {
+    /// LowerCaseFilter
+    LowerCase,
+    /// UpperCaseFilter
+    UpperCase,
+    /// ASCIIFoldingFilter(input, preserveOriginal)
+    AsciiFolding { preserve_original: bool },
+    /// StopFilter(input, stopWords)
+    Stop { stop_words: Arc<CharArraySet> },
+    /// TrimFilter
+    Trim,
+}
+
+impl TokenFilter {
+    /// The filter over the stream of the stage before it.
+    pub fn apply(&self, input: Analyzed) -> Analyzed {
+        match self {
+            TokenFilter::LowerCase => map_terms(input, |t| t.chars().map(java_to_lower).collect()),
+            TokenFilter::UpperCase => map_terms(input, |t| t.chars().map(java_to_upper).collect()),
+            TokenFilter::Trim => map_terms(input, trim),
+            TokenFilter::AsciiFolding { preserve_original } => ascii_folding(input, *preserve_original),
+            TokenFilter::Stop { stop_words } => filtering(input, |t| !stop_words.contains(&t.term)),
+        }
+    }
+}
+
+fn map_terms(mut input: Analyzed, f: impl Fn(&str) -> String) -> Analyzed {
+    for t in &mut input.tokens {
+        t.term = f(&t.term);
+    }
+    input
+}
+
+/// FilteringTokenFilter: a token the filter drops gives its position
+/// increment to the next token it keeps, or to end()'s.
+fn filtering(input: Analyzed, accept: impl Fn(&crate::standard::Token) -> bool) -> Analyzed {
+    let mut tokens = Vec::with_capacity(input.tokens.len());
+    let mut skipped = 0u32;
+    for mut t in input.tokens {
+        if accept(&t) {
+            t.position_increment += skipped;
+            skipped = 0;
+            tokens.push(t);
+        } else {
+            skipped += t.position_increment;
+        }
+    }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment + skipped }
+}
+
+/// TrimFilter: Character.isWhitespace chars (UTF-16 units: a surrogate is
+/// never whitespace) are cut from both ends; an all-whitespace term
+/// becomes empty. Offsets are kept.
+fn trim(term: &str) -> String {
+    term.trim_matches(|c: char| (c as u32) < 0x10000 && java_is_whitespace(c)).to_string()
+}
+
+/// ASCIIFoldingFilter.foldToASCII: each UTF-16 char the switch names is
+/// replaced by its ASCII text, any other kept (a supplementary char's
+/// surrogates included).
+pub fn fold_to_ascii(term: &str) -> String {
+    let mut out = String::with_capacity(term.len());
+    for c in term.chars() {
+        let folded = (c as u32) < 0x10000 && (c as u32) >= 0x80;
+        match folded.then(|| FOLDING.binary_search_by_key(&(c as u16), |&(k, _)| k).ok()).flatten() {
+            Some(i) => out.push_str(FOLDING[i].1),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// ASCIIFoldingFilter: the folded token; with preserveOriginal, a token
+/// that folding changes is followed by the original, at the same position
+/// (increment 0).
+fn ascii_folding(input: Analyzed, preserve_original: bool) -> Analyzed {
+    let mut tokens = Vec::with_capacity(input.tokens.len());
+    for t in input.tokens {
+        // a term of ASCII chars only is passed through as is
+        if t.term.is_ascii() {
+            tokens.push(t);
+            continue;
+        }
+        let folded = fold_to_ascii(&t.term);
+        if preserve_original && folded != t.term {
+            let mut original = t.clone();
+            original.position_increment = 0;
+            tokens.push(crate::standard::Token { term: folded, ..t });
+            tokens.push(original);
+        } else {
+            tokens.push(crate::standard::Token { term: folded, ..t });
+        }
+    }
+    Analyzed { tokens, ..input }
+}
+
+/// A tokenizer and its token filters (TokenStreamComponents).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chain {
+    pub tokenizer: Tokenizer,
+    pub filters: Vec<TokenFilter>,
+}
+
+impl Chain {
+    /// The chain's tokens for a value.
+    pub fn analyze(&self, text: &str) -> Analyzed {
+        self.filters.iter().fold(self.tokenizer.tokenize(text), |stream, f| f.apply(stream))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terms(a: &Analyzed) -> Vec<(&str, u32)> {
+        a.tokens.iter().map(|t| (t.term.as_str(), t.position_increment)).collect()
+    }
+
+    #[test]
+    fn folding_follows_the_switch() {
+        assert_eq!(fold_to_ascii("Àçßǅﬃ½⑽x😀"), "AcssDzffi½(10)x😀");
+        let chain = Chain { tokenizer: Tokenizer::Whitespace { max_token_length: 255 }, filters: vec![
+            TokenFilter::AsciiFolding { preserve_original: true },
+        ] };
+        let a = chain.analyze("café cafe");
+        assert_eq!(terms(&a), vec![("cafe", 1), ("café", 0), ("cafe", 1)]);
+        assert_eq!((a.tokens[1].start_offset, a.tokens[1].end_offset), (0, 4));
+    }
+
+    #[test]
+    fn case_filters_map_code_points_one_to_one() {
+        let chain = Chain { tokenizer: Tokenizer::Keyword { buffer_size: 256 }, filters: vec![TokenFilter::UpperCase] };
+        // ß and ŉ have no simple uppercase; ᾀ maps to ᾈ
+        assert_eq!(chain.analyze("straße ŉ ᾀ").tokens[0].term, "STRAßE ŉ ᾈ");
+        let chain = Chain { tokenizer: Tokenizer::Keyword { buffer_size: 256 }, filters: vec![TokenFilter::LowerCase] };
+        assert_eq!(chain.analyze("İSTANBUL").tokens[0].term, "istanbul");
+    }
+
+    #[test]
+    fn stop_words_pass_their_positions_on() {
+        let words = Arc::new(CharArraySet::new(["The", "of"], true));
+        let chain = Chain {
+            tokenizer: Tokenizer::Standard { max_token_length: 255 },
+            filters: vec![TokenFilter::Stop { stop_words: words }, TokenFilter::Trim],
+        };
+        let a = chain.analyze("the Lord OF the rings the");
+        assert_eq!(terms(&a), vec![("Lord", 2), ("rings", 3)]);
+        assert_eq!(a.final_position_increment, 1);
+        let exact = CharArraySet::new(["The"], false);
+        assert!(exact.contains("The") && !exact.contains("the"));
+    }
+
+    #[test]
+    fn trim_cuts_java_whitespace() {
+        assert_eq!(trim(" \u{2003}a b\t"), "a b");
+        assert_eq!(trim("   "), "");
+        assert_eq!(trim("\u{a0}a"), "\u{a0}a");
+    }
+
+    #[test]
+    fn tokenizer_bounds_are_checked() {
+        assert_eq!(Tokenizer::Standard { max_token_length: -1 }.validate().unwrap_err(), "maxTokenLength must be greater than zero");
+        assert_eq!(
+            Tokenizer::Keyword { buffer_size: 0 }.validate().unwrap_err(),
+            "maxTokenLen must be greater than 0 and less than 1048576 passed: 0"
+        );
+        assert!(Tokenizer::Whitespace { max_token_length: 1048576 }.validate().is_ok());
+        assert!(Tokenizer::Whitespace { max_token_length: 1048577 }.validate().is_err());
+        let a = Tokenizer::Whitespace { max_token_length: 3 }.tokenize("abcdefg h");
+        assert_eq!(terms(&a), vec![("abc", 1), ("def", 1), ("g", 1), ("h", 1)]);
+    }
+}

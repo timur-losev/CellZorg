@@ -401,7 +401,7 @@ impl DynamicTemplate {
     /// RootObjectMapper.validateDynamicTemplate: the template's mapping
     /// must parse for at least one of the value types it matches (a
     /// mapping that names the field cannot be checked up front).
-    fn validate(&self) -> Result<(), MappingError> {
+    fn validate(&self, analysis: &std::sync::Arc<crate::analysis::IndexAnalyzers>) -> Result<(), MappingError> {
         if contains_snippet_map(&self.mapping, "{name}") {
             return Ok(());
         }
@@ -409,7 +409,7 @@ impl DynamicTemplate {
         for &ty in &self.types {
             let dynamic_type = ty.default_mapping_type();
             let mapping_type = self.mapping_type(dynamic_type)?;
-            match self.validate_type(dynamic_type, &mapping_type) {
+            match self.validate_type(dynamic_type, &mapping_type, analysis) {
                 Ok(()) => {
                     last_error = None;
                     break;
@@ -437,13 +437,18 @@ impl DynamicTemplate {
     /// name `__dynamic__<template>` parsed and built by the type's parser,
     /// leaving no parameter unread. A mapping only this port cannot build
     /// yet is valid (Elasticsearch builds it).
-    fn validate_type(&self, dynamic_type: &str, mapping_type: &str) -> Result<(), MappingError> {
+    fn validate_type(
+        &self,
+        dynamic_type: &str,
+        mapping_type: &str,
+        analysis: &std::sync::Arc<crate::analysis::IndexAnalyzers>,
+    ) -> Result<(), MappingError> {
         if !KNOWN_TYPES.contains(&mapping_type) {
             return Err(iae(format!("No mapper found for type [{mapping_type}]")));
         }
         let name = format!("__dynamic__{}", self.name);
         let config = self.mapping_for_name(&name, dynamic_type, &HashMap::new());
-        match super::template_mapper(&name, &name, mapping_type, &config, true) {
+        match super::template_mapper(&name, &name, mapping_type, &config, true, analysis) {
             Ok(_) => Ok(()),
             Err(e) if e.error_type == "feature_not_supported" => Ok(()),
             Err(e) => Err(e),
@@ -498,7 +503,7 @@ pub(super) fn parse_dynamic_templates(v: &Value, pending: &mut Pending) -> Resul
         match template.unsupported() {
             // Elasticsearch validates these with what is not ported
             Some(reason) => pending.unsupported(reason),
-            None => template.validate()?,
+            None => template.validate(&pending.analysis)?,
         }
         templates.push(template);
     }

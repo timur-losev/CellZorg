@@ -6,6 +6,7 @@
 // Data layer: date parsing, mappings, and the document parser that turns
 // JSON documents into the Lucene fields of an Elasticsearch shard.
 
+pub mod analysis;
 pub mod date;
 pub mod date_formatters;
 pub mod document;

@@ -368,7 +368,9 @@ impl Target<'_> {
     fn kinds(&self) -> Result<Kinds, EsException> {
         match &self.source {
             Resolved::Managed(svc) => {
-                let mut kinds: Kinds = svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+                let analysis = svc.mapping().analysis.clone();
+                let mut kinds: Kinds =
+                    svc.mapping_source().as_ref().map(|m| dsl::kinds_from_mapping_with(m, &analysis)).unwrap_or_default();
                 dsl::index_flags_from(&mut kinds, &svc.mapping());
                 let get = |k: &str| svc.setting_text(k);
                 kinds.limits = dsl::QueryLimits {

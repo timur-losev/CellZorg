@@ -56,6 +56,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use es_codec::index_metadata::SettingValue;
 use es_data::mapping::{SourceConfig, SourceKeepMode, SourceMode};
 
 use crate::errors::EsException;
@@ -355,6 +356,8 @@ pub struct CreateIndexSettings {
     /// the codec settings given (index.codec, CODEC_FORMAT_SETTINGS),
     /// with their (validated) text
     pub codec_settings: Vec<(String, String)>,
+    /// the index.analysis.* settings given, as given
+    pub analysis_settings: Vec<(String, SettingRaw)>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -410,7 +413,7 @@ pub const INDEX_ROUTING_PATH: &str = "index.routing_path";
 /// IndexSettings: the int settings that bound what a search request may
 /// ask of an index (dynamic), as (key, default, minimum). The rescore
 /// window falls back to the result window.
-pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 8] = [
+pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 10] = [
     (INDEX_MAX_RESULT_WINDOW, 10_000, 1),
     ("index.max_inner_result_window", 100, 1),
     (INDEX_MAX_RESCORE_WINDOW, 10_000, 1),
@@ -419,7 +422,13 @@ pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 8] = [
     ("index.max_regex_length", 1_000, 1),
     (INDEX_MAX_TERMS_COUNT, 65_536, 1),
     ("index.max_slices_per_scroll", 1_024, 1),
+    // IndexSettings.MAX_TOKEN_COUNT_SETTING, MAX_ANALYZE_CHAR_COUNT_SETTING:
+    // the _analyze API's limits
+    (INDEX_ANALYZE_MAX_TOKEN_COUNT, 10_000, 1),
+    (INDEX_ANALYZE_MAX_CHAR_COUNT, 1_000_000, 1),
 ];
+pub const INDEX_ANALYZE_MAX_TOKEN_COUNT: &str = "index.analyze.max_token_count";
+pub const INDEX_ANALYZE_MAX_CHAR_COUNT: &str = "index.analyze.max_char_count";
 pub const INDEX_MAX_RESULT_WINDOW: &str = "index.max_result_window";
 pub const INDEX_MAX_RESCORE_WINDOW: &str = "index.max_rescore_window";
 pub const INDEX_MAX_TERMS_COUNT: &str = "index.max_terms_count";
@@ -937,13 +946,79 @@ pub fn store_stats_refresh_interval(get: &dyn Fn(&str) -> Option<String>) -> Res
     }
 }
 
+/// The group setting of an index's analysis components
+/// (AnalysisRegistry.INDEX_ANALYSIS_*: char_filter, tokenizer, filter,
+/// analyzer, normalizer), read when the index service is built.
+pub const INDEX_ANALYSIS_PREFIX: &str = "index.analysis.";
+
+/// Whether this node takes an index setting at index creation (others
+/// fail as feature_not_supported, D-0004).
+pub fn is_supported_index_setting(key: &str) -> bool {
+    SUPPORTED_INDEX_SETTINGS.contains(&key) || key.starts_with(INDEX_ANALYSIS_PREFIX)
+}
+
+/// AnalysisRegistry.build over an index's settings: its analyzers (the
+/// shared empty set without analysis settings).
+pub fn index_analyzers(
+    settings: &BTreeMap<String, SettingValue>,
+    index: &str,
+) -> Result<std::sync::Arc<es_data::analysis::IndexAnalyzers>, EsException> {
+    use es_data::analysis::IndexAnalyzers;
+    if !settings.keys().any(|k| k.starts_with(INDEX_ANALYSIS_PREFIX)) {
+        return Ok(IndexAnalyzers::none());
+    }
+    IndexAnalyzers::build(settings, index).map(std::sync::Arc::new).map_err(analysis_exception)
+}
+
+impl CreateIndexSettings {
+    /// The index.analysis.* settings given, as the index's settings keep
+    /// them.
+    pub fn analysis_settings_map(&self) -> BTreeMap<String, SettingValue> {
+        self.analysis_settings
+            .iter()
+            .filter_map(|(k, raw)| {
+                let v = match raw {
+                    SettingRaw::Str(s) => SettingValue::Str(s.clone()),
+                    SettingRaw::List(l) => SettingValue::List(l.clone()),
+                    SettingRaw::Null => return None,
+                };
+                Some((k.clone(), v))
+            })
+            .collect()
+    }
+
+    /// The analyzers an index of these settings is built with.
+    pub fn analyzers(&self, index: &str) -> Result<std::sync::Arc<es_data::analysis::IndexAnalyzers>, EsException> {
+        index_analyzers(&self.analysis_settings_map(), index)
+    }
+}
+
+/// The exception an analysis failure is thrown as.
+pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
+    use es_data::analysis::AnalysisError;
+    match e {
+        AnalysisError::IllegalArgument(r) => EsException::illegal_argument(r),
+        AnalysisError::NotSupported(r) => EsException::not_supported(r),
+        AnalysisError::IllegalState(r) => EsException::java("illegal_state_exception", r),
+        AnalysisError::Mapper(r) => EsException::new("mapper_exception", r, 400),
+        // SettingsException: an ElasticsearchException without a status
+        AnalysisError::Settings { reason, number_format } => {
+            let e = EsException::new("settings_exception", reason, 500);
+            match number_format {
+                Some(n) => e.with_cause(EsException::java("number_format_exception", n)),
+                None => e,
+            }
+        }
+    }
+}
+
 /// The settings that decide how documents keep their source.
 pub const SOURCE_SETTINGS: [&str; 3] =
     [INDEX_MAPPING_SOURCE_MODE, INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP, INDEX_RECOVERY_USE_SYNTHETIC_SOURCE];
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 55] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 57] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -972,6 +1047,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 55] = [
     SEARCH_LIMIT_SETTINGS[5].0,
     SEARCH_LIMIT_SETTINGS[6].0,
     SEARCH_LIMIT_SETTINGS[7].0,
+    SEARCH_LIMIT_SETTINGS[8].0,
+    SEARCH_LIMIT_SETTINGS[9].0,
     CODEC_FORMAT_SETTINGS[0],
     CODEC_FORMAT_SETTINGS[1],
     CODEC_FORMAT_SETTINGS[2],
@@ -1205,6 +1282,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         mode_settings: Vec::new(),
         limit_settings: Vec::new(),
         codec_settings: Vec::new(),
+        analysis_settings: Vec::new(),
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
@@ -1222,7 +1300,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
             || METADATA_SETTINGS.contains(&key.as_str())
             || is_translog_setting(key)
-            || key == INDEX_STORE_STATS_REFRESH_INTERVAL;
+            || key == INDEX_STORE_STATS_REFRESH_INTERVAL
+            || key.starts_with(INDEX_ANALYSIS_PREFIX);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -1435,6 +1514,9 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     crate::index_sort::validate_sort_setting(k, raw_setting(raw).expect("not null"))?;
                     out.sort_settings.push((key.clone(), raw.clone()));
                 }
+                // a group setting: its components validate as the index's
+                // analyzers are built
+                k if k.starts_with(INDEX_ANALYSIS_PREFIX) => out.analysis_settings.push((key.clone(), raw.clone())),
                 _ => unreachable!("checked above"),
             }
             Ok(())

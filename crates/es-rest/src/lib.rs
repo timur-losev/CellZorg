@@ -12,6 +12,7 @@ pub mod action;
 pub mod admin;
 pub mod aggs;
 pub mod aliases;
+pub mod analyze;
 pub mod auto_create;
 pub mod can_match;
 pub mod cat;

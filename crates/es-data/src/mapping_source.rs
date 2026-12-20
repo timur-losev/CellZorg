@@ -37,9 +37,6 @@ use serde_json::{Map, Value};
 
 use crate::mapping::{Dynamic, FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, ObjectMapping};
 
-/// The analyzer name a text field gets when none is configured.
-const DEFAULT_ANALYZER: &str = "default";
-
 /// `{"_doc": {...}}` as Mapping.toCompressedXContent serializes it.
 pub fn mapping_source(m: &Mapping) -> Value {
     let mut body = Map::new();
@@ -229,16 +226,17 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             // TextParams.Analyzers: each analyzer defaults to the one before
             // it; the serializer checks also write a default value whenever
             // a later analyzer differs from it
-            let index = e.analyzer.as_deref().unwrap_or(DEFAULT_ANALYZER);
-            let search = e.search_analyzer.as_deref().unwrap_or(index);
-            let quote = e.search_quote_analyzer.as_deref().unwrap_or(search);
-            if (e.analyzer.is_some() && index != DEFAULT_ANALYZER) || index != search || index != quote {
+            let analysis = &m.analysis;
+            let index = e.index_analyzer_name();
+            let search = e.search_analyzer_name(analysis);
+            let quote = e.search_quote_analyzer_name(analysis);
+            if e.index_analyzer_configured() || index != search || index != quote {
                 put("analyzer", index.into());
             }
-            if (e.search_analyzer.is_some() && search != index) || search != quote {
+            if e.search_analyzer_configured(analysis) || search != quote {
                 put("search_analyzer", search.into());
             }
-            if e.search_quote_analyzer.is_some() && quote != search {
+            if e.search_quote_analyzer_configured(analysis) {
                 put("search_quote_analyzer", quote.into());
             }
             if let Some(s) = &e.similarity {

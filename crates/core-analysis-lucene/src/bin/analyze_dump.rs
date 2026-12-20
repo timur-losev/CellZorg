@@ -66,7 +66,7 @@ fn main() {
     let all = std::fs::read_to_string(file).expect("read input (UTF-8)");
     for (i, doc) in all.split('\u{0}').enumerate() {
         writeln!(out, "#{i}").unwrap();
-        let a = match analyzer {
+        let a = match &analyzer {
             Some(an) => an.analyze(doc),
             None => standard_analyze(doc, max_len, &|_| false).expect("analyze"),
         };

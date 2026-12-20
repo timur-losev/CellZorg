@@ -768,6 +768,12 @@ impl Node {
                 bind(r, &[("index", index), ("fields", fields)]);
                 ("indices.get_field_mapping", Box::new(|r| crate::get_field_mapping::get_field_mapping(self, r)))
             }
+            // RestAnalyzeAction
+            ("GET" | "POST", ["_analyze"]) => ("indices.analyze", Box::new(|r| crate::analyze::analyze(self, r))),
+            ("GET" | "POST", [index, "_analyze"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.analyze", Box::new(|r| crate::analyze::analyze(self, r)))
+            }
             // RestPutMappingAction
             ("PUT" | "POST", [index, "_mapping" | "_mappings"]) => {
                 bind(r, &[("index", index)]);

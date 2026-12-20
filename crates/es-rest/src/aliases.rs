@@ -402,7 +402,10 @@ pub fn validate_alias_filter(meta: &IndexMetadata, alias: &str, filter: &[u8]) -
     let mut kinds = match &meta.mapping {
         Some(bytes) => {
             let mapping: Value = serde_json::from_slice(bytes).map_err(|e| EsException::internal(e.to_string()))?;
-            dsl::kinds_from_mapping(&mapping)
+            // the index's analyzers (its settings were validated as the
+            // index was made)
+            let analysis = es_index::settings::index_analyzers(&meta.settings, &meta.name)?;
+            dsl::kinds_from_mapping_with(&mapping, &analysis)
         }
         None => dsl::FieldMap::default(),
     };

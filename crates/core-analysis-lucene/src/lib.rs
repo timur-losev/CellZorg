@@ -9,6 +9,8 @@
 // Lucene text analysis. Tokens carry Lucene's observable attributes: term
 // text, UTF-16 start/end offsets, position increment and type.
 
+mod ascii_folding_table;
+pub mod chain;
 pub mod core;
 mod java_char_tables;
 pub mod standard;
@@ -18,8 +20,9 @@ pub mod string_distance;
 pub use standard::{standard_analyze, Analyzed, StandardTokenizer, Token, TokenType};
 
 /// The Lucene analyzers Elasticsearch pre-builds (PreBuiltAnalyzers) that
-/// are ported, each with its pre-built configuration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// are ported, each with its pre-built configuration, and the analyzers an
+/// index configures as a chain of components.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Analyzer {
     /// StandardAnalyzer(CharArraySet.EMPTY_SET): no stop words, max token
     /// length 255
@@ -32,10 +35,12 @@ pub enum Analyzer {
     Simple,
     /// StopAnalyzer(EnglishAnalyzer.ENGLISH_STOP_WORDS_SET)
     Stop,
+    /// a tokenizer and its token filters
+    Chain(std::sync::Arc<chain::Chain>),
 }
 
 impl Analyzer {
-    pub fn analyze(self, text: &str) -> Analyzed {
+    pub fn analyze(&self, text: &str) -> Analyzed {
         match self {
             Analyzer::Standard => standard_analyze(text, standard::DEFAULT_MAX_TOKEN_LENGTH, &|_| false)
                 .expect("the default max token length is valid"),
@@ -43,6 +48,7 @@ impl Analyzer {
             Analyzer::Whitespace => core::whitespace_analyze(text),
             Analyzer::Simple => core::simple_analyze(text),
             Analyzer::Stop => core::stop_analyze(text, core::ENGLISH_STOP_WORDS),
+            Analyzer::Chain(chain) => chain.analyze(text),
         }
     }
 }

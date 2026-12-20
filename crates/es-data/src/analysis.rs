@@ -1,0 +1,1363 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (files listed below the header)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// Ported from:
+//   server/src/main/java/org/elasticsearch/index/analysis/{AnalysisRegistry,AnalyzerComponents,
+//     CustomAnalyzerProvider,CustomNormalizerProvider,CustomAnalyzer,NamedAnalyzer,IndexAnalyzers,
+//     AnalysisMode,Analysis,StopTokenFilterFactory,StandardTokenizerFactory,StandardAnalyzerProvider,
+//     LowercaseNormalizerProvider,LowercaseNormalizer,PreConfiguredTokenFilter,
+//     NormalizingTokenFilterFactory,NameOrDefinition}.java
+//   server/src/main/java/org/elasticsearch/indices/analysis/{AnalysisModule,PreBuiltAnalyzers,
+//     PreBuiltTokenizers}.java
+//   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{CommonAnalysisPlugin,
+//     LowerCaseTokenFilterFactory,UpperCaseTokenFilterFactory,ASCIIFoldingTokenFilterFactory,
+//     TrimTokenFilterFactory,KeywordTokenizerFactory,WhitespaceTokenizerFactory,LetterTokenizerFactory,
+//     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider}.java
+//   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getGroups, getAsInt,
+//     getAsBoolean, getAsList, loadFromMap, toString)
+//
+// The analyzers and normalizers of an index: the components its
+// `index.analysis.*` settings define (char filters, tokenizers, token
+// filters, analyzers, normalizers), the components every index has without
+// settings (the registered types that need none and the pre-configured
+// ones), and the analyzers and normalizers built from them, as
+// AnalysisRegistry.build gives IndexAnalyzers.
+//
+// Every component name Elasticsearch registers is known here, so an
+// unknown type or a missing name fails as it does there. The components
+// this port runs are listed in PORTED_*; a definition or a reference to any
+// other registered component answers feature_not_supported (COMPATIBILITY
+// §5), never a substitute.
+//
+// JVM artifacts not carried over: the node-level cache that shares
+// analyzers between indices (behind a feature flag, off in releases), the
+// factories' sharing keys, and reference counting.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
+use core_analysis_lucene::core::ENGLISH_STOP_WORDS;
+use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
+use core_analysis_lucene::{Analyzed, Analyzer};
+use es_codec::index_metadata::SettingValue;
+
+/// TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
+pub const DEFAULT_POSITION_INCREMENT_GAP: i32 = 100;
+/// Analyzer.getOffsetGap
+pub const DEFAULT_OFFSET_GAP: i32 = 1;
+
+pub const DEFAULT_ANALYZER_NAME: &str = "default";
+pub const DEFAULT_SEARCH_ANALYZER_NAME: &str = "default_search";
+pub const DEFAULT_SEARCH_QUOTED_ANALYZER_NAME: &str = "default_search_quoted";
+
+const INDEX_ANALYSIS_CHAR_FILTER: &str = "index.analysis.char_filter";
+const INDEX_ANALYSIS_FILTER: &str = "index.analysis.filter";
+const INDEX_ANALYSIS_ANALYZER: &str = "index.analysis.analyzer";
+const INDEX_ANALYSIS_TOKENIZER: &str = "index.analysis.tokenizer";
+const INDEX_ANALYSIS_NORMALIZER: &str = "index.analysis.normalizer";
+
+/// Why analysis could not be configured, as Elasticsearch fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisError {
+    /// IllegalArgumentException
+    IllegalArgument(String),
+    /// SettingsException (a 500), with the NumberFormatException it wraps
+    /// when there is one
+    Settings { reason: String, number_format: Option<String> },
+    /// a valid configuration this port does not run (feature_not_supported)
+    NotSupported(String),
+    /// IllegalStateException
+    IllegalState(String),
+    /// MapperException
+    Mapper(String),
+}
+
+impl AnalysisError {
+    fn iae(reason: impl Into<String>) -> AnalysisError {
+        AnalysisError::IllegalArgument(reason.into())
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            AnalysisError::IllegalArgument(r)
+            | AnalysisError::NotSupported(r)
+            | AnalysisError::IllegalState(r)
+            | AnalysisError::Mapper(r) => r,
+            AnalysisError::Settings { reason, .. } => reason,
+        }
+    }
+}
+
+impl fmt::Display for AnalysisError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
+/// The kind of an analysis component, as its messages name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Component {
+    Analyzer,
+    Normalizer,
+    CharFilter,
+    Tokenizer,
+    Filter,
+}
+
+impl fmt::Display for Component {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Component::Analyzer => "analyzer",
+            Component::Normalizer => "normalizer",
+            Component::CharFilter => "char_filter",
+            Component::Tokenizer => "tokenizer",
+            Component::Filter => "filter",
+        })
+    }
+}
+
+// ---------------------------------------------------------------------
+// the registries (AnalysisModule, CommonAnalysisPlugin)
+
+/// The token filter types, and whether a type needs settings
+/// (requiresAnalysisSettings): those that need none exist in every index
+/// under their own name.
+const FILTER_TYPES: &[(&str, bool)] = &[
+    ("stop", false), ("standard", false), ("shingle", false), ("hunspell", true),
+    ("apostrophe", false), ("arabic_normalization", false), ("arabic_stem", false), ("asciifolding", false),
+    ("bengali_normalization", false), ("brazilian_stem", false), ("cjk_bigram", false), ("cjk_width", false),
+    ("classic", false), ("czech_stem", false), ("common_grams", true), ("condition", true),
+    ("decimal_digit", false), ("delimited_payload", false), ("dictionary_decompounder", true), ("dutch_stem", false),
+    ("edge_ngram", false), ("edgeNGram", false), ("elision", true), ("fingerprint", false), ("flatten_graph", false),
+    ("french_stem", false), ("german_normalization", false), ("german_stem", false), ("hindi_normalization", false),
+    ("hyphenation_decompounder", true), ("indic_normalization", false), ("keep", true), ("keep_types", true),
+    ("keyword_marker", true), ("kstem", false), ("length", false), ("limit", false), ("lowercase", false),
+    ("min_hash", false), ("multiplexer", false), ("ngram", false), ("nGram", false), ("pattern_capture", true),
+    ("pattern_replace", true), ("persian_normalization", false), ("persian_stem", false), ("porter_stem", false),
+    ("predicate_token_filter", true), ("remove_duplicates", false), ("reverse", false), ("russian_stem", false),
+    ("scandinavian_folding", false), ("scandinavian_normalization", false), ("serbian_normalization", false),
+    ("snowball", false), ("sorani_normalization", false), ("stemmer_override", true), ("stemmer", false),
+    ("synonym", true), ("synonym_graph", true), ("trim", false), ("truncate", true), ("unique", false),
+    ("uppercase", false), ("word_delimiter_graph", false), ("word_delimiter", false),
+];
+
+/// The pre-configured token filters (getPreConfiguredTokenFilters and
+/// AnalysisModule's), each in every index under its name.
+const PRE_CONFIGURED_FILTERS: &[&str] = &[
+    "lowercase", "standard", "apostrophe", "arabic_normalization", "arabic_stem", "asciifolding",
+    "bengali_normalization", "brazilian_stem", "cjk_bigram", "cjk_width", "classic", "common_grams", "czech_stem",
+    "decimal_digit", "delimited_payload", "dutch_stem", "edge_ngram", "elision", "french_stem",
+    "german_normalization", "german_stem", "hindi_normalization", "indic_normalization", "keyword_repeat", "kstem",
+    "length", "limit", "ngram", "persian_normalization", "porter_stem", "reverse", "russian_stem",
+    "scandinavian_folding", "scandinavian_normalization", "shingle", "snowball", "sorani_normalization", "stemmer",
+    "stop", "trim", "truncate", "type_as_payload", "unique", "uppercase", "word_delimiter", "word_delimiter_graph",
+];
+
+const TOKENIZER_TYPES: &[(&str, bool)] = &[
+    ("standard", false), ("simple_pattern", false), ("simple_pattern_split", false), ("thai", false),
+    ("nGram", false), ("ngram", false), ("edgeNGram", false), ("edge_ngram", false), ("char_group", false),
+    ("classic", false), ("letter", false), ("lowercase", false), ("path_hierarchy", false),
+    ("PathHierarchy", false), ("pattern", false), ("uax_url_email", false), ("whitespace", false),
+    ("keyword", false),
+];
+
+const PRE_CONFIGURED_TOKENIZERS: &[&str] = &[
+    "standard", "keyword", "classic", "uax_url_email", "path_hierarchy", "letter", "whitespace", "ngram",
+    "edge_ngram", "pattern", "thai", "lowercase", "nGram", "edgeNGram", "PathHierarchy",
+];
+
+const CHAR_FILTER_TYPES: &[(&str, bool)] = &[("html_strip", false), ("pattern_replace", true), ("mapping", true)];
+
+const PRE_CONFIGURED_CHAR_FILTERS: &[&str] = &["html_strip"];
+
+/// The analyzer types (AnalysisModule's and analysis-common's; `custom` is
+/// handled apart), none needing settings.
+const ANALYZER_TYPES: &[&str] = &[
+    "default", "standard", "fingerprint", "keyword", "pattern", "simple", "snowball", "stop", "whitespace",
+    "arabic", "armenian", "basque", "bengali", "brazilian", "bulgarian", "catalan", "chinese", "cjk", "czech",
+    "danish", "dutch", "english", "estonian", "finnish", "french", "galician", "german", "greek", "hindi",
+    "hungarian", "indonesian", "irish", "italian", "latvian", "lithuanian", "norwegian", "persian", "portuguese",
+    "romanian", "russian", "serbian", "sorani", "spanish", "swedish", "turkish", "thai",
+];
+
+/// The pre-built analyzers (PreBuiltAnalyzers) besides the types.
+const PRE_BUILT_ANALYZERS: &[&str] = &["standard", "default", "keyword", "stop", "whitespace", "simple", "classic"];
+
+const PORTED_FILTERS: &[&str] = &["lowercase", "uppercase", "asciifolding", "stop", "trim", "standard"];
+const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter"];
+const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop"];
+
+fn registered(types: &[(&str, bool)], name: &str) -> Option<bool> {
+    types.iter().find(|(n, _)| *n == name).map(|&(_, needs)| needs)
+}
+
+/// Whether a name refers to a component every index has: a registered type
+/// that needs no settings, or a pre-configured component.
+fn exists_without_settings(component: Component, name: &str) -> bool {
+    match component {
+        Component::Filter => registered(FILTER_TYPES, name) == Some(false) || PRE_CONFIGURED_FILTERS.contains(&name),
+        Component::Tokenizer => {
+            registered(TOKENIZER_TYPES, name) == Some(false) || PRE_CONFIGURED_TOKENIZERS.contains(&name)
+        }
+        Component::CharFilter => {
+            registered(CHAR_FILTER_TYPES, name) == Some(false) || PRE_CONFIGURED_CHAR_FILTERS.contains(&name)
+        }
+        Component::Analyzer => ANALYZER_TYPES.contains(&name) || PRE_BUILT_ANALYZERS.contains(&name),
+        Component::Normalizer => name == "lowercase",
+    }
+}
+
+fn not_supported(component: Component, kind: &str) -> AnalysisError {
+    let what = match component {
+        Component::CharFilter => "char filter",
+        Component::Filter => "token filter",
+        other => return AnalysisError::NotSupported(format!("the [{kind}] {other} is not supported yet")),
+    };
+    AnalysisError::NotSupported(format!("the [{kind}] {what} is not supported yet"))
+}
+
+// ---------------------------------------------------------------------
+// settings access (Settings)
+
+/// The settings of one component: its keys below the component's name.
+pub type ComponentSettings = BTreeMap<String, SettingValue>;
+
+fn get<'a>(s: &'a ComponentSettings, key: &str) -> Option<std::borrow::Cow<'a, str>> {
+    match s.get(key)? {
+        SettingValue::Str(v) => Some(std::borrow::Cow::Borrowed(v)),
+        // Settings.get of a list: List.toString
+        SettingValue::List(l) => Some(std::borrow::Cow::Owned(format!("[{}]", l.join(", ")))),
+    }
+}
+
+/// Integer.parseInt: an optional sign, then ASCII digits, in range.
+fn java_parse_int(s: &str) -> Option<i32> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let v: i64 = if digits.len() > 11 { return None } else { digits.parse().ok()? };
+    let v = if s.starts_with('-') { -v } else { v };
+    i32::try_from(v).ok()
+}
+
+/// Settings.getAsInt
+fn get_as_int(s: &ComponentSettings, key: &str, default: i32) -> Result<i32, AnalysisError> {
+    let Some(v) = get(s, key) else { return Ok(default) };
+    java_parse_int(&v).ok_or_else(|| AnalysisError::Settings {
+        reason: format!("Failed to parse int setting [{key}] with value [{v}]"),
+        number_format: Some(format!("For input string: \"{v}\"")),
+    })
+}
+
+/// Settings.getAsBoolean (Booleans.parseBoolean)
+fn get_as_boolean(s: &ComponentSettings, key: &str, default: bool) -> Result<bool, AnalysisError> {
+    match get(s, key).as_deref() {
+        None => Ok(default),
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(other) => Err(AnalysisError::iae(format!("Failed to parse value [{other}] as only [true] or [false] are allowed."))),
+    }
+}
+
+/// Settings.getAsList: a list as given; a string split at its commas
+/// (Strings.splitStringByCommaToArray), each part trimmed; empty when
+/// absent or without parts.
+fn get_as_list(s: &ComponentSettings, key: &str) -> Vec<String> {
+    match s.get(key) {
+        None => Vec::new(),
+        Some(SettingValue::List(l)) => l.clone(),
+        Some(SettingValue::Str(v)) if v.is_empty() => Vec::new(),
+        Some(SettingValue::Str(v)) => {
+            let mut parts: Vec<&str> = v.split(',').collect();
+            // String.split drops trailing empty strings
+            while parts.last() == Some(&"") {
+                parts.pop();
+            }
+            parts.iter().map(|p| p.trim().to_string()).collect()
+        }
+    }
+}
+
+/// Settings.getGroups(prefix): the settings below `prefix.<name>.`, by name.
+/// A key directly below the prefix has no group: a SettingsException.
+fn get_groups(
+    settings: &BTreeMap<String, SettingValue>,
+    prefix: &str,
+) -> Result<BTreeMap<String, ComponentSettings>, AnalysisError> {
+    let dotted = format!("{prefix}.");
+    let mut groups: BTreeMap<String, ComponentSettings> = BTreeMap::new();
+    for (key, value) in settings.range(dotted.clone()..) {
+        let Some(rest) = key.strip_prefix(&dotted) else { break };
+        let Some((name, sub)) = rest.split_once('.') else {
+            return Err(AnalysisError::Settings {
+                reason: format!(
+                    "Failed to get setting group for [{dotted}] setting prefix and setting [{key}] because of a missing '.'"
+                ),
+                number_format: None,
+            });
+        };
+        groups.entry(name.to_string()).or_default().insert(sub.to_string(), value.clone());
+    }
+    Ok(groups)
+}
+
+/// Settings.getGroups gives a HashMap: the groups in the order it
+/// iterates them (which decides the definition whose failure is reported).
+fn java_order(groups: BTreeMap<String, ComponentSettings>) -> Vec<(String, ComponentSettings)> {
+    let keys: Vec<&str> = groups.keys().map(String::as_str).collect();
+    let order = core_codec_lucene::java_hash::hash_map_order(&keys);
+    let mut entries: Vec<Option<(String, ComponentSettings)>> = groups.into_iter().map(Some).collect();
+    order.into_iter().map(|i| entries[i].take().expect("each index once")).collect()
+}
+
+// ---------------------------------------------------------------------
+// component factories
+
+/// AnalysisMode: where an analyzer may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisMode {
+    IndexTime,
+    SearchTime,
+    All,
+}
+
+impl AnalysisMode {
+    /// AnalysisMode.merge
+    fn merge(self, other: AnalysisMode) -> Result<AnalysisMode, AnalysisError> {
+        match (self, other) {
+            (AnalysisMode::All, m) | (m, AnalysisMode::All) => Ok(m),
+            (a, b) if a == b => Ok(a),
+            _ => Err(AnalysisError::IllegalState("Cannot merge SEARCH_TIME and INDEX_TIME analysis mode.".into())),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AnalysisMode::IndexTime => "INDEX_TIME",
+            AnalysisMode::SearchTime => "SEARCH_TIME",
+            AnalysisMode::All => "ALL",
+        }
+    }
+
+    pub fn readable_name(self) -> &'static str {
+        match self {
+            AnalysisMode::IndexTime => "index time",
+            AnalysisMode::SearchTime => "search time",
+            AnalysisMode::All => "all",
+        }
+    }
+}
+
+/// A tokenizer factory: its name and the tokenizer create() gives (or the
+/// exception it throws, which only an analyzer that uses it raises).
+#[derive(Debug, Clone)]
+pub struct TokenizerFactory {
+    pub name: String,
+    tokenizer: Tokenizer,
+}
+
+impl TokenizerFactory {
+    /// TokenizerFactory.create
+    pub fn create(&self) -> Result<Tokenizer, AnalysisError> {
+        self.tokenizer.validate().map_err(AnalysisError::IllegalArgument)?;
+        Ok(self.tokenizer.clone())
+    }
+}
+
+/// A token filter factory.
+#[derive(Debug, Clone)]
+pub struct TokenFilterFactory {
+    pub name: String,
+    /// create(): the filters, or what it throws
+    create: Result<Vec<TokenFilter>, AnalysisError>,
+    /// normalize() of a NormalizingTokenFilterFactory (None: not one; its
+    /// normalize is the identity, and a normalizer may not use it)
+    normalize: Option<Vec<TokenFilter>>,
+    mode: AnalysisMode,
+}
+
+impl TokenFilterFactory {
+    fn plain(name: &str, filters: Vec<TokenFilter>, normalizing: bool) -> TokenFilterFactory {
+        TokenFilterFactory {
+            name: name.to_string(),
+            normalize: normalizing.then(|| filters.clone()),
+            create: Ok(filters),
+            mode: AnalysisMode::All,
+        }
+    }
+
+    pub fn create(&self) -> Result<Vec<TokenFilter>, AnalysisError> {
+        self.create.clone()
+    }
+
+    pub fn analysis_mode(&self) -> AnalysisMode {
+        self.mode
+    }
+
+    pub fn is_normalizing(&self) -> bool {
+        self.normalize.is_some()
+    }
+}
+
+/// Analysis.parseStopWords: `stopwords` (`_none_`, or a list whose
+/// `_<language>_` entries stand for that language's set), else
+/// `stopwords_path`, else the default; `ignore_case` folds case.
+fn parse_stop_words(s: &ComponentSettings, default: &[&str], ignore_case: bool) -> Result<CharArraySet, AnalysisError> {
+    if let Some(value) = get(s, "stopwords") {
+        if value == "_none_" {
+            return Ok(CharArraySet::new([], ignore_case));
+        }
+        let mut set = CharArraySet::new([], ignore_case);
+        for word in get_as_list(s, "stopwords") {
+            match named_stop_words(&word)? {
+                Some(named) => named.iter().for_each(|w| set.add(w)),
+                None => set.add(&word),
+            }
+        }
+        return Ok(set);
+    }
+    if s.contains_key("stopwords_path") {
+        return Err(AnalysisError::NotSupported("[stopwords_path] is not supported yet".into()));
+    }
+    Ok(CharArraySet::new(default.iter().copied(), ignore_case))
+}
+
+/// The named stop word sets of Analysis.NAMED_STOP_WORDS (`_english_` is
+/// ported; the others are the stop sets of Lucene's language analyzers).
+fn named_stop_words(word: &str) -> Result<Option<&'static [&'static str]>, AnalysisError> {
+    const OTHERS: &[&str] = &[
+        "_arabic_", "_armenian_", "_basque_", "_bengali_", "_brazilian_", "_bulgarian_", "_catalan_", "_czech_",
+        "_danish_", "_dutch_", "_estonian_", "_finnish_", "_french_", "_galician_", "_german_", "_greek_", "_hindi_",
+        "_hungarian_", "_indonesian_", "_irish_", "_italian_", "_latvian_", "_lithuanian_", "_norwegian_",
+        "_persian_", "_portuguese_", "_romanian_", "_russian_", "_serbian_", "_sorani_", "_spanish_", "_swedish_",
+        "_thai_", "_turkish_",
+    ];
+    if word == "_english_" {
+        return Ok(Some(ENGLISH_STOP_WORDS));
+    }
+    if OTHERS.contains(&word) {
+        return Err(AnalysisError::NotSupported(format!("the [{word}] stop words are not supported yet")));
+    }
+    Ok(None)
+}
+
+/// The factory of a token filter type with its settings (the providers'
+/// get), or the exception its constructor throws.
+fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenFilterFactory, AnalysisError> {
+    if !PORTED_FILTERS.contains(&kind) {
+        return Err(not_supported(Component::Filter, kind));
+    }
+    Ok(match kind {
+        // LowerCaseTokenFilterFactory: the language is checked by create()
+        "lowercase" => {
+            let lang = get(s, "language").map(|l| l.into_owned());
+            let create = match lang.as_deref() {
+                None => Ok(vec![TokenFilter::LowerCase]),
+                Some(l) if ["greek", "irish", "turkish"].iter().any(|x| l.eq_ignore_ascii_case(x)) => {
+                    Err(AnalysisError::NotSupported(format!("the [{l}] lowercase filter is not supported yet")))
+                }
+                Some(l) => Err(AnalysisError::iae(format!("language [{l}] not support for lower case"))),
+            };
+            TokenFilterFactory { name: name.into(), normalize: create.clone().ok(), create, mode: AnalysisMode::All }
+        }
+        "uppercase" => TokenFilterFactory::plain(name, vec![TokenFilter::UpperCase], true),
+        "asciifolding" => {
+            let preserve_original = get_as_boolean(s, "preserve_original", false)?;
+            TokenFilterFactory {
+                name: name.into(),
+                create: Ok(vec![TokenFilter::AsciiFolding { preserve_original }]),
+                // normalization emits one token: never the original too
+                normalize: Some(vec![TokenFilter::AsciiFolding { preserve_original: false }]),
+                mode: AnalysisMode::All,
+            }
+        }
+        "trim" => {
+            if s.contains_key("update_offsets") {
+                return Err(AnalysisError::iae("update_offsets is not supported anymore. Please fix your analysis chain"));
+            }
+            TokenFilterFactory::plain(name, vec![TokenFilter::Trim], true)
+        }
+        "stop" => {
+            let ignore_case = get_as_boolean(s, "ignore_case", false)?;
+            let remove_trailing = get_as_boolean(s, "remove_trailing", true)?;
+            let stop_words = parse_stop_words(s, ENGLISH_STOP_WORDS, ignore_case)?;
+            if s.contains_key("enable_position_increments") {
+                return Err(AnalysisError::iae(
+                    "enable_position_increments is not supported anymore. Please fix your analysis chain",
+                ));
+            }
+            if !remove_trailing {
+                // SuggestStopFilter
+                return Err(AnalysisError::NotSupported("[remove_trailing] set to [false] is not supported yet".into()));
+            }
+            TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: Arc::new(stop_words) }], false)
+        }
+        // AnalysisModule's "standard": removed for indices created since 7.0
+        "standard" => return Err(AnalysisError::iae("The [standard] token filter has been removed.")),
+        _ => unreachable!("every ported filter type is handled"),
+    })
+}
+
+/// A pre-configured token filter (no settings): `None` when the name has
+/// none.
+fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, AnalysisError>> {
+    if !PRE_CONFIGURED_FILTERS.contains(&name) {
+        return None;
+    }
+    Some(match name {
+        // PreConfiguredTokenFilter.singleton(name, useFilterForMultitermQueries, ...)
+        "lowercase" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::LowerCase], true)),
+        "uppercase" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::UpperCase], true)),
+        "asciifolding" => {
+            Ok(TokenFilterFactory::plain(name, vec![TokenFilter::AsciiFolding { preserve_original: false }], true))
+        }
+        "trim" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Trim], true)),
+        "stop" => {
+            let words = Arc::new(CharArraySet::new(ENGLISH_STOP_WORDS.iter().copied(), false));
+            Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: words }], false))
+        }
+        // the pre-configured "standard" throws when a stream is created
+        "standard" => Ok(TokenFilterFactory {
+            name: name.into(),
+            create: Err(AnalysisError::iae("The [standard] token filter has been removed.")),
+            normalize: Some(Vec::new()),
+            mode: AnalysisMode::All,
+        }),
+        other => Err(not_supported(Component::Filter, other)),
+    })
+}
+
+fn tokenizer_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenizerFactory, AnalysisError> {
+    if !PORTED_TOKENIZERS.contains(&kind) {
+        return Err(not_supported(Component::Tokenizer, kind));
+    }
+    let max = DEFAULT_MAX_TOKEN_LENGTH as i32;
+    let tokenizer = match kind {
+        "standard" => Tokenizer::Standard { max_token_length: get_as_int(s, "max_token_length", max)?.into() },
+        "keyword" => Tokenizer::Keyword { buffer_size: get_as_int(s, "buffer_size", 256)?.into() },
+        "whitespace" => Tokenizer::Whitespace { max_token_length: get_as_int(s, "max_token_length", max)?.into() },
+        "letter" => Tokenizer::Letter,
+        _ => unreachable!("every ported tokenizer type is handled"),
+    };
+    Ok(TokenizerFactory { name: name.into(), tokenizer })
+}
+
+fn pre_configured_tokenizer(name: &str) -> Option<Result<TokenizerFactory, AnalysisError>> {
+    if !PRE_CONFIGURED_TOKENIZERS.contains(&name) {
+        return None;
+    }
+    Some(match name {
+        "standard" | "keyword" | "whitespace" | "letter" => tokenizer_factory(name, name, &ComponentSettings::new()),
+        other => Err(not_supported(Component::Tokenizer, other)),
+    })
+}
+
+/// The factory of a component that needs no definition: the pre-configured
+/// one when there is one, else the registered type with no settings.
+fn default_factory<T>(
+    component: Component,
+    name: &str,
+    pre_configured: fn(&str) -> Option<Result<T, AnalysisError>>,
+    from_type: fn(&str, &str, &ComponentSettings) -> Result<T, AnalysisError>,
+) -> Option<Result<T, AnalysisError>> {
+    if let Some(f) = pre_configured(name) {
+        return Some(f);
+    }
+    exists_without_settings(component, name).then(|| from_type(name, name, &ComponentSettings::new()))
+}
+
+// ---------------------------------------------------------------------
+// analyzers
+
+/// An analyzer under its name (NamedAnalyzer), with what the field and the
+/// index writer read from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedAnalyzer {
+    pub name: String,
+    pub analyzer: Analyzer,
+    /// Analyzer.getPositionIncrementGap
+    pub position_increment_gap: i32,
+    /// Analyzer.getOffsetGap
+    pub offset_gap: i32,
+    /// what Analyzer.normalize applies to a whole value
+    pub normalize_filters: Vec<TokenFilter>,
+    pub mode: AnalysisMode,
+    /// the token filters' names and modes (checkAllowedInMode names the
+    /// offending ones)
+    pub filter_modes: Vec<(String, AnalysisMode)>,
+    /// the components of a CustomAnalyzer (AnalyzerComponentsProvider),
+    /// which the _analyze API's explain shows one by one
+    pub components: Option<Arc<AnalyzerComponents>>,
+}
+
+/// AnalyzerComponents: a custom analyzer's tokenizer and token filters
+/// under their names, and the CustomAnalyzer's own gaps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyzerComponents {
+    pub tokenizer_name: String,
+    pub tokenizer: Tokenizer,
+    /// each factory's name and the filters it creates
+    pub filters: Vec<(String, Vec<TokenFilter>)>,
+    /// CustomAnalyzer.getPositionIncrementGap
+    pub position_increment_gap: i32,
+    /// CustomAnalyzer.getOffsetGap
+    pub offset_gap: i32,
+}
+
+impl NamedAnalyzer {
+    fn built_in(name: &str, analyzer: Analyzer, normalize_filters: Vec<TokenFilter>) -> NamedAnalyzer {
+        NamedAnalyzer {
+            name: name.into(),
+            analyzer,
+            position_increment_gap: DEFAULT_POSITION_INCREMENT_GAP,
+            offset_gap: DEFAULT_OFFSET_GAP,
+            normalize_filters,
+            mode: AnalysisMode::All,
+            filter_modes: Vec::new(),
+            components: None,
+        }
+    }
+
+    pub fn analyze(&self, text: &str) -> Analyzed {
+        self.analyzer.analyze(text)
+    }
+
+    /// Analyzer.normalize: the normalizing filters over the whole value as
+    /// one token.
+    pub fn normalize(&self, text: &str) -> String {
+        let len = text.encode_utf16().count();
+        let one = Analyzed {
+            tokens: vec![core_analysis_lucene::Token {
+                term: text.to_string(),
+                start_offset: 0,
+                end_offset: len,
+                position_increment: 1,
+                position_length: 1,
+                token_type: core_analysis_lucene::TokenType::Word,
+            }],
+            final_offset: len,
+            final_position_increment: 0,
+        };
+        let out = self.normalize_filters.iter().fold(one, |s, f| f.apply(s));
+        out.tokens.into_iter().next().map(|t| t.term).unwrap_or_default()
+    }
+
+    /// NamedAnalyzer.checkAllowedInMode
+    pub fn check_allowed_in_mode(&self, mode: AnalysisMode) -> Result<(), AnalysisError> {
+        if self.mode == AnalysisMode::All || self.mode == mode {
+            return Ok(());
+        }
+        let offending: Vec<&str> = self
+            .filter_modes
+            .iter()
+            .filter(|(_, m)| *m != AnalysisMode::All && *m != mode)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        Err(AnalysisError::Mapper(format!(
+            "analyzer [{}] contains filters [{}] that are not allowed to run in {} mode.",
+            self.name,
+            offending.join(", "),
+            mode.readable_name()
+        )))
+    }
+}
+
+/// The pre-built analyzer of a name every index has, or None for a name
+/// that has none. An unported one is an error.
+fn pre_built_analyzer(name: &str) -> Option<Result<NamedAnalyzer, AnalysisError>> {
+    if !exists_without_settings(Component::Analyzer, name) {
+        return None;
+    }
+    Some(analyzer_of_type(name, name, &ComponentSettings::new()))
+}
+
+/// The analyzer of a type other than `custom`, with its settings.
+fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    if !PORTED_ANALYZERS.contains(&kind) {
+        return Err(not_supported(Component::Analyzer, kind));
+    }
+    let lower = vec![TokenFilter::LowerCase];
+    Ok(match kind {
+        // StandardAnalyzerProvider: no stop words by default
+        "standard" | "default" => {
+            let stop_words = parse_stop_words(s, &[], get_as_boolean(s, "stopwords_case", false)?)?;
+            let max_token_length = get_as_int(s, "max_token_length", DEFAULT_MAX_TOKEN_LENGTH as i32)?;
+            if stop_words.is_empty() && max_token_length == DEFAULT_MAX_TOKEN_LENGTH as i32 {
+                NamedAnalyzer::built_in(name, Analyzer::Standard, lower)
+            } else {
+                let tokenizer = Tokenizer::Standard { max_token_length: max_token_length.into() };
+                tokenizer.validate().map_err(AnalysisError::IllegalArgument)?;
+                let chain = Chain {
+                    tokenizer,
+                    filters: vec![TokenFilter::LowerCase, TokenFilter::Stop { stop_words: Arc::new(stop_words) }],
+                };
+                NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
+            }
+        }
+        // StopAnalyzerProvider: English stop words by default
+        "stop" => {
+            let stop_words = parse_stop_words(s, ENGLISH_STOP_WORDS, get_as_boolean(s, "stopwords_case", false)?)?;
+            let chain = Chain {
+                tokenizer: Tokenizer::Letter,
+                filters: vec![TokenFilter::LowerCase, TokenFilter::Stop { stop_words: Arc::new(stop_words) }],
+            };
+            NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
+        }
+        "keyword" => NamedAnalyzer::built_in(name, Analyzer::Keyword, Vec::new()),
+        "whitespace" => NamedAnalyzer::built_in(name, Analyzer::Whitespace, Vec::new()),
+        "simple" => NamedAnalyzer::built_in(name, Analyzer::Simple, lower),
+        _ => unreachable!("every ported analyzer type is handled"),
+    })
+}
+
+/// The components an index's settings define, by name.
+struct Factories {
+    char_filters: BTreeMap<String, Result<(), AnalysisError>>,
+    tokenizers: BTreeMap<String, TokenizerFactory>,
+    filters: BTreeMap<String, TokenFilterFactory>,
+}
+
+impl Factories {
+    fn tokenizer(&self, name: &str) -> Option<Result<TokenizerFactory, AnalysisError>> {
+        match self.tokenizers.get(name) {
+            Some(f) => Some(Ok(f.clone())),
+            None => default_factory(Component::Tokenizer, name, pre_configured_tokenizer, tokenizer_factory),
+        }
+    }
+
+    fn filter(&self, name: &str) -> Option<Result<TokenFilterFactory, AnalysisError>> {
+        match self.filters.get(name) {
+            Some(f) => Some(Ok(f.clone())),
+            None => default_factory(Component::Filter, name, pre_configured_filter, filter_factory),
+        }
+    }
+
+    fn char_filter(&self, name: &str) -> Option<AnalysisError> {
+        match self.char_filters.get(name) {
+            Some(Err(e)) => Some(e.clone()),
+            Some(Ok(())) => unreachable!("no char filter is ported"),
+            None => exists_without_settings(Component::CharFilter, name).then(|| not_supported(Component::CharFilter, name)),
+        }
+    }
+}
+
+/// buildMapping's lookup of a defined component's type
+/// (getAnalysisProvider).
+fn component_type(component: Component, name: &str, s: &ComponentSettings) -> Result<String, AnalysisError> {
+    let Some(kind) = get(s, "type") else {
+        return Err(AnalysisError::iae(format!("{component} [{name}] must specify either an analyzer type, or a tokenizer")));
+    };
+    let known = match component {
+        Component::Filter => registered(FILTER_TYPES, &kind).is_some(),
+        Component::Tokenizer => registered(TOKENIZER_TYPES, &kind).is_some(),
+        Component::CharFilter => registered(CHAR_FILTER_TYPES, &kind).is_some(),
+        Component::Analyzer => ANALYZER_TYPES.contains(&kind.as_ref()),
+        Component::Normalizer => kind == "lowercase",
+    };
+    if !known {
+        return Err(AnalysisError::iae(format!("Unknown {component} type [{kind}] for [{name}]")));
+    }
+    Ok(kind.into_owned())
+}
+
+/// The analysis chain components of a custom analyzer or normalizer
+/// (AnalyzerComponents.createComponents, CustomNormalizerProvider.build).
+fn custom_chain(
+    factories: &Factories,
+    name: &str,
+    s: &ComponentSettings,
+    normalizer: bool,
+) -> Result<NamedAnalyzer, AnalysisError> {
+    let label = if normalizer { "Custom normalizer" } else { "Custom Analyzer" };
+    let (tokenizer_name, tokenizer) = if normalizer {
+        if s.contains_key("tokenizer") {
+            return Err(AnalysisError::iae(format!("Custom normalizer [{name}] cannot configure a tokenizer")));
+        }
+        // TokenizerFactory.newFactory("keyword", KeywordTokenizer::new)
+        ("keyword".to_string(), Tokenizer::Keyword { buffer_size: 256 })
+    } else {
+        let Some(tokenizer_name) = get(s, "tokenizer") else {
+            return Err(AnalysisError::iae(format!("Custom Analyzer [{name}] must be configured with a tokenizer")));
+        };
+        match factories.tokenizer(&tokenizer_name) {
+            Some(f) => {
+                let f = f?;
+                (f.name.clone(), f.create()?)
+            }
+            None => {
+                return Err(AnalysisError::iae(format!(
+                    "Custom Analyzer [{name}] failed to find tokenizer under name [{tokenizer_name}]"
+                )))
+            }
+        }
+    };
+    for char_filter in get_as_list(s, "char_filter") {
+        match factories.char_filter(&char_filter) {
+            Some(e) => return Err(e),
+            None => {
+                return Err(AnalysisError::iae(format!(
+                    "{label} [{name}] failed to find char_filter under name [{char_filter}]"
+                )))
+            }
+        }
+    }
+    let mut filters = Vec::new();
+    let mut named_filters = Vec::new();
+    let mut normalize_filters = Vec::new();
+    let mut mode = AnalysisMode::All;
+    let mut filter_modes = Vec::new();
+    for filter_name in get_as_list(s, "filter") {
+        let Some(factory) = factories.filter(&filter_name) else {
+            // CustomNormalizerProvider says "Custom Analyzer" here too
+            return Err(AnalysisError::iae(format!(
+                "Custom Analyzer [{name}] failed to find filter under name [{filter_name}]"
+            )));
+        };
+        let factory = factory?;
+        if normalizer && !factory.is_normalizing() {
+            return Err(AnalysisError::iae(format!("Custom normalizer [{name}] may not use filter [{filter_name}]")));
+        }
+        mode = mode.merge(factory.mode)?;
+        filter_modes.push((factory.name.clone(), factory.mode));
+        normalize_filters.extend(factory.normalize.clone().unwrap_or_default());
+        let created = factory.create()?;
+        named_filters.push((factory.name.clone(), created.clone()));
+        filters.extend(created);
+    }
+    let (position_increment_gap, offset_gap) = if normalizer {
+        (0, DEFAULT_OFFSET_GAP)
+    } else {
+        let gap = get_as_int(s, "position_increment_gap", DEFAULT_POSITION_INCREMENT_GAP)?;
+        // CustomAnalyzer.getOffsetGap: a negative gap is Analyzer's
+        let offset_gap = get_as_int(s, "offset_gap", -1)?;
+        (gap, if offset_gap < 0 { DEFAULT_OFFSET_GAP } else { offset_gap })
+    };
+    let components = AnalyzerComponents {
+        tokenizer_name,
+        tokenizer: tokenizer.clone(),
+        filters: named_filters,
+        position_increment_gap,
+        offset_gap,
+    };
+    Ok(NamedAnalyzer {
+        name: name.to_string(),
+        analyzer: Analyzer::Chain(Arc::new(Chain { tokenizer, filters })),
+        position_increment_gap,
+        offset_gap,
+        normalize_filters,
+        mode,
+        filter_modes,
+        components: Some(Arc::new(components)),
+    })
+}
+
+// ---------------------------------------------------------------------
+// the _analyze API's components
+
+/// A component the _analyze API names, or defines inline
+/// (NameOrDefinition).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NameOrDefinition {
+    Name(String),
+    /// Settings.Builder.loadFromMap of the definition
+    Definition(ComponentSettings),
+}
+
+/// Settings.Builder.loadFromMap: nested objects flattened under dotted
+/// keys, arrays as lists of their items' text, other values as their text
+/// (a null is no value).
+pub fn definition_settings(map: &serde_json::Map<String, serde_json::Value>) -> ComponentSettings {
+    use serde_json::Value;
+    fn text(v: &Value) -> Option<String> {
+        match v {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            other => Some(other.to_string()),
+        }
+    }
+    fn put(prefix: &str, map: &serde_json::Map<String, Value>, out: &mut ComponentSettings) {
+        for (k, v) in map {
+            let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+            match v {
+                Value::Object(inner) => put(&key, inner, out),
+                Value::Array(items) => {
+                    out.insert(key, SettingValue::List(items.iter().filter_map(text).collect()));
+                }
+                other => {
+                    if let Some(t) = text(other) {
+                        out.insert(key, SettingValue::Str(t));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = ComponentSettings::new();
+    put("", map, &mut out);
+    out
+}
+
+/// Settings.toString: the flat settings as JSON.
+fn settings_json(s: &ComponentSettings) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = s
+        .iter()
+        .map(|(k, v)| {
+            let v = match v {
+                SettingValue::Str(t) => serde_json::Value::String(t.clone()),
+                SettingValue::List(l) => serde_json::Value::Array(l.iter().cloned().map(serde_json::Value::String).collect()),
+            };
+            (k.clone(), v)
+        })
+        .collect();
+    serde_json::Value::Object(map).to_string()
+}
+
+/// AnalysisRegistry.getComponentFactory: an inline definition builds its
+/// type (a registered one, else a pre-configured component of that name)
+/// as `__anonymous__<type>`; a name is looked up in the index (its
+/// definitions, then the registered types with no settings, then the
+/// pre-configured components) or, without an index, among the
+/// pre-configured components, then the registered types.
+fn analyze_component<T>(
+    index: Option<&IndexAnalyzers>,
+    nod: &NameOrDefinition,
+    component: Component,
+    types: &[(&str, bool)],
+    pre_configured: fn(&str) -> Option<Result<T, AnalysisError>>,
+    from_type: fn(&str, &str, &ComponentSettings) -> Result<T, AnalysisError>,
+) -> Result<T, AnalysisError> {
+    let prefix = match component {
+        Component::Tokenizer => INDEX_ANALYSIS_TOKENIZER,
+        Component::Filter => INDEX_ANALYSIS_FILTER,
+        Component::CharFilter => INDEX_ANALYSIS_CHAR_FILTER,
+        Component::Analyzer | Component::Normalizer => unreachable!("not a chain component"),
+    };
+    match nod {
+        NameOrDefinition::Definition(s) => {
+            let Some(kind) = get(s, "type") else {
+                return Err(AnalysisError::iae(format!(
+                    "Missing [type] setting for anonymous {component}: {}",
+                    settings_json(s)
+                )));
+            };
+            if registered(types, &kind).is_some() {
+                return from_type(&kind, &format!("__anonymous__{kind}"), s);
+            }
+            match pre_configured(&kind) {
+                Some(f) => f,
+                None => Err(AnalysisError::iae(format!("failed to find global {component} under [{kind}]"))),
+            }
+        }
+        NameOrDefinition::Name(name) => match index {
+            None => {
+                if let Some(f) = pre_configured(name) {
+                    return f;
+                }
+                match registered(types, name) {
+                    Some(false) => from_type(name, name, &ComponentSettings::new()),
+                    // AnalysisProvider.get(Environment, String)
+                    Some(true) => Err(AnalysisError::iae("Analysis settings required - can't instantiate analysis factory")),
+                    None => Err(AnalysisError::iae(format!("failed to find global {component} under [{name}]"))),
+                }
+            }
+            Some(ix) => {
+                if let Some(s) = get_groups(&ix.settings, prefix)?.get(name.as_str()) {
+                    let kind = component_type(component, name, s)?;
+                    return from_type(&kind, name, s);
+                }
+                if registered(types, name).is_some() {
+                    return from_type(name, name, &ComponentSettings::new());
+                }
+                match pre_configured(name) {
+                    Some(f) => f,
+                    None => Err(AnalysisError::iae(format!("failed to find {component} under [{name}]"))),
+                }
+            }
+        },
+    }
+}
+
+/// No char filter is ported: one that resolves is refused.
+fn char_filter_from_type(kind: &str, _name: &str, _s: &ComponentSettings) -> Result<(), AnalysisError> {
+    Err(not_supported(Component::CharFilter, kind))
+}
+
+fn pre_configured_char_filter(name: &str) -> Option<Result<(), AnalysisError>> {
+    PRE_CONFIGURED_CHAR_FILTERS.contains(&name).then(|| Err(not_supported(Component::CharFilter, name)))
+}
+
+/// AnalysisRegistry.buildCustomAnalyzer: the analyzer the _analyze API
+/// makes of the components it names or defines (`index`: the request's
+/// index, when it names one), under the name `__custom__`. A normalizer
+/// (filters without a tokenizer) takes normalizing filters only.
+pub fn build_custom_analyzer(
+    index: Option<&IndexAnalyzers>,
+    normalizer: bool,
+    tokenizer: &NameOrDefinition,
+    char_filters: &[NameOrDefinition],
+    filters: &[NameOrDefinition],
+) -> Result<NamedAnalyzer, AnalysisError> {
+    let tokenizer_factory = analyze_component(
+        index,
+        tokenizer,
+        Component::Tokenizer,
+        TOKENIZER_TYPES,
+        pre_configured_tokenizer,
+        tokenizer_factory,
+    )?;
+    for nod in char_filters {
+        analyze_component(index, nod, Component::CharFilter, CHAR_FILTER_TYPES, pre_configured_char_filter, char_filter_from_type)?;
+    }
+    let mut factories = Vec::new();
+    for nod in filters {
+        let factory = analyze_component(index, nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory)?;
+        if normalizer && !factory.is_normalizing() {
+            return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
+        }
+        factories.push(factory);
+    }
+    // CustomAnalyzer.createComponents: each factory's create()
+    let tokenizer = tokenizer_factory.create()?;
+    let mut named_filters = Vec::new();
+    let mut chain_filters = Vec::new();
+    let mut normalize_filters = Vec::new();
+    for f in &factories {
+        let created = f.create()?;
+        normalize_filters.extend(f.normalize.clone().unwrap_or_default());
+        chain_filters.extend(created.clone());
+        named_filters.push((f.name.clone(), created));
+    }
+    let components = AnalyzerComponents {
+        tokenizer_name: tokenizer_factory.name.clone(),
+        tokenizer: tokenizer.clone(),
+        filters: named_filters,
+        // new CustomAnalyzer(tokenizer, charFilters, tokenFilters): gaps 0
+        // and -1 (Analyzer's offset gap)
+        position_increment_gap: 0,
+        offset_gap: DEFAULT_OFFSET_GAP,
+    };
+    // produceAnalyzer: not a CustomAnalyzerProvider, so the NamedAnalyzer
+    // takes TextFieldMapper's gap
+    Ok(NamedAnalyzer {
+        name: "__custom__".into(),
+        analyzer: Analyzer::Chain(Arc::new(Chain { tokenizer, filters: chain_filters })),
+        position_increment_gap: DEFAULT_POSITION_INCREMENT_GAP,
+        offset_gap: DEFAULT_OFFSET_GAP,
+        normalize_filters,
+        mode: AnalysisMode::All,
+        filter_modes: factories.iter().map(|f| (f.name.clone(), f.mode)).collect(),
+        components: Some(Arc::new(components)),
+    })
+}
+
+/// The analyzers and normalizers of an index (IndexAnalyzers): those its
+/// settings configure; the pre-built ones are resolved by name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IndexAnalyzers {
+    analyzers: HashMap<String, Arc<NamedAnalyzer>>,
+    normalizers: HashMap<String, Arc<NamedAnalyzer>>,
+    whitespace_normalizers: HashMap<String, Arc<NamedAnalyzer>>,
+    /// the index's `index.analysis.*` settings, as given
+    settings: BTreeMap<String, SettingValue>,
+}
+
+/// What a name resolves to among an index's analyzers.
+#[derive(Debug, Clone)]
+pub enum Resolved {
+    Found(Arc<NamedAnalyzer>),
+    /// an analyzer Elasticsearch has that this port does not run
+    NotSupported(AnalysisError),
+    Missing,
+}
+
+impl IndexAnalyzers {
+    /// The analyzers of an index without analysis settings.
+    pub fn none() -> Arc<IndexAnalyzers> {
+        static NONE: OnceLock<Arc<IndexAnalyzers>> = OnceLock::new();
+        NONE.get_or_init(|| Arc::new(IndexAnalyzers::default())).clone()
+    }
+
+    /// AnalysisRegistry.build over the index's settings (every setting of
+    /// the index: only `index.analysis.*` is read).
+    pub fn build(settings: &BTreeMap<String, SettingValue>, index_name: &str) -> Result<IndexAnalyzers, AnalysisError> {
+        let analysis: BTreeMap<String, SettingValue> =
+            settings.range("index.analysis.".to_string()..).take_while(|(k, _)| k.starts_with("index.analysis.")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if analysis.is_empty() {
+            return Ok(IndexAnalyzers::default());
+        }
+        // buildCharFilterFactories, buildTokenizerFactories,
+        // buildTokenFilterFactories, buildAnalyzerFactories,
+        // buildNormalizerFactories: every definition is built
+        // no char filter type is ported: a definition fails once its type
+        // is known
+        for (name, s) in java_order(get_groups(&analysis, INDEX_ANALYSIS_CHAR_FILTER)?) {
+            let kind = component_type(Component::CharFilter, &name, &s)?;
+            return Err(not_supported(Component::CharFilter, &kind));
+        }
+        let char_filters = BTreeMap::new();
+        let mut tokenizers = BTreeMap::new();
+        for (name, s) in java_order(get_groups(&analysis, INDEX_ANALYSIS_TOKENIZER)?) {
+            let kind = component_type(Component::Tokenizer, &name, &s)?;
+            tokenizers.insert(name.clone(), tokenizer_factory(&kind, &name, &s)?);
+        }
+        let mut filters = BTreeMap::new();
+        for (name, s) in java_order(get_groups(&analysis, INDEX_ANALYSIS_FILTER)?) {
+            let kind = component_type(Component::Filter, &name, &s)?;
+            filters.insert(name.clone(), filter_factory(&kind, &name, &s)?);
+        }
+        let factories = Factories { char_filters, tokenizers, filters };
+
+        let analyzer_settings = java_order(get_groups(&analysis, INDEX_ANALYSIS_ANALYZER)?);
+        // buildMapping(ANALYZER): a definition without a type needs a
+        // tokenizer; `custom` builds later
+        for (name, s) in &analyzer_settings {
+            match get(s, "type").as_deref() {
+                None if s.contains_key("tokenizer") => {}
+                None => {
+                    return Err(AnalysisError::iae(format!(
+                        "analyzer [{name}] must specify either an analyzer type, or a tokenizer"
+                    )))
+                }
+                Some("custom") => {}
+                Some(_) => {
+                    component_type(Component::Analyzer, name, s)?;
+                }
+            }
+        }
+        let normalizer_settings = java_order(get_groups(&analysis, INDEX_ANALYSIS_NORMALIZER)?);
+        for (name, s) in &normalizer_settings {
+            match get(s, "type").as_deref() {
+                None | Some("custom") => {}
+                Some(_) => {
+                    component_type(Component::Normalizer, name, s)?;
+                }
+            }
+        }
+
+        let mut analyzers = HashMap::new();
+        for (name, s) in &analyzer_settings {
+            let analyzer = match get(s, "type").as_deref() {
+                None | Some("custom") => custom_chain(&factories, name, s, false)?,
+                Some(kind) => analyzer_of_type(kind, name, s)?,
+            };
+            analyzers.insert(name.clone(), Arc::new(analyzer));
+        }
+        let mut normalizers = HashMap::new();
+        let mut whitespace_normalizers = HashMap::new();
+        for (name, s) in &normalizer_settings {
+            let normalizer = match get(s, "type").as_deref() {
+                None | Some("custom") => custom_chain(&factories, name, s, true)?,
+                // LowercaseNormalizerProvider
+                Some(_) => lowercase_normalizer(name),
+            };
+            let mut whitespace = normalizer.clone();
+            if let Analyzer::Chain(chain) = &normalizer.analyzer {
+                let mut chain = (**chain).clone();
+                chain.tokenizer = Tokenizer::Whitespace { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 };
+                whitespace.analyzer = Analyzer::Chain(Arc::new(chain));
+            }
+            normalizers.insert(name.clone(), Arc::new(normalizer));
+            whitespace_normalizers.insert(name.clone(), Arc::new(whitespace));
+        }
+        if let Some(default) = analyzers.get(DEFAULT_ANALYZER_NAME) {
+            default.check_allowed_in_mode(AnalysisMode::All)?;
+        }
+        if analyzers.contains_key("default_index") {
+            return Err(AnalysisError::iae(format!(
+                "setting [index.analysis.analyzer.default_index] is not supported anymore, use [index.analysis.analyzer.default] instead for index [{index_name}]"
+            )));
+        }
+        if let Some((name, _)) = analyzer_settings.iter().find(|(n, _)| n.starts_with('_')) {
+            return Err(AnalysisError::iae(format!("analyzer name must not start with '_'. got \"{name}\"")));
+        }
+        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis })
+    }
+
+    /// The index's analysis settings (`index.analysis.*`).
+    pub fn settings(&self) -> &BTreeMap<String, SettingValue> {
+        &self.settings
+    }
+
+    /// Whether the index configures an analyzer of this name.
+    pub fn configures(&self, name: &str) -> bool {
+        self.analyzers.contains_key(name)
+    }
+
+    /// IndexAnalyzers.get: the analyzer of a name.
+    pub fn get(&self, name: &str) -> Resolved {
+        if let Some(a) = self.analyzers.get(name) {
+            return Resolved::Found(a.clone());
+        }
+        // PreBuiltAnalyzers: one instance per name, shared by every index
+        // (built once: building one allocates its word sets)
+        static PRE_BUILT: OnceLock<Mutex<HashMap<String, Arc<NamedAnalyzer>>>> = OnceLock::new();
+        let cache = PRE_BUILT.get_or_init(Default::default);
+        if let Some(a) = cache.lock().unwrap().get(name) {
+            return Resolved::Found(a.clone());
+        }
+        match pre_built_analyzer(name) {
+            Some(Ok(a)) => {
+                let a = Arc::new(a);
+                cache.lock().unwrap().insert(name.to_string(), a.clone());
+                Resolved::Found(a)
+            }
+            Some(Err(e)) => Resolved::NotSupported(e),
+            None => Resolved::Missing,
+        }
+    }
+
+    /// IndexAnalyzers.getNormalizer
+    pub fn get_normalizer(&self, name: &str) -> Resolved {
+        match self.normalizers.get(name) {
+            Some(n) => Resolved::Found(n.clone()),
+            None if name == "lowercase" => Resolved::Found(Arc::new(lowercase_normalizer(name))),
+            None => Resolved::Missing,
+        }
+    }
+
+    /// IndexAnalyzers.getWhitespaceNormalizer
+    pub fn get_whitespace_normalizer(&self, name: &str) -> Resolved {
+        match self.whitespace_normalizers.get(name) {
+            Some(n) => Resolved::Found(n.clone()),
+            None if name == "lowercase" => {
+                let mut n = lowercase_normalizer(name);
+                n.analyzer = Analyzer::Chain(Arc::new(Chain {
+                    tokenizer: Tokenizer::Whitespace { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 },
+                    filters: vec![TokenFilter::LowerCase],
+                }));
+                Resolved::Found(Arc::new(n))
+            }
+            None => Resolved::Missing,
+        }
+    }
+
+    /// The analyzer of a name that resolves (a mapping admits no other).
+    pub fn analyzer(&self, name: &str) -> Arc<NamedAnalyzer> {
+        match self.get(name) {
+            Resolved::Found(a) => a,
+            _ => panic!("analyzer [{name}] was resolved when the mapping was parsed"),
+        }
+    }
+}
+
+/// LowercaseNormalizer: KeywordTokenizer then LowerCaseFilter.
+fn lowercase_normalizer(name: &str) -> NamedAnalyzer {
+    NamedAnalyzer {
+        name: name.into(),
+        analyzer: Analyzer::Chain(Arc::new(Chain {
+            tokenizer: Tokenizer::Keyword { buffer_size: 256 },
+            filters: vec![TokenFilter::LowerCase],
+        })),
+        position_increment_gap: 0,
+        offset_gap: DEFAULT_OFFSET_GAP,
+        normalize_filters: vec![TokenFilter::LowerCase],
+        mode: AnalysisMode::All,
+        filter_modes: Vec::new(),
+        components: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(pairs: &[(&str, &str)]) -> BTreeMap<String, SettingValue> {
+        pairs.iter().map(|(k, v)| (k.to_string(), SettingValue::Str(v.to_string()))).collect()
+    }
+
+    fn err(pairs: &[(&str, &str)]) -> AnalysisError {
+        IndexAnalyzers::build(&settings(pairs), "i").unwrap_err()
+    }
+
+    #[test]
+    fn custom_analyzers_chain_their_components() {
+        let mut s = settings(&[
+            ("index.analysis.analyzer.a.tokenizer", "whitespace"),
+            ("index.analysis.analyzer.a.position_increment_gap", "7"),
+            ("index.analysis.filter.f.type", "stop"),
+            ("index.analysis.filter.f.ignore_case", "true"),
+            ("index.number_of_shards", "1"),
+        ]);
+        s.insert("index.analysis.analyzer.a.filter".into(), SettingValue::List(vec!["lowercase".into(), "f".into()]));
+        s.insert("index.analysis.filter.f.stopwords".into(), SettingValue::List(vec!["_english_".into(), "Foo".into()]));
+        let ia = IndexAnalyzers::build(&s, "i").unwrap();
+        let Resolved::Found(a) = ia.get("a") else { panic!() };
+        let terms: Vec<_> = a.analyze("The FOO bar").tokens.into_iter().map(|t| (t.term, t.position_increment)).collect();
+        assert_eq!(terms, vec![("bar".to_string(), 3)]);
+        assert_eq!((a.position_increment_gap, a.offset_gap), (7, 1));
+        assert_eq!(a.normalize("ÀB c"), "àb c");
+        assert!(matches!(ia.get("standard"), Resolved::Found(_)));
+        assert!(matches!(ia.get("english"), Resolved::NotSupported(_)));
+        assert!(matches!(ia.get("nope"), Resolved::Missing));
+    }
+
+    #[test]
+    fn definitions_fail_as_the_registry_does() {
+        assert_eq!(
+            err(&[("index.analysis.filter.f.type", "nope")]),
+            AnalysisError::IllegalArgument("Unknown filter type [nope] for [f]".into())
+        );
+        assert_eq!(
+            err(&[("index.analysis.filter.f.x", "1")]).reason(),
+            "filter [f] must specify either an analyzer type, or a tokenizer"
+        );
+        assert_eq!(
+            err(&[("index.analysis.analyzer.a.filter", "lowercase")]).reason(),
+            "analyzer [a] must specify either an analyzer type, or a tokenizer"
+        );
+        assert_eq!(
+            err(&[("index.analysis.analyzer.a.tokenizer", "nope")]).reason(),
+            "Custom Analyzer [a] failed to find tokenizer under name [nope]"
+        );
+        assert_eq!(
+            err(&[("index.analysis.analyzer.a.tokenizer", "standard"), ("index.analysis.analyzer.a.filter", "nope")])
+                .reason(),
+            "Custom Analyzer [a] failed to find filter under name [nope]"
+        );
+        assert_eq!(
+            err(&[("index.analysis.normalizer.n.filter", "stop")]).reason(),
+            "Custom normalizer [n] may not use filter [stop]"
+        );
+        assert_eq!(
+            err(&[("index.analysis.analyzer._a.tokenizer", "standard")]).reason(),
+            "analyzer name must not start with '_'. got \"_a\""
+        );
+        assert!(matches!(
+            err(&[("index.analysis.tokenizer.t.type", "standard"), ("index.analysis.tokenizer.t.max_token_length", "x")]),
+            AnalysisError::Settings { .. }
+        ));
+        assert!(matches!(err(&[("index.analysis.filter.f", "x")]), AnalysisError::Settings { .. }));
+        // a definition no analyzer uses is built, but not created
+        assert!(IndexAnalyzers::build(
+            &settings(&[("index.analysis.filter.f.type", "lowercase"), ("index.analysis.filter.f.language", "klingon")]),
+            "i"
+        )
+        .is_ok());
+        assert_eq!(
+            err(&[
+                ("index.analysis.filter.f.type", "lowercase"),
+                ("index.analysis.filter.f.language", "klingon"),
+                ("index.analysis.analyzer.a.tokenizer", "standard"),
+                ("index.analysis.analyzer.a.filter", "f"),
+            ])
+            .reason(),
+            "language [klingon] not support for lower case"
+        );
+        // registered but not ported
+        assert!(matches!(err(&[("index.analysis.filter.f.type", "kstem")]), AnalysisError::NotSupported(_)));
+    }
+
+    #[test]
+    fn settings_read_as_elasticsearch_reads_them() {
+        let s: ComponentSettings = [("a".to_string(), SettingValue::Str(" x , y,,".into()))].into_iter().collect();
+        assert_eq!(get_as_list(&s, "a"), vec!["x", "y"]);
+        assert_eq!(java_parse_int("+12"), Some(12));
+        assert_eq!(java_parse_int("-2147483648"), Some(i32::MIN));
+        assert_eq!(java_parse_int("2147483648"), None);
+        assert_eq!(java_parse_int(" 1"), None);
+    }
+}

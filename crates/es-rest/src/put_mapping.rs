@@ -16,10 +16,8 @@
 // the expressions name, as one task (IndicesService::put_mapping).
 
 use es_data::json::parse as parse_json;
-use es_data::mapping::Mapping;
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
-use es_index::indices::mapping_exception;
 
 use crate::action::{Node, Resolved};
 use crate::admin::to_value;
@@ -112,9 +110,8 @@ pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     // source (CompressedXContent.fromJSON), MapperService.merge reads it
     // into an ordered map
     let parsed = parse_json(body).map_err(|e| malformed_body(body, e))?;
-    let incoming = Mapping::parse_put(&to_value(&parsed)).map_err(mapping_exception)?;
     let started = std::time::Instant::now();
-    let published = indices.put_mapping(&names, &incoming)?;
+    let published = indices.put_mapping(&names, &to_value(&parsed))?;
     let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
     Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
 }

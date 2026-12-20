@@ -57,7 +57,7 @@ pub fn java_is_whitespace(c: char) -> bool {
 }
 
 /// CharTokenizer: maximal runs of token chars, cut at `max_token_len`.
-fn char_tokenize(text: &str, max_token_len: usize, is_token_char: fn(char) -> bool) -> (Vec<Token>, usize) {
+pub(crate) fn char_tokenize(text: &str, max_token_len: usize, is_token_char: fn(char) -> bool) -> (Vec<Token>, usize) {
     let mut tokens = Vec::new();
     let mut term = String::new();
     let mut length = 0usize; // UTF-16 units in `term`
@@ -88,7 +88,7 @@ fn char_tokenize(text: &str, max_token_len: usize, is_token_char: fn(char) -> bo
 }
 
 fn word(term: String, start_offset: usize, end_offset: usize) -> Token {
-    Token { term, start_offset, end_offset, position_increment: 1, token_type: TokenType::Word }
+    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word }
 }
 
 /// LowerCaseFilter (CharacterUtils.toLowerCase: Character.toLowerCase(int)

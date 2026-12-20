@@ -68,6 +68,9 @@ pub struct Token {
     pub start_offset: usize,
     pub end_offset: usize,
     pub position_increment: u32,
+    /// PositionLengthAttribute: the positions the token spans (1 but for
+    /// a multi-word synonym in a token graph)
+    pub position_length: u32,
     pub token_type: TokenType,
 }
 
@@ -317,6 +320,7 @@ impl StandardTokenizer {
                     start_offset: start,
                     end_offset: start + text.len(),
                     position_increment: self.skipped_positions + 1,
+                    position_length: 1,
                     token_type,
                 });
             }
@@ -331,17 +335,24 @@ impl StandardTokenizer {
     }
 }
 
-/// Character.toLowerCase(int): the simple (1:1) Unicode lowercase mapping.
-/// Rust's char::to_lowercase is the full mapping; the two differ only where
-/// SpecialCasing lowers one char to several, i.e. U+0130.
+/// Character.toLowerCase(int): the simple (1:1) Unicode lowercase mapping
+/// of the JDK Elasticsearch runs on (Rust's char::to_lowercase is the full
+/// mapping, of Rust's Unicode version).
 pub fn java_to_lower(c: char) -> char {
-    if c == '\u{130}' {
-        return 'i';
-    }
-    let mut it = c.to_lowercase();
-    match (it.next(), it.next()) {
-        (Some(l), None) => l,
-        _ => c,
+    java_case(crate::java_char_tables::LOWER, c)
+}
+
+/// Character.toUpperCase(int): the simple (1:1) Unicode uppercase mapping
+/// of the JDK Elasticsearch runs on (U+00DF stays itself, U+1F80 maps to
+/// U+1F88, where the full mapping gives several chars).
+pub fn java_to_upper(c: char) -> char {
+    java_case(crate::java_char_tables::UPPER, c)
+}
+
+fn java_case(table: &[(u32, u32)], c: char) -> char {
+    match table.binary_search_by_key(&(c as u32), |&(cp, _)| cp) {
+        Ok(i) => char::from_u32(table[i].1).expect("the JDK maps a code point to a code point"),
+        Err(_) => c,
     }
 }
 

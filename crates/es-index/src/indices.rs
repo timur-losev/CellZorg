@@ -1253,7 +1253,7 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
         k.starts_with("index.mapping.")
             && k.as_str() != RETAINS_UNMAPPED_FIELDS
             && k.as_str() != crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
-            && !crate::settings::SUPPORTED_INDEX_SETTINGS.contains(&k.as_str())
+            && !crate::settings::is_supported_index_setting(k)
     }) {
         return Err(format!("index setting [{key}] is not supported yet"));
     }
@@ -1700,6 +1700,11 @@ impl IndicesService {
                 )));
             }
         }
+        // createIndexWithTemporaryService: the index service builds the
+        // index's analyzers (AnalysisRegistry.build) before the mapping
+        // is merged
+        let analysis_settings = settings.analysis_settings_map();
+        let analysis = crate::settings::index_analyzers(&analysis_settings, &req.name)?;
         let mode = ModeContext::of(&settings);
         let time_series = mode.time_series();
         // the request's mapping alone, or merged with the templates' as
@@ -1716,11 +1721,11 @@ impl IndicesService {
                 } else if let Some(def) = &req.mapping {
                     sources.push(serde_json::to_vec(def).expect("a JSON value always serializes"));
                 }
-                compose_mappings(&sources)?
+                compose_mappings(&sources, &analysis)?
             }
-            (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?)?,
+            (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?, &analysis)?,
             (false, Some(def)) => {
-                let mut m = Mapping::parse(def).map_err(mapping_exception)?;
+                let mut m = Mapping::parse_with(def, &analysis).map_err(mapping_exception)?;
                 m.merge_dynamic_templates_by_name();
                 Some(m)
             }
@@ -1731,7 +1736,7 @@ impl IndicesService {
                 let bytes = mapping_source_bytes(&m);
                 (m, Some(bytes))
             }
-            None => (Mapping::parse(&serde_json::json!({})).map_err(mapping_exception)?, None),
+            None => (Mapping::parse_with(&serde_json::json!({}), &analysis).map_err(mapping_exception)?, None),
         };
         let mut mapping = mapping;
         mapping.source = settings.source;
@@ -1822,6 +1827,7 @@ impl IndicesService {
             };
             index_settings.insert(k.clone(), value);
         }
+        index_settings.extend(analysis_settings);
         for (k, raw) in &settings.sort_settings {
             let value = match raw {
                 SettingRaw::List(l) => SettingValue::List(l.clone()),
@@ -2176,7 +2182,7 @@ impl IndicesService {
     /// fails it and nothing is published; an index whose mapping source the
     /// update leaves unchanged is not touched (whether a cluster state was
     /// published).
-    pub fn put_mapping(&self, names: &[String], incoming: &Mapping) -> Result<bool, EsException> {
+    pub fn put_mapping(&self, names: &[String], body: &Value) -> Result<bool, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
         let mut services = Vec::new();
         for name in names {
@@ -2190,6 +2196,9 @@ impl IndicesService {
         let mut changes = Vec::new();
         for svc in &services {
             let meta = svc.metadata();
+            // MapperService.merge(MAPPING_UPDATE): the update parsed with
+            // the index's analyzers
+            let incoming = &Mapping::parse_put_with(body, &svc.mapping().analysis).map_err(mapping_exception)?;
             // the update's _source mapper as built for the index
             let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
             crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
@@ -2762,7 +2771,9 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
         Some(bytes) => serde_json::from_slice(bytes)?,
         None => serde_json::json!({}),
     };
-    let mut mapping = Mapping::parse(&v).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
+    let analysis = crate::settings::index_analyzers(&meta.settings, &meta.name)
+        .map_err(|e| format!("index [{}] analysis: {}", meta.name, e.reason))?;
+    let mut mapping = Mapping::parse_with(&v, &analysis).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
     mapping.source = crate::settings::source_config(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.doc_values_skipper = crate::settings::doc_values_skipper(&|k| meta.setting(k).map(str::to_string))

@@ -63,10 +63,11 @@
 // the order Elasticsearch's HashMaps of builders visit them in.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use core_analysis_lucene::Analyzer;
 use serde_json::Value;
 
+use crate::analysis::{AnalysisMode, IndexAnalyzers, Resolved};
 use crate::date::{DateFormatter, FormatError};
 use crate::java_time::Locale;
 
@@ -260,18 +261,62 @@ pub struct FieldMapping {
 impl Echo {
     /// TextParams.Analyzers: the index analyzer, `default` unless given.
     pub fn index_analyzer_name(&self) -> &str {
-        self.analyzer.as_deref().unwrap_or("default")
+        self.analyzer.as_deref().unwrap_or(crate::analysis::DEFAULT_ANALYZER_NAME)
     }
 
-    /// The search analyzer: the index analyzer unless given (an index
-    /// without analysis settings has no `default_search` analyzer).
-    pub fn search_analyzer_name(&self) -> &str {
-        self.search_analyzer.as_deref().unwrap_or(self.index_analyzer_name())
+    /// Parameter.isConfigured of the index analyzer: given, and not the
+    /// default (analyzers compare by name).
+    pub fn index_analyzer_configured(&self) -> bool {
+        self.analyzer.as_deref().is_some_and(|a| a != crate::analysis::DEFAULT_ANALYZER_NAME)
     }
 
-    /// The search quote analyzer: the search analyzer unless given.
-    pub fn search_quote_analyzer_name(&self) -> &str {
-        self.search_quote_analyzer.as_deref().unwrap_or(self.search_analyzer_name())
+    /// The search analyzer's default: the index's `default_search`
+    /// analyzer when the index analyzer is not configured and the index
+    /// has one, else the index analyzer.
+    fn default_search_analyzer_name(&self, analysis: &IndexAnalyzers) -> &str {
+        if !self.index_analyzer_configured() && analysis.configures(crate::analysis::DEFAULT_SEARCH_ANALYZER_NAME) {
+            return crate::analysis::DEFAULT_SEARCH_ANALYZER_NAME;
+        }
+        self.index_analyzer_name()
+    }
+
+    /// The search analyzer: its default unless given.
+    pub fn search_analyzer_name(&self, analysis: &IndexAnalyzers) -> &str {
+        match &self.search_analyzer {
+            Some(s) => s,
+            None => self.default_search_analyzer_name(analysis),
+        }
+    }
+
+    /// Parameter.isConfigured of the search analyzer.
+    pub fn search_analyzer_configured(&self, analysis: &IndexAnalyzers) -> bool {
+        self.search_analyzer.as_deref().is_some_and(|s| s != self.default_search_analyzer_name(analysis))
+    }
+
+    /// The search quote analyzer's default: the index's
+    /// `default_search_quoted` analyzer when neither other analyzer is
+    /// configured and the index has one, else the search analyzer.
+    fn default_search_quote_analyzer_name(&self, analysis: &IndexAnalyzers) -> &str {
+        if !self.search_analyzer_configured(analysis)
+            && !self.index_analyzer_configured()
+            && analysis.configures(crate::analysis::DEFAULT_SEARCH_QUOTED_ANALYZER_NAME)
+        {
+            return crate::analysis::DEFAULT_SEARCH_QUOTED_ANALYZER_NAME;
+        }
+        self.search_analyzer_name(analysis)
+    }
+
+    /// The search quote analyzer: its default unless given.
+    pub fn search_quote_analyzer_name(&self, analysis: &IndexAnalyzers) -> &str {
+        match &self.search_quote_analyzer {
+            Some(q) => q,
+            None => self.default_search_quote_analyzer_name(analysis),
+        }
+    }
+
+    /// Parameter.isConfigured of the search quote analyzer.
+    pub fn search_quote_analyzer_configured(&self, analysis: &IndexAnalyzers) -> bool {
+        self.search_quote_analyzer.as_deref().is_some_and(|q| q != self.default_search_quote_analyzer_name(analysis))
     }
 }
 
@@ -489,6 +534,8 @@ pub struct Mapping {
     /// the fields the parsed definition claims from the parse-time total
     /// fields budget (MappingParserContext.tryAddFields)
     pub declared_fields: usize,
+    /// the index's analyzers (IndexAnalyzers; not parsed from the mapping)
+    pub analysis: Arc<IndexAnalyzers>,
 }
 
 /// MappingParserContext.tryAddFields over a definition's properties
@@ -683,6 +730,8 @@ struct Pending {
     seq: u32,
     /// ParseFieldLimits.nestedFieldsCount
     nested_fields: u32,
+    /// the index's analyzers (MappingParserContext.getIndexAnalyzers)
+    analysis: Arc<IndexAnalyzers>,
 }
 
 impl Pending {
@@ -1109,6 +1158,11 @@ impl Mapping {
     /// hands request mappings over in the HashMap order Elasticsearch reads
     /// them in). See Pending for the order failures surface in.
     pub fn parse(v: &Value) -> Result<Mapping, MappingError> {
+        Self::parse_with(v, &IndexAnalyzers::none())
+    }
+
+    /// A mapping of an index with these analyzers.
+    pub fn parse_with(v: &Value, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
         let Some(mut obj) = v.as_object() else {
             return err("Failed to parse mapping: mapping must be an object");
         };
@@ -1117,7 +1171,7 @@ impl Mapping {
                 obj = inner;
             }
         }
-        let mut m = Self::parse_root(obj)?;
+        let mut m = Self::parse_root(obj, analysis)?;
         m.build();
         Ok(m)
     }
@@ -1201,11 +1255,16 @@ impl Mapping {
     /// mapping when that key is the type, `_doc` (the keys after it are
     /// dropped).
     pub fn parse_put(v: &Value) -> Result<Mapping, MappingError> {
+        Self::parse_put_with(v, &IndexAnalyzers::none())
+    }
+
+    /// A put mapping request's mapping for an index with these analyzers.
+    pub fn parse_put_with(v: &Value, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
         let empty = serde_json::Map::new();
         let obj = v.as_object().unwrap_or(&empty);
         match obj.iter().next() {
             Some((k, inner)) if k == "_doc" => match inner {
-                Value::Object(inner) => Self::parse_root(inner),
+                Value::Object(inner) => Self::parse_root(inner, analysis),
                 // RootObjectMapper.parse removes "subobjects" from the null map
                 Value::Null => Err(failed(
                     "null_pointer_exception",
@@ -1221,14 +1280,14 @@ impl Mapping {
                     ))
                 }
             },
-            _ => Self::parse_root(obj),
+            _ => Self::parse_root(obj, analysis),
         }
     }
 
     /// RootObjectMapper.parse and MappingParser.parseToBuilder on the root
     /// object's own map.
-    fn parse_root(obj: &serde_json::Map<String, Value>) -> Result<Mapping, MappingError> {
-        let mut pending = Pending::default();
+    fn parse_root(obj: &serde_json::Map<String, Value>, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
+        let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
         let mut root = ObjectMapping::new("");
         let mut m = Mapping {
             root: root.clone(),
@@ -1245,6 +1304,7 @@ impl Mapping {
             param_defaults: ParamDefaults::default(),
             mode: ModeDefaults::default(),
             declared_fields: declared_fields(obj.get("properties")),
+            analysis: analysis.clone(),
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
@@ -1693,13 +1753,13 @@ fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str],
 
 /// The mapper a field definition (`{"type": ..., ...}`) gives at `full`;
 /// dynamic mapping builds its mappers from such definitions.
-pub fn mapper_from_definition(full: &str, def: &Value) -> Result<Mapper, MappingError> {
+pub fn mapper_from_definition(full: &str, def: &Value, analysis: &Arc<IndexAnalyzers>) -> Result<Mapper, MappingError> {
     let Value::Object(obj) = def else {
         return err(format!("Failed to parse mapping: Expected map for property [fields] on field [{full}]"));
     };
     let leaf = full.rsplit('.').next().unwrap_or(full);
     let ty = property_type(leaf, obj)?;
-    let mut pending = Pending::default();
+    let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
     let mapper = parse_mapper(full, leaf, leaf, &ty, obj, &mut pending)?;
     let mapper = pending.finish(mapper)?;
     Ok(mapper.expect("an unsupported type is a pending failure"))
@@ -1713,11 +1773,12 @@ pub(crate) fn dynamic_template_mapper(
     name: &str,
     ty: &str,
     obj: &serde_json::Map<String, Value>,
+    analysis: &Arc<IndexAnalyzers>,
 ) -> Result<Mapper, MappingError> {
     if !KNOWN_TYPES.contains(&ty) {
         return Err(mpe(format!("failed to find type parsed [{ty}] for [{name}]")));
     }
-    template_mapper(full, name, ty, obj, false)
+    template_mapper(full, name, ty, obj, false, analysis)
 }
 
 /// typeParser.parse(name, mapping, parserContext), then build, on a
@@ -1733,8 +1794,9 @@ pub(crate) fn template_mapper(
     ty: &str,
     obj: &serde_json::Map<String, Value>,
     strict: bool,
+    analysis: &Arc<IndexAnalyzers>,
 ) -> Result<Mapper, MappingError> {
-    let mut pending = Pending::default();
+    let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
     let is_object = ty == "object" || ty == "nested";
     let (parsed, leftovers) = if is_object {
         let nested = ty == "nested";
@@ -1961,38 +2023,6 @@ const BOOLEAN_PARAMS: &[&str] = &[
     "meta", "doc_values", "multi_value", "nullability", "on_failure", "index", "null_value", "store", "script",
     "on_script_error", "ignore_malformed", "time_series_dimension",
 ];
-/// The analyzers an index without analysis settings has: the registered
-/// analyzer types that need no settings and the pre-built analyzers
-/// (AnalysisRegistry.buildMapping over AnalysisModule's, PreBuiltAnalyzers
-/// and analysis-common's).
-const BUILT_IN_ANALYZERS: &[&str] = &[
-    "default", "standard", "keyword", "stop", "whitespace", "simple", "classic", "fingerprint", "pattern", "snowball",
-    "arabic", "armenian", "basque", "bengali", "brazilian", "bulgarian", "catalan", "chinese", "cjk", "czech", "danish",
-    "dutch", "english", "estonian", "finnish", "french", "galician", "german", "greek", "hindi", "hungarian",
-    "indonesian", "irish", "italian", "latvian", "lithuanian", "norwegian", "persian", "portuguese", "romanian",
-    "russian", "serbian", "sorani", "spanish", "swedish", "turkish", "thai",
-];
-
-/// Whether an index without analysis settings has an analyzer of this
-/// name (ported or not).
-pub fn is_built_in_analyzer(name: &str) -> bool {
-    BUILT_IN_ANALYZERS.contains(&name)
-}
-
-/// The Lucene analyzer of a built-in analyzer name, for those ported:
-/// `default` (the index default analyzer, standard when the index
-/// configures none) and the pre-built analyzers of PreBuiltAnalyzers.
-pub fn lucene_analyzer(name: &str) -> Option<Analyzer> {
-    Some(match name {
-        "default" | "standard" => Analyzer::Standard,
-        "keyword" => Analyzer::Keyword,
-        "whitespace" => Analyzer::Whitespace,
-        "simple" => Analyzer::Simple,
-        "stop" => Analyzer::Stop,
-        _ => return None,
-    })
-}
-
 const IP_PARAMS: &[&str] = &[
     "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "null_value", "script",
     "on_script_error", "meta", "time_series_dimension",
@@ -2293,18 +2323,25 @@ fn parse_leaf(
             // Parameter.analyzerParam: IndexAnalyzers.get(o.toString())
             ("analyzer" | "search_analyzer" | "search_quote_analyzer", _) => {
                 let analyzer = java_text(v);
-                if !BUILT_IN_ANALYZERS.contains(&analyzer.as_str()) {
-                    return Err(iae(format!("analyzer [{analyzer}] has not been configured in mappings")));
-                }
-                if lucene_analyzer(&analyzer).is_some() {
-                    let slot = match k {
-                        "analyzer" => &mut f.echo.analyzer,
-                        "search_analyzer" => &mut f.echo.search_analyzer,
-                        _ => &mut f.echo.search_quote_analyzer,
-                    };
-                    *slot = Some(analyzer);
-                } else {
-                    pending.unsupported(unsupported(&format!("{k}={v}")));
+                match pending.analysis.get(&analyzer) {
+                    Resolved::Missing => {
+                        return Err(iae(format!("analyzer [{analyzer}] has not been configured in mappings")))
+                    }
+                    Resolved::NotSupported(e) => pending.unsupported(e.reason()),
+                    Resolved::Found(a) => {
+                        // the analyzer parameters' validators:
+                        // NamedAnalyzer.checkAllowedInMode
+                        let mode = if k == "analyzer" { AnalysisMode::IndexTime } else { AnalysisMode::SearchTime };
+                        if let Err(e) = a.check_allowed_in_mode(mode) {
+                            return Err(failed("mapper_exception", e.reason()));
+                        }
+                        let slot = match k {
+                            "analyzer" => &mut f.echo.analyzer,
+                            "search_analyzer" => &mut f.echo.search_analyzer,
+                            _ => &mut f.echo.search_quote_analyzer,
+                        };
+                        *slot = Some(analyzer);
+                    }
                 }
             }
             ("position_increment_gap", _) => gap = Some(int_param(v)?),
@@ -2478,6 +2515,13 @@ fn parse_leaf(
         *position_increment_gap = g as u32;
         // Parameter.isConfigured: the default (100) is not
         f.echo.position_increment_gap = (g as u32 != POSITION_INCREMENT_GAP).then_some(g as u32);
+    }
+    // TextParams.Analyzers.wrapAnalyzer: a gap the field does not
+    // configure is its index analyzer's
+    if let (None, LeafKind::Text { position_increment_gap, .. }) = (f.echo.position_increment_gap, &mut f.kind) {
+        if let Resolved::Found(a) = pending.analysis.get(f.echo.index_analyzer_name()) {
+            *position_increment_gap = a.position_increment_gap.max(0) as u32;
+        }
     }
     // build-time checks
     let null_text = f.echo.null_value_text.clone();
@@ -2986,7 +3030,7 @@ mod tests {
     #[test]
     fn dynamic_update_merges() {
         let m = Mapping::parse(&json!({"_meta": {"v": 1}, "numeric_detection": true, "properties": {"o": {"properties": {}}}})).unwrap();
-        let leaf = |p: &str, def: Value| (p.to_string(), mapper_from_definition(p, &def).unwrap());
+        let leaf = |p: &str, def: Value| (p.to_string(), mapper_from_definition(p, &def, &IndexAnalyzers::none()).unwrap());
         let update = DynamicUpdate {
             mappers: vec![
                 leaf("o.n", json!({"type": "long"})),

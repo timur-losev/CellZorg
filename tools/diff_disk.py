@@ -178,6 +178,7 @@ SCENARIOS["types"] = [
     ("empty binary", "PUT", "/_doc/4", {"b": "", "ip": "1.2.3.4", "h": 0.0001}, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+SETTINGS = {}
 MAPPINGS = {"types": {"properties": {
     "ip": {"type": "ip"},
     "ip_s": {"type": "ip", "store": True, "doc_values": False},
@@ -267,6 +268,51 @@ MAPPINGS["analyzers"] = {"properties": {
     "st": {"type": "text", "analyzer": "stop", "position_increment_gap": 7},
     "std": {"type": "text", "analyzer": "standard", "search_analyzer": "stop"},
     "wd": {"type": "text", "analyzer": "whitespace", "norms": False, "index_options": "docs"},
+}}
+
+
+# text fields under analyzers the index configures: custom chains of the
+# ported tokenizers and filters (case folding, ASCII folding with the
+# original kept at the same position, stop words, trim), their position
+# and offset gaps across values, term vectors with positions and offsets
+def _custom_bulk():
+    vals = [
+        "The \u00dcn\u00efcode Caf\u00e9 tests", ["a b c", "the \u00e9t\u00e9"], "", ["  padded  ", "x"],
+        "\u0130STANBUL stra\u00dfe \ufb03 \u00bd", "ab" * 200, ["one", "", "two the"],
+    ]
+    lines = []
+    for i, v in enumerate(vals):
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps({"c": v, "f": v, "k": v, "tv": v, "d": v}))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["custom_analyzers"] = [
+    ("index 0..6", "POST", "/_bulk", None, _custom_bulk()),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("one more", "PUT", "/_doc/7", {"c": "Last ONE", "f": ["fold \u00e7a", "ok"], "k": "Key", "tv": "z", "d": "Def"}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+SETTINGS["custom_analyzers"] = {"index.analysis": {
+    "analyzer": {
+        "chain": {"type": "custom", "tokenizer": "standard", "filter": ["lowercase", "my_stop"],
+                  "position_increment_gap": 5, "offset_gap": 4},
+        "folding": {"tokenizer": "whitespace", "filter": ["keep_fold", "uppercase"]},
+        "kw": {"type": "custom", "tokenizer": "my_kw", "filter": ["trim", "lowercase"]},
+        "short": {"type": "standard", "max_token_length": 4, "stopwords": ["the"]},
+        "default": {"type": "custom", "tokenizer": "letter", "filter": ["asciifolding", "lowercase"],
+                    "position_increment_gap": 0},
+    },
+    "filter": {"my_stop": {"type": "stop", "stopwords": ["the", "a"]},
+               "keep_fold": {"type": "asciifolding", "preserve_original": True}},
+    "tokenizer": {"my_kw": {"type": "keyword", "buffer_size": 16}},
+}}
+MAPPINGS["custom_analyzers"] = {"properties": {
+    "c": {"type": "text", "analyzer": "chain"},
+    "f": {"type": "text", "analyzer": "folding", "store": True},
+    "k": {"type": "text", "analyzer": "kw", "index_options": "freqs"},
+    "tv": {"type": "text", "analyzer": "short", "term_vector": "with_positions_offsets"},
+    "d": {"type": "text", "term_vector": "with_positions_offsets", "position_increment_gap": 3},
 }}
 
 
@@ -677,7 +723,6 @@ SCENARIOS["nested"] = [
 # written in the sorted creation order of the codec's files) and a merge of
 # sorted segments interleaves them (MultiSorter) or, when they do not
 # overlap, appends them; the sort is recorded in each SegmentInfo
-SETTINGS = {}
 MAPPINGS["sort"] = {"properties": {
     "rank": {"type": "integer"}, "t": {"type": "keyword"}, "s": {"type": "text"},
     "d": {"type": "date"}, "f": {"type": "float"}, "b": {"type": "boolean"},

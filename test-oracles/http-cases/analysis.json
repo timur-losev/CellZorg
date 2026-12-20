@@ -1,0 +1,2230 @@
+[
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Foo Bar"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": [
+    "Foo Bar",
+    "Baz"
+   ],
+   "tokenizer": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": [
+    "Foo Bar",
+    "Baz"
+   ],
+   "analyzer": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": [
+    "Foo Bar",
+    "Baz"
+   ],
+   "analyzer": "whitespace",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "This is troubled",
+   "analyzer": "standard",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "This is troubled",
+   "analyzer": "stop",
+   "explain": true,
+   "attributes": [
+    "positionLength"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "foo bar buzz",
+   "tokenizer": "standard",
+   "explain": true,
+   "filter": [
+    {
+     "type": "stop",
+     "stopwords": [
+      "foo",
+      "buzz"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": [
+    "The QUICK fox",
+    "jumps"
+   ],
+   "tokenizer": "standard",
+   "explain": true,
+   "filter": [
+    "lowercase",
+    "stop",
+    {
+     "type": "asciifolding",
+     "preserve_original": true
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Ünïcode ÀB 123 ab1",
+   "tokenizer": "standard",
+   "filter": [
+    "asciifolding",
+    "uppercase"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Ünïcode ÀB",
+   "tokenizer": {
+    "type": "standard",
+    "max_token_length": 3
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Ünïcode ÀB",
+   "tokenizer": {
+    "type": "whitespace",
+    "max_token_length": 3
+   },
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Ünïcode ÀB",
+   "tokenizer": "keyword",
+   "filter": [
+    "lowercase"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": " Foo Bar ",
+   "filter": [
+    "lowercase",
+    "trim"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": " Foo Bar ",
+   "filter": [
+    "lowercase"
+   ],
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Foo",
+   "filter": [
+    "stop"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Foo",
+   "filter": [
+    {
+     "type": "stop"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Foo",
+   "tokenizer": "letter"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "Foo1bar",
+   "tokenizer": "letter",
+   "explain": true,
+   "attributes": [
+    "bytes",
+    "nope"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a b",
+   "analyzer": "simple"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a b",
+   "analyzer": "keyword",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "the a b",
+   "analyzer": "default"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "😀 中文 ｶﾀｶﾅ 한국어 ภาษาไทย 3.14",
+   "analyzer": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {}
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": []
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "analyzer": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": "standard",
+   "filter": [
+    "nope"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": {
+    "max_token_length": 3
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": {
+    "type": "nope"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": "standard",
+   "filter": [
+    {
+     "type": "nope"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": "standard",
+   "filter": [
+    {
+     "type": "lowercase",
+     "language": "klingon"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": {
+    "type": "standard",
+    "max_token_length": 0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": {
+    "type": "standard",
+    "max_token_length": "x"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "analyzer": "standard",
+   "tokenizer": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "analyzer": "standard",
+   "filter": [
+    "lowercase"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "normalizer": "lowercase"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "field": "f"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "field": "f",
+   "tokenizer": "standard"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "normalizer": "x",
+   "analyzer": "y",
+   "filter": [
+    "z"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "txt": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "filter": "lowercase"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "filter": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "filter": [
+    [
+     "x"
+    ]
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "tokenizer": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "analyzer": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "explain": "maybe"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": "a",
+   "explain": "true"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "text": [
+    1,
+    true
+   ],
+   "explain": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_analyze"
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze?text=a",
+  "body": {
+   "text": "b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": "[1]"
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": "\"x\""
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an-missing/_analyze",
+  "body": {
+   "text": "a"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 1,
+     "number_of_replicas": 0,
+     "analysis": {
+      "analyzer": {
+       "my": {
+        "type": "custom",
+        "tokenizer": "standard",
+        "filter": [
+         "lowercase",
+         "asciifolding",
+         "my_stop"
+        ],
+        "position_increment_gap": 7,
+        "offset_gap": 3
+       },
+       "plain": {
+        "tokenizer": "whitespace"
+       },
+       "short": {
+        "type": "standard",
+        "max_token_length": 3,
+        "stopwords": [
+         "x"
+        ]
+       },
+       "stops": {
+        "type": "stop",
+        "stopwords": "_english_"
+       },
+       "default_search": {
+        "type": "custom",
+        "tokenizer": "my_tok",
+        "filter": [
+         "uppercase"
+        ]
+       }
+      },
+      "filter": {
+       "my_stop": {
+        "type": "stop",
+        "stopwords": [
+         "the",
+         "a"
+        ]
+       },
+       "fold": {
+        "type": "asciifolding",
+        "preserve_original": "true"
+       }
+      },
+      "tokenizer": {
+       "my_tok": {
+        "type": "standard",
+        "max_token_length": 5
+       }
+      },
+      "normalizer": {
+       "my_norm": {
+        "type": "custom",
+        "filter": [
+         "lowercase",
+         "fold"
+        ]
+       }
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "analyzer": "my",
+      "term_vector": "with_positions_offsets"
+     },
+     "u": {
+      "type": "text"
+     },
+     "v": {
+      "type": "text",
+      "analyzer": "plain",
+      "search_analyzer": "standard"
+     },
+     "w": {
+      "type": "text",
+      "search_quote_analyzer": "stops"
+     },
+     "x": {
+      "type": "text",
+      "analyzer": "default"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "m": {
+      "type": "match_only_text"
+     },
+     "o": {
+      "properties": {
+       "t": {
+        "type": "text",
+        "analyzer": "short",
+        "fields": {
+         "raw": {
+          "type": "keyword"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an1/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an1/_settings?flat_settings=true",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "\"index\\.creation_date\"\\s*:\\s*\"\\d+\"",
+   "\"index\\.version\\.created\"\\s*:\\s*\"\\d+\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an1/_settings/index.analysis.*",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The Ünïcode tests a",
+   "analyzer": "my"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "The Ünïcode tests a",
+    "the b"
+   ],
+   "analyzer": "my"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "The Ünïcode tests a",
+    "the b"
+   ],
+   "analyzer": "my",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "The Ünïcode tests a",
+    "the b"
+   ],
+   "field": "t"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "The Ünïcode tests a",
+    "the b"
+   ],
+   "field": "t",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "The b",
+    "c"
+   ],
+   "field": "u"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "u",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "v"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "The b",
+    "c"
+   ],
+   "field": "k"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "k",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "m"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The bbbb x",
+   "field": "o.t"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The bbbb",
+   "field": "o.t.raw"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "n"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "o"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "_id"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "field": "_routing"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "analyzer": "default_search"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The bbbbbbb",
+   "analyzer": "default_search",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "analyzer": "short"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "analyzer": "stops",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "The b",
+   "analyzer": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd",
+   "normalizer": "my_norm"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd",
+   "normalizer": "my_norm",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd",
+   "normalizer": "lowercase",
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd",
+   "normalizer": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd the",
+   "tokenizer": "my_tok",
+   "filter": [
+    "my_stop",
+    "fold"
+   ],
+   "explain": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd the",
+   "filter": [
+    "fold"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB Cd the",
+   "filter": [
+    "my_stop"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB",
+   "tokenizer": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB",
+   "tokenizer": "standard",
+   "filter": [
+    "nope"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "ÀB",
+   "tokenizer": "standard",
+   "filter": [
+    {
+     "type": "stop",
+     "stopwords": [
+      "àb"
+     ]
+    }
+   ],
+   "explain": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_doc/1?refresh=true",
+  "body": {
+   "t": [
+    "The Ünïcode a",
+    "tests"
+   ],
+   "u": "The QUICK fox",
+   "v": "The Quick",
+   "w": "the fox",
+   "x": "X y",
+   "m": "the m",
+   "o": {
+    "t": "abcdef x"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an1/_termvectors/1?fields=t&positions=true&offsets=true&term_statistics=false&field_statistics=false"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_termvectors",
+  "body": {
+   "doc": {
+    "t": [
+     "The b",
+     "c"
+    ],
+    "u": [
+     "a b",
+     "c"
+    ]
+   },
+   "fields": [
+    "t",
+    "u"
+   ],
+   "field_statistics": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_termvectors",
+  "body": {
+   "doc": {
+    "u": [
+     "a b",
+     "c"
+    ]
+   },
+   "per_field_analyzer": {
+    "u": "my"
+   },
+   "field_statistics": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": "UNICODE"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": "the unicode"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "unicode a tests"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": "unicode tests"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "u": "quick"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "u": "QUICK"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "v": "quick"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "v": "Quick"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "w": "the fox"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "w": "the"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "o.t": "abc"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "t": "unicode"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_mapping",
+  "body": {
+   "properties": {
+    "z": {
+     "type": "text",
+     "analyzer": "my",
+     "search_analyzer": "plain"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_mapping",
+  "body": {
+   "properties": {
+    "z2": {
+     "type": "text",
+     "analyzer": "nope"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an1/_mapping/field/z"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_mapping",
+  "body": {
+   "dynamic_templates": [
+    {
+     "strs": {
+      "match_mapping_type": "string",
+      "mapping": {
+       "type": "text",
+       "analyzer": "my"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_mapping",
+  "body": {
+   "dynamic_templates": [
+    {
+     "bad": {
+      "match_mapping_type": "string",
+      "mapping": {
+       "type": "text",
+       "analyzer": "nope"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_doc/2?refresh=true",
+  "body": {
+   "dyn": "The Ünïcode"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an1/_mapping/field/dyn"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "dyn": "unicode"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_settings",
+  "body": {
+   "index.analysis.filter.my_stop.stopwords": [
+    "x"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_settings",
+  "body": {
+   "index.analyze.max_token_count": 2
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "a b c",
+   "analyzer": "whitespace"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "a b c",
+   "analyzer": "whitespace",
+   "explain": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_settings",
+  "body": {
+   "index.analyze.max_char_count": 4,
+   "index.analyze.max_token_count": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "a b c",
+   "analyzer": "whitespace"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": [
+    "a b",
+    "cd"
+   ],
+   "analyzer": "whitespace"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "a b c",
+   "tokenizer": "whitespace",
+   "explain": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an1/_settings",
+  "body": {
+   "index.analyze.max_char_count": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_close"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_analyze",
+  "body": {
+   "text": "a"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_open?wait_for_active_shards=1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": "unicode"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "nope"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "stopwords": [
+        "a"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "filter": [
+        "lowercase"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "type": "custom",
+       "filter": [
+        "lowercase"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "type": "nope"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "tokenizer": "nope"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "tokenizer": "standard",
+       "filter": [
+        "nope"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "tokenizer": "standard",
+       "filter": "lowercase, stop"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "_a": {
+       "tokenizer": "standard"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "default_index": {
+       "tokenizer": "standard"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "tokenizer": "standard",
+       "position_increment_gap": "x"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "standard",
+       "max_token_length": 0
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "standard",
+       "max_token_length": 0
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "t"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "lowercase",
+       "language": "klingon"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "lowercase",
+       "language": "klingon"
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "standard",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "stop",
+       "enable_position_increments": false
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "trim",
+       "update_offsets": true
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "asciifolding",
+       "preserve_original": "maybe"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "standard"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "normalizer": {
+      "n": {
+       "type": "custom",
+       "filter": [
+        "stop"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "normalizer": {
+      "n": {
+       "type": "custom",
+       "tokenizer": "standard"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "normalizer": {
+      "n": {
+       "type": "custom",
+       "filter": [
+        "nope"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "normalizer": {
+      "n": {
+       "type": "nope"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "a": {
+       "type": "nope1"
+      },
+      "b": {
+       "type": "nope2"
+      },
+      "zz": {
+       "type": "nope3"
+      },
+      "mid": {
+       "type": "nope4"
+      },
+      "x9": {
+       "type": "nope5"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "q": {
+       "tokenizer": "n1"
+      },
+      "b": {
+       "tokenizer": "n2"
+      },
+      "aa": {
+       "tokenizer": "n3"
+      },
+      "zz": {
+       "tokenizer": "n4"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "default": {
+       "tokenizer": "keyword"
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "tokenizer": "keyword"
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "analyzer": "b"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "a": {
+       "tokenizer": "keyword"
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "search_quote_analyzer": "a",
+      "position_increment_gap": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2",
+  "body": {
+   "settings": {
+    "index.analysis.analyzer.a.tokenizer": "standard",
+    "index.analysis.analyzer.a.position_increment_gap": 5
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "text",
+      "analyzer": "a"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an2/_doc/1?refresh=true",
+  "body": {
+   "f": [
+    "a b",
+    "c"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an2/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "b c"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an2/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "a b"
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an2/_termvectors/1?fields=f&field_statistics=false"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an2"
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-an-t",
+  "body": {
+   "index_patterns": [
+    "zz-an3*"
+   ],
+   "template": {
+    "settings": {
+     "analysis": {
+      "analyzer": {
+       "ta": {
+        "tokenizer": "whitespace",
+        "filter": [
+         "uppercase"
+        ]
+       }
+      }
+     }
+    },
+    "mappings": {
+     "properties": {
+      "f": {
+       "type": "text",
+       "analyzer": "ta"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-an-bad",
+  "body": {
+   "index_patterns": [
+    "zz-an4*"
+   ],
+   "template": {
+    "settings": {
+     "analysis": {
+      "analyzer": {
+       "ta": {
+        "tokenizer": "nope"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-an-bad",
+  "body": {
+   "index_patterns": [
+    "zz-an4*"
+   ],
+   "template": {
+    "mappings": {
+     "properties": {
+      "f": {
+       "type": "text",
+       "analyzer": "ta"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_index_template/_simulate_index/zz-an3x"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-an3x"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-an3x/_analyze",
+  "body": {
+   "text": "a b",
+   "field": "f"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-an3x/_mapping"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-an3x"
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-an-legacy",
+  "body": {
+   "index_patterns": [
+    "zz-an5*"
+   ],
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "la": {
+       "tokenizer": "nope"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-an-t"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-an-bad"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-an-legacy"
+ }
+]

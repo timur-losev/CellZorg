@@ -55,6 +55,7 @@ use core_codec_lucene::priority_queue::PriorityQueue;
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::stored_fields::StoredValue;
 use core_codec_lucene::term_vectors::{TvField, TvTerm};
+use es_data::analysis::Resolved;
 use es_data::json::{copy_structure, parse_prefix, string, JVal};
 use es_data::mapping::{FieldMapping, LeafKind, Mapping, METADATA_FIELDS};
 use es_data::document::SeqNos;
@@ -75,9 +76,6 @@ use crate::update::Value;
 
 /// Versions.MATCH_ANY
 const MATCH_ANY: i64 = -3;
-/// TextFieldMapper.Defaults.POSITION_INCREMENT_GAP: the gap AnalysisRegistry
-/// gives every analyzer of the index that is not a custom one
-const ANALYZER_POSITION_INCREMENT_GAP: u32 = 100;
 /// Analyzer.getOffsetGap
 const OFFSET_GAP: u32 = 1;
 
@@ -787,9 +785,10 @@ struct TvFieldType<'m> {
     valid: bool,
     /// its TextSearchInfo stores term vectors
     stores_term_vectors: bool,
-    /// the index analyzer and its position increment gap
+    /// the index analyzer and its position increment and offset gaps
     analyzer: Analyzer,
     position_increment_gap: u32,
+    offset_gap: u32,
     /// the mapper (None for a metadata field) and where its source values are
     mapper: Option<(&'m FieldMapping, &'m str)>,
 }
@@ -805,16 +804,19 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
             stores_term_vectors: false,
             analyzer: Analyzer::Keyword,
             position_increment_gap: 0,
+            offset_gap: OFFSET_GAP,
             mapper: None,
         });
     }
     let (fm, source_path) = crate::fetch_fields::mapped_fields(mapping).into_iter().find(|(f, _)| f.full_path == field)?;
+    let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
     Some(match &fm.kind {
         LeafKind::Text { position_increment_gap, term_vector, .. } => TvFieldType {
             valid: fm.index,
             stores_term_vectors: *term_vector != "no",
-            analyzer: es_data::mapping::lucene_analyzer(fm.echo.index_analyzer_name()).expect("mapping parsing admits ported analyzers only"),
+            analyzer: index_analyzer().analyzer.clone(),
             position_increment_gap: *position_increment_gap,
+            offset_gap: index_analyzer().offset_gap.max(0) as u32,
             mapper: Some((fm, source_path)),
         },
         // MatchOnlyTextFieldType: a StringFieldType that stores no term
@@ -824,8 +826,9 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
         LeafKind::MatchOnlyText => TvFieldType {
             valid: fm.index,
             stores_term_vectors: false,
-            analyzer: es_data::mapping::lucene_analyzer(fm.echo.index_analyzer_name()).expect("mapping parsing admits ported analyzers only"),
-            position_increment_gap: es_data::mapping::POSITION_INCREMENT_GAP,
+            analyzer: index_analyzer().analyzer.clone(),
+            position_increment_gap: index_analyzer().position_increment_gap.max(0) as u32,
+            offset_gap: index_analyzer().offset_gap.max(0) as u32,
             mapper: Some((fm, source_path)),
         },
         // Lucene.KEYWORD_ANALYZER: a NamedAnalyzer keeping KeywordAnalyzer's gap
@@ -834,6 +837,7 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
             stores_term_vectors: false,
             analyzer: Analyzer::Keyword,
             position_increment_gap: 0,
+            offset_gap: OFFSET_GAP,
             mapper: Some((fm, source_path)),
         },
         _ => TvFieldType {
@@ -841,6 +845,7 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
             stores_term_vectors: false,
             analyzer: Analyzer::Keyword,
             position_increment_gap: 0,
+            offset_gap: OFFSET_GAP,
             mapper: Some((fm, source_path)),
         },
     })
@@ -869,19 +874,24 @@ fn stored_term_vectors(reader: &mut IndexReader, found: &FoundDoc) -> Result<Opt
 }
 
 /// getAnalyzerAtField: the per-field analyzer asked for (IndexAnalyzers:
-/// the analyzers of the index, with AnalysisRegistry's gap), else the
-/// field's index analyzer. A name the index has no analyzer for is null,
-/// which MemoryIndex.addField refuses.
-fn analyzer_at_field(r: &TvRequest, field: &str, ft: &TvFieldType) -> Result<(Analyzer, u32), EsException> {
+/// the analyzers of the index, with their gaps), else the field's index
+/// analyzer. A name the index has no analyzer for is null, which
+/// MemoryIndex.addField refuses.
+fn analyzer_at_field(
+    mapping: &Mapping,
+    r: &TvRequest,
+    field: &str,
+    ft: &TvFieldType,
+) -> Result<(Analyzer, u32, u32), EsException> {
     let Some(name) = r.analyzer_for(field) else {
-        return Ok((ft.analyzer, ft.position_increment_gap));
+        return Ok((ft.analyzer.clone(), ft.position_increment_gap, ft.offset_gap));
     };
-    match es_data::mapping::lucene_analyzer(name) {
-        Some(a) => Ok((a, ANALYZER_POSITION_INCREMENT_GAP)),
-        None if es_data::mapping::is_built_in_analyzer(name) => {
-            Err(EsException::not_supported(format!("the [{name}] analyzer is not supported yet")))
+    match mapping.analysis.get(name) {
+        Resolved::Found(a) => {
+            Ok((a.analyzer.clone(), a.position_increment_gap.max(0) as u32, a.offset_gap.max(0) as u32))
         }
-        None => Err(internal_failure(EsException::illegal_argument("analyzer must not be null"))),
+        Resolved::NotSupported(e) => Err(EsException::not_supported(e.reason())),
+        Resolved::Missing => Err(internal_failure(EsException::illegal_argument("analyzer must not be null"))),
     }
 }
 
@@ -895,7 +905,7 @@ fn memory_vectors(
     let mut out = BTreeMap::new();
     for (field, texts) in values {
         let Some(ft) = field_type(mapping, &field) else { continue };
-        let (analyzer, gap) = analyzer_at_field(r, &field, &ft)?;
+        let (analyzer, gap, offset_gap) = analyzer_at_field(mapping, r, &field, &ft)?;
         let analyzed: Vec<MemoryValue> = texts
             .iter()
             .map(|t| {
@@ -915,7 +925,7 @@ fn memory_vectors(
                 }
             })
             .collect();
-        if let Some(field_vector) = memory_term_vector(&analyzed, gap, OFFSET_GAP, r.flags.offsets) {
+        if let Some(field_vector) = memory_term_vector(&analyzed, gap, offset_gap, r.flags.offsets) {
             out.insert(field, Vector { field: field_vector });
         }
     }

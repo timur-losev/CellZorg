@@ -668,7 +668,8 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     // merged into the throwaway index, in the index mode of its settings:
     // DocumentMapper.validate
     let mode = crate::indices::ModeContext::of(&settings);
-    let composed = compose_mappings(&mappings).and_then(|m| match &m {
+    let analysis = settings.analyzers(&temporary)?;
+    let composed = compose_mappings(&mappings, &analysis).and_then(|m| match &m {
         Some(m) => {
             crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
             crate::indices::check_metadata_supported(m)
@@ -852,7 +853,10 @@ impl Raw {
 /// MapperService.merge(type, mappingSources, INDEX_TEMPLATE) into an empty
 /// index: each source given a single `_doc` root, the raw maps merged in
 /// order with RawFieldMappingMerge, the result parsed as one mapping.
-pub fn compose_mappings(sources: &[Vec<u8>]) -> Result<Option<Mapping>, EsException> {
+pub fn compose_mappings(
+    sources: &[Vec<u8>],
+    analysis: &std::sync::Arc<es_data::analysis::IndexAnalyzers>,
+) -> Result<Option<Mapping>, EsException> {
     let mut merged: Option<Raw> = None;
     for source in sources {
         let v: Value = serde_json::from_slice(source).map_err(|e| EsException::internal(format!("stored mapping is not JSON: {e}")))?;
@@ -883,7 +887,7 @@ pub fn compose_mappings(sources: &[Vec<u8>]) -> Result<Option<Mapping>, EsExcept
         Value::Object(m) => Value::Object(m),
         _ => Value::Object(Map::new()),
     };
-    let mut mapping = Mapping::parse(&definition).map_err(mapping_exception)?;
+    let mut mapping = Mapping::parse_with(&definition, analysis).map_err(mapping_exception)?;
     mapping.merge_dynamic_templates_by_name();
     Ok(Some(mapping))
 }
@@ -1351,6 +1355,10 @@ fn publish_failed(e: crate::engine::BoxErr) -> EsException {
 
 #[cfg(test)]
 mod tests {
+    fn compose_mappings_for_test(sources: &[Vec<u8>]) -> Result<Option<Mapping>, EsException> {
+        compose_mappings(sources, &es_data::analysis::IndexAnalyzers::none())
+    }
+
     use super::*;
 
     fn pats(p: &[&str]) -> Vec<String> {
@@ -1401,7 +1409,7 @@ mod tests {
     fn mappings_compose_as_raw_maps() {
         let m = |s: &str| s.as_bytes().to_vec();
         // an object merged into an object keeps both sides' fields
-        let composed = compose_mappings(&[
+        let composed = compose_mappings_for_test(&[
             m(r#"{"_doc":{"properties":{"o":{"properties":{"x":{"type":"long"}}}}}}"#),
             m(r#"{"properties":{"o":{"properties":{"y":{"type":"keyword"}}}}}"#),
         ])
@@ -1418,8 +1426,8 @@ mod tests {
         let b = Raw::from_json(&serde_json::json!({"_doc": {"properties": {"f": {"fields": {"raw": {"type": "keyword"}}}}}}));
         xcontent_merge(Some("_doc"), &mut a, &b).unwrap();
         assert_eq!(a.to_json()["_doc"]["properties"]["f"], serde_json::json!({"fields": {"raw": {"type": "keyword"}}}));
-        let e = compose_mappings(&[m(r#"{"_doc":{"a":1},"b":2}"#)]).unwrap_err();
+        let e = compose_mappings_for_test(&[m(r#"{"_doc":{"a":1},"b":2}"#)]).unwrap_err();
         assert_eq!(e.reason, "cannot merge a map with multiple roots, one of which is [_doc]");
-        assert!(compose_mappings(&[]).unwrap().is_none());
+        assert!(compose_mappings_for_test(&[]).unwrap().is_none());
     }
 }

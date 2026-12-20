@@ -498,7 +498,8 @@ fn execute(node: &Node, r: &Request) -> Result<Response, EsException> {
         let mut matched = false;
         let mut field_infos: BTreeSet<String> = BTreeSet::new();
         let filtering = r.index_filter.as_ref().is_some_and(|q| !is_match_all(q));
-        let mut kinds = svc.mapping_source().as_ref().map(dsl::kinds_from_mapping).unwrap_or_default();
+        let mut kinds =
+            svc.mapping_source().as_ref().map(|m| dsl::kinds_from_mapping_with(m, &mapping.analysis)).unwrap_or_default();
         dsl::index_flags_from(&mut kinds, &mapping);
         let types = dsl::FieldTypes::Mapping(&kinds);
         for shard in 0..svc.number_of_shards() {

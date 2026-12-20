@@ -47,8 +47,8 @@ use crate::index_templates::{check_global_users_hidden, component_users};
 use crate::indices::{mapping_exception, FilterValidator, IndicesService, INVALID_FILENAME_CHARS};
 use crate::settings::{
     parse_int_setting, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS, MAX_NUMBER_OF_SHARDS,
-    SUPPORTED_INDEX_SETTINGS,
 };
+use crate::uuids::random_base64_uuid;
 
 /// ComponentTemplateMetadata.TYPE, also the name of its single field
 pub const COMPONENT_TEMPLATE_CUSTOM: &str = "component_template";
@@ -378,18 +378,21 @@ pub fn validate_template(
         })
         .collect();
     for k in settings.keys().filter(|k| settings[*k].is_none()) {
-        if !SUPPORTED_INDEX_SETTINGS.contains(&k.as_str()) {
+        if !crate::settings::is_supported_index_setting(k) {
             return Err(EsException::not_supported(format!("index setting [{k}] is not supported yet")));
         }
     }
     dummy.insert(INDEX_NUMBER_OF_SHARDS.into(), SettingRaw::Str(shards.to_string()));
     dummy.insert(INDEX_NUMBER_OF_REPLICAS.into(), SettingRaw::Str(replicas.to_string()));
     let dummy_settings = validate_create_settings(&dummy)?;
+    // withTempIndexService: the throwaway index (named by a random UUID)
+    // builds its analyzers
+    let analysis = dummy_settings.analyzers(&random_base64_uuid())?;
     if let Some(m) = mappings {
         // MapperService.merge(_doc, mappings, INDEX_TEMPLATE) into an empty
         // index: the source read in its own order
         let v: Value = serde_json::from_slice(m).map_err(|e| EsException::internal(format!("stored mapping is not JSON: {e}")))?;
-        let mapping = Mapping::parse(&v).map_err(mapping_exception)?;
+        let mapping = Mapping::parse_with(&v, &analysis).map_err(mapping_exception)?;
         // DocumentMapper.validate, in the index mode of the settings
         let mode = crate::indices::ModeContext::of(&dummy_settings);
         crate::indices::check_new_mapping(&mode, dummy_settings.source.mode, &mapping)?;
@@ -498,7 +501,7 @@ fn settings_validation_errors(settings: &TemplateSettings) -> Result<Vec<String>
 pub(crate) fn validate_template_settings(settings: &TemplateSettings) -> Result<(), EsException> {
     let mut given = BTreeMap::new();
     for (k, v) in settings {
-        if !SUPPORTED_INDEX_SETTINGS.contains(&k.as_str()) {
+        if !crate::settings::is_supported_index_setting(k) {
             return Err(EsException::not_supported(format!("index setting [{k}] is not supported yet")));
         }
         if let Some(v) = v {

@@ -5,7 +5,8 @@
 // Elasticsearch pre-builds (PreBuiltAnalyzers). --lower prints every code
 // point whose Character.toLowerCase differs; --chartables the code point
 // ranges of Character.isLetter and Character.isWhitespace (the JDK's Unicode
-// data, which CharTokenizer subclasses consult).
+// data, which CharTokenizer subclasses consult) and the code points
+// Character.toLowerCase and Character.toUpperCase change.
 // Output format is shared with `analyze-dump` (crates/core-analysis-lucene).
 //
 // Usage: java -cp "<es>/lib/*;test-oracles" AnalyzeDump <file> [maxTokenLength]
@@ -67,6 +68,15 @@ public class AnalyzeDump {
         }
     }
 
+    /** Every code point the case mapping changes, with its mapping (surrogates excluded). */
+    static void mappings(PrintWriter out, String name, java.util.function.IntUnaryOperator f) {
+        for (int cp = 0; cp <= 0x10FFFF; cp++) {
+            if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+            int m = f.applyAsInt(cp);
+            if (m != cp) ln(out, name + " " + Integer.toHexString(cp) + " " + Integer.toHexString(m));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         PrintWriter out = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), 1 << 16));
         if (args[0].equals("--lower")) {
@@ -81,6 +91,8 @@ public class AnalyzeDump {
         if (args[0].equals("--chartables")) {
             ranges(out, "letter", Character::isLetter);
             ranges(out, "whitespace", Character::isWhitespace);
+            mappings(out, "lower", Character::toLowerCase);
+            mappings(out, "upper", Character::toUpperCase);
             out.flush();
             return;
         }

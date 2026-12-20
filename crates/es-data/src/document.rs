@@ -139,7 +139,6 @@ pub const TIMESTAMP_FIELD: &str = "@timestamp";
 pub const TSID_FIELD: &str = "_tsid";
 /// TimeSeriesRoutingHashFieldMapper.NAME
 pub const TS_ROUTING_HASH_FIELD: &str = "_ts_routing_hash";
-const OFFSET_GAP: u32 = 1;
 /// AbstractXContentParser.MAX_NUMERIC_STRING_LENGTH
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
 /// MapperService.INDEX_MAPPING_DEPTH_LIMIT_SETTING default
@@ -571,7 +570,7 @@ impl Ctx<'_> {
                 }
             }
         }
-        crate::mapping::dynamic_template_mapper(full, name, &mapping_type, &mapping)
+        crate::mapping::dynamic_template_mapper(full, name, &mapping_type, &mapping, &self.mapping.analysis)
             .map(Some)
             .map_err(|e| template_failure(location, e))
     }
@@ -589,7 +588,7 @@ impl Ctx<'_> {
             return Ok(None);
         }
         let def = default_definition(ty, date);
-        let mapper = crate::mapping::mapper_from_definition(full, &def)
+        let mapper = crate::mapping::mapper_from_definition(full, &def, &self.mapping.analysis)
             .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
         Ok(Some(mapper))
     }
@@ -2976,8 +2975,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.index || f.store {
                 let mut field = DocField::new(name);
                 if f.index {
-                    let analyzer = crate::mapping::lucene_analyzer(f.echo.index_analyzer_name())
-                        .expect("mapping parsing admits ported analyzers only");
+                    let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
                     let analyzed = analyzer.analyze(&value);
                     let tokens = analyzed
                         .tokens
@@ -3002,7 +3000,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                             final_offset: analyzed.final_offset,
                             final_position_increment: analyzed.final_position_increment,
                             position_increment_gap: *position_increment_gap,
-                            offset_gap: OFFSET_GAP,
+                            offset_gap: analyzer.offset_gap.max(0) as u32,
                         },
                     ));
                     field.text = Some(value.clone());
@@ -3045,8 +3043,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             };
             if f.index {
                 let mut field = DocField::new(name);
-                let analyzer =
-                    crate::mapping::lucene_analyzer(f.echo.index_analyzer_name()).expect("mapping parsing admits ported analyzers only");
+                let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
                 let analyzed = analyzer.analyze(&value);
                 let tokens = analyzed
                     .tokens
@@ -3065,8 +3062,8 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         tokens,
                         final_offset: analyzed.final_offset,
                         final_position_increment: analyzed.final_position_increment,
-                        position_increment_gap: crate::mapping::POSITION_INCREMENT_GAP,
-                        offset_gap: OFFSET_GAP,
+                        position_increment_gap: analyzer.position_increment_gap.max(0) as u32,
+                        offset_gap: analyzer.offset_gap.max(0) as u32,
                     },
                 ));
                 field.text = Some(value.clone());
