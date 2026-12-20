@@ -1197,7 +1197,7 @@ pub fn delete_alias(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
 
 /// IndicesOptions.STRICT_EXPAND_OPEN_CLOSED_HIDDEN_NO_SELECTORS
 /// (GetAliasesRequest.DEFAULT_INDICES_OPTIONS)
-const GET_ALIASES_OPTIONS: IndicesOptions = IndicesOptions {
+pub(crate) const GET_ALIASES_OPTIONS: IndicesOptions = IndicesOptions {
     ignore_unavailable: false,
     match_open: true,
     match_closed: true,
@@ -1239,6 +1239,51 @@ fn missing_aliases(requested: &[String], returned: &BTreeSet<String>) -> BTreeSe
     missing
 }
 
+/// TransportGetAliasesAction: findAliases over the concrete indices, then
+/// postProcess's HashMap (the indices with aliases first, then, when no
+/// alias was named, the other indices outside data streams), in its
+/// iteration order.
+pub(crate) fn aliases_by_index<'p>(
+    project: &'p Project,
+    aliases: &[String],
+    concrete: &'p [String],
+) -> Vec<(&'p str, Vec<(&'p String, &'p AliasMetadata)>)> {
+    let mut found: Vec<(&str, Vec<(&String, &AliasMetadata)>)> = Vec::new();
+    for index in concrete {
+        let matched = find_aliases(project, aliases, index);
+        if !matched.is_empty() {
+            found.push((index, matched));
+        }
+    }
+    let with_aliases = found.len();
+    let mut map = if with_aliases == 0 {
+        JavaHashSet::new()
+    } else {
+        JavaHashSet::with_capacity(((with_aliases as f64) / 0.75).ceil() as usize)
+    };
+    for (index, _) in &found {
+        map.insert(index);
+    }
+    let no_aliases_named = aliases.is_empty();
+    for index in concrete {
+        if project.indices[index].data_stream.is_some() {
+            continue;
+        }
+        if no_aliases_named && !found.iter().any(|(i, _)| i == index) {
+            map.insert(index);
+            found.push((index, Vec::new()));
+        }
+    }
+    let order: Vec<String> = map.iter().map(str::to_string).collect();
+    order
+        .iter()
+        .map(|index| {
+            let at = found.iter().position(|(i, _)| i == index).expect("in the map");
+            (found[at].0, std::mem::take(&mut found[at].1))
+        })
+        .collect()
+}
+
 /// RestGetAliasesAction + TransportGetAliasesAction: GET|HEAD /_alias,
 /// /_alias/{name}, /{index}/_alias, /{index}/_alias/{name}.
 pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response, EsException> {
@@ -1266,34 +1311,7 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
     let concrete = concrete_index_names(&project, options, true, &indices)?;
     // TransportGetAliasesAction.checkBlock
     project.check_blocks(BlockLevel::MetadataRead, &concrete)?;
-    // findAliases, then postProcess's HashMap: indices with aliases first,
-    // then the empty ones when no alias was named
-    let mut found: Vec<(&str, Vec<(&String, &AliasMetadata)>)> = Vec::new();
-    for index in &concrete {
-        let matched = find_aliases(&project, &aliases, index);
-        if !matched.is_empty() {
-            found.push((index, matched));
-        }
-    }
-    let with_aliases = found.len();
-    let mut map = if with_aliases == 0 {
-        JavaHashSet::new()
-    } else {
-        JavaHashSet::with_capacity(((with_aliases as f64) / 0.75).ceil() as usize)
-    };
-    for (index, _) in &found {
-        map.insert(index);
-    }
-    let no_aliases_named = aliases.is_empty();
-    for index in &concrete {
-        if project.indices[index].data_stream.is_some() {
-            continue;
-        }
-        if no_aliases_named && !found.iter().any(|(i, _)| i == index) {
-            map.insert(index);
-            found.push((index, Vec::new()));
-        }
-    }
+    let found = aliases_by_index(&project, &aliases, &concrete);
     let mut displayed: BTreeSet<&str> = BTreeSet::new();
     let mut returned: BTreeSet<String> = BTreeSet::new();
     if names_provided {
@@ -1319,11 +1337,10 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
         fields.push(r#""status":404"#.to_string());
         404
     };
-    for index in map.iter() {
+    for (index, list) in &found {
         if names_provided && !displayed.contains(index) {
             continue;
         }
-        let list = &found.iter().find(|(i, _)| *i == index).expect("in the map").1;
         let rendered: Vec<String> = list.iter().map(|(a, am)| alias_xcontent(a, am)).collect();
         fields.push(format!(r#"{}:{{"aliases":{{{}}}}}"#, string(index), rendered.join(",")));
     }

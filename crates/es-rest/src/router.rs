@@ -57,6 +57,9 @@ const EXTRA_ROUTES: &[SpecRoute] = &[
     SpecRoute { path: "/{index}/_alias", methods: &["PUT"], api: "indices.put_alias" },
     SpecRoute { path: "/{index}/_aliases", methods: &["PUT"], api: "indices.put_alias" },
     SpecRoute { path: "/_alias", methods: &["PUT"], api: "indices.put_alias" },
+    // cat RestCountAction
+    SpecRoute { path: "/_cat/count", methods: &["POST"], api: "cat.count" },
+    SpecRoute { path: "/_cat/count/{index}", methods: &["POST"], api: "cat.count" },
 ];
 
 /// RestRequest.Method, in declaration order (EnumSet order)

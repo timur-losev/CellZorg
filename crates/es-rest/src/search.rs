@@ -831,6 +831,18 @@ impl Node {
         let index = req.param("index");
         let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
         req.finish_prepare()?;
+        self.run_search_or_count(req, is_search, index, params, started)
+    }
+
+    /// The search (or count) of parameters already read.
+    pub(crate) fn run_search_or_count(
+        &self,
+        req: &RestRequest,
+        is_search: bool,
+        index: Option<String>,
+        params: SearchParams,
+        started: Instant,
+    ) -> Result<Response, EsException> {
         // RestSearchAction.checkSearchType
         if is_search && params.not_yet.contains(&"search_type") && body_has_knn(&params.body) {
             return Err(EsException::illegal_argument(

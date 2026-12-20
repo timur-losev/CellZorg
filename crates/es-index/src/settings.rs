@@ -123,7 +123,7 @@ pub fn time_value_string(value: &str, setting: &str) -> Result<String, EsExcepti
 
 /// TimeValue.toHumanReadableString(1) of `duration` units of
 /// `nanos_per_unit` nanoseconds each.
-pub(crate) fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
+pub fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
     if duration < 0 {
         return duration.to_string();
     }

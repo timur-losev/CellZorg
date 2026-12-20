@@ -272,7 +272,9 @@ const SERVED_APIS: &[&str] = &[
     "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
-    "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats",
+    "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
+    "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
+    "cat.shards",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -352,9 +354,11 @@ impl Node {
             }
         };
         // AbstractRestChannel: ?pretty lays out every response it builds,
-        // errors included; a response with no XContent body (OPTIONS) has
-        // nothing to lay out
-        if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() {
+        // errors included; a response with no XContent body (OPTIONS, or
+        // the text of a cat API) has nothing to lay out
+        let text_body =
+            resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/plain"));
+        if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
             resp.body = crate::json::pretty(&resp.body);
         }
         if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
@@ -756,6 +760,40 @@ impl Node {
             ("GET", [index, "_settings" | "_setting", name]) => {
                 bind(r, &[("index", index), ("name", name)]);
                 ("indices.get_settings", Box::new(|r| crate::get_index::get_settings(self, r)))
+            }
+            ("GET", ["_cat"]) => ("cat.help", Box::new(crate::cat::cat_listing)),
+            ("GET", ["_cat", "aliases"]) => ("cat.aliases", Box::new(|r| crate::cat_actions::aliases(self, r))),
+            ("GET", ["_cat", "aliases", alias]) => {
+                bind(r, &[("alias", alias)]);
+                ("cat.aliases", Box::new(|r| crate::cat_actions::aliases(self, r)))
+            }
+            ("GET" | "POST", ["_cat", "count"]) => ("cat.count", Box::new(|r| crate::cat_actions::count(self, r))),
+            ("GET" | "POST", ["_cat", "count", index]) => {
+                bind(r, &[("index", index)]);
+                ("cat.count", Box::new(|r| crate::cat_actions::count(self, r)))
+            }
+            ("GET", ["_cat", "indices"]) => ("cat.indices", Box::new(|r| crate::cat_indices::cat_indices(self, r))),
+            ("GET", ["_cat", "indices", index]) => {
+                bind(r, &[("index", index)]);
+                ("cat.indices", Box::new(|r| crate::cat_indices::cat_indices(self, r)))
+            }
+            ("GET", ["_cat", "shards"]) => ("cat.shards", Box::new(|r| crate::cat_shards::cat_shards(self, r))),
+            ("GET", ["_cat", "shards", index]) => {
+                bind(r, &[("index", index)]);
+                ("cat.shards", Box::new(|r| crate::cat_shards::cat_shards(self, r)))
+            }
+            ("GET", ["_cat", "health"]) => ("cat.health", Box::new(|r| crate::cat_actions::health(self, r))),
+            ("GET", ["_cat", "templates"]) => ("cat.templates", Box::new(|r| crate::cat_actions::templates(self, r))),
+            ("GET", ["_cat", "templates", name]) => {
+                bind(r, &[("name", name)]);
+                ("cat.templates", Box::new(|r| crate::cat_actions::templates(self, r)))
+            }
+            ("GET", ["_cat", "component_templates"]) => {
+                ("cat.component_templates", Box::new(|r| crate::cat_actions::component_templates(self, r)))
+            }
+            ("GET", ["_cat", "component_templates", name]) => {
+                bind(r, &[("name", name)]);
+                ("cat.component_templates", Box::new(|r| crate::cat_actions::component_templates(self, r)))
             }
             ("GET", ["_stats"]) => ("indices.stats", Box::new(|r| crate::indices_stats::indices_stats(self, r))),
             ("GET", ["_stats", metric]) => {

@@ -481,6 +481,28 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     Ok(p)
 }
 
+/// cat RestCountAction: the indices, and the query of the body
+/// (RestActions.getQueryContent) or of the URL (urlParamsToQueryBuilder);
+/// a count's other parameters are not read.
+pub fn read_cat_count_params(req: &RestRequest) -> Result<SearchParams, EsException> {
+    let mut p = SearchParams::default();
+    req.param("index");
+    p.body = content_or_source_param(req)?;
+    if body_is_blank(&p.body)? {
+        p.body.clear();
+    }
+    if let Some(JVal::Obj(entries)) = body_root(&p.body)?.map(|n| n.val) {
+        if let Some((k, v)) = entries.iter().find(|(k, _)| k != "query" && k != "project_routing") {
+            let (line, column) = v.key.unwrap_or((v.line, v.column));
+            return Err(EsException::parsing(line, column, format!("request does not support [{k}]")));
+        }
+    }
+    if !req.has_content() && !req.has_param("source") {
+        p.q = url_query(req, &mut p.not_yet)?;
+    }
+    Ok(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

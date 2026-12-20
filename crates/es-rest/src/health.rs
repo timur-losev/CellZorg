@@ -303,6 +303,27 @@ fn evaluate(node: &Node, r: &HealthRequest) -> Result<(StateHealth, Status, usiz
     Ok((health, status, ready))
 }
 
+/// ClusterHealthResponse of a request with no index and no wait
+/// condition: what RestHealthAction tabulates.
+pub(crate) struct ClusterHealthSummary {
+    pub status: &'static str,
+    pub active_primary_shards: u64,
+    pub active_shards: u64,
+    pub unassigned_shards: u64,
+    pub active_shards_percent: f64,
+}
+
+pub(crate) fn cluster_health_summary(node: &Node) -> ClusterHealthSummary {
+    let health = StateHealth::compute(all_indices(node));
+    ClusterHealthSummary {
+        status: health.status.name(),
+        active_primary_shards: health.active_primary_shards,
+        active_shards: health.active_shards,
+        unassigned_shards: health.unassigned_shards,
+        active_shards_percent: health.active_shards_percent,
+    }
+}
+
 /// String.format("%1.1f", v): HALF_UP on the exact value of the double.
 fn format_one_decimal(v: f64) -> String {
     let tenths = v * 10.0;
