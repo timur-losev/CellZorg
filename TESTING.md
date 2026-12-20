@@ -218,6 +218,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-20 | `match_phrase_prefix`: prefixes expanded against the reader, `max_expansions`, `slop`, zero-term and synonym handling (7f67862) | 1389 (53.5%): no regressions and no new passes; the suites do not test `match_phrase_prefix` beyond what passed before, and the HTTP cases (`match-phrase-prefix.json`) compare 145 of 145 |
 | 2026-12-20 | `multi_match`: every type, fields and patterns with boosts, `cross_fields` groups by analyzer, `tie_breaker`, the builder's checks and messages (195440a) | 1398 (53.9%): no regressions, 9 new passes (the `multi_match` tests of search/310_match_bool_prefix); the HTTP cases (`multi-match.json`) compare 233 of 233 |
 | 2026-12-20 | `combined_fields`: BM25F over the fields, the fields' analyzers and similarities checked, synonyms and token graphs, `zero_terms_query`, the builder's checks and messages (e42d5ed) | 1399 (53.9%): no regressions, 1 new pass (search/360_combined_fields) |
+| 2026-12-20 | `simple_query_string`: Lucene's simple syntax (operators, phrases with slop, prefixes, fuzzy terms, precedence), fields and patterns with boosts, `flags`, `quote_field_suffix`, `analyze_wildcard`, lenient parts, the builder's checks and messages (82abd9f) | 1399 (53.9%): no regressions and no new passes; the HTTP cases (`simple-query-string.json`) compare 1083 of 1083 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
