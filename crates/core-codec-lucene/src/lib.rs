@@ -10,6 +10,7 @@
 pub mod array_util;
 pub mod automaton;
 pub mod codec_util;
+pub mod combined_field;
 pub mod compound;
 pub mod doc_values;
 pub mod dv_updates;

@@ -424,7 +424,7 @@ pub(crate) struct MappedType<'a> {
 /// A text field that indexes nothing and keeps no doc values (outside a
 /// strictly columnar index, which cz refuses, it has no values a query
 /// could read instead: TextFieldType.answersFromValues).
-fn is_unindexed_text(field: &str, types: &FieldTypes) -> bool {
+pub(crate) fn is_unindexed_text(field: &str, types: &FieldTypes) -> bool {
     types.kind(field) == FieldKind::Unsupported
         && types.mapped(field).is_some_and(|m| m.type_name == "text" && !m.indexed && !m.doc_values && m.search_named.is_some())
 }
@@ -541,7 +541,8 @@ fn not_indexed_nor_doc_values(field: &str) -> DslError {
 }
 
 /// MatchQueryParser.parse for a field: an unmapped one matches nothing
-/// (newUnmappedFieldQuery).
+/// (newUnmappedFieldQuery); none when the analysis gives no token and the
+/// zero terms option is null.
 pub(crate) fn parse_field(
     parser: &MatchQueryParser,
     kind: MatchType,
@@ -549,14 +550,20 @@ pub(crate) fn parse_field(
     named: Option<&es_data::analysis::NamedAnalyzer>,
     value: &Value,
     types: &FieldTypes,
-) -> Result<Query, DslError> {
+) -> Result<Option<Query>, DslError> {
     if types.kind(field) == FieldKind::Unmapped {
-        return Ok(Query::MatchNone);
+        return Ok(Some(Query::MatchNone));
     }
     let value = value_to_string(value)?;
     let mapped = MappedType::new(field, types);
     let analysis = mapped.analysis(kind, named, &value);
     parser.parse(kind, &mapped, analysis, &value)
+}
+
+/// The query of a match builder, whose zero terms option (none or all)
+/// always gives one.
+fn built(q: Option<Query>) -> Query {
+    q.expect("the none and all options give a query")
 }
 
 /// The fuzzy options a match or match_bool_prefix query gives its parser.
@@ -585,7 +592,7 @@ fn match_to_query(o: &MatchOptions, kind: MatchType, types: &FieldTypes) -> Resu
         auto_generate_synonyms_phrase_query: o.auto_generate_synonyms_phrase_query,
     };
     let q = parse_field(&parser, kind, o.field, named.as_deref(), o.value, types).map_err(to_query_failure)?;
-    crate::queries::maybe_apply_minimum_should_match(q, o.minimum_should_match.as_deref()).map_err(to_query_failure)
+    crate::queries::maybe_apply_minimum_should_match(built(q), o.minimum_should_match.as_deref()).map_err(to_query_failure)
 }
 
 /// A match query: the query (boosted) and its name.
@@ -609,7 +616,7 @@ pub(crate) fn match_phrase_query(body: &Value, types: &FieldTypes) -> Result<(Qu
     let named = named_analyzer("match_phrase", &o.analyzer, types)?;
     let parser = MatchQueryParser { phrase_slop: o.slop, zero_terms_query: o.zero_terms_query, ..MatchQueryParser::default() };
     let q = parse_field(&parser, MatchType::Phrase, o.field, named.as_deref(), o.value, types).map_err(to_query_failure)?;
-    Ok((Query::boosted(q, o.boost), o.name))
+    Ok((Query::boosted(built(q), o.boost), o.name))
 }
 
 /// A match_phrase_prefix query: the query (boosted) and its name.
@@ -623,7 +630,7 @@ pub(crate) fn match_phrase_prefix_query(body: &Value, types: &FieldTypes) -> Res
         ..MatchQueryParser::default()
     };
     let q = parse_field(&parser, MatchType::PhrasePrefix, o.field, named.as_deref(), o.value, types).map_err(to_query_failure)?;
-    Ok((Query::boosted(q, o.boost), o.name))
+    Ok((Query::boosted(built(q), o.boost), o.name))
 }
 
 // ---------------- fuzzy ----------------

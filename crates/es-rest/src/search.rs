@@ -589,7 +589,11 @@ impl Translated {
     fn uses_term_statistics(&self) -> bool {
         fn scored(q: &Query) -> bool {
             match q {
-                Query::Term { .. } | Query::Phrase { .. } | Query::Synonym { .. } | Query::MultiPhrase { .. } => true,
+                Query::Term { .. }
+                | Query::Phrase { .. }
+                | Query::Synonym { .. }
+                | Query::MultiPhrase { .. }
+                | Query::CombinedField { .. } => true,
                 // a phrase prefix (MultiPhrasePrefixQuery), and the rewrites
                 // of a multi-term query into scored term queries
                 Query::Custom(_) => true,

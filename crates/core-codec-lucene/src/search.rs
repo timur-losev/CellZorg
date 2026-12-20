@@ -198,6 +198,11 @@ pub enum Query {
     /// (ascending), exact for slop 0. Build it with `Query::multi_phrase`,
     /// which rewrites as MultiPhraseQuery does.
     MultiPhrase { field: String, terms: Vec<Vec<Vec<u8>>>, positions: Vec<i32>, slop: i32 },
+    /// CombinedFieldQuery (Lucene's sandbox): the terms (sorted, distinct)
+    /// looked up in the fields (sorted by name, each weighted 1 or more),
+    /// scored as if the fields were one (BM25F, `combined_field.rs`).
+    /// Build it with `combined_field::CombinedFieldBuilder`.
+    CombinedField { fields: Vec<(String, f32)>, terms: Vec<Vec<u8>> },
     /// MatchAllDocsQuery: every live doc, constant score 1.0
     MatchAll,
     /// MatchNoDocsQuery
@@ -458,6 +463,15 @@ const PHRASE_KEY_MARK: u8 = 0xFF;
 const SYNONYM_KEY_MARK: u8 = 0xFE;
 const MULTI_PHRASE_KEY_MARK: u8 = 0xFD;
 const TERM_STATES_KEY_MARK: u8 = 0xFC;
+const COMBINED_FIELD_KEY_MARK: u8 = 0xFB;
+
+/// A CombinedFieldQuery's weight: (no field, COMBINED_FIELD_KEY_MARK + its
+/// fields and terms).
+fn combined_field_key(fields: &[(String, f32)], terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
+    let mut k = vec![COMBINED_FIELD_KEY_MARK];
+    k.extend(crate::combined_field::scorer_key(fields, terms));
+    (String::new(), k, boost.to_bits())
+}
 
 /// A term scored with given statistics: (field, TERM_STATES_KEY_MARK +
 /// docFreq + the term, length-prefixed).
@@ -629,6 +643,14 @@ fn build_scorers(
             let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
+        Query::CombinedField { fields, terms } => {
+            let key = combined_field_key(fields, terms, boost);
+            if out.contains_key(&key) {
+                return Ok(());
+            }
+            let scorer = crate::combined_field::weight(reader, fields, terms, boost * sim.boost)?;
+            out.insert(key, scorer);
+        }
         Query::MultiPhrase { field, terms, .. } => {
             let key = multi_phrase_key(field, terms, boost);
             if out.contains_key(&key) {
@@ -798,6 +820,8 @@ fn has_scorer(
             .field_data(field)?
             .is_some_and(|d| terms.iter().all(|slot| slot.iter().any(|t| d.terms.contains_key(t)))),
         Query::Synonym { .. } | Query::MatchAll => true,
+        // CombinedFieldWeight: a scorer when a (field, term) pair is here
+        Query::CombinedField { fields, terms } => crate::combined_field::has_pairs(seg, fields, terms)?,
         Query::MatchNone => false,
         Query::Boost { query, boost: b } => has_scorer(seg, query, scorers, b * boost, None)?,
         Query::ConstantScore(inner) => has_scorer(seg, inner, scorers, 1.0, None)?,
@@ -942,6 +966,10 @@ fn eval_leaf(
             }
             Ok(out)
         }
+        Query::CombinedField { fields, terms } => match scorers.get(&combined_field_key(fields, terms, boost)) {
+            Some(Some(scorer)) => crate::combined_field::leaf_matches(seg, fields, terms, scorer),
+            _ => Ok(Matches::new()),
+        },
         Query::MultiPhrase { field, terms, positions, slop } => {
             let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&multi_phrase_key(field, terms, boost)) else {

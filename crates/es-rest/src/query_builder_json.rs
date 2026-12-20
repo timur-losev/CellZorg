@@ -9,6 +9,7 @@
 //   server/src/main/java/org/elasticsearch/index/query/{BaseTermQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   MatchPhrasePrefixQueryBuilder,MatchBoolPrefixQueryBuilder,MultiMatchQueryBuilder,FuzzyQueryBuilder,
+//   CombinedFieldsQueryBuilder (printed by combined_fields.rs),
 //   RangeQueryBuilder,ExistsQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,BoolQueryBuilder,NestedQueryBuilder,ConstantScoreQueryBuilder,
 //   DisMaxQueryBuilder,PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder}.java
@@ -48,7 +49,7 @@ pub(crate) fn negative_boost_message(name: &str, body: &Value) -> Option<String>
 }
 
 /// checkNegativeBoost's message, of the builder printed as `json`.
-fn boost_message(json: &str) -> String {
+pub(crate) fn boost_message(json: &str) -> String {
     let pretty = crate::json::pretty(json);
     format!(
         "negative [boost] are not allowed in [{}], use a value between 0 and 1 to deboost",
@@ -82,6 +83,8 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "match_phrase_prefix" => match_phrase_prefix(body, stage)?,
         "match_bool_prefix" => match_bool_prefix(body, stage)?,
         "multi_match" => multi_match(body, stage)?,
+        // its builder checks its own boost; printed here as an inner query
+        "combined_fields" if stage == Stage::Built => crate::combined_fields::printed_body(body)?,
         "fuzzy" => fuzzy(body, stage)?,
         "range" => range(body, stage)?,
         "exists" => exists(body, stage)?,

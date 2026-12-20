@@ -111,6 +111,15 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
         }
         Query::Phrase { field, terms, positions, slop } => phrase_once(field, terms, positions, *slop),
         Query::MultiPhrase { field, terms, .. } => multi_phrase_once(field, terms),
+        // CombinedFieldQuery.rewrite: no terms or no fields, an empty
+        // BooleanQuery
+        Query::CombinedField { fields, terms } if fields.is_empty() || terms.is_empty() => Some(Query::Bool {
+            must: vec![],
+            should: vec![],
+            must_not: vec![],
+            filter: vec![],
+            minimum_should_match: 0,
+        }),
         Query::ConstantScore(inner) => constant_score_once(inner, cx)?,
         Query::Boost { query, boost } => boost_once(query, *boost, cx)?,
         Query::DisMax { disjuncts, tie_breaker } => dis_max_once(disjuncts, *tie_breaker, cx)?,

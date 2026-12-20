@@ -71,9 +71,11 @@ use crate::multi_term::{failed, field_lookup, Lookup};
 pub use crate::number_query::NumberType;
 
 /// IndicesModule.initBuiltInMetadataMappers: every metadata field a 9.6.0
-/// index has. `_id` is queryable here; a query on any other one is refused
-/// explicitly (they are not in the mapping's properties, and treating them
-/// as unmapped would silently match nothing).
+/// index has, and `_feature`, which the mapper-extras module adds
+/// (MapperExtrasPlugin: RankFeatureMetaFieldMapper). `_id` is queryable
+/// here; a query on any other one is refused explicitly (they are not in
+/// the mapping's properties, and treating them as unmapped would silently
+/// match nothing).
 const METADATA_FIELDS: &[&str] = &[
     "_ignored",
     "_id",
@@ -92,6 +94,7 @@ const METADATA_FIELDS: &[&str] = &[
     "_data_stream_timestamp",
     "_unmapped",
     "_field_names",
+    "_feature",
 ];
 
 /// The query names SearchModule and the bundled modules register: a name
@@ -217,6 +220,9 @@ pub struct MappedField {
     /// TextSearchInfo.hasPositions: a text field indexes positions (its
     /// index_options are positions or offsets)
     pub has_positions: bool,
+    /// TextSearchInfo.similarity: the mapping names a similarity for the
+    /// field
+    pub similarity: bool,
 }
 
 impl MappedField {
@@ -233,6 +239,7 @@ impl MappedField {
             doc_values: true,
             type_name: "",
             has_positions: true,
+            similarity: false,
         }
     }
 }
@@ -668,6 +675,7 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     f.indexed = ty != "binary" && mapped_indexed(def);
     f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
+    f.similarity = def.get("similarity").is_some_and(|v| !v.is_null());
     if ty == "text" {
         f.has_positions = !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
         let given = |k: &str| def.get(k).and_then(Value::as_str).map(str::to_string);
@@ -1156,6 +1164,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         "multi_match" => {
             let (q, name) = crate::multi_match::multi_match_query(body, types)?;
             named(cx, "multi_match", name, q)
+        }
+        "combined_fields" => {
+            let (q, name) = crate::combined_fields::combined_fields_query(body, types)?;
+            named(cx, "combined_fields", name, q)
         }
         "range" => {
             let (field, spec) = single_field("range", body)?;

@@ -34,6 +34,7 @@ pub(crate) mod flattened_query;
 pub(crate) mod fuzziness;
 pub(crate) mod intervals_query;
 pub(crate) mod blended_term_query;
+pub(crate) mod combined_fields;
 pub(crate) mod match_builders;
 pub(crate) mod multi_match;
 pub(crate) mod multi_phrase_prefix;

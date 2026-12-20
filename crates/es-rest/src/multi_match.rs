@@ -387,9 +387,11 @@ impl MultiMatch {
     fn build(&self, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> Result<Query, DslError> {
         let named = named_analyzer(NAME, &self.analyzer, types)?;
         let parser = self.parser().map_err(to_query_failure)?;
-        let resolved = resolve_mapping_fields(types, &self.fields_or_default(), in_index).map_err(to_query_failure)?;
+        let resolved = resolve_mapping_fields(NAME, types, &self.fields_or_default(), in_index).map_err(to_query_failure)?;
         let mm = MultiMatchQueryParser { parser, types, named: named.as_deref(), tie_breaker: self.tie_breaker };
-        mm.parse(self.kind, &resolved, &self.value, self.minimum_should_match.as_deref()).map_err(to_query_failure)
+        let q = mm.parse(self.kind, &resolved, &self.value, self.minimum_should_match.as_deref()).map_err(to_query_failure)?;
+        // the none and all options give a query
+        Ok(q.expect("a query"))
     }
 }
 
@@ -449,8 +451,10 @@ impl FieldWeights {
 
 /// QueryParserHelper.resolveMappingFields (no suffix): each field or
 /// pattern's fields with its boost, multiplied for a field reached twice;
-/// more fields than the max clause count fail.
-fn resolve_mapping_fields(
+/// more fields than the max clause count fail. `query` names the query in
+/// this port's refusals.
+pub(crate) fn resolve_mapping_fields(
+    query: &str,
     types: &FieldTypes,
     fields: &BTreeMap<String, f32>,
     in_index: &dyn Fn(&str) -> bool,
@@ -459,7 +463,7 @@ fn resolve_mapping_fields(
     for (pattern, weight) in fields {
         let all_field = crate::glob::is_match_all_pattern(pattern);
         let multi_field = crate::glob::is_simple_match_pattern(pattern);
-        let field_map = resolve_mapping_field(types, pattern, *weight, !multi_field, !all_field, in_index)?;
+        let field_map = resolve_mapping_field(query, types, pattern, *weight, !multi_field, !all_field, in_index)?;
         for (field, boost) in field_map.entries() {
             let boost = match resolved.get(&field) {
                 Some(prev) => boost * prev,
@@ -477,6 +481,7 @@ fn resolve_mapping_fields(
 /// searches text and that may exist in this shard (mayExistInIndex), `*`
 /// none of the metadata fields.
 fn resolve_mapping_field(
+    query: &str,
     types: &FieldTypes,
     pattern: &str,
     weight: f32,
@@ -502,7 +507,7 @@ fn resolve_mapping_field(
             && types.mapped(name).is_some_and(|m| m.type_name.is_empty() && types.kind(name) == FieldKind::Unsupported)
         {
             return Err(unsupported(format!(
-                "[{NAME}] a field pattern [{pattern}] that reaches field [{name}] of a type this node does not serve is not supported yet"
+                "[{query}] a field pattern [{pattern}] that reaches field [{name}] of a type this node does not serve is not supported yet"
             )));
         }
         if !accept_all_types && (no_text_search(name, types) || !may_exist_in_index(name, types, in_index)) {
@@ -581,10 +586,17 @@ struct FieldAndBoost<'a> {
 
 impl<'a> MultiMatchQueryParser<'a> {
     /// parse: the query of each mapped field, combined; nothing mapped
-    /// matches nothing (newUnmappedFieldsQuery).
-    fn parse(&self, kind: MultiMatchType, fields: &[(String, f32)], value: &Value, msm: Option<&str>) -> Result<Query, DslError> {
+    /// matches nothing (newUnmappedFieldsQuery); none when no field's
+    /// analysis gives a token and the zero terms option is null.
+    pub(crate) fn parse(
+        &self,
+        kind: MultiMatchType,
+        fields: &[(String, f32)],
+        value: &Value,
+        msm: Option<&str>,
+    ) -> Result<Option<Query>, DslError> {
         if !fields.iter().any(|(f, _)| self.types.kind(f) != FieldKind::Unmapped) {
-            return Ok(Query::MatchNone);
+            return Ok(Some(Query::MatchNone));
         }
         let tie_breaker = self.tie_breaker.unwrap_or(kind.tie_breaker());
         let queries = match kind {
@@ -595,11 +607,11 @@ impl<'a> MultiMatchQueryParser<'a> {
     }
 
     /// combineGrouped
-    fn combine_grouped(&self, mut queries: Vec<Query>, tie_breaker: f32) -> Result<Query, DslError> {
+    fn combine_grouped(&self, mut queries: Vec<Query>, tie_breaker: f32) -> Result<Option<Query>, DslError> {
         match queries.len() {
             0 => Ok(self.parser.zero_terms_query.as_query()),
-            1 => Ok(queries.pop().expect("one")),
-            _ => dis_max(queries, tie_breaker),
+            1 => Ok(queries.pop()),
+            _ => dis_max(queries, tie_breaker).map(Some),
         }
     }
 
@@ -618,7 +630,9 @@ impl<'a> MultiMatchQueryParser<'a> {
             if self.types.kind(field) == FieldKind::Unmapped {
                 continue;
             }
-            let q = parse_field(&self.parser, kind.match_type(), field, self.named, value, self.types)?;
+            let Some(q) = parse_field(&self.parser, kind.match_type(), field, self.named, value, self.types)? else {
+                continue;
+            };
             let q = crate::queries::maybe_apply_minimum_should_match(q, msm)?;
             queries.push(if *boost != 1.0 && q != Query::MatchNone { Query::boosted(q, *boost) } else { q });
         }
@@ -706,7 +720,9 @@ impl<'a> MultiMatchQueryParser<'a> {
                 let cross = CrossFieldsQueryBuilder { fields: group, tie_breaker, lenient: self.parser.lenient };
                 self.parser.create_boolean_query(first, &analyzed, Some(&cross))?
             };
-            let q = q.unwrap_or_else(|| self.parser.zero_terms_query.as_query());
+            let Some(q) = q.or_else(|| self.parser.zero_terms_query.as_query()) else {
+                continue;
+            };
             let q = crate::queries::maybe_apply_minimum_should_match(q, msm)?;
             // the boost of a group of one field
             queries.push(if group.len() == 1 { Query::boosted(q, group[0].boost) } else { q });
@@ -878,13 +894,13 @@ mod tests {
             v
         };
         // `*`: every field but those searching no text and those absent
-        let r = resolve_mapping_fields(&types, &fields(&[("*", 2.0)]), &|f| f != "body").unwrap();
+        let r = resolve_mapping_fields(NAME, &types, &fields(&[("*", 2.0)]), &|f| f != "body").unwrap();
         assert_eq!(names(r), ["kw^2", "n.a^2", "n.b^2", "title^2"]);
         // a name is taken as it is, a field reached twice multiplies
-        let r = resolve_mapping_fields(&types, &fields(&[("bin", 1.0), ("body", 3.0), ("t*", 2.0), ("title", 5.0)]), &|_| true)
+        let r = resolve_mapping_fields(NAME, &types, &fields(&[("bin", 1.0), ("body", 3.0), ("t*", 2.0), ("title", 5.0)]), &|_| true)
             .unwrap();
         assert_eq!(names(r), ["bin^1", "body^3", "title^10"]);
-        let r = resolve_mapping_fields(&types, &fields(&[("n.*", 1.0), ("missing", 1.0)]), &|f| f == "n.b").unwrap();
+        let r = resolve_mapping_fields(NAME, &types, &fields(&[("n.*", 1.0), ("missing", 1.0)]), &|f| f == "n.b").unwrap();
         assert_eq!(names(r), ["n.b^1"]);
     }
 

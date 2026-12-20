@@ -153,19 +153,23 @@ pub(crate) fn keyword_analyzed(value: &str) -> Analyzed {
     }
 }
 
-/// ZeroTermsQueryOption, of the two the match queries take.
+/// ZeroTermsQueryOption: none or all, the two the match queries take, or
+/// null, which (simple_)query_string sets to drop a part of the query
+/// whose analysis gives no token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZeroTermsQuery {
     None,
     All,
+    Null,
 }
 
 impl ZeroTermsQuery {
-    /// asQuery
-    pub fn as_query(self) -> Query {
+    /// asQuery: null gives no query.
+    pub fn as_query(self) -> Option<Query> {
         match self {
-            ZeroTermsQuery::None => Query::MatchNone,
-            ZeroTermsQuery::All => Query::MatchAll,
+            ZeroTermsQuery::None => Some(Query::MatchNone),
+            ZeroTermsQuery::All => Some(Query::MatchAll),
+            ZeroTermsQuery::Null => None,
         }
     }
 }
@@ -218,8 +222,8 @@ impl MatchQueryParser {
 
     /// parse: the query of a mapped field (an unmapped one matches
     /// nothing: newUnmappedFieldQuery), the zero terms query when the
-    /// analysis gives no token.
-    pub fn parse(&self, kind: MatchType, field: &dyn MatchField, analysis: Analysis, value: &str) -> Result<Query, DslError> {
+    /// analysis gives no token (none for the null option).
+    pub fn parse(&self, kind: MatchType, field: &dyn MatchField, analysis: Analysis, value: &str) -> Result<Option<Query>, DslError> {
         let tokens = match analysis {
             Analysis::NoText => {
                 let e = err(
@@ -231,15 +235,15 @@ impl MatchQueryParser {
                         kind.query_name()
                     ),
                 );
-                return self.lenient_or(Err(e));
+                return self.lenient_or(Err(e)).map(Some);
             }
             // the whole value as one term: a prefix of it (a text or
             // keyword field's match_bool_prefix), else its term query
             Analysis::KeywordAnalyzer if kind != MatchType::PhrasePrefix => {
                 return if kind == MatchType::BooleanPrefix && field.is_text_or_keyword() {
-                    self.new_prefix_query(field, value)
+                    self.new_prefix_query(field, value).map(Some)
                 } else {
-                    self.new_term_query(field, value)
+                    self.new_term_query(field, value).map(Some)
                 };
             }
             // KeywordTokenizer: the whole value as one token, even an
@@ -249,7 +253,7 @@ impl MatchQueryParser {
         };
         let builder = self.builder(field, None);
         match builder.create_field_query(&tokens, kind, self.must, self.phrase_slop)? {
-            Some(q) => Ok(q),
+            Some(q) => Ok(Some(q)),
             None => Ok(self.zero_terms_query.as_query()),
         }
     }
@@ -704,7 +708,7 @@ mod tests {
     }
 
     fn parse(p: &MatchQueryParser, kind: MatchType, f: &F, tokens: Vec<Token>) -> Result<Query, DslError> {
-        p.parse(kind, f, analyzed(tokens), "")
+        p.parse(kind, f, analyzed(tokens), "").map(|q| q.expect("a query"))
     }
 
     fn bool_of(must: Vec<Query>, should: Vec<Query>) -> Query {
@@ -773,7 +777,7 @@ mod tests {
             ("illegal_argument_exception", "Can only use phrase prefix queries on text fields - not on [k] which is of type [keyword]")
         );
         let lenient = MatchQueryParser { lenient: true, ..p };
-        assert_eq!(lenient.parse(MatchType::PhrasePrefix, &K, Analysis::KeywordAnalyzer, "Br").unwrap(), Query::MatchNone);
+        assert_eq!(lenient.parse(MatchType::PhrasePrefix, &K, Analysis::KeywordAnalyzer, "Br").unwrap(), Some(Query::MatchNone));
     }
 
     #[test]
@@ -837,16 +841,16 @@ mod tests {
         // "quick br": the last term a prefix
         let tokens = vec![tok("quick", 0, 5), tok("br", 6, 8)];
         let a = Analysis::Analyzed(Analyzed { tokens: tokens.clone(), final_offset: 8, final_position_increment: 0 });
-        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap(), bool_of(vec![], vec![tq("quick"), pq("br")]));
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), bool_of(vec![], vec![tq("quick"), pq("br")]));
         // "quick br ": a term
         let a = Analysis::Analyzed(Analyzed { tokens, final_offset: 9, final_position_increment: 0 });
-        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap(), bool_of(vec![], vec![tq("quick"), tq("br")]));
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), bool_of(vec![], vec![tq("quick"), tq("br")]));
         // one token
         let a = Analysis::Analyzed(Analyzed { tokens: vec![tok("br", 0, 2)], final_offset: 2, final_position_increment: 0 });
-        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap(), pq("br"));
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), pq("br"));
         // the whole value of a keyword field
-        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, Analysis::KeywordAnalyzer, "Br").unwrap(), pq("Br"));
-        assert_eq!(p.parse(MatchType::Boolean, &P, Analysis::KeywordAnalyzer, "Br").unwrap(), tq("Br"));
+        assert_eq!(p.parse(MatchType::BooleanPrefix, &P, Analysis::KeywordAnalyzer, "Br").unwrap().unwrap(), pq("Br"));
+        assert_eq!(p.parse(MatchType::Boolean, &P, Analysis::KeywordAnalyzer, "Br").unwrap().unwrap(), tq("Br"));
     }
 
     #[test]
@@ -872,6 +876,6 @@ mod tests {
         // a field searching no text
         let e = p.parse(MatchType::Phrase, &P, Analysis::NoText, "x").unwrap_err();
         assert_eq!(e.reason, "Field [f] of type [text] does not support match_phrase queries");
-        assert_eq!(lenient.parse(MatchType::Phrase, &P, Analysis::NoText, "x").unwrap(), Query::MatchNone);
+        assert_eq!(lenient.parse(MatchType::Phrase, &P, Analysis::NoText, "x").unwrap(), Some(Query::MatchNone));
     }
 }

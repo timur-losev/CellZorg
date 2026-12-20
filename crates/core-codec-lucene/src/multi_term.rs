@@ -136,7 +136,8 @@ impl fmt::Display for TooManyClauses {
 
 impl std::error::Error for TooManyClauses {}
 
-/// The other exceptions a MultiTermQuery's rewrite throws.
+/// The other exceptions a MultiTermQuery's rewrite throws (and
+/// CombinedFieldQuery.createWeight's IllegalArgumentException).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MultiTermError {
     /// IllegalArgumentException: a FuzzyQuery's arguments out of range
