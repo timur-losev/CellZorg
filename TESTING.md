@@ -201,6 +201,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-20 | term vectors (551873c) | 1099 (42.4%): no regressions; 3 new passes: `termvectors` 10_basic, `mtermvectors` 20_deprecated and 30_routing 'routing'. The other term vectors tests wait for all active shard copies (mtermvectors/10_basic, termvectors/30_realtime), or need `index.translog.flush_threshold_size` (termvectors/20_issue7121) or `_routing.required` (mtermvectors/30_routing 'requires routing') |
 | 2026-12-20 | waiting for active shard copies (66496fc) | 1107 (42.7%): no regressions; 8 new passes: the 60_realtime_refresh tests of `get`, `exists`, `get_source` and `mget`, `mtermvectors` 10_basic (3) and `termvectors` 30_realtime, which create their indices with `wait_for_active_shards: all` or index with a shard count to wait for |
 | 2026-12-20 | required routing (5c6688a) | 1110 (42.8%): no regressions; 3 new passes: `bulk/10_basic` 'Missing required _routing only fails that item', `mget/40_routing` and `mtermvectors/30_routing` 'requires routing' |
+| 2026-12-20 | translog index settings (55d545a) | 1113 (42.9%): no regressions; 3 new passes: `indices.create/10_basic` 'Create index without soft deletes', `indices.stats/20_translog` 'Translog retention settings are no long supported', `termvectors/20_issue7121` 'Term vector API should return 'found: false' for docs between index and refresh' |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
