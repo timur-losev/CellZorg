@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 80e02fb (YAML run 73), with the flattened field type.*
+*Last updated 2026-12-20, at commit 80e02fb (YAML run 73), with the flattened field type. Since then, the intervals query is in, which run 74 will count.*
 
 
 
@@ -118,7 +118,7 @@ A single node with one copy of each shard (primaries only).
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs, index statistics (`_stats`; no request or query cache yet, so their counters stay at zero), shard recoveries (`_recovery`) |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, term vectors and multi term vectors, `_source` filtering, routing (also a required `_routing`), optimistic concurrency; documents of time_series indices (routing from `routing_path`, `_tsid`, the synthetic `_id`) |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, date_nanos, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16), match_only_text (not queryable yet), flattened (its root and keyed queries; not its mapped sub-fields, synthetic source, or aggregations on keys). Missing: nested, object-level options, completion, synthetic source, and others |
-| Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase (with synonym, multi-phrase and token-graph queries when the search analyzer has synonyms), knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, a phrase over a multi-word synonym (span queries), highlighting, suggesters, scroll, point in time, partial results when some shards fail |
+| Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase (with synonym, multi-phrase and token-graph queries when the search analyzer has synonyms), intervals (every rule and filter but the script filter), knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, a phrase over a multi-word synonym (span queries), highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace and letter and the token filters lowercase, uppercase, asciifolding, stop and trim; the built-in analyzers; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats) or rules from synonym sets; the synonyms management APIs (sets and rules in the `.synonyms` system index), with the reload of the search analyzers that use a set when it changes, and `_reload_search_analyzers`. Missing: char filters, the other filters and tokenizers, language analyzers, synonym filters that read synonym files |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
@@ -131,8 +131,10 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Span queries for phrases over multi-word synonyms, then the
-   flattened field's synthetic source and mapped sub-fields.
+1. The fuzzy query and the fuzziness of `match` (the Levenshtein
+   automata are ported now), span queries for phrases over multi-word
+   synonyms, then the flattened field's synthetic source and mapped
+   sub-fields.
 2. Cluster statistics (`_cluster/stats`) on top of the node statistics,
    and the shard request cache.
 3. The remaining cat APIs (nodes, thread pools, field data, circuit
