@@ -1,0 +1,361 @@
+[
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?help",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?bytes=b&format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json&h=*",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?v&h=shards,shards.undesired,write_load.forecast,host,ip,node.role",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?v&h=s,wlf,r,h",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json&h=s,dif,di,du,da,dt,dp,n,r",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?local=true&format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?master_timeout=30s&format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/_master?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/_local?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/*?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/_all?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/data:true?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/master:true,data:false?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/ingest:false?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/non_existent?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/data:false?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/testattr:test?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/testattr:other?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/non_existent?v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/data:x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?local=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?master_timeout=bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?s=nope"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?h=nope&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?bytes=nope&v&h=shards,di,host"
+ },
+ {
+  "method": "POST",
+  "path": "/_cat/allocation"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-alloc",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-alloc0",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-alloc2",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 2
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-alloc2/_close",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json&h=*",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json&s=shards",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json&s=shards:desc",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?format=json&s=node",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?v&h=shards,shards.undesired,write_load.forecast,node",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation?v&h=shards,node&s=shards:desc",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/_local?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/data:false?format=json",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/allocation/data:false?v&h=s,n",
+  "mask": [
+   "\"disk\\.(used|avail|total|percent|indices|indices\\.forecast)\":(\"[^\"]*\"|null)",
+   "\"(du|da|dt|dp|di|dif|diskUsed|diskAvail|diskTotal|diskPercent|diskIndices|diskIndicesForecast)\":(\"[^\"]*\"|null)",
+   "(yaml-node|spike-node) *"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-alloc",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-alloc0",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-alloc2",
+  "compare": false
+ }
+]

@@ -275,7 +275,7 @@ const SERVED_APIS: &[&str] = &[
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
-    "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "indices.recovery",
+    "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
     "cat.recovery",
 ];
 
@@ -799,6 +799,13 @@ impl Node {
                 ("cat.recovery", Box::new(|r| crate::recovery::cat_recovery(self, r)))
             }
             ("GET", ["_cat", "master"]) => ("cat.master", Box::new(|r| crate::cat_cluster::master(self, r))),
+            ("GET", ["_cat", "allocation"]) => {
+                ("cat.allocation", Box::new(|r| crate::cat_allocation::cat_allocation(self, r)))
+            }
+            ("GET", ["_cat", "allocation", nodes]) => {
+                bind(r, &[("nodes", nodes)]);
+                ("cat.allocation", Box::new(|r| crate::cat_allocation::cat_allocation(self, r)))
+            }
             ("GET", ["_cat", "nodeattrs"]) => ("cat.nodeattrs", Box::new(|r| crate::cat_cluster::nodeattrs(self, r))),
             ("GET", ["_cat", "plugins"]) => ("cat.plugins", Box::new(|r| crate::cat_cluster::plugins(self, r))),
             ("GET", ["_cat", "pending_tasks"]) => {

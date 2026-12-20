@@ -14,6 +14,10 @@ es-data = { path = "../es-data" }
 es-index = { path = "../es-index" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
+[target.'cfg(unix)'.dependencies]
+# statvfs, for the data path's disk space (fs_probe.rs)
+libc = "0.2"
+
 [[bin]]
 name = "cz-node"
 path = "src/bin/cz_node.rs"

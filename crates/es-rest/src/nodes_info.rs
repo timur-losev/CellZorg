@@ -84,7 +84,7 @@ fn simple_match(pattern: &str, value: &str) -> bool {
 
 /// DiscoveryNodes.resolveNodes over this one-node cluster: whether the
 /// local node is selected.
-fn resolve_nodes(local: &LocalNode, ids: &[String]) -> Result<bool, EsException> {
+pub(crate) fn resolve_nodes(local: &LocalNode, ids: &[String]) -> Result<bool, EsException> {
     if ids.is_empty() {
         return Ok(true);
     }

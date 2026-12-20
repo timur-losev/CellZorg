@@ -47,6 +47,8 @@ pub enum Value {
     Int(i32),
     /// java.lang.Long
     Long(i64),
+    /// java.lang.Double
+    Double(f64),
     Bool(bool),
     /// ByteSizeValue, in bytes
     Bytes(i64),
@@ -92,6 +94,7 @@ impl Value {
             Value::Str(s) => s.clone(),
             Value::Int(i) => i.to_string(),
             Value::Long(l) => l.to_string(),
+            Value::Double(d) => es_data::java_fmt::java_double(*d),
             Value::Bool(b) => b.to_string(),
             Value::Bytes(b) => ByteSizeValue { bytes: *b, desired_unit: Unit::Bytes }.to_java_string(),
             Value::Time { duration, nanos_per_unit } => {
@@ -113,6 +116,7 @@ impl Value {
             Value::Time { .. } => 6,
             Value::Formatted(..) => 7,
             Value::Enum { .. } => 8,
+            Value::Double(_) => 9,
         }
     }
 
@@ -143,6 +147,12 @@ impl From<i32> for Value {
 impl From<i64> for Value {
     fn from(v: i64) -> Value {
         Value::Long(v)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(v: f64) -> Value {
+        Value::Double(v)
     }
 }
 
@@ -477,6 +487,7 @@ fn compare_cell(a: &Value, b: &Value) -> Ordering {
             (Value::Str(x), Value::Str(y)) => x.encode_utf16().cmp(y.encode_utf16()),
             (Value::Int(x), Value::Int(y)) => x.cmp(y),
             (Value::Long(x), Value::Long(y)) => x.cmp(y),
+            (Value::Double(x), Value::Double(y)) => java_double_compare(*x, *y),
             (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
             (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
             // TimeValue.compareTo: the nanoseconds as doubles

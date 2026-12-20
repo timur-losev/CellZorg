@@ -141,6 +141,7 @@ dependencies = [
  "es-codec",
  "es-data",
  "es-index",
+ "libc",
  "serde_json",
 ]
 
