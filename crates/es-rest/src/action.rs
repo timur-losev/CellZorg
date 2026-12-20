@@ -83,6 +83,9 @@ pub struct NodeSettings {
     pub auto_create_index: crate::auto_create::AutoCreate,
     /// node.attr.* (the node's attributes, without the prefix)
     pub attributes: BTreeMap<String, String>,
+    /// node.external_id (Node.NODE_EXTERNAL_ID_SETTING), when given; the
+    /// node name stands in for it otherwise
+    pub external_id: Option<String>,
     /// every setting the node was started with, as given (the node
     /// settings the nodes info API shows), path.data included
     pub given: crate::settings_xcontent::Settings,
@@ -99,6 +102,7 @@ impl NodeSettings {
         let mut destructive_requires_name = true;
         let mut auto_create_index = crate::auto_create::AutoCreate::default();
         let mut attributes = BTreeMap::new();
+        let mut external_id = None;
         let mut given = crate::settings_xcontent::Settings::new();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
@@ -109,6 +113,7 @@ impl NodeSettings {
                     attributes.insert(k["node.attr.".len()..].to_string(), v.to_string());
                 }
                 "node.name" => node_name = Some(v.to_string()),
+                "node.external_id" => external_id = Some(v.to_string()),
                 "cluster.name" => cluster_name = Some(v.to_string()),
                 // Setting.boolSetting: Booleans.parseBoolean, wrapped by Setting.get
                 "action.destructive_requires_name" => {
@@ -127,6 +132,7 @@ impl NodeSettings {
             destructive_requires_name,
             auto_create_index,
             attributes,
+            external_id,
             given,
             http_address: "127.0.0.1:9200".into(),
         })
@@ -171,6 +177,9 @@ impl Node {
             .given
             .insert("path.data".into(), es_codec::index_metadata::SettingValue::Str(data.display().to_string()));
         let local = crate::local_node::LocalNode::new(indices.node_id().to_string(), &settings);
+        // NodeJoinExecutor: the node joining the cluster it leads makes its
+        // pending desired node, if any, actualized
+        indices.actualize_desired_node(&local.external_id)?;
         let mut statics = BTreeMap::new();
         for (name, f) in indices.foreign() {
             let setting = |k: &str| f.metadata.pointer(&format!("/settings/{k}")).and_then(Value::as_str).map(str::to_string);
@@ -250,7 +259,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
-    "nodes.info",
+    "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -472,6 +481,18 @@ impl Node {
             ("GET", ["_cluster", "state", metric, indices]) => {
                 bind(r, &[("metric", metric), ("indices", indices)]);
                 ("cluster.state", Box::new(|r| crate::cluster_state::cluster_state(self, r)))
+            }
+            // RestUpdateDesiredNodesAction, RestGetDesiredNodesAction,
+            // RestDeleteDesiredNodesAction
+            ("PUT", ["_internal", "desired_nodes", history_id, version]) if route.api == "_internal.update_desired_nodes" => {
+                bind(r, &[("history_id", history_id), ("version", version)]);
+                ("_internal.update_desired_nodes", Box::new(|r| crate::desired_nodes::update_desired_nodes(self, r)))
+            }
+            ("GET", ["_internal", "desired_nodes", "_latest"]) if route.api == "_internal.get_desired_nodes" => {
+                ("_internal.get_desired_nodes", Box::new(|r| crate::desired_nodes::get_desired_nodes(self, r)))
+            }
+            ("DELETE", ["_internal", "desired_nodes"]) if route.api == "_internal.delete_desired_nodes" => {
+                ("_internal.delete_desired_nodes", Box::new(|r| crate::desired_nodes::delete_desired_nodes(self, r)))
             }
             // RestNodesInfoAction (`/_nodes/{nodeId}` takes metrics too)
             ("GET", ["_nodes"]) if route.api == "nodes.info" => {

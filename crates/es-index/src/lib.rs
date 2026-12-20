@@ -10,6 +10,8 @@
 
 pub mod aliases;
 pub mod blocks;
+pub mod byte_size;
+pub mod desired_nodes;
 pub mod engine;
 pub mod errors;
 pub mod gateway;

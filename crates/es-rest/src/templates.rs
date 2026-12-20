@@ -111,7 +111,7 @@ fn supports(field: &str, kind: Option<Kind>) -> bool {
 
 /// ObjectParser.parseSub: an END_OBJECT, END_ARRAY or FIELD_NAME where a
 /// value should be fails before the field's parser runs.
-fn check_sub(c: &Cursor, parser: &str) -> Result<(), EsException> {
+pub(crate) fn check_sub(c: &Cursor, parser: &str) -> Result<(), EsException> {
     match c.kind() {
         Some(k @ (Kind::EndObject | Kind::EndArray | Kind::FieldName)) => Err(xcp(c.loc(), format!("[{parser}]{} is unexpected", k.name()))),
         _ => Ok(()),
@@ -381,7 +381,7 @@ fn parse_template(c: &mut Cursor) -> Result<Template, EsException> {
 
 /// Settings.fromXContent (null values allowed): nested objects become
 /// dotted keys; a later key replaces an earlier one.
-fn parse_settings(c: &mut Cursor) -> Result<TemplateSettings, EsException> {
+pub(crate) fn parse_settings(c: &mut Cursor) -> Result<TemplateSettings, EsException> {
     fn walk(c: &mut Cursor, prefix: &str, out: &mut TemplateSettings) -> Result<(), EsException> {
         while let Some((name, _)) = c.next_field_name() {
             let key = format!("{prefix}{name}");

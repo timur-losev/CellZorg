@@ -1,0 +1,12 @@
+[
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "raw": "{\"nodes\":[{\"settings\":{\"node.name\":\"x\"},\"processors\":1,\"memory\":\"1gb\",\"storage\":\"1gb\"}"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "raw": "{\"nodes\":[{\"settings\":{\"node.name\":\"x\"},\"processors\":1,\"memory\":\"1gb\",\"storage\":\"1gb\"}],\"nodes\":[]}"
+ }
+]

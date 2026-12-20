@@ -1,0 +1,1871 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_nodes",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_nodes"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "a1"
+     },
+     "memory": "1100b",
+     "storage": "1.5tb",
+     "processors_range": {
+      "min": 1,
+      "max": 2.5
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest?master_timeout=10s"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "a1"
+     },
+     "memory": "1100b",
+     "storage": "1.5tb",
+     "processors_range": {
+      "min": 1,
+      "max": 2.5
+     }
+    },
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/2",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "instance-000188"
+     },
+     "processors": 16.0,
+     "memory": "128gb",
+     "storage": "1tb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/2",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "instance-000188"
+     },
+     "processors": 16.00000001,
+     "memory": "128gb",
+     "storage": "1tb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/3?dry_run=true",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1?dry_run=true",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/2?dry_run",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/other/1?dry_run=true",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/other/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/other/2?master_timeout=30s&timeout=30s",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/other/3?diy_run=true",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/other/3?dry_run=maybe",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/other/3?timeout=abc",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/fmt/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "p1"
+     },
+     "processors": 1e-09,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "p2"
+     },
+     "processors": 0.015625,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "p3"
+     },
+     "processors": 1.123456,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "p4"
+     },
+     "processors": "8.5",
+     "memory": "1e3k",
+     "storage": "1.1KB"
+    },
+    {
+     "settings": {
+      "node.name": "p5"
+     },
+     "processors": 1e+300,
+     "memory": "0",
+     "storage": "0b"
+    },
+    {
+     "settings": {
+      "node.name": "p6"
+     },
+     "processors": 3,
+     "memory": " 2 g ",
+     "storage": "1p"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/fmt/2",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node": {
+       "name": "s1",
+       "attr": {
+        "zone": "a",
+        "n": 1,
+        "b": true
+       }
+      },
+      "path.data": [
+       "/a",
+       "/b"
+      ],
+      "x": null
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/fmt/3",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.external_id": "e1",
+      "node.name": "other"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.external_id": "e2"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/fmt/4",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "r1",
+      "node.roles": ""
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/fmt/5",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "r1",
+      "node.roles": "master, data"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/fmt/6",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "r1",
+      "node.roles": [
+       "master",
+       "voting_only"
+      ]
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/asa",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/-1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/%20%20%20/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/%20%20%20/-1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": []
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": [
+       "data"
+      ]
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": []
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": "data"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "a"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "b"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "a"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "b"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "c"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": "unknown,other"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": [
+       "voting_only"
+      ]
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": "master,"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "x",
+      "node.roles": "master, ,data"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {},
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "   "
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.external_id": ""
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.external_id": null,
+      "node.name": "n"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": null,
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": "x",
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": null,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": "NaN",
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": "Infinity",
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": "-Infinity",
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 0,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 0.0,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": -1,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": -2.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": "abc",
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": "",
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": "1e-7",
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": true,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 1.0,
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": 1.0,
+      "max": 2.0
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 1.0,
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": null
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": null
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {},
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": null
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {}
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": "NaN"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": 0.0
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "max": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": 2,
+      "max": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": 1,
+      "max": null
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": 1,
+      "bogus": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": "Infinity"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "max": "-Infinity",
+      "min": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": {
+      "min": 1,
+      "max": 0.0
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": "x"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "memory": "64gb",
+     "storage": "128gb",
+     "processors_range": [
+      1
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": null,
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": null
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "processors": 8.5
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "abc",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "1.123gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "-2gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "-1",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "-1gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "xb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "99999999999pb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "9999999.5pb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "abcgb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "1..5gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "1e",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": 64,
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "1.5 gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "+1gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb",
+     "bogus": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb",
+     "processor": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    },
+    {
+     "settings": {
+      "node.name": "y"
+     },
+     "processors": 1,
+     "memory": "1gb",
+     "storage": "1gb",
+     "storage2": 1
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    null
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    []
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": {
+    "settings": {
+     "node.name": "instance-000187"
+    },
+    "processors": 8.5,
+    "memory": "64gb",
+    "storage": "128gb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "nodes": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ],
+   "bogus": 1
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": {
+   "node": [
+    {
+     "settings": {
+      "node.name": "instance-000187"
+     },
+     "processors": 8.5,
+     "memory": "64gb",
+     "storage": "128gb"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "body": []
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_nodes/test/1",
+  "raw": "{\"nodes\":[{\"settings\":{\"node.name\":\"x\"},\"processors\":1,\"memory\":\"1gb\",\"storage\":\"1gb\"}]} trailing"
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest?bogus=1"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_nodes?timeout=5s&master_timeout=5s"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_nodes?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_nodes/_latest"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_nodes",
+  "compare": false
+ }
+]

@@ -16,6 +16,7 @@ pub mod auto_create;
 pub mod can_match;
 pub mod close_open;
 pub mod cluster_state;
+pub mod desired_nodes;
 pub mod documents;
 pub mod dsl;
 pub mod fetch_doc_fields;

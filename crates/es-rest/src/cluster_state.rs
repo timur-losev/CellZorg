@@ -323,7 +323,13 @@ fn metadata_xcontent(
                         "reserved_state",
                         "cluster_persistent_tasks",
                     ];
-                    if !known.contains(&k.as_str()) {
+                    if k == es_index::desired_nodes::TYPE {
+                        // DesiredNodesMetadata in the CLUSTER_STATE
+                        // context: the nodes with their status
+                        if let Some(d) = svc.latest_desired_nodes()? {
+                            fields.push(format!(r#"{}:{{"latest":{}}}"#, string(k), crate::desired_nodes::desired_nodes_xcontent(&d, true, flat)));
+                        }
+                    } else if !known.contains(&k.as_str()) {
                         fields.push(format!("{}:{}", string(k), json_value(&v.to_json())));
                     }
                 }

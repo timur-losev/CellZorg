@@ -52,6 +52,9 @@ pub struct LocalNode {
     /// the persistent node id (NodeEnvironment's node metadata)
     pub id: String,
     pub name: String,
+    /// DiscoveryNode.getExternalId: node.external_id, falling back to
+    /// node.name
+    pub external_id: String,
     /// UUIDs.randomBase64UUID at each start
     pub ephemeral_id: String,
     /// InetSocketAddress.getHostString of the publish address
@@ -102,6 +105,7 @@ impl LocalNode {
         LocalNode {
             id,
             name: settings.node_name.clone(),
+            external_id: settings.external_id.clone().unwrap_or_else(|| settings.node_name.clone()),
             ephemeral_id: es_index::uuids::random_base64_uuid(),
             host_name: host.clone(),
             transport_address: format_address(&host_address, TRANSPORT_PORT),
@@ -123,8 +127,7 @@ impl LocalNode {
             string(&self.name),
             string(&self.ephemeral_id),
             string(&self.transport_address),
-            // DiscoveryNode.getExternalId: the node name unless set
-            string(&self.name),
+            string(&self.external_id),
             attributes.join(","),
             roles.join(","),
             string(VERSION),

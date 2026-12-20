@@ -217,6 +217,11 @@ pub struct GatewayState {
     /// iteration order of its composable index templates map
     /// (index_templates.rs)
     pub(crate) index_template_order: JavaHashSet,
+    /// the desired nodes as the live state holds them (desired_nodes.rs):
+    /// their exact sizes and map order, which the stored form (sizes as
+    /// ByteSizeValue.toString writes them) does not keep. None until they
+    /// change in this process: a loaded state reads them from the custom.
+    pub(crate) desired_nodes: Option<Option<crate::desired_nodes::DesiredNodes>>,
 }
 
 impl GatewayState {
@@ -243,6 +248,7 @@ impl GatewayState {
                 foreign_mappings: Vec::new(),
                 component_order: JavaHashSet::new(),
                 index_template_order: JavaHashSet::new(),
+                desired_nodes: None,
             };
             return Ok((gw, Vec::new()));
         };
@@ -346,6 +352,7 @@ impl GatewayState {
             foreign_mappings: Vec::new(),
             component_order: JavaHashSet::new(),
             index_template_order: JavaHashSet::new(),
+            desired_nodes: None,
         };
         gw.component_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::COMPONENT_TEMPLATE_CUSTOM);
         gw.index_template_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::INDEX_TEMPLATE_CUSTOM);
@@ -431,6 +438,31 @@ impl GatewayState {
     /// The global metadata as stored (`meta-data`).
     pub fn global_metadata(&self) -> Option<&SmileValue> {
         self.global.get("meta-data")
+    }
+
+    /// A cluster custom of the metadata (Metadata.customs), as stored.
+    pub fn cluster_custom(&self, name: &str) -> Option<&SmileValue> {
+        self.global.get("meta-data").and_then(|m| m.get(name))
+    }
+
+    /// Replace, add or (None) remove a cluster custom. Metadata writes its
+    /// customs after the projects and before reserved_state; the customs
+    /// map is an HPPC map, so their relative order is no contract.
+    pub(crate) fn set_cluster_custom(&mut self, name: &str, v: Option<SmileValue>) -> Result<(), BoxErr> {
+        let SmileValue::Object(fields) = meta_data(&mut self.global)? else {
+            return Err("global metadata [meta-data] is not an object".into());
+        };
+        match v {
+            None => fields.retain(|(k, _)| k != name),
+            Some(v) => match fields.iter_mut().find(|(k, _)| k == name) {
+                Some((_, slot)) => *slot = v,
+                None => {
+                    let at = fields.iter().position(|(k, _)| k == "reserved_state").unwrap_or(fields.len());
+                    fields.insert(at, (name.to_string(), v));
+                }
+            },
+        }
+        Ok(())
     }
 
     /// The default project's fields (templates, index-graveyard and its
