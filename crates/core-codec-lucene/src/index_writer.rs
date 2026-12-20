@@ -81,7 +81,7 @@ use crate::merge::{MergeInput, MergedSegment, NotSupported};
 use crate::merge_policy::{OneMerge, SegmentStat};
 use crate::reader::{BoxErr, CentroidResolver, IndexReader, KnnResolver, PostingsResolver, SegmentHandle, SegmentRef};
 use crate::segment_infos::{self, SegmentInfos};
-use crate::segment_writer::{build_segments_n, new_segment_id, to_base36, CommitParams, CommitSegment};
+use crate::segment_writer::{build_segments_n, new_segment_id, to_base36, CommitParams, CommitSegment, LUCENE_VERSION};
 
 pub const WRITE_LOCK: &str = "write.lock";
 
@@ -249,6 +249,10 @@ pub struct WriterSegment {
     pub max_doc: i32,
     /// SegmentInfo.files() (the .si's file set, itself included)
     base_files: Vec<String>,
+    /// SegmentInfo.getVersion: the Lucene version that wrote the segment
+    pub version: crate::LuceneVersion,
+    /// SegmentInfo.getUseCompoundFile
+    pub compound: bool,
     pub del_gen: i64,
     pub del_count: i32,
     pub field_infos_gen: i64,
@@ -297,6 +301,19 @@ impl WriterSegment {
                 .map(|d| !self.soft_values[d] && self.hard_live.as_ref().is_none_or(|l| l[d]))
                 .collect(),
         )
+    }
+
+    /// The segment as a reader of its current generation reports it.
+    fn figures(&self) -> SegmentFigures {
+        SegmentFigures {
+            name: self.name.clone(),
+            max_doc: self.max_doc,
+            deleted: self.del_count + self.soft_del_count,
+            info_files: self.base_files.clone(),
+            generation_files: self.generation_files(),
+            version: self.version,
+            compound: self.compound,
+        }
     }
 
     pub fn segment_ref(&self) -> SegmentRef {
@@ -376,6 +393,10 @@ pub struct SegmentFigures {
     pub deleted: i32,
     pub info_files: Vec<String>,
     pub generation_files: Vec<String>,
+    /// SegmentInfo.getVersion
+    pub version: crate::LuceneVersion,
+    /// SegmentInfo.getUseCompoundFile
+    pub compound: bool,
 }
 
 impl SegmentFigures {
@@ -696,6 +717,8 @@ impl IndexWriter {
                 codec: sci.codec.clone(),
                 max_doc,
                 base_files: si.files.clone(),
+                version: si.version,
+                compound: si.is_compound_file,
                 del_gen: sci.del_gen,
                 del_count: sci.del_count,
                 field_infos_gen: sci.field_infos_gen,
@@ -1044,7 +1067,13 @@ impl IndexWriter {
             sci_id: new_segment_id(0x22),
             codec: self.codec.name().to_string(),
             max_doc,
+            compound: base_files.iter().any(|f| f.ends_with(".cfs")),
             base_files,
+            version: crate::LuceneVersion {
+                major: LUCENE_VERSION.0 as i32,
+                minor: LUCENE_VERSION.1 as i32,
+                bugfix: LUCENE_VERSION.2 as i32,
+            },
             del_gen: -1,
             del_count: 0,
             field_infos_gen: -1,
@@ -1181,17 +1210,7 @@ impl IndexWriter {
             segments: self.segments.iter().map(WriterSegment::segment_ref).collect(),
             num_docs: self.segments.iter().map(WriterSegment::num_docs).sum(),
             files: self.segments.iter().flat_map(WriterSegment::files).collect(),
-            segment_figures: self
-                .segments
-                .iter()
-                .map(|s| SegmentFigures {
-                    name: s.name.clone(),
-                    max_doc: s.max_doc,
-                    deleted: s.del_count + s.soft_del_count,
-                    info_files: s.base_files.clone(),
-                    generation_files: s.generation_files(),
-                })
-                .collect(),
+            segment_figures: self.segments.iter().map(WriterSegment::figures).collect(),
         });
         self.views.push(Arc::downgrade(&view));
         view
@@ -1680,6 +1699,12 @@ impl IndexWriter {
             codec: self.codec.name().to_string(),
             max_doc,
             base_files: files.iter().map(|(n, _)| n.clone()).collect(),
+            version: crate::LuceneVersion {
+                major: LUCENE_VERSION.0 as i32,
+                minor: LUCENE_VERSION.1 as i32,
+                bugfix: LUCENE_VERSION.2 as i32,
+            },
+            compound: files.iter().any(|(n, _)| n.ends_with(".cfs")),
             del_gen: -1,
             del_count: 0,
             field_infos_gen: -1,

@@ -274,7 +274,7 @@ const SERVED_APIS: &[&str] = &[
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
-    "cat.shards",
+    "cat.shards", "cat.segments",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -781,6 +781,11 @@ impl Node {
             ("GET", ["_cat", "shards", index]) => {
                 bind(r, &[("index", index)]);
                 ("cat.shards", Box::new(|r| crate::cat_shards::cat_shards(self, r)))
+            }
+            ("GET", ["_cat", "segments"]) => ("cat.segments", Box::new(|r| crate::cat_segments::cat_segments(self, r))),
+            ("GET", ["_cat", "segments", index]) => {
+                bind(r, &[("index", index)]);
+                ("cat.segments", Box::new(|r| crate::cat_segments::cat_segments(self, r)))
             }
             ("GET", ["_cat", "health"]) => ("cat.health", Box::new(|r| crate::cat_actions::health(self, r))),
             ("GET", ["_cat", "templates"]) => ("cat.templates", Box::new(|r| crate::cat_actions::templates(self, r))),

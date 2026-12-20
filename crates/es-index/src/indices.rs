@@ -904,6 +904,28 @@ impl IndexService {
         Ok(out)
     }
 
+    /// IndicesSegmentsRequest on each copy this node holds, by shard id:
+    /// the started copies of an open index, the NoOpEngine copies of a
+    /// closed one.
+    pub fn shard_segments(&self) -> Result<Vec<(u32, Vec<crate::shard_segments::Segment>)>, EsException> {
+        if self.is_closed() {
+            let copies = self.closed_shards.lock().unwrap();
+            return copies
+                .iter()
+                .enumerate()
+                .map(|(id, c)| Ok((id as u32, crate::shard_segments::closed_shard_segments(c)?)))
+                .collect();
+        }
+        let mut out = Vec::with_capacity(self.shards.len());
+        for (id, cell) in self.shards.iter().enumerate() {
+            let guard = cell.shard.lock().unwrap();
+            if let Some(shard) = guard.as_ref() {
+                out.push((id as u32, crate::shard_segments::shard_segments(shard)?));
+            }
+        }
+        Ok(out)
+    }
+
     /// The statistics counters of one shard.
     pub fn shard_metrics(&self, id: u32) -> Result<Arc<ShardMetrics>, EsException> {
         Ok(self.shard(id)?.engine.metrics().clone())

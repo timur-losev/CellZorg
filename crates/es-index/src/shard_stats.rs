@@ -267,9 +267,17 @@ fn read_latest_commit(index_dir: &Path) -> Result<CommitSegments, BoxErr> {
             deleted: s.del_count + s.soft_del_count,
             info_files: info.files.clone(),
             generation_files,
+            version: info.version,
+            compound: info.is_compound_file,
         });
     }
     Ok(CommitSegments { infos, segments })
+}
+
+/// The segments of the latest commit in a shard's index directory
+/// (lastCommittedSegmentInfos).
+pub(crate) fn read_latest_commit_segments(index_dir: &Path) -> Result<Vec<SegmentFigures>, BoxErr> {
+    Ok(read_latest_commit(index_dir)?.segments)
 }
 
 /// CommitStats of a commit. Its user data is Map.copyOf's, whose order is

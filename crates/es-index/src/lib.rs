@@ -26,6 +26,7 @@ pub mod routing;
 pub mod settings;
 pub mod shard;
 pub mod shard_metrics;
+pub mod shard_segments;
 pub mod shard_stats;
 pub mod simulate_templates;
 pub mod stats;

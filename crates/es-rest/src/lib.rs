@@ -17,6 +17,7 @@ pub mod can_match;
 pub mod cat;
 pub mod cat_actions;
 pub mod cat_indices;
+pub mod cat_segments;
 pub mod cat_shards;
 pub mod close_open;
 pub mod cluster_settings;
