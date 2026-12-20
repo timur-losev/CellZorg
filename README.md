@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit f38bf8a (YAML run 69), with custom analyzers from index settings and the `_analyze` API. Since then, keyword normalizers are in, which run 70 will count, and the synonym and synonym_graph filters with inline rules, which run 71 will count.*
+*Last updated 2026-12-20, at commit f38bf8a (YAML run 69), with custom analyzers from index settings and the `_analyze` API. Since then, keyword normalizers are in, which run 70 will count, and the synonym and synonym_graph filters with inline rules and the synonym queries of `match` and `match_phrase`, which run 71 will count.*
 
 
 
@@ -114,9 +114,9 @@ A single node with one copy of each shard (primaries only).
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs, index statistics (`_stats`; no request or query cache yet, so their counters stay at zero), shard recoveries (`_recovery`) |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, term vectors and multi term vectors, `_source` filtering, routing (also a required `_routing`), optimistic concurrency; documents of time_series indices (routing from `routing_path`, `_tsid`, the synthetic `_id`) |
 | Field types | Partial | text, keyword, long, integer, short, byte, double, float, half_float, date, date_nanos, boolean, ip, binary, geo_point, dense_vector (float, byte, bit, bfloat16), match_only_text (not queryable yet). Missing: nested, object-level options, completion, flattened, synthetic source, and others |
-| Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
+| Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase (with synonym, multi-phrase and token-graph queries when the search analyzer has synonyms), knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, a phrase over a multi-word synonym (span queries), highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
-| Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace and letter and the token filters lowercase, uppercase, asciifolding, stop and trim; the built-in analyzers; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats); the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: char filters, the other filters and tokenizers, language analyzers, synonym filters that read synonym sets or files, and the synonym and graph queries a search analyzer with synonyms needs |
+| Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace and letter and the token filters lowercase, uppercase, asciifolding, stop and trim; the built-in analyzers; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats); the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: char filters, the other filters and tokenizers, language analyzers, synonym filters that read synonym sets or files |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation. Missing: nodes, thread pools, field data, circuit breakers, tasks |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
@@ -127,10 +127,9 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The query side of synonyms (Lucene's SynonymQuery and the graph
-   queries of QueryBuilder), then synonym filters that read synonym sets
-   from the `.synonyms` index, with their reload (most of the remaining
-   analysis YAML failures).
+1. Synonym filters that read synonym sets from the `.synonyms` index,
+   with their reload (most of the remaining synonyms YAML failures), then
+   span queries for phrases over multi-word synonyms.
 2. Cluster statistics (`_cluster/stats`) on top of the node statistics,
    and the shard request cache.
 3. The remaining cat APIs (nodes, thread pools, field data, circuit
