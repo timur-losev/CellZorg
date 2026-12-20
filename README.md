@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 5b968c4 (YAML run 61), with required routing: a mapping's required `_routing` is enforced on writes and reads, and a bulk request fails only the items that miss it. Since then, the translog index settings (durability, sync interval, flush and roll thresholds) are in; run 62 will count them.*
+*Last updated 2026-12-20, at commit 5b968c4 (YAML run 61), with required routing: a mapping's required `_routing` is enforced on writes and reads, and a bulk request fails only the items that miss it. Since then, the translog index settings (durability, sync interval, flush and roll thresholds) are in, which run 62 will count, and the cluster settings API (get and update, persistent and transient, stored in the cluster state on disk), which run 63 will count.*
 
 
 
@@ -109,7 +109,7 @@ A single node with one copy of each shard (primaries only).
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool, match, match_phrase, knn, URI `q`. Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: other full-text queries, highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers |
-| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes. No transport, no second node (M2) |
+| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes, cluster settings (the settings this node applies; others answer an explicit error). No transport, no second node (M2) |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
