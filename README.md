@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 64b4f93 (YAML run 60), with waiting for active shard copies: index creation and document writes wait for them as Elasticsearch does on one node, where only primaries start. Since then, a mapping's required `_routing` is enforced; run 61 will count it.*
+*Last updated 2026-12-20, at commit 64b4f93 (YAML run 60), with waiting for active shard copies: index creation and document writes wait for them as Elasticsearch does on one node, where only primaries start. Since then, a mapping's required `_routing` is enforced, and the translog index settings (durability, sync interval, flush and roll thresholds) are in; runs 61 and 62 will count them.*
 
 
 | Measure | Value |
@@ -99,7 +99,7 @@ A single node with one copy of each shard (primaries only).
 | Area | Status | Details |
 |---|---|---|
 | Lucene index format | Done for the default formats | postings, positions, stored fields, term vectors, doc values, norms, BKD points, bloom filter; flat, HNSW and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges); logsdb indices (ES812 postings, ES819 doc values, the `@timestamp` sort with its skip index). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
-| Shard engine | Done for one node | translog, refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
+| Shard engine | Done for one node | translog (request or async durability, flush and roll thresholds), refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs |
 | Document APIs | Done | index, create, get, delete, update, bulk, mget, get source, term vectors and multi term vectors, `_source` filtering, routing (also a required `_routing`), optimistic concurrency; documents of time_series indices (routing from `routing_path`, `_tsid`, the synthetic `_id`) |
@@ -116,8 +116,9 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The translog index settings (`index.translog.*`: durability, sync
-   interval, flush and generation thresholds, retention).
+1. The synonyms management APIs (`_synonyms`, about 60 failing YAML
+   tests): the `.synonyms` system index, synonym sets and rules, the
+   reload of the analyzers that use a set.
 2. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
