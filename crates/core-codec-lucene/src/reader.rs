@@ -764,6 +764,18 @@ impl SegmentHandle {
         Ok(crate::stored_fields::read_merge_view(&fdt, &self.seg_id, chunk_size, self.max_doc)?)
     }
 
+    /// The term vectors of every document (the .tvd, .tvx, .tvm files);
+    /// None when no field of the segment stores term vectors.
+    pub fn term_vectors_view(&self) -> Result<Option<crate::term_vectors::TvView>, BoxErr> {
+        if !self.fields.iter().any(|f| f.store_term_vector) {
+            return Ok(None);
+        }
+        let tvd = self.load(".tvd")?;
+        let tvx = self.load(".tvx")?;
+        let tvm = self.load(".tvm")?;
+        Ok(Some(crate::term_vectors::read_term_vectors(&tvd, &tvx, &tvm, &self.seg_id, self.max_doc)?))
+    }
+
     /// All (packed value, local doc) points of a field; None if absent.
     pub fn points(&self, name: &str) -> Result<Option<Vec<(Vec<u8>, i32)>>, BoxErr> {
         let Some(info) = self.field(name) else {

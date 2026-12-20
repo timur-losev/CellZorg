@@ -202,7 +202,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         }
         // TextFieldMapper.doXContentBody writes its own order: multi-fields
         // and meta come before the text parameters
-        LeafKind::Text { norms, index_options, .. } => {
+        LeafKind::Text { norms, index_options, term_vector, .. } => {
             put_index(m, f, &mut put);
             if f.store {
                 put("store", true.into());
@@ -216,6 +216,9 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
             if *index_options != IndexOptionsParam::Positions {
                 put("index_options", index_options_name(*index_options).into());
+            }
+            if *term_vector != "no" {
+                put("term_vector", (*term_vector).into());
             }
             // Parameter.isConfigured: given, and not the mode's default
             if *norms != m.default_text_norms() {

@@ -203,8 +203,15 @@ impl<'a> Cursor<'a> {
             Kind::Boolean => Ok(t.text.as_deref() == Some("true")),
             Kind::String => strict_boolean(t.text.as_deref().unwrap_or("")),
             kind => {
-                // Jackson's getBooleanValue, wrapped by the JSON parser
-                let (line, col) = t.loc;
+                // Jackson's getBooleanValue, wrapped by the JSON parser at
+                // the parser's current location: after the token
+                let width = match kind {
+                    Kind::Number { .. } => t.text.as_deref().map_or(0, |s| s.chars().count()),
+                    Kind::Null => 4,
+                    Kind::StartObject | Kind::StartArray => 1,
+                    _ => 0,
+                };
+                let (line, col) = (t.loc.0, t.loc.1 + width);
                 let token = match kind {
                     Kind::Number { int: true } => "VALUE_NUMBER_INT",
                     Kind::Number { int: false } => "VALUE_NUMBER_FLOAT",

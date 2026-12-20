@@ -1853,7 +1853,13 @@ impl Engine {
     /// document carrying the _id; version, seq_no and term from its doc
     /// values.
     pub fn get_from_searcher(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
-        let view = self.external_view.clone();
+        Ok(self.lookup(Scope::External, id)?.map(|f| f.get))
+    }
+
+    /// getFromSearcher over the reader of `scope`: the last live document
+    /// carrying the _id, leaves newest first, with where it is.
+    fn lookup(&mut self, scope: Scope, id: &str) -> Result<Option<FoundDoc>, EngineError> {
+        let view = self.view(scope).clone();
         for r in view.segments.iter().rev() {
             let docs = self.segment_docs(r)?;
             let Some(candidates) = docs.ids.get(id) else {
@@ -1862,7 +1868,7 @@ impl Engine {
             let live = self.live_docs(r)?;
             if let Some(&doc) = candidates.iter().rev().find(|&&d| live[d as usize]) {
                 let d = doc as usize;
-                return Ok(Some(GetResult {
+                let get = GetResult {
                     version: docs.version[d],
                     seq_no: docs.seq_no[d],
                     primary_term: docs.term[d],
@@ -1871,11 +1877,48 @@ impl Engine {
                     vectors: docs.vectors_of(d),
                     stored: docs.stored[d].others.clone(),
                     ignored: docs.ignored_of(d),
-                }));
+                };
+                return Ok(Some(FoundDoc { scope, segment: r.name.clone(), doc, get }));
             }
         }
         Ok(None)
     }
+
+    /// The get of a term vectors request (TermVectorsService: an
+    /// Engine.Get that never reads from the translog). Realtime: an
+    /// unsafe map is made safe first; a tombstone is not found; an id
+    /// indexed since the last refresh refreshes the internal reader
+    /// (realtimeGetUnderLock's refreshIfNeeded, translog locations left
+    /// untracked); the document is then read from the INTERNAL reader.
+    /// Otherwise from the EXTERNAL reader as it is. The found document
+    /// names the reader whose statistics the response reports.
+    pub fn get_for_term_vectors(&mut self, id: &str, realtime: bool) -> Result<Option<FoundDoc>, EngineError> {
+        if !realtime {
+            return self.lookup(Scope::External, id);
+        }
+        if self.vm.is_unsafe() {
+            self.refresh(Scope::Internal)?; // "realtime_get"
+            self.vm.enforce();
+        }
+        if let Some(v) = self.versions.get(id).copied() {
+            if v.is_delete() {
+                return Ok(None);
+            }
+            if self.vm.current_ids.contains(id) {
+                self.refresh_if_needed(v.seq_no)?;
+            }
+        }
+        self.lookup(Scope::Internal, id)
+    }
+}
+
+/// A document a get found in a reader: the reader's scope, the segment
+/// and the document within it, and what the get returns.
+pub struct FoundDoc {
+    pub scope: Scope,
+    pub segment: String,
+    pub doc: i32,
+    pub get: GetResult,
 }
 
 /// ParsedDocument.updateSeqID / version.setLongValue: fill the metadata

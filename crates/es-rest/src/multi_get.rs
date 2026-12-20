@@ -318,7 +318,7 @@ fn parse_ids(c: &mut Cursor, d: &Defaults, items: &mut Vec<Item>) -> Result<(), 
 }
 
 /// SliceIndexing.validateUserSliceValue
-fn validate_user_slice_value(slice: &str) -> Result<(), EsException> {
+pub(crate) fn validate_user_slice_value(slice: &str) -> Result<(), EsException> {
     const MAX_SLICE_VALUE_LENGTH: usize = 128;
     if slice.is_empty() {
         return Err(EsException::illegal_argument("invalid [_slice] value: value must be non-empty"));

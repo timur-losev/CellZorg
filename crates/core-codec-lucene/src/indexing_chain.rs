@@ -196,6 +196,21 @@ pub struct DocField {
     pub vector: Option<KnnVector>,
     /// DocValuesSkipIndexType.RANGE: the doc values carry a skip index
     pub dv_skip_index: bool,
+    /// the field type's term vector options (an indexed field only)
+    pub term_vectors: TermVectorOptions,
+    /// Field.stringValue of an analyzed string field: the value its
+    /// tokens come from, for readers of a parsed document
+    pub text: Option<String>,
+}
+
+/// IndexableFieldType.storeTermVectors and its positions, offsets and
+/// payloads options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TermVectorOptions {
+    pub store: bool,
+    pub positions: bool,
+    pub offsets: bool,
+    pub payloads: bool,
 }
 
 impl DocField {
@@ -209,6 +224,8 @@ impl DocField {
             stored: None,
             vector: None,
             dv_skip_index: false,
+            term_vectors: TermVectorOptions::default(),
+            text: None,
         }
     }
 }
@@ -249,6 +266,8 @@ pub struct FieldData {
     pub number: i32,
     pub index_options: IndexOptions,
     pub omit_norms: bool,
+    /// FieldInfo.hasTermVectors
+    pub store_term_vector: bool,
     /// the writer's soft-deletes field (FieldInfo.isSoftDeletesField)
     pub soft_deletes: bool,
     /// the writer's parent field (FieldInfo.isParentField)
@@ -293,6 +312,7 @@ impl FieldData {
             number,
             index_options: IndexOptions::None,
             omit_norms: false,
+            store_term_vector: false,
             soft_deletes: false,
             parent_field: false,
             dv_kind: DocValuesKind::None,
@@ -316,11 +336,14 @@ impl FieldData {
         self.index_options != IndexOptions::None && !self.omit_norms
     }
 
-    /// Lucene94FieldInfosFormat field bits (OMIT_NORMS = 0x2 for indexed
-    /// fields without norms, SOFT_DELETES_FIELD = 0x8, PARENT_FIELD_FIELD =
-    /// 0x10).
+    /// Lucene94FieldInfosFormat field bits (STORE_TERMVECTOR = 0x1,
+    /// OMIT_NORMS = 0x2 for indexed fields without norms,
+    /// SOFT_DELETES_FIELD = 0x8, PARENT_FIELD_FIELD = 0x10).
     pub fn bits(&self) -> u8 {
         let mut bits = 0;
+        if self.store_term_vector {
+            bits |= 0x01;
+        }
         if self.index_options != IndexOptions::None && self.omit_norms {
             bits |= 0x02;
         }
@@ -358,6 +381,11 @@ struct DocFieldState {
     terms: HashMap<Vec<u8>, Vec<i32>>,
     term_order: Vec<Vec<u8>>,
     indexed: bool,
+    /// the term vector options of the document's first value of the field
+    tv: TermVectorOptions,
+    /// term -> (start, end) offsets of its occurrences, kept for a term
+    /// vector with offsets
+    tv_offsets: HashMap<Vec<u8>, Vec<(i32, i32)>>,
     dv_numbers: Vec<i64>,
     dv_terms: Vec<Vec<u8>>,
     dv_binary: Option<Vec<u8>>,
@@ -385,6 +413,13 @@ pub struct InvertedSegment {
     /// SegmentInfo.getIndexSort: the writer's index sort (empty: none),
     /// the documents already in its order
     pub index_sort: Vec<crate::index_sort::SortField>,
+    /// the term vectors writer's documents, one per document, once a field
+    /// storing term vectors was indexed in the buffer (TermVectorsConsumer
+    /// hasVectors); None: the segment has no term vectors files
+    pub term_vectors: Option<Vec<crate::term_vectors::TvDoc>>,
+    /// how many vector fields the buffer had met when the term vectors
+    /// writer created its files (they follow those fields' files)
+    pub term_vectors_after: usize,
 }
 
 impl InvertedSegment {
@@ -426,6 +461,14 @@ impl InvertedSegment {
             stored[old_to_new[old] as usize] = Some(doc);
         }
         self.stored = stored.into_iter().map(|d| d.expect("a doc map is a permutation")).collect();
+        // SortingTermVectorsConsumer: the documents copied in their new order
+        if let Some(docs) = self.term_vectors.take() {
+            let mut sorted: Vec<Option<crate::term_vectors::TvDoc>> = vec![None; docs.len()];
+            for (old, doc) in docs.into_iter().enumerate() {
+                sorted[old_to_new[old] as usize] = Some(doc);
+            }
+            self.term_vectors = Some(sorted.into_iter().map(|d| d.expect("a doc map is a permutation")).collect());
+        }
     }
 
     /// The keys an index sort field gives the documents of this buffer
@@ -473,6 +516,11 @@ pub struct IndexingChain {
     has_blocks: bool,
     /// the parent field's entry in `fields` (IndexWriterConfig.getParentField)
     parent: Option<usize>,
+    /// TermVectorsConsumer: the documents written so far, from the first
+    /// one after a field with term vectors was indexed (the earlier ones
+    /// filled in empty)
+    term_vectors: Option<Vec<crate::term_vectors::TvDoc>>,
+    term_vectors_after: usize,
 }
 
 impl Default for IndexingChain {
@@ -527,6 +575,8 @@ impl IndexingChain {
             vector_order: Vec::new(),
             has_blocks: false,
             parent: None,
+            term_vectors: None,
+            term_vectors_after: 0,
         };
         if let Some(name) = parent_field {
             // the constructor's getOrAddPerField: in the hash, no number yet
@@ -644,6 +694,8 @@ impl IndexingChain {
         let mut vector_schema: HashMap<usize, VectorSchema> = HashMap::new();
         let mut vector_new: Vec<usize> = Vec::new();
         let mut stored: Vec<(i32, StoredW)> = Vec::new();
+        // FieldSchema.storeTermVector of the indexed fields
+        let mut tv_schema: HashMap<usize, bool> = HashMap::new();
 
         let result = (|| -> Result<(), String> {
             for f in parent_value.iter().chain(doc.iter()) {
@@ -666,11 +718,54 @@ impl IndexingChain {
                             f.name, sch.0, opts
                         ));
                     }
+                    // FieldSchema.setIndexOptions, then FieldInfo.verifySameSchema
+                    let known = (fd.index_options != IndexOptions::None).then_some(fd.store_term_vector);
+                    let store_tv = *tv_schema.entry(fi).or_insert(known.unwrap_or(f.term_vectors.store));
+                    if store_tv != f.term_vectors.store {
+                        return Err(format!(
+                            "cannot change field \"{}\" from storeTermVector={store_tv} to inconsistent storeTermVector={}",
+                            f.name, f.term_vectors.store
+                        ));
+                    }
                     if !st.indexed {
                         st.invert.reset();
                         st.indexed = true;
+                        st.tv = f.term_vectors;
+                    } else if st.tv != f.term_vectors {
+                        // TermVectorsConsumerPerField.start for a later value
+                        let which = if st.tv.store != f.term_vectors.store {
+                            "storeTermVectors"
+                        } else if st.tv.positions != f.term_vectors.positions {
+                            "storeTermVectorPositions"
+                        } else if st.tv.offsets != f.term_vectors.offsets {
+                            "storeTermVectorOffsets"
+                        } else {
+                            "storeTermVectorPayloads"
+                        };
+                        return Err(format!(
+                            "all instances of a given field name must have the same term vectors settings ({which} changed for field=\"{}\")",
+                            f.name
+                        ));
                     }
                     invert(&f.name, *opts, value, st)?;
+                }
+                if f.invert.is_none() {
+                    // IndexingChain.verifyUnIndexedFieldType
+                    let tv = f.term_vectors;
+                    let what = if tv.store {
+                        Some("term vectors")
+                    } else if tv.positions {
+                        Some("term vector positions")
+                    } else if tv.offsets {
+                        Some("term vector offsets")
+                    } else if tv.payloads {
+                        Some("term vector payloads")
+                    } else {
+                        None
+                    };
+                    if let Some(what) = what {
+                        return Err(format!("cannot store {what} for a field that is not indexed (field=\"{}\")", f.name));
+                    }
                 }
                 if let Some(dv) = &f.doc_value {
                     let kind = match dv {
@@ -788,6 +883,9 @@ impl IndexingChain {
         }
 
         // commit: schema, postings, norms, doc values, points, stored fields
+        for (fi, store_tv) in tv_schema {
+            self.fields[fi].store_term_vector = store_tv;
+        }
         for (fi, (opts, omit_norms, dv, pb, pd, skip)) in schema {
             let fd = &mut self.fields[fi];
             fd.index_options = opts;
@@ -802,6 +900,19 @@ impl IndexingChain {
             let fd = &mut self.fields[fi];
             self.vector_order.push(fd.number);
             fd.vector = vector_schema.remove(&fi);
+        }
+        // TermVectorsConsumer: a field with term vectors indexed for the first
+        // time in the buffer starts the writer, which fills in the earlier
+        // documents empty
+        if self.term_vectors.is_none()
+            && order.iter().any(|fi| states[fi].indexed && self.fields[*fi].store_term_vector)
+        {
+            self.term_vectors = Some(vec![Vec::new(); doc_id as usize]);
+            self.term_vectors_after = self.vector_order.len();
+        }
+        if self.term_vectors.is_some() {
+            let doc_tv = document_term_vectors(&self.fields, &order, &states);
+            self.term_vectors.as_mut().expect("started").push(doc_tv);
         }
         for fi in order {
             let st = states.remove(&fi).expect("state");
@@ -886,10 +997,68 @@ impl IndexingChain {
                 vector_order: self.vector_order,
                 has_blocks: self.has_blocks,
                 index_sort: Vec::new(),
+                term_vectors: self.term_vectors,
+                term_vectors_after: self.term_vectors_after,
             },
             self.numbers,
         )
     }
+}
+
+/// TermVectorsConsumer.finishDocument: the document's fields that store
+/// term vectors and got terms, by name, each term with its occurrences
+/// (TermVectorsConsumerPerField.finishDocument: the terms sorted).
+fn document_term_vectors(
+    fields: &[FieldData],
+    order: &[usize],
+    states: &HashMap<usize, DocFieldState>,
+) -> crate::term_vectors::TvDoc {
+    use crate::term_vectors::{TvField, TvOccurrence, TvTerm};
+    let mut with_terms: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|fi| {
+            let st = &states[fi];
+            st.indexed && st.tv.store && !st.terms.is_empty()
+        })
+        .collect();
+    with_terms.sort_by(|a, b| fields[*a].name.cmp(&fields[*b].name));
+    with_terms
+        .into_iter()
+        .map(|fi| {
+            let st = &states[&fi];
+            let mut terms: Vec<&Vec<u8>> = st.terms.keys().collect();
+            terms.sort();
+            let term = |term: &Vec<u8>| {
+                let positions = &st.terms[term];
+                let offsets = st.tv_offsets.get(term);
+                let occurrences = if st.tv.positions || st.tv.offsets {
+                    (0..positions.len())
+                        .map(|k| {
+                            let (start, end) = offsets.map_or((-1, -1), |o| o[k]);
+                            TvOccurrence {
+                                position: if st.tv.positions { positions[k] } else { -1 },
+                                start_offset: start,
+                                end_offset: end,
+                                payload: Vec::new(),
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                TvTerm { term: term.clone(), freq: positions.len() as u32, occurrences }
+            };
+            TvField {
+                number: fields[fi].number,
+                positions: st.tv.positions,
+                offsets: st.tv.offsets,
+                // set once a payload is seen (no token here carries one)
+                payloads: false,
+                terms: terms.into_iter().map(term).collect(),
+            }
+        })
+        .collect()
 }
 
 /// PerField.invert for one value.
@@ -945,6 +1114,9 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
                 }
                 let start = st.invert.offset + t.start_offset as i64;
                 let end = st.invert.offset + t.end_offset as i64;
+                if st.tv.store && st.tv.offsets {
+                    st.tv_offsets.entry(t.term.clone()).or_default().push((start as i32, end as i32));
+                }
                 if start < st.invert.last_start_offset || end < start {
                     return Err(format!(
                         "startOffset must be non-negative, and endOffset must be >= startOffset, and offsets must not go backwards startOffset={start},endOffset={end},lastStartOffset={} for field '{field}'",

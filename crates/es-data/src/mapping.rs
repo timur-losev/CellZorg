@@ -170,7 +170,8 @@ pub enum IndexOptionsParam {
 
 #[derive(Clone, Debug)]
 pub enum LeafKind {
-    Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam },
+    /// `term_vector`: TextParams.termVectors' value ("no" by default)
+    Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam, term_vector: &'static str },
     Keyword { ignore_above: Option<usize>, null_value: Option<String>, norms: bool, index_options: IndexOptionsParam },
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
     FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
@@ -1895,6 +1896,31 @@ fn resolve_nested_includes(o: &mut ObjectMapping, parent_included_in_root: Optio
     }
 }
 
+/// TextParams.termVectors: the accepted values of `term_vector`.
+const TERM_VECTOR_VALUES: [&str; 7] = [
+    "no",
+    "yes",
+    "with_positions",
+    "with_offsets",
+    "with_positions_offsets",
+    "with_positions_payloads",
+    "with_positions_offsets_payloads",
+];
+
+/// TextParams.setTermVectorParams: (storeTermVectors, positions, offsets,
+/// payloads) of a `term_vector` value.
+pub fn term_vector_flags(value: &str) -> (bool, bool, bool, bool) {
+    match value {
+        "yes" => (true, false, false, false),
+        "with_positions" => (true, true, false, false),
+        "with_offsets" => (true, false, true, false),
+        "with_positions_offsets" => (true, true, true, false),
+        "with_positions_payloads" => (true, true, false, true),
+        "with_positions_offsets_payloads" => (true, true, true, true),
+        _ => (false, false, false, false),
+    }
+}
+
 /// The parameters each field type registers, in getParameters() order
 /// (the order validate() checks them in).
 const KEYWORD_PARAMS: &[&str] = &[
@@ -1930,6 +1956,12 @@ const BUILT_IN_ANALYZERS: &[&str] = &[
     "indonesian", "irish", "italian", "latvian", "lithuanian", "norwegian", "persian", "portuguese", "romanian",
     "russian", "serbian", "sorani", "spanish", "swedish", "turkish", "thai",
 ];
+
+/// Whether an index without analysis settings has an analyzer of this
+/// name (ported or not).
+pub fn is_built_in_analyzer(name: &str) -> bool {
+    BUILT_IN_ANALYZERS.contains(&name)
+}
 
 /// The Lucene analyzer of a built-in analyzer name, for those ported:
 /// `default` (the index default analyzer, standard when the index
@@ -2015,6 +2047,7 @@ fn parse_leaf(
                 position_increment_gap: POSITION_INCREMENT_GAP,
                 norms: true,
                 index_options: IndexOptionsParam::Positions,
+                term_vector: "no",
             },
             "keyword" => {
                 LeafKind::Keyword { ignore_above: None, null_value: None, norms: false, index_options: IndexOptionsParam::Docs }
@@ -2233,19 +2266,9 @@ fn parse_leaf(
                 }
             }
             ("index_terms", _) => index_terms = bool_param(v, k)?,
-            ("term_vector", _) => {
-                let accepted = [
-                    "no",
-                    "yes",
-                    "with_positions",
-                    "with_offsets",
-                    "with_positions_offsets",
-                    "with_positions_payloads",
-                    "with_positions_offsets_payloads",
-                ];
-                if restricted(v, k, &accepted)? != "no" {
-                    pending.unsupported(unsupported(k));
-                }
+            ("term_vector", LeafKind::Text { term_vector, .. }) => {
+                let value = restricted(v, k, &TERM_VECTOR_VALUES)?;
+                *term_vector = TERM_VECTOR_VALUES.iter().find(|a| **a == value).expect("restricted to these");
             }
             // Parameter.analyzerParam: IndexAnalyzers.get(o.toString())
             ("analyzer" | "search_analyzer" | "search_quote_analyzer", _) => {

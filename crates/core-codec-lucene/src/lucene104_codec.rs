@@ -26,6 +26,7 @@ use crate::index_writer::SegmentCodec;
 use crate::indexing_chain::{DocValuesKind, FieldData, IndexOptions, InvertedSegment};
 use crate::points_writer::{build_points_files, PointsFieldIn};
 use crate::postings_writer::IndexOpts;
+use crate::term_vectors::{build_term_vector_files, TvItem};
 use crate::segment_writer::{
     build_fnm, build_postings_group, build_stored_files, seal_flushed_segment, sort_by_field_name, FieldPostingsIn,
     FieldSpec,
@@ -100,6 +101,15 @@ pub fn write_segment(
     files.push((format!("{seg}.fdt"), fdt));
     files.push((format!("{seg}.fdx"), fdx));
     files.push((format!("{seg}.fdm"), fdm));
+
+    // ---- term vectors, once a field storing them was indexed
+    if let Some(docs) = &seg_data.term_vectors {
+        let items: Vec<TvItem> = docs.iter().map(TvItem::Doc).collect();
+        let (tvd, tvx, tvm) = build_term_vector_files(seg_id, &items);
+        files.push((format!("{seg}.tvd"), tvd));
+        files.push((format!("{seg}.tvx"), tvx));
+        files.push((format!("{seg}.tvm"), tvm));
+    }
 
     // ---- doc values
     if fields.iter().any(|f| f.dv_kind != DocValuesKind::None) {
@@ -199,7 +209,9 @@ pub fn write_segment(
 /// The order a flush creates segment files in (it decides the HashSet
 /// insertion order behind SegmentInfo.files()): stored-fields .fdm/.fdt with
 /// the first document; then IndexingChain.flush writes norms, doc values,
-/// points, finishes stored fields (.fdx), postings, field infos.
+/// points, finishes stored fields (.fdx), term vectors (.tvx; their
+/// .tvm/.tvd come with the first document indexing a field that stores
+/// them, or at the flush with an index sort), postings, field infos.
 fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
     // SortingStoredFieldsConsumer (an index sort): the documents' stored
     // fields go to temporary files while they are buffered, and the
@@ -208,7 +220,7 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
     // temporary files never outlive the flush; the segment's file set (a
     // HashSet) depends on their number only through its capacity, which
     // the postings files that follow always decide.
-    const SORTED_ORDER: [&str; 17] = [
+    const SORTED_ORDER: [&str; 20] = [
         ".nvd",
         ".nvm",
         "_Lucene90_0.dvd",
@@ -220,6 +232,9 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
         ".fdm",
         ".fdt",
         ".fdx",
+        ".tvm",
+        ".tvd",
+        ".tvx",
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",
@@ -227,9 +242,11 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
     ];
-    const ORDER: [&str; 17] = [
+    const ORDER: [&str; 20] = [
         ".fdm",
         ".fdt",
+        ".tvm",
+        ".tvd",
         ".nvd",
         ".nvm",
         "_Lucene90_0.dvd",
@@ -239,6 +256,7 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
         ".kdm",
         ".kdi",
         ".fdx",
+        ".tvx",
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",

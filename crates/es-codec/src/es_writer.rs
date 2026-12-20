@@ -33,7 +33,8 @@
 // `field_context`); norms Lucene90, points Lucene90 (1D BKD), vectors the
 // formats of their dense_vector mappings (flat_vectors), stored fields
 // Lucene90 BEST_SPEED in ES's LUCENE stored-fields mode, or Zstd814
-// BEST_COMPRESSION for the best_compression codec. Returns the segment
+// BEST_COMPRESSION for the best_compression codec, term vectors the
+// codec's default (Lucene90TermVectorsFormat). Returns the segment
 // files (compound .cfs/.cfe or loose) and the .si; the commit point
 // (segments_N) is written separately.
 //
@@ -42,8 +43,8 @@
 // the per-reader merge strategy (chunks copied, or documents re-buffered),
 // the postings format receives every field a reader had postings for, every
 // norms field gets an entry, and the files are created in SegmentMerger's
-// order (stored fields, norms, postings, doc values, points, vectors, field
-// infos); the .si carries the merge's diagnostics.
+// order (stored fields, norms, postings, doc values, points, vectors, term
+// vectors, field infos); the .si carries the merge's diagnostics.
 //
 // JVM artifact not carried over: the per-field format supplier's lazy
 // format instances and caching; the routing is a pure function of the field.
@@ -61,6 +62,7 @@ use core_codec_lucene::segment_writer::{
     sort_by_field_name, FieldPostingsIn, FieldSpec,
 };
 use core_codec_lucene::stored_fields::{StoredFieldsMode, LUCENE_BEST_SPEED};
+use core_codec_lucene::term_vectors::{build_term_vector_files, TvItem};
 
 use crate::bloom_filter;
 use crate::flat_vectors;
@@ -354,6 +356,23 @@ fn write_segment(
     files.push((format!("{seg}.fdx"), fdx));
     files.push((format!("{seg}.fdm"), fdm));
 
+    // ---- term vectors (Lucene90TermVectorsFormat, the codec's default):
+    // at a flush once a field storing them was indexed, at a merge when the
+    // merged field infos have them
+    let term_vectors = match merge {
+        Some(m) => m.term_vectors.as_ref().map(|t| build_term_vector_files(seg_id, &t.items())),
+        None => seg_data
+            .term_vectors
+            .as_ref()
+            .map(|docs| build_term_vector_files(seg_id, &docs.iter().map(TvItem::Doc).collect::<Vec<_>>())),
+    };
+    let tv_after = term_vectors.as_ref().map(|_| seg_data.term_vectors_after);
+    if let Some((tvd, tvx, tvm)) = term_vectors {
+        files.push((format!("{seg}.tvd"), tvd));
+        files.push((format!("{seg}.tvx"), tvx));
+        files.push((format!("{seg}.tvm"), tvm));
+    }
+
     // ---- doc values: PerFieldDocValuesFormat gives each format one consumer
     // (suffix 0 per format name), whose files are created when the flush, or
     // the merge in field-number order, first meets one of its fields
@@ -579,7 +598,7 @@ fn write_segment(
         files.sort_by_key(|(name, _)| merge_creation_rank(&rank_name(name), &vector_files));
     } else {
         let sorted = !seg_data.index_sort.is_empty();
-        files.sort_by_key(|(name, _)| flush_creation_rank(&rank_name(name), &vector_files, sorted));
+        files.sort_by_key(|(name, _)| flush_creation_rank(&rank_name(name), &vector_files, tv_after, sorted));
     }
     // SegmentCommitInfo.sizeInBytes() of the segment's files so far
     let compound = compound(files.iter().map(|(_, b)| b.len() as i64).sum());
@@ -622,9 +641,9 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
 /// The order SegmentMerger.merge creates segment files in: stored fields
 /// (.fdx when they finish), norms, postings (as at a flush), doc values,
 /// points, the vector formats' files (`vector_files`, field number
-/// order), field infos.
+/// order), term vectors (.tvx when they finish), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 37] = [
+    const ORDER: [&str; 40] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -661,9 +680,12 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         ".kdd",
         ".kdm",
         ".kdi",
+        ".tvm",
+        ".tvd",
+        ".tvx",
         ".fnm",
     ];
-    let vectors_at = ORDER.iter().position(|s| *s == ".fnm").expect("listed");
+    let vectors_at = ORDER.iter().position(|s| *s == ".tvm").expect("listed");
     if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
         return vectors_at + i;
     }
@@ -696,8 +718,13 @@ fn merge_diagnostics(details: &[(String, String)]) -> Vec<(String, String)> {
 /// format (Lucene104 or ES812Postings) is placed first here. Within the bloom format: .bfi, the delegate's files,
 /// then .bfm on close. The vector formats' files are created while the
 /// documents are indexed, as each vector field is first met: after the
-/// stored fields' .fdm/.fdt (`vector_files`, in that order).
-fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool) -> usize {
+/// stored fields' .fdm/.fdt (`vector_files`, in that order). The term
+/// vectors writer creates its .tvm/.tvd with the first document that
+/// indexes a field storing them, after the files of the `tv_after` vector
+/// fields met by then, and its .tvx when the flush finishes it, after the
+/// stored fields' .fdx and before the postings. With an index sort
+/// (SortingTermVectorsConsumer) all three are created at that point.
+fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Option<usize>, sorted: bool) -> usize {
     // SortingStoredFieldsConsumer (an index sort): the documents' stored
     // fields go to temporary files while they are buffered, and the
     // segment's .fdm/.fdt/.fdx are created when the flush copies them in
@@ -709,7 +736,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 37] = [
+        const SORTED_ORDER: [&str; 40] = [
             ".nvd",
             ".nvm",
             "_DV0.0",
@@ -727,6 +754,9 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
             ".fdm",
             ".fdt",
             ".fdx",
+            ".tvm",
+            ".tvd",
+            ".tvx",
             "_Lucene104_0.psm",
             "_Lucene104_0.doc",
             "_Lucene104_0.pos",
@@ -754,13 +784,20 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
                 .position(|s| *s == file_suffix)
                 .unwrap_or_else(|| panic!("unexpected segment file {file_suffix}"));
     }
-    if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
-        return 2 + i;
+    // the files created while the documents were indexed
+    let mut indexing: Vec<&str> = vec![".fdm", ".fdt"];
+    let tv_at = tv_after.unwrap_or(vector_files.len()).min(vector_files.len());
+    indexing.extend(vector_files[..tv_at].iter().map(String::as_str));
+    if tv_after.is_some() {
+        indexing.extend([".tvm", ".tvd"]);
     }
-    let skip = |rank: usize| if rank >= 2 { rank + vector_files.len() } else { rank };
-    const ORDER: [&str; 37] = [
-        ".fdm",
-        ".fdt",
+    indexing.extend(vector_files[tv_at..].iter().map(String::as_str));
+    if let Some(i) = indexing.iter().position(|v| *v == file_suffix) {
+        return i;
+    }
+    let skip = |rank: usize| rank + indexing.len();
+    // then those the flush writes
+    const ORDER: [&str; 36] = [
         ".nvd",
         ".nvm",
         "_DV0.0",
@@ -776,6 +813,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], sorted: bool)
         ".kdm",
         ".kdi",
         ".fdx",
+        ".tvx",
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",

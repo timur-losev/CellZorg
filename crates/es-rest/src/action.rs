@@ -624,6 +624,34 @@ impl Node {
                 bind(r, &[("index", index), ("_slice", slice)]);
                 ("mget", Box::new(|r| crate::multi_get::multi_get(self, r)))
             }
+            // RestTermVectorsAction, RestMultiTermVectorsAction
+            ("GET" | "POST", [index, "_termvectors"]) if route.api == "termvectors" => {
+                bind(r, &[("index", index)]);
+                ("termvectors", Box::new(|r| crate::term_vectors::term_vectors(self, r)))
+            }
+            ("GET" | "POST", [index, "_termvectors", id]) if route.api == "termvectors" => {
+                bind(r, &[("index", index), ("id", id)]);
+                ("termvectors", Box::new(|r| crate::term_vectors::term_vectors(self, r)))
+            }
+            ("GET" | "POST", [index, slice, "_termvectors"]) if route.api == "termvectors" => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                ("termvectors", Box::new(|r| crate::term_vectors::term_vectors(self, r)))
+            }
+            ("GET" | "POST", [index, slice, "_termvectors", id]) if route.api == "termvectors" => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
+                ("termvectors", Box::new(|r| crate::term_vectors::term_vectors(self, r)))
+            }
+            ("GET" | "POST", ["_mtermvectors"]) if route.api == "mtermvectors" => {
+                ("mtermvectors", Box::new(|r| crate::term_vectors::multi_term_vectors(self, r)))
+            }
+            ("GET" | "POST", [index, "_mtermvectors"]) if route.api == "mtermvectors" => {
+                bind(r, &[("index", index)]);
+                ("mtermvectors", Box::new(|r| crate::term_vectors::multi_term_vectors(self, r)))
+            }
+            ("GET" | "POST", [index, slice, "_mtermvectors"]) if route.api == "mtermvectors" => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                ("mtermvectors", Box::new(|r| crate::term_vectors::multi_term_vectors(self, r)))
+            }
             ("DELETE", [index, "_doc", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
                 ("delete", Box::new(|r| crate::documents::delete_document(self, r)))

@@ -61,6 +61,7 @@ pub mod sort;
 pub mod source_filter;
 mod synthetic_vectors;
 pub mod templates;
+pub mod term_vectors;
 pub mod ts_routing;
 pub mod update;
 pub(crate) mod token_filter;

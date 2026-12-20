@@ -717,7 +717,7 @@ fn java_double_string(d: f64) -> String {
 
 /// Object.toString of a source value: maps as AbstractMap prints them
 /// ({k=v, ...}), lists as AbstractCollection does ([a, b]).
-fn java_to_string(v: &Value) -> String {
+pub(crate) fn java_to_string(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
@@ -907,7 +907,7 @@ fn number_format(d: f64) -> Result<String, Bad> {
 /// XContentMapValues.extractValue(path, map, nullValue): the value at a
 /// dotted path, through dotted keys and arrays of objects; an explicit
 /// null at the path is `null_value`. None: nothing there (Java null).
-fn extract_value(path: &str, source: &Value, null_value: Option<&Value>) -> Option<Value> {
+pub(crate) fn extract_value(path: &str, source: &Value, null_value: Option<&Value>) -> Option<Value> {
     let elements = java_split_dots(path);
     if elements.is_empty() {
         return None;

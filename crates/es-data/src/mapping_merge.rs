@@ -155,11 +155,12 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("meta"),
             dimension,
         ],
-        LeafKind::Text { norms, index_options, .. } => vec![
+        LeafKind::Text { norms, index_options, term_vector, .. } => vec![
             index,
             store,
             Param::new("index_options", Equal, index_options_name(*index_options)),
             Param::flag("norms", NormsOff, *norms),
+            Param::new("term_vector", Equal, *term_vector),
             // NamedAnalyzer: compared and printed by name; the index default
             // analyzer is named "default"
             Param::new("analyzer", Equal, e.analyzer.as_deref().unwrap_or("default")),

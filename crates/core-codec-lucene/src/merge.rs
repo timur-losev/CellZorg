@@ -14,6 +14,8 @@
 //   index/MergeState.java (verifyIndexSort, buildDocMaps), index/MultiSorter.java,
 //   index/OrdinalMap.java (global ordinals of the string sorts), index/DocIDMerger.java
 //     (sorted), Lucene90CompressingStoredFieldsWriter.java (copyChunks, isLoaded)
+//   codecs/lucene90/compressing/Lucene90CompressingTermVectorsWriter.java (merge,
+//     canPerformBulkMerge, copyChunks), codecs/TermVectorsWriter.java (addAllDocVectors)
 //
 // The content of a merged segment: the merge readers' live documents (the
 // merge policy's wrapForMerge decides which; a retained soft-deleted
@@ -37,7 +39,11 @@
 // chunks that follow as they are, the rest one by one again. Segments that
 // follow one another unchanged merge as without a sort.
 //
-// Not merged here, each an explicit error: term vectors, payloads, offsets,
+// Term vectors follow the term vectors writer's merge: a reader without
+// deletions written in the same format has its chunks copied, the others
+// their live documents' vectors added again.
+//
+// Not merged here, each an explicit error: payloads, offsets,
 // custom term frequencies, points of more than one dimension (the merge
 // rebuilds their BKD tree through BKDWriter.add/finish, not ported yet),
 // vectors of a sorted merge.
@@ -56,6 +62,7 @@ use crate::postings_writer::Posting;
 use crate::reader::{BoxErr, SegmentHandle};
 use crate::segment_writer::StoredItem;
 use crate::stored_fields::{MergeView, StoredFieldsMode};
+use crate::term_vectors::{TvItem, TvView};
 
 /// A merge this port cannot write; callers answer it as an unsupported
 /// feature.
@@ -115,6 +122,33 @@ pub struct MergedSegment {
     /// the writer copies from them, in the merged order (`stored` is then
     /// empty)
     pub sorted_stored: Option<(Vec<MergeView>, Vec<SortedStored>)>,
+    /// the term vectors (when the merged field infos have any)
+    pub term_vectors: Option<TermVectorsMerge>,
+}
+
+/// The readers' term vectors (None: a reader without) and what the term
+/// vectors writer takes from them, in the merged order.
+pub struct TermVectorsMerge {
+    pub views: Vec<Option<TvView>>,
+    pub steps: Vec<SortedStored>,
+}
+
+impl TermVectorsMerge {
+    /// The term vectors writer's input.
+    pub fn items(&self) -> Vec<TvItem<'_>> {
+        self.steps
+            .iter()
+            .map(|s| match *s {
+                SortedStored::Doc { reader, doc } => match &self.views[reader] {
+                    Some(view) => TvItem::Doc(&view.docs[doc]),
+                    None => TvItem::Empty,
+                },
+                SortedStored::Chunk { reader, chunk } => {
+                    TvItem::Chunk(&self.views[reader].as_ref().expect("a bulk reader has term vectors").chunks[chunk])
+                }
+            })
+            .collect()
+    }
 }
 
 /// One step of a sorted merge's stored fields.
@@ -241,9 +275,6 @@ pub fn merge(
     let mut merged: Vec<FieldInfo> = Vec::new();
     for input in inputs.iter() {
         for fi in &input.seg.fields {
-            if fi.store_term_vector {
-                return Err(not_supported(format!("merging the term vectors of field [{}]", fi.name)));
-            }
             if fi.store_payloads {
                 return Err(not_supported(format!("merging the payloads of field [{}]", fi.name)));
             }
@@ -261,6 +292,7 @@ pub fn merge(
         let mut fd = FieldData::new(&fi.name, fi.number);
         fd.index_options = index_options(fi.index_options, &fi.name)?;
         fd.omit_norms = fi.omit_norms;
+        fd.store_term_vector = fi.store_term_vector;
         fd.soft_deletes = fi.soft_deletes;
         fd.parent_field = fi.parent_field;
         fd.dv_kind = dv_kind(fi.doc_values);
@@ -307,6 +339,10 @@ pub fn merge(
         });
     }
 
+    // SegmentMerger.mergeTermVectors when the merged field infos have any
+    let term_vectors =
+        if merged.iter().any(|f| f.store_term_vector) { Some(merge_term_vectors(inputs, &doc_maps, sorted)?) } else { None };
+
     let numbers: Vec<i32> = fields.iter().map(|f| f.number).collect();
     let vector_order: Vec<i32> = fields.iter().filter(|f| f.vector.is_some()).map(|f| f.number).collect();
     // IndexWriter._mergeInit: the merged segment has blocks when any of the
@@ -321,11 +357,15 @@ pub fn merge(
             vector_order,
             has_blocks,
             index_sort: index_sort.to_vec(),
+            // the merged segment's term vectors come from `term_vectors`
+            term_vectors: None,
+            term_vectors_after: 0,
         },
         stored,
         postings_fields,
         doc_maps,
         sorted_stored,
+        term_vectors,
     })
 }
 
@@ -431,6 +471,23 @@ fn sorted_stored_fields(
         bulk.push(input.live.is_none() && view.bulk_copyable_into(stored_mode));
         views.push(view);
     }
+    let chunk_docs: Vec<Vec<u32>> = views.iter().map(|v| v.chunks.iter().map(|c| c.docs).collect()).collect();
+    let max_docs: Vec<usize> = views.iter().map(|v| v.docs.len()).collect();
+    let steps = sorted_copy_plan(doc_maps, &bulk, &chunk_docs, &max_docs)?;
+    Ok((views, steps))
+}
+
+/// The steps of a compressing writer's merge with needsIndexSort (stored
+/// fields and term vectors alike): the documents in merged order, a run of
+/// consecutive documents of a reader it may copy chunks from (`bulk`, with
+/// those chunks' document counts) through copyChunks, the others one by
+/// one.
+fn sorted_copy_plan(
+    doc_maps: &[Vec<i32>],
+    bulk: &[bool],
+    chunk_docs: &[Vec<u32>],
+    max_docs: &[usize],
+) -> Result<Vec<SortedStored>, BoxErr> {
     // the merged order: (reader, doc) by new doc id
     let total = doc_maps.iter().flatten().filter(|d| **d >= 0).count();
     let mut order: Vec<(usize, usize)> = vec![(0, 0); total];
@@ -442,14 +499,14 @@ fn sorted_stored_fields(
         }
     }
     // each reader's chunk starts (docBase of each chunk)
-    let bases: Vec<Vec<usize>> = views
+    let bases: Vec<Vec<usize>> = chunk_docs
         .iter()
-        .map(|v| {
-            let mut b = Vec::with_capacity(v.chunks.len() + 1);
+        .map(|chunks| {
+            let mut b = Vec::with_capacity(chunks.len() + 1);
             let mut at = 0usize;
-            for c in &v.chunks {
+            for docs in chunks {
                 b.push(at);
-                at += c.docs as usize;
+                at += *docs as usize;
             }
             b.push(at);
             b
@@ -457,7 +514,7 @@ fn sorted_stored_fields(
         .collect();
     let chunk_of = |r: usize, doc: usize| -> usize { bases[r].partition_point(|&b| b <= doc) - 1 };
     // Lucene90CompressingStoredFieldsReader's loaded block (BlockState)
-    let mut loaded: Vec<Option<usize>> = vec![None; inputs.len()];
+    let mut loaded: Vec<Option<usize>> = vec![None; bulk.len()];
     let mut steps = Vec::new();
     let mut i = 0;
     while i < order.len() {
@@ -476,7 +533,7 @@ fn sorted_stored_fields(
             i += 1;
         }
         // copyChunks(from, to)
-        let max_doc = views[r].docs.len();
+        let max_doc = max_docs[r];
         let mut doc = from;
         while doc < to && loaded[r] == Some(chunk_of(r, doc)) {
             steps.push(SortedStored::Doc { reader: r, doc });
@@ -486,7 +543,7 @@ fn sorted_stored_fields(
             continue;
         }
         let from_chunk = chunk_of(r, doc);
-        let to_chunk = if to == max_doc { views[r].chunks.len() } else { chunk_of(r, to) };
+        let to_chunk = if to == max_doc { chunk_docs[r].len() } else { chunk_of(r, to) };
         if from_chunk < to_chunk {
             if bases[r][from_chunk] != doc {
                 return Err(format!("invalid state: base={}, docID={doc}", bases[r][from_chunk]).into());
@@ -503,7 +560,42 @@ fn sorted_stored_fields(
             doc += 1;
         }
     }
-    Ok((views, steps))
+    Ok(steps)
+}
+
+/// Lucene90CompressingTermVectorsWriter.merge, when the merged field infos
+/// have term vectors: per reader, its chunks as they are when it has no
+/// deletions and the writer's format (canPerformBulkMerge), else its live
+/// documents' vectors (none for a reader without term vectors); with
+/// needsIndexSort in merged order as for the stored fields.
+fn merge_term_vectors(inputs: &mut [MergeInput], doc_maps: &[Vec<i32>], sorted: bool) -> Result<TermVectorsMerge, BoxErr> {
+    let mut views = Vec::with_capacity(inputs.len());
+    let mut bulk = Vec::with_capacity(inputs.len());
+    for input in inputs.iter() {
+        let view = if input.seg.fields.iter().any(|f| f.store_term_vector) { input.seg.term_vectors_view()? } else { None };
+        bulk.push(input.live.is_none() && view.as_ref().is_some_and(|v| v.bulk_copyable()));
+        views.push(view);
+    }
+    let steps = if sorted {
+        let chunk_docs: Vec<Vec<u32>> =
+            views.iter().map(|v| v.as_ref().map_or_else(Vec::new, |v| v.chunks.iter().map(|c| c.docs).collect())).collect();
+        let max_docs: Vec<usize> = inputs.iter().map(|i| i.seg.max_doc as usize).collect();
+        sorted_copy_plan(doc_maps, &bulk, &chunk_docs, &max_docs)?
+    } else {
+        let mut steps = Vec::new();
+        for (r, input) in inputs.iter().enumerate() {
+            match &views[r] {
+                Some(view) if bulk[r] => steps.extend((0..view.chunks.len()).map(|chunk| SortedStored::Chunk { reader: r, chunk })),
+                _ => steps.extend(
+                    (0..input.seg.max_doc as usize)
+                        .filter(|d| input.is_live(*d as i32))
+                        .map(|doc| SortedStored::Doc { reader: r, doc }),
+                ),
+            }
+        }
+        steps
+    };
+    Ok(TermVectorsMerge { views, steps })
 }
 
 /// One field's data over all readers, remapped (each reader's documents

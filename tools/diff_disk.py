@@ -26,9 +26,9 @@ Expected byte differences, reported but not failing:
 Scenarios with auto-generated ids differ in every file holding an _id; for
 them the dump masks 15-byte ids and the byte check is informational.
 
-ES keeps documents it is still buffering in _N.fdt/_N.fdm, the vector files
-of the fields it met (.vec, .vemf, .vfi, .vem, .vex) and temp files before the segment
-exists; those are left out of the per-step listing.
+ES keeps documents it is still buffering in _N.fdt/_N.fdm and _N.tvd/_N.tvm,
+the vector files of the fields it met (.vec, .vemf, .vfi, .vem, .vex) and temp
+files before the segment exists; those are left out of the per-step listing.
 """
 import argparse
 import base64
@@ -1115,6 +1115,93 @@ SCENARIOS["logsdb_merge"] = SCENARIOS["logsdb"] + [
 ]
 
 
+# term vectors (Lucene90TermVectorsFormat): every term_vector value of a
+# text field, multi-valued fields (positions and offsets across the gaps),
+# repeated and empty values, a multi-field, a field storing them first met
+# after some documents (the writer fills those in empty), chunks cut at 128
+# documents and at 4 KiB of term bytes; merges copy the chunks of a reader
+# without deletions and add the others' documents again
+_TV_WORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu"]
+
+
+def _tv_doc(i):
+    words = [_TV_WORDS[(i * 7 + k * 3) % len(_TV_WORDS)] for k in range(i % 5 + 1)]
+    doc = {"plain": " ".join(words), "kw": "k%d" % (i % 4)}
+    if i % 3 != 0:
+        doc["y"] = " ".join(words + words[:1])
+        doc["po"] = [" ".join(words), "Second value %d %s" % (i, words[0])]
+    if i % 4 != 1:
+        doc["p"] = " ".join(reversed(words))
+        doc["o"] = "%s, %s! %s" % (words[0], words[-1], words[0])
+        doc["pp"] = words[-1]
+        doc["all"] = ["", " ".join(words), "the end"]
+    if i >= 5:
+        doc["late"] = "late %d %s" % (i, " ".join(words))
+        doc["m"] = "Multi Field %s" % words[0]
+    return doc
+
+
+def _tv_bulk(start, n):
+    return "".join('{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(_tv_doc(i))) for i in range(start, start + n))
+
+
+MAPPINGS["term_vectors"] = {"properties": {
+    "plain": {"type": "text"},
+    "kw": {"type": "keyword"},
+    "y": {"type": "text", "term_vector": "yes"},
+    "p": {"type": "text", "term_vector": "with_positions"},
+    "o": {"type": "text", "term_vector": "with_offsets"},
+    "po": {"type": "text", "term_vector": "with_positions_offsets", "position_increment_gap": 10},
+    "pp": {"type": "text", "term_vector": "with_positions_payloads"},
+    "all": {"type": "text", "term_vector": "with_positions_offsets_payloads", "analyzer": "whitespace"},
+    "late": {"type": "text", "term_vector": "with_positions_offsets", "store": True},
+    "m": {"type": "text", "fields": {"tv": {"type": "text", "term_vector": "with_positions_offsets", "analyzer": "simple"}}},
+}}
+SCENARIOS["term_vectors"] = [
+    ("index 0..2 (no vectors yet)", "POST", "/_bulk", None,
+     '{"index":{"_id":"0"}}\n{"plain":"no vectors","kw":"a"}\n'
+     '{"index":{"_id":"1"}}\n{"kw":"b"}\n'
+     '{"index":{"_id":"2"}}\n{"plain":"still none"}\n'),
+    ("index 3..9", "POST", "/_bulk", None, _tv_bulk(3, 7)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 10..299", "POST", "/_bulk", None, _tv_bulk(10, 290)),
+    ("index 300 (5 KiB of terms)", "PUT", "/_doc/300",
+     {"po": " ".join("w%04d" % k for k in range(900)), "y": "big"}, None),
+    ("index 301..310", "POST", "/_bulk", None, _tv_bulk(301, 10)),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["merge_term_vectors"] = MAPPINGS["term_vectors"]
+SCENARIOS["merge_term_vectors"] = [
+    ("index 0..2 (no vectors)", "POST", "/_bulk", None,
+     '{"index":{"_id":"0"}}\n{"plain":"no vectors","kw":"a"}\n'
+     '{"index":{"_id":"1"}}\n{"kw":"b"}\n'
+     '{"index":{"_id":"2"}}\n{"plain":"still none"}\n'),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 3..199", "POST", "/_bulk", None, _tv_bulk(3, 197)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 200..259", "POST", "/_bulk", None, _tv_bulk(200, 60)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1 (chunks copied)", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("delete 7", "DELETE", "/_doc/7", None, None),
+    ("index 260..270", "POST", "/_bulk", None, _tv_bulk(260, 11)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1 (deletes)", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["sort_term_vectors"] = {"properties": dict(MAPPINGS["term_vectors"]["properties"], rank={"type": "integer"})}
+SETTINGS["sort_term_vectors"] = {"index.sort.field": "rank", "index.sort.order": "desc"}
+SCENARIOS["sort_term_vectors"] = [
+    ("index 0..29", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(dict(_tv_doc(i), rank=(i * 13) % 17))) for i in range(30))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 30..59", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(dict(_tv_doc(i), rank=(i * 5) % 11))) for i in range(30, 60))),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+
+
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
     ctype = "application/x-ndjson" if raw is not None else "application/json"
@@ -1134,7 +1221,8 @@ def listing(index_dir):
         seg = "_" + f.split(".")[0].split("_")[1]
         # stored fields and the vector files of a field its indexing met
         # (the format's writer opens them when it adds the field)
-        return f.startswith("_") and seg not in sis and f.endswith((".tmp", ".fdt", ".fdm", ".vec", ".vemf", ".vfi", ".vemq", ".veq", ".vem", ".vex"))
+        return f.startswith("_") and seg not in sis and f.endswith(
+            (".tmp", ".fdt", ".fdm", ".tvd", ".tvm", ".vec", ".vemf", ".vfi", ".vemq", ".veq", ".vem", ".vex"))
 
     return sorted(f for f in names if not buffered(f))
 

@@ -483,37 +483,54 @@ pub fn build_stored_files_from(
     let max_pointer = fdt.len();
     fdt.write_footer();
 
-    let num_chunks = chunk_doc_counts.len();
-    let mut docs_cumulative: Vec<i64> = Vec::with_capacity(num_chunks + 1);
-    docs_cumulative.push(0);
-    for c in &chunk_doc_counts {
-        docs_cumulative.push(docs_cumulative.last().expect("non-empty") + c);
-    }
-    let mut pointers: Vec<i64> = chunk_start_fps.clone();
-    pointers.push(max_pointer as i64);
-
-    let mut fdx = Output::new();
-    fdx.write_index_header("Lucene90FieldsIndexIdx", 0, seg_id, "");
     let mut fdm = Output::new();
     fdm.write_index_header("Lucene90FieldsIndexMeta", 1, seg_id, "");
     fdm.write_vint(mode.chunk_size as u32);
-    fdm.write_le_i32(num_docs as i32); // numDocs
-    fdm.write_le_i32(10); // blockShift
-    fdm.write_le_i32((num_chunks + 1) as i32);
-    fdm.write_le_i64(fdx.len() as i64);
-    let base = fdx.len();
-    output::direct_monotonic_write(&mut fdm, &mut fdx, base, &docs_cumulative, 10);
-    fdm.write_le_i64(fdx.len() as i64);
-    let base = fdx.len();
-    output::direct_monotonic_write(&mut fdm, &mut fdx, base, &pointers, 10);
-    fdm.write_le_i64(fdx.len() as i64);
-    fdm.write_le_i64(max_pointer as i64);
-    fdm.write_vlong(num_chunks as u64);
+    let fdx = write_fields_index(&mut fdm, seg_id, "Lucene90FieldsIndex", num_docs, &chunk_doc_counts, &chunk_start_fps, max_pointer);
+    fdm.write_vlong(chunk_doc_counts.len() as u64);
     fdm.write_vlong(num_dirty_chunks);
     fdm.write_vlong(num_dirty_docs);
     fdm.write_footer();
-    fdx.write_footer();
-    (fdt.buf, fdx.buf, fdm.buf)
+    (fdt.buf, fdx, fdm.buf)
+}
+
+/// FieldsIndexWriter.finish: the chunk index of a compressing stored-fields
+/// or term-vectors format, `codec_name` + "Idx" (returned), its metadata
+/// appended to `meta`: the documents before each chunk and each chunk's
+/// start pointer as DirectMonotonic blocks of 2^10 values.
+pub fn write_fields_index(
+    meta: &mut Output,
+    seg_id: &[u8; ID_LENGTH],
+    codec_name: &str,
+    num_docs: usize,
+    chunk_doc_counts: &[i64],
+    chunk_start_fps: &[i64],
+    max_pointer: u64,
+) -> Vec<u8> {
+    let num_chunks = chunk_doc_counts.len();
+    let mut docs_cumulative: Vec<i64> = Vec::with_capacity(num_chunks + 1);
+    docs_cumulative.push(0);
+    for c in chunk_doc_counts {
+        docs_cumulative.push(docs_cumulative.last().expect("non-empty") + c);
+    }
+    let mut pointers: Vec<i64> = chunk_start_fps.to_vec();
+    pointers.push(max_pointer as i64);
+
+    let mut idx = Output::new();
+    idx.write_index_header(&format!("{codec_name}Idx"), 0, seg_id, "");
+    meta.write_le_i32(num_docs as i32); // numDocs
+    meta.write_le_i32(10); // blockShift
+    meta.write_le_i32((num_chunks + 1) as i32);
+    meta.write_le_i64(idx.len() as i64);
+    let base = idx.len();
+    output::direct_monotonic_write(meta, &mut idx, base, &docs_cumulative, 10);
+    meta.write_le_i64(idx.len() as i64);
+    let base = idx.len();
+    output::direct_monotonic_write(meta, &mut idx, base, &pointers, 10);
+    meta.write_le_i64(idx.len() as i64);
+    meta.write_le_i64(max_pointer as i64);
+    idx.write_footer();
+    idx.buf
 }
 
 /// The writer's state between documents (JVM artifact not carried over:

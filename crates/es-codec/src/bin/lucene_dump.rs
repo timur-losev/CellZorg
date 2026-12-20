@@ -172,6 +172,45 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        // Term vectors: every document's fields, terms and occurrences
+        if fields.iter().any(|f| f.store_term_vector) {
+            let tvd = load_virtual_file(dir, &sci.name, ".tvd", si.is_compound_file, &sci.id)?;
+            let tvx = load_virtual_file(dir, &sci.name, ".tvx", si.is_compound_file, &sci.id)?;
+            let tvm = load_virtual_file(dir, &sci.name, ".tvm", si.is_compound_file, &sci.id)?;
+            let view = core_codec_lucene::term_vectors::read_term_vectors(&tvd, &tvx, &tvm, &sci.id, si.max_doc)?;
+            println!(
+                "term vectors: {} docs in {} chunks ({} dirty, {} dirty docs)",
+                view.docs.len(),
+                view.num_chunks,
+                view.num_dirty_chunks,
+                view.num_dirty_docs
+            );
+            for (doc_id, doc) in view.docs.iter().enumerate().filter(|(_, d)| !d.is_empty()) {
+                for f in doc {
+                    let name = fields.iter().find(|x| x.number == f.number).map(|x| x.name.as_str()).unwrap_or("?");
+                    let terms: Vec<String> = f
+                        .terms
+                        .iter()
+                        .map(|t| {
+                            let occ: Vec<String> = t
+                                .occurrences
+                                .iter()
+                                .map(|o| format!("{}@{}-{}{}", o.position, o.start_offset, o.end_offset, printable(&o.payload)))
+                                .collect();
+                            format!("{}x{}[{}]", printable(&t.term), t.freq, occ.join(","))
+                        })
+                        .collect();
+                    println!(
+                        "tv {doc_id} {name} pos={} off={} pay={}: {}",
+                        f.positions,
+                        f.offsets,
+                        f.payloads,
+                        terms.join(" ")
+                    );
+                }
+            }
+        }
+
         // Points (BKD)
         if fields.iter().any(|f| f.point_data_dims > 0) {
             let kdm = load_virtual_file(dir, &sci.name, ".kdm", si.is_compound_file, &sci.id)?;

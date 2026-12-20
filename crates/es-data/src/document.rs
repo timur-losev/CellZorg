@@ -107,7 +107,8 @@
 // each token's location for error messages.
 
 use core_codec_lucene::indexing_chain::{
-    compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue, KnnVector, VectorSchema,
+    compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue, KnnVector, TermVectorOptions,
+    VectorSchema,
 };
 use core_codec_lucene::segment_writer::{
     double_to_sortable_long, float_to_sortable_int, int_to_sortable_bytes, long_to_sortable_bytes, StoredW,
@@ -815,7 +816,8 @@ pub fn parse_request_document(
         DocError::parsing(&format!("{}:{}", e.line, e.column), format!("failed to parse: {}", e.message))
     })?;
     let JVal::Obj(entries) = &root.val else {
-        return Err(DocError::parsing(&root.location(), "Malformed content, must start with an object"));
+        // throwNoStartOnObject: at XContentLocation.UNKNOWN (no location)
+        return Err(DocError::new("document_parsing_exception", "Malformed content, must start with an object"));
     };
     let dynamic = DynamicMappers {
         date_detection: mapping.date_detection(),
@@ -2964,7 +2966,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             ctx.record_offset(f, Some(key));
         }
-        LeafKind::Text { position_increment_gap, norms, index_options } => {
+        LeafKind::Text { position_increment_gap, norms, index_options, term_vector } => {
             let value = match &node.val {
                 JVal::Null => return Ok(()),
                 _ => text_of(node)?,
@@ -3001,7 +3003,13 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                             offset_gap: OFFSET_GAP,
                         },
                     ));
+                    field.text = Some(value.clone());
                 }
+                // TextParams.buildFieldType: the term vector options go on
+                // the field type indexed or not (the index writer refuses
+                // them on a field it does not index)
+                let (store, positions, offsets, payloads) = crate::mapping::term_vector_flags(term_vector);
+                field.term_vectors = TermVectorOptions { store, positions, offsets, payloads };
                 if f.store {
                     field.stored = Some(StoredW::Str(value.clone()));
                 }
