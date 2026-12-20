@@ -22,6 +22,7 @@ pub mod index_templates;
 pub mod indices;
 pub mod legacy_templates;
 pub mod merge_policy;
+pub mod node_stats;
 pub mod recovery_state;
 pub mod routing;
 pub mod settings;

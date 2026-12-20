@@ -280,6 +280,12 @@ pub(crate) fn read_latest_commit_segments(index_dir: &Path) -> Result<Vec<Segmen
     Ok(read_latest_commit(index_dir)?.segments)
 }
 
+/// CommitStats.getNumLeaves of a copy's last commit: its segments; None
+/// when the commit cannot be read (the copy is going away).
+pub(crate) fn commit_num_leaves(shard_path: &Path) -> Option<i64> {
+    read_latest_commit(&shard_path.join(INDEX_DIR)).ok().map(|c| c.segments.len() as i64)
+}
+
 /// CommitStats of a commit. Its user data is Map.copyOf's, whose order is
 /// salted per JVM run; it is written in key order (DIVERGENCES D-0040).
 fn commit_stats(c: &CommitSegments) -> CommitStats {

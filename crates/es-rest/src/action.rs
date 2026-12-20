@@ -170,6 +170,8 @@ impl Node {
         data: &std::path::Path,
         settings: NodeSettings,
     ) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
+        // the first CPU samples, the node statistics' loads are measured from
+        crate::os_probe::prime();
         let indices = IndicesService::open(data)?;
         indices.start_scheduler();
         let mut settings = settings;
@@ -269,7 +271,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
-    "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
+    "nodes.info", "nodes.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
@@ -549,6 +551,30 @@ impl Node {
             }
             ("DELETE", ["_internal", "desired_nodes"]) if route.api == "_internal.delete_desired_nodes" => {
                 ("_internal.delete_desired_nodes", Box::new(|r| crate::desired_nodes::delete_desired_nodes(self, r)))
+            }
+            // RestNodesStatsAction
+            ("GET", ["_nodes", "stats"]) if route.api == "nodes.stats" => {
+                ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
+            }
+            ("GET", ["_nodes", node_id, "stats"]) if route.api == "nodes.stats" => {
+                bind(r, &[("nodeId", node_id)]);
+                ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
+            }
+            ("GET", ["_nodes", "stats", metric]) if route.api == "nodes.stats" => {
+                bind(r, &[("metric", metric)]);
+                ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
+            }
+            ("GET", ["_nodes", node_id, "stats", metric]) if route.api == "nodes.stats" => {
+                bind(r, &[("nodeId", node_id), ("metric", metric)]);
+                ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
+            }
+            ("GET", ["_nodes", "stats", metric, index_metric]) if route.api == "nodes.stats" => {
+                bind(r, &[("metric", metric), ("index_metric", index_metric)]);
+                ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
+            }
+            ("GET", ["_nodes", node_id, "stats", metric, index_metric]) if route.api == "nodes.stats" => {
+                bind(r, &[("nodeId", node_id), ("metric", metric), ("index_metric", index_metric)]);
+                ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
             }
             // RestNodesInfoAction (`/_nodes/{nodeId}` takes metrics too)
             ("GET", ["_nodes"]) if route.api == "nodes.info" => {

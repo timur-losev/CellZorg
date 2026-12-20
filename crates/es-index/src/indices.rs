@@ -10,7 +10,8 @@
 //     (validateIndexName, validateIndexOrAliasName, aggregateIndexSettings, calculateNumRoutingShards,
 //      applyCreateIndexRequest, buildAndValidateTemporaryIndexMetadata, validateActiveShardCount)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (validate)
-//   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex)
+//   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex, stats,
+//     statsByIndex, statsByShard, OldShardsStats.beforeIndexShardClosed)
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
@@ -112,7 +113,8 @@ pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
 pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::shard_metrics::ShardMetrics;
-use crate::stats::{CommonStatsFlags, ShardStats};
+use crate::node_stats::{IndexShards, NodeIndicesStats, OldShardsStats};
+use crate::stats::{CommonStats, CommonStatsFlags, Flag, NodeMappingStats, ShardStats};
 use crate::uuids::random_base64_uuid;
 
 /// MetadataCreateIndexService.MAX_INDEX_NAME_BYTES
@@ -880,6 +882,60 @@ impl IndexService {
         Ok(())
     }
 
+    /// IndexService.getNodeMappingStats: the mappers of the mapping (none
+    /// without a mapping: MappingLookup.EMPTY) and the segments of the
+    /// copies' last commits.
+    pub fn node_mapping_stats(&self) -> NodeMappingStats {
+        let num_fields = {
+            let guard = self.mapping.read().unwrap();
+            let (mapping, source) = &*guard;
+            match source {
+                None => 0,
+                Some(_) => {
+                    // MappingLookup.getTotalMapperCount: the metadata mappers, then
+                    // the object and field mappers below the root (multi-fields
+                    // and aliases included; runtime fields cannot be mapped here)
+                    let metadata = crate::node_stats::BUILT_IN_METADATA_MAPPERS
+                        + if mapping.time_series.is_some() { crate::node_stats::TIME_SERIES_METADATA_MAPPERS } else { 0 };
+                    metadata + mapping.total_fields_count() as i64
+                }
+            }
+        };
+        let mut num_leaves = 0i64;
+        if self.is_closed() {
+            for copy in self.closed_shards.lock().unwrap().iter() {
+                num_leaves += crate::shard_stats::commit_num_leaves(copy.path()).unwrap_or(0);
+            }
+        } else {
+            for cell in &self.shards {
+                let guard = cell.shard.lock().unwrap();
+                if let Some(shard) = guard.as_ref() {
+                    num_leaves += crate::shard_stats::commit_num_leaves(shard.path()).unwrap_or(0);
+                }
+            }
+        }
+        crate::node_stats::node_mapping_stats(num_fields, num_leaves)
+    }
+
+    /// The statistics OldShardsStats.beforeIndexShardClosed reads off copy
+    /// `id` as it closes.
+    fn closing_shard_stats(&self, id: usize, shard: &IndexShard) -> Option<CommonStats> {
+        crate::shard_stats::shard_level_stats(shard, &self.store_sizes[id], &OldShardsStats::flags(), 0).ok()
+    }
+
+    /// The closing statistics of every started copy (a closed index's
+    /// NoOpEngine copies have a new shard's counters: nothing to keep).
+    fn closing_stats(&self) -> Vec<CommonStats> {
+        let mut out = Vec::new();
+        for (id, cell) in self.shards.iter().enumerate() {
+            let guard = cell.shard.lock().unwrap();
+            if let Some(stats) = guard.as_ref().and_then(|shard| self.closing_shard_stats(id, shard)) {
+                out.push(stats);
+            }
+        }
+        out
+    }
+
     /// TransportIndicesStatsAction.shardOperation on each copy this node
     /// holds, by shard id: the started copies of an open index, the
     /// NoOpEngine copies of a closed one.
@@ -1175,6 +1231,9 @@ pub struct IndicesService {
     /// the metadata's cluster settings (the persistent ones are the
     /// gateway's too); written under the gateway lock
     cluster_settings: RwLock<ClusterSettings>,
+    /// the counters of the copies closed on this node (IndicesService's
+    /// OldShardsStats index event listener)
+    old_shards_stats: Mutex<OldShardsStats>,
     stopped: AtomicBool,
 }
 
@@ -1342,6 +1401,7 @@ impl IndicesService {
             indices: RwLock::new(map),
             gateway: Mutex::new(gateway),
             cluster_settings: RwLock::new(cluster_settings),
+            old_shards_stats: Mutex::new(OldShardsStats::default()),
             stopped: AtomicBool::new(false),
         };
         svc.write_node_metadata(oldest)?;
@@ -1412,6 +1472,47 @@ impl IndicesService {
 
     pub fn get(&self, name: &str) -> Option<Arc<IndexService>> {
         self.indices.read().unwrap().get(name).cloned()
+    }
+
+    /// OldShardsStats.beforeIndexShardClosed for each closing copy.
+    fn record_closed_copies(&self, closing: Vec<CommonStats>) {
+        let mut old = self.old_shards_stats.lock().unwrap();
+        for stats in &closing {
+            old.before_index_shard_closed(stats);
+        }
+    }
+
+    /// IndicesService.stats(flags, includeShardsStats): the old copies'
+    /// counters, each index's mapping statistics when asked for
+    /// (statsByIndex), and every copy's statistics (statsByShard). The
+    /// copies of indices served read-only have none: not supported.
+    pub fn node_indices_stats(&self, flags: &CommonStatsFlags) -> Result<NodeIndicesStats, EsException> {
+        if let Some(name) = self.foreign.keys().next() {
+            return Err(EsException::not_supported(format!(
+                "statistics of index [{name}], served read-only from its directory, are not supported yet"
+            )));
+        }
+        let mut common = CommonStats::new(flags);
+        // the cumulative statistics also account for shards that are no
+        // longer on this node
+        self.old_shards_stats.lock().unwrap().add_to(&mut common, flags);
+        let services = self.all();
+        // statsByIndex: only the Mappings flag is index-level
+        let mut by_index = Vec::new();
+        if flags.is_set(Flag::Mappings) {
+            for svc in &services {
+                let stats = CommonStats { node_mappings: Some(svc.node_mapping_stats()), ..CommonStats::default() };
+                by_index.push((svc.name().to_string(), svc.uuid().to_string(), stats));
+            }
+        }
+        let mut by_shard = Vec::new();
+        for svc in &services {
+            let shards = svc.shard_stats(flags)?;
+            if !shards.is_empty() {
+                by_shard.push(IndexShards { name: svc.name().to_string(), uuid: svc.uuid().to_string(), shards });
+            }
+        }
+        Ok(NodeIndicesStats::new(common, by_index, by_shard))
     }
 
     pub fn all(&self) -> Vec<Arc<IndexService>> {
@@ -1934,6 +2035,7 @@ impl IndicesService {
         for (name, _, svc) in targets {
             let svc = svc.expect("read-only targets were refused");
             self.indices.write().unwrap().remove(&name);
+            self.record_closed_copies(svc.closing_stats());
             svc.close();
             // a concurrent reader may hold a file for a moment (Windows)
             let mut last = None;
@@ -2220,14 +2322,17 @@ impl IndicesService {
             .collect();
         gateway.publish(&self.owned_with(&closed), &[]).map_err(publish_failed)?;
         // the data node removes the open shards (IndexService closed)
+        let mut closing = Vec::new();
         for (svc, guards) in targets.iter().zip(locked) {
             svc.closed.store(true, Ordering::SeqCst);
-            for (cell, mut guard) in svc.shards.iter().zip(guards) {
+            for (id, (cell, mut guard)) in svc.shards.iter().zip(guards).enumerate() {
+                closing.extend(guard.as_ref().and_then(|shard| svc.closing_shard_stats(id, shard)));
                 *guard = None;
                 drop(guard);
                 cell.refreshed.notify_all();
             }
         }
+        self.record_closed_copies(closing);
         let result: Vec<(String, String)> = targets.iter().map(|s| (s.name().to_string(), s.uuid().to_string())).collect();
         self.reassign(&mut gateway, &targets, closed)?;
         // closingResults: a HashMap<Index, IndexResult> (Index.hashCode:
@@ -2278,7 +2383,8 @@ impl IndicesService {
             })
             .collect();
         gateway.publish(&self.owned_with(&opened), &[]).map_err(publish_failed)?;
-        // the data node removes the closed copies (IndexService closed)
+        // the data node removes the closed copies (IndexService closed);
+        // their counters are a new shard's, so OldShardsStats keeps nothing
         for svc in &targets {
             svc.closed_shards.lock().unwrap().clear();
         }

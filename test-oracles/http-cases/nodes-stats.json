@@ -1,0 +1,627 @@
+[
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/transprot"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/transprot,fss"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/dcos"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/dcos,strore"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/_all/docs"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os,_all"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os?index_metric=docs"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats?level=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os?fields=a"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats?timeout=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os?include_segment_file_sizes=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs?include_segment_file_sizes=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/segments?include_segment_file_sizes=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/search?groups=a&fields=b"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats?include_off_heap=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs?groups=a"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_all/stats/indices/_all?level=nope"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/indexing?completion_fields=a"
+ },
+ {
+  "method": "POST",
+  "path": "/_nodes/stats"
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/non_existent/stats",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/data:false/stats/os",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_local,non/stats/repositories",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_all/stats/repositories",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/repositories",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_master/stats/repositories?human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/allocations",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/allocations?human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/repositories,allocations",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/testattr:test/stats/allocations",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/repositories?pretty",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats?level=node&metric=x",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os?human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/process",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/process?human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/fs",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/fs?human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/os,process,fs,repositories,allocations",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "(?<=\":)(-?\\d+(\\.\\d+)?|\"[^\"]*\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,shard_stats,mappings",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs?level=indices",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs?level=shards",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/mappings?level=INDICES",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nsa",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nsa/_doc/1?refresh=true",
+  "body": {
+   "a": "x"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-nsa/_doc/2?refresh=true",
+  "body": {
+   "a": "y"
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,shard_stats,mappings",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,shard_stats?level=indices",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/mappings,docs?level=indices",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,store?level=indices&human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,shard_stats?level=shards",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/_local/stats/indices/docs?level=shards&human",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/fielddata,completion?level=indices&fields=a",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/fielddata?level=indices&fielddata_fields=a,b",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/segments?level=indices&include_segment_file_sizes=true",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"(total_size|size|total_data_set_size)\":\"[^\"]*\"",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+",
+   "\"(memory_in_bytes|max_unsafe_auto_id_timestamp)\":-?\\d+",
+   "\"file_sizes\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-nsa/_close",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,shard_stats?level=indices",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs?level=shards",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}",
+   "\"commit\":\\{\"id\":\"[^\"]*\",\"generation\":\\d+,\"user_data\":\\{[^{}]*\\},\"num_docs\":\\d+\\}",
+   "\"retention_leases\":\\{[^\\[]*\\[[^\\]]*\\]\\}",
+   "\"shard_path\":\\{[^{}]*\\}",
+   "\"(total_size_in_bytes|size_in_bytes|total_data_set_size_in_bytes)\":\\d+",
+   "\"mappings\":\\{\"total_count\":\\d+,\"total_estimated_overhead_in_bytes\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-nsa",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/indices/docs,shard_stats,mappings?level=indices",
+  "mask": [
+   "(?<=\")[A-Za-z0-9_\\-]{22}(?=\")",
+   "yaml-node|spike-node",
+   "\"cluster_name\"\\s*:\\s*\"(yaml|spike)\"",
+   "\"(timestamp|search_idle_time)\"\\s*:\\s*\\d+",
+   "\"(transport_address|ip)\"\\s*:\\s*\"[^\"]*\"",
+   "\"attributes\"\\s*:\\s*\\{[^{}]*\\}"
+  ]
+ }
+]

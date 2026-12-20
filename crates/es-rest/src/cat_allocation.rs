@@ -23,6 +23,7 @@
 // request, the figure ClusterInfo holds after its next poll.
 
 use es_index::errors::EsException;
+use es_index::indices::IndicesService;
 use es_index::stats::{CommonStatsFlags, Flag};
 
 use crate::action::Node;
@@ -101,6 +102,37 @@ pub(crate) fn role_abbreviations(roles: &[&str]) -> String {
     abbreviations.concat()
 }
 
+/// The routing table's figures on this node: the copies started here
+/// (each index's primaries, closed indices included), the replica copies
+/// left unassigned, and the store size of the started copies (the
+/// ClusterInfo shard sizes NodeAllocationStatsAndWeightsCalculator sums).
+pub(crate) struct AllocationFigures {
+    pub shards: i32,
+    pub unassigned: i32,
+    pub store_bytes: i64,
+}
+
+pub(crate) fn allocation_figures(indices: &IndicesService) -> Result<AllocationFigures, EsException> {
+    if let Some(name) = indices.foreign().keys().next() {
+        return Err(EsException::not_supported(format!(
+            "statistics of index [{name}], served read-only from its directory, are not supported yet"
+        )));
+    }
+    let store_flags = CommonStatsFlags::from_flags(&[Flag::Store]);
+    let mut figures = AllocationFigures { shards: 0, unassigned: 0, store_bytes: 0 };
+    for svc in indices.all() {
+        // each shard's primary, and its unassigned replica copies, alike
+        // for every shard
+        let primaries = svc.number_of_shards() as i32;
+        figures.shards += primaries;
+        figures.unassigned += primaries * svc.unassigned_replicas().len() as i32;
+        for (_, stats) in svc.shard_stats(&store_flags)? {
+            figures.store_bytes += stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
+        }
+    }
+    Ok(figures)
+}
+
 /// RestAllocationAction.
 pub fn cat_allocation(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     cat_request(req, allocation_table, |req| {
@@ -110,25 +142,7 @@ pub fn cat_allocation(node: &Node, req: &RestRequest) -> Result<Response, EsExce
         req.finish_prepare()?;
 
         let indices = node.indices_service()?;
-        if let Some(name) = indices.foreign().keys().next() {
-            return Err(EsException::not_supported(format!(
-                "statistics of index [{name}], served read-only from its directory, are not supported yet"
-            )));
-        }
-        // the routing table's shards: each index's primaries started on
-        // this node (closed indices included), its replicas unassigned
-        let store_flags = CommonStatsFlags::from_flags(&[Flag::Store]);
-        let (mut shards, mut unassigned, mut store_bytes) = (0i32, 0i32, 0i64);
-        for svc in indices.all() {
-            // each shard's primary, and its unassigned replica copies,
-            // alike for every shard
-            let primaries = svc.number_of_shards() as i32;
-            shards += primaries;
-            unassigned += primaries * svc.unassigned_replicas().len() as i32;
-            for (_, stats) in svc.shard_stats(&store_flags)? {
-                store_bytes += stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
-            }
-        }
+        let AllocationFigures { shards, unassigned, store_bytes } = allocation_figures(indices)?;
 
         let local = &node.local;
         let mut table = allocation_table(req);
