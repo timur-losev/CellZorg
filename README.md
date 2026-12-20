@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 64387f2 (YAML run 66), with the cat APIs for aliases, document counts, health, templates, indices, shards and segments. Since then, the cat APIs for the master, node attributes, plugins, pending tasks, repositories and snapshots are in, which run 67 will count, and the shard recovery APIs.*
+*Last updated 2026-12-20, at commit 64387f2 (YAML run 66), with the cat APIs for aliases, document counts, health, templates, indices, shards and segments. Since then, the cat APIs for the master, node attributes, plugins, pending tasks, repositories and snapshots are in, which run 67 will count, and the shard recovery APIs and the cat allocation API.*
 
 
 
@@ -115,7 +115,7 @@ A single node with one copy of each shard (primaries only).
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers; the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: custom analyzers from index settings, so synonym filters do not read the sets yet |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
-| Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery. Missing: nodes, allocation, thread pools, field data, circuit breakers, tasks |
+| Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation. Missing: nodes, thread pools, field data, circuit breakers, tasks |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
