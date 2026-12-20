@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit a779e85 (YAML run 64), with the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) and the synonyms management APIs (synonym sets and rules kept in the `.synonyms` system index, and the feature state reset). Since then, index statistics (`GET /_stats`: the shards' indexing, get, search, refresh, flush, merge and bulk counters, and their document, segment, store and translog figures, per shard, index and cluster) are in, which run 65 will count.*
+*Last updated 2026-12-20, at commit a779e85 (YAML run 64), with the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) and the synonyms management APIs (synonym sets and rules kept in the `.synonyms` system index, and the feature state reset). Since then, index statistics (`GET /_stats`: the shards' indexing, get, search, refresh, flush, merge and bulk counters, and their document, segment, store and translog figures, per shard, index and cluster) are in, which run 65 will count, and the cat APIs for aliases, document counts, health, templates, indices and shards, which run 66 will count.*
 
 
 
@@ -113,6 +113,7 @@ A single node with one copy of each shard (primaries only).
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | the standard tokenizer, pre-built analyzers; the synonyms management APIs (sets and rules in the `.synonyms` system index). Missing: custom analyzers from index settings, so synonym filters do not read the sets yet |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
+| Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards. Missing: segments, nodes, allocation, recovery, thread pools and the others |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
@@ -121,12 +122,14 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Custom analyzers from index settings (`index.analysis.*`, about 40
+1. The remaining cat APIs (segments, nodes, allocation, recovery, thread
+   pools and the others; about 40 failing YAML tests).
+2. Custom analyzers from index settings (`index.analysis.*`, about 40
    failing YAML tests), the synonym filters that read synonym sets
    included.
-2. Node and cluster statistics (`_nodes/stats`, `_cluster/stats`) on top
+3. Node and cluster statistics (`_nodes/stats`, `_cluster/stats`) on top
    of the index statistics, and the shard request cache.
-3. The columnar and logsdb_columnar index modes (about 110 failing YAML
+4. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
    done.
