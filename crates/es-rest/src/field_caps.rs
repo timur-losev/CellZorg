@@ -294,7 +294,9 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
                 aggregatable,
                 dimension: time_series && f.time_series_dimension,
                 metric: if time_series { f.time_series_metric.map(str::to_string) } else { None },
-                passthrough: None,
+                // MappingLookup.isPassthrough: a PassThroughFieldSource
+                // (FlattenedFieldMapper, whose passthrough is not served)
+                passthrough: matches!(f.kind, LeafKind::Flattened(_)).then_some(false),
                 meta,
             },
             mapper: Some(f),

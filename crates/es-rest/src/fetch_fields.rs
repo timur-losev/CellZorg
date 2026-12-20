@@ -203,6 +203,9 @@ enum SourceParse {
     Date { field: &'static DateFormatter, printer: Cow<'static, DateFormatter>, resolution: es_data::date::Resolution },
     Boolean,
     Ip,
+    /// RootFlattenedFieldType.valueFetcher: a non-empty map without the
+    /// values ignore_above ignores, a string unless ignored
+    FlattenedRoot { ignore_above: Option<usize> },
 }
 
 #[derive(Debug)]
@@ -301,12 +304,15 @@ impl FieldFetcher {
                 }
             } else if let Some(&(fm, source_path)) = mapped.iter().find(|(fm, _)| fm.full_path == pattern) {
                 resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
+            } else if mapping.flattened_child(pattern).is_some() {
+                // a concrete name only: wildcards match mapped fields
+                resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Keyed));
             }
         }
         // FieldFetcher.buildFieldContexts groups the fields of a nested
         // object into one NestedValueFetcher per nested path
         for (field, _, _, source) in &resolved {
-            if let (Resolved::Mapped(..), Some(parent)) = (source, mapping.nested_parent(field)) {
+            if let (Resolved::Mapped(..) | Resolved::Keyed, Some(parent)) = (source, mapping.nested_parent(field)) {
                 return Err(EsException::not_supported(format!(
                     "the [fields] option on field [{field}] inside the nested object [{parent}] is not supported yet"
                 )));
@@ -323,6 +329,14 @@ impl FieldFetcher {
         for (field, pattern, format, source) in resolved {
             let fetcher = match source {
                 Resolved::Metadata => metadata_fetcher(&field, format.as_deref(), index)?,
+                // KeyedFlattenedFieldType.valueFetcher:
+                // SourceValueFetcher.identity(root.key)
+                Resolved::Keyed => match format {
+                    Some(_) => {
+                        return Err(fetch_error(&field, None, format!("Field [{field}] of type [flattened] doesn't support formats.")))
+                    }
+                    None => ValueFetcher::Source { path: field.clone(), null_value: None, parse: SourceParse::Identity },
+                },
                 Resolved::Mapped(fm, source_path) => {
                     value_fetcher(fm, &mapping.analysis, source_path, format.as_deref()).map_err(|e| match e {
                         BuildError::Invalid(message) => fetch_error(&field, pattern.as_deref(), message),
@@ -385,6 +399,8 @@ impl FieldFetcher {
 enum Resolved<'m> {
     Metadata,
     Mapped(&'m FieldMapping, &'m str),
+    /// a key of a flattened field (KeyedFlattenedFieldType)
+    Keyed,
 }
 
 /// Why a mapped field's fetcher cannot be built.
@@ -500,6 +516,10 @@ fn value_fetcher(
             return Err(BuildError::NotSupported(format!(
                 "fetching the geo_point field [{name}] through the [fields] option is not supported yet"
             )))
+        }
+        LeafKind::Flattened(fl) => {
+            no_format(true)?;
+            source(None, SourceParse::FlattenedRoot { ignore_above: fl.ignore_above })
         }
     })
 }
@@ -645,6 +665,42 @@ impl SourceParse {
         Ok(Some(match self {
             SourceParse::ToString => Fetched::Str(java_to_string(v)),
             SourceParse::Identity => Fetched::Source(v.clone()),
+            SourceParse::FlattenedRoot { ignore_above } => {
+                let ignored = |s: &str| ignore_above.is_some_and(|limit| s.encode_utf16().count() > limit);
+                match v {
+                    // filterIgnoredValues: a HashMap of the top-level
+                    // entries; a list keeps its other values (one is
+                    // unwrapped), a string or null alone is dropped
+                    Value::Map(m) if !m.entries.is_empty() => {
+                        let mut entries = Vec::new();
+                        for (key, value) in &m.entries {
+                            let kept = match value {
+                                Value::List(items) => {
+                                    let mut valid: Vec<Value> =
+                                        items.iter().filter(|i| !matches!(i, Value::Str(s) if ignored(s))).cloned().collect();
+                                    match valid.len() {
+                                        0 => None,
+                                        1 => valid.pop(),
+                                        _ => Some(Value::List(valid)),
+                                    }
+                                }
+                                Value::Str(s) if ignored(s) => None,
+                                Value::Null => None,
+                                other => Some(other.clone()),
+                            };
+                            if let Some(kept) = kept {
+                                entries.push((key.clone(), kept));
+                            }
+                        }
+                        if entries.is_empty() {
+                            return Ok(None);
+                        }
+                        Fetched::Source(Value::Map(crate::update::JMap { entries, hashed: true }))
+                    }
+                    Value::Str(s) if !ignored(s) => Fetched::Str(s.clone()),
+                    _ => return Ok(None),
+                }
+            }
             SourceParse::Keyword { ignore_above, normalizer } => {
                 let s = java_to_string(v);
                 // IgnoreAbove.isIgnored: more UTF-16 units than the limit

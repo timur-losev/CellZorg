@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/flattened/FlattenedFieldMapper.java (KeyedFlattenedFieldType and
+//     RootFlattenedFieldType: termQuery, termsQuery, existsQuery, rangeQuery, prefixQuery,
+//     termQueryCaseInsensitive, keyedQuery, fuzzy/regexp/wildcardQuery, indexedValueForSearch)
+//   index/mapper/flattened/FlattenedFieldParser.java (createKeyedValue)
+//   index/mapper/{StringFieldType,TermBasedFieldType,MappedFieldType}.java (rangeQuery,
+//     prefixQuery, termQuery, termsQuery, failIfNotIndexed,
+//     failIfNotIndexedNorDocValuesFallback)
+//
+// The queries of a flattened field. The root field (`root`) holds every
+// leaf value as a term; its keyed field (`root._keyed`) holds each value
+// prefixed with its key and a \0 (`key\0value`). A query on `root.key`
+// (a key, resolved as FieldTypeLookup.getDynamicField does) runs against
+// the keyed field, its bounds and patterns confined to that key's slice of
+// the terms. A field with doc values only (`index: false`) answers term,
+// exists, prefix and case-insensitive term queries from the keyed field's
+// SORTED_SET doc values.
+//
+// Not modeled: search.allow_expensive_queries (always true here); the
+// binary doc values of time_series and logsdb indices (refused when the
+// documents are indexed).
+
+use std::sync::Arc;
+
+use core_codec_lucene::automaton::{self as ops, Automaton, DEFAULT_DETERMINIZE_WORK_LIMIT};
+use core_codec_lucene::search::{DvMatcher, Query};
+
+use crate::dsl::DslError;
+use crate::multi_term::failed;
+
+/// FlattenedFieldMapper.KEYED_FIELD_SUFFIX
+pub(crate) const KEYED_FIELD_SUFFIX: &str = "._keyed";
+
+/// A key of a flattened field and how its root field is indexed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyedField<'a> {
+    pub root: &'a str,
+    pub key: &'a str,
+    /// the root indexes terms (`index`)
+    pub indexed: bool,
+    pub doc_values: bool,
+}
+
+/// FlattenedFieldParser.createKeyedValue
+fn keyed_value(key: &str, value: &str) -> String {
+    format!("{key}\0{value}")
+}
+
+/// An automaton over a term's code points: the term's terms' (a
+/// non-binary AutomatonQuery), or the doc values' (DOC_VALUES_REWRITE).
+fn automaton_query(field: String, automaton: Automaton, doc_values: bool, binary: bool) -> Query {
+    let automaton = Arc::new(automaton);
+    if doc_values {
+        Query::DocValues { field, matcher: DvMatcher::Automaton { automaton, binary } }
+    } else {
+        Query::Automaton { field, automaton, binary }
+    }
+}
+
+fn automaton_failure(e: ops::AutomatonError) -> DslError {
+    failed(e.message())
+}
+
+impl KeyedField<'_> {
+    /// the keyed field's name (MappedFieldType.name)
+    fn name(&self) -> String {
+        format!("{}{KEYED_FIELD_SUFFIX}", self.root)
+    }
+
+    /// IndexType.hasOnlyDocValues
+    fn only_doc_values(&self) -> bool {
+        !self.indexed && self.doc_values
+    }
+
+    /// MappedFieldType.failIfNotIndexed
+    fn fail_if_not_indexed(&self) -> Result<(), DslError> {
+        if self.indexed {
+            return Ok(());
+        }
+        Err(failed(format!("Cannot search on field [{}] since it is not indexed.", self.name())))
+    }
+
+    /// KeyedFlattenedFieldType.indexedValueForSearch
+    pub fn indexed_value_for_search(&self, value: &str) -> Vec<u8> {
+        keyed_value(self.key, value).into_bytes()
+    }
+
+    /// termQuery: a term of the keyed field, or an exact doc values query
+    pub fn term(&self, value: &str) -> Result<Query, DslError> {
+        let term = self.indexed_value_for_search(value);
+        if self.only_doc_values() {
+            return Ok(Query::DocValues { field: self.name(), matcher: DvMatcher::Terms(vec![term]) });
+        }
+        self.fail_if_not_indexed()?;
+        Ok(Query::Term { field: self.name(), term })
+    }
+
+    /// termsQuery: a TermInSetQuery, or (doc values only) the disjunction
+    /// of the values' term queries under a constant score
+    pub fn terms(&self, values: &[String]) -> Result<Query, DslError> {
+        let terms: Vec<Vec<u8>> = values.iter().map(|v| self.indexed_value_for_search(v)).collect();
+        if self.only_doc_values() {
+            return Ok(Query::DocValues { field: self.name(), matcher: DvMatcher::Terms(terms) });
+        }
+        self.fail_if_not_indexed()?;
+        Ok(Query::TermSet { field: self.name(), terms })
+    }
+
+    /// existsQuery: the values that start with `key\0`
+    pub fn exists(&self) -> Query {
+        let prefix = ops::prefix_automaton(keyed_value(self.key, "").as_bytes());
+        // a doc values range over [key\0, key\1) holds the same values
+        automaton_query(self.name(), prefix, self.only_doc_values(), true)
+    }
+
+    /// rangeQuery: both bounds open is refused (RangeQueryBuilder makes an
+    /// exists query of it first); an open bound is the edge of the key's
+    /// slice of the terms, `key\0` inclusive or `key\1` exclusive.
+    pub fn range(&self, lower: Option<&str>, upper: Option<&str>, include_lower: bool, include_upper: bool) -> Result<Query, DslError> {
+        if lower.is_none() && upper.is_none() {
+            return Err(failed(
+                "[range] queries on keyed [flattened] fields must specify at least one of the upper or lower bounds.",
+            ));
+        }
+        self.fail_if_not_indexed()?;
+        let (lower, include_lower) = match lower {
+            Some(l) => (self.indexed_value_for_search(l), include_lower),
+            None => (format!("{}\0", self.key).into_bytes(), true),
+        };
+        let (upper, include_upper) = match upper {
+            Some(u) => (self.indexed_value_for_search(u), include_upper),
+            None => (format!("{}\u{1}", self.key).into_bytes(), false),
+        };
+        let automaton = ops::term_range_automaton(Some(&lower), Some(&upper), include_lower, include_upper);
+        Ok(automaton_query(self.name(), automaton, false, true))
+    }
+
+    /// prefixQuery: StringFieldType's PrefixQuery over the keyed value,
+    /// unless case-insensitive or over doc values only: then the key, then
+    /// the prefix (any case), then anything
+    pub fn prefix(&self, value: &str, case_insensitive: bool) -> Result<Query, DslError> {
+        if !case_insensitive && !self.only_doc_values() {
+            self.fail_if_not_indexed()?;
+            let prefix = ops::prefix_automaton(&self.indexed_value_for_search(value));
+            return Ok(automaton_query(self.name(), prefix, false, true));
+        }
+        if !self.indexed && !self.doc_values {
+            return Err(failed(format!(
+                "Cannot search on field [{}] since it is not indexed nor has doc values.",
+                self.name()
+            )));
+        }
+        let code_points: Vec<i32> = value.chars().map(|c| c as i32).collect();
+        let prefix = if case_insensitive {
+            // AutomatonQueries.caseInsensitivePrefix
+            let chars: Vec<Automaton> = code_points.iter().map(|&c| ops::make_case_insensitive_char(c)).collect();
+            let mut list: Vec<&Automaton> = chars.iter().collect();
+            let any = ops::make_any_string();
+            list.push(&any);
+            ops::concatenate(&list).map_err(automaton_failure)?
+        } else {
+            ops::concatenate(&[&ops::make_string(&code_points), &ops::make_any_string()]).map_err(automaton_failure)?
+        };
+        self.keyed_query(prefix)
+    }
+
+    /// termQueryCaseInsensitive: the key, then the value in any case
+    pub fn term_case_insensitive(&self, value: &str) -> Result<Query, DslError> {
+        let chars: Vec<Automaton> = value.chars().map(|c| ops::make_case_insensitive_char(c as i32)).collect();
+        let list: Vec<&Automaton> = chars.iter().collect();
+        let automaton = ops::concatenate(&list).map_err(automaton_failure)?;
+        self.keyed_query(automaton)
+    }
+
+    /// keyedQuery: `key\0` exactly, then what `value` accepts, determinized;
+    /// over the terms, else (doc values only) over the doc values
+    fn keyed_query(&self, value: Automaton) -> Result<Query, DslError> {
+        let key: Vec<i32> = keyed_value(self.key, "").chars().map(|c| c as i32).collect();
+        let keyed = ops::concatenate(&[&ops::make_string(&key), &value]).map_err(automaton_failure)?;
+        let automaton = ops::determinize(keyed, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_failure)?;
+        Ok(automaton_query(self.name(), automaton, self.only_doc_values(), false))
+    }
+}
+
+/// fuzzyQuery, regexpQuery and wildcardQuery of a key.
+pub(crate) fn unsupported_on_keyed(query: &str) -> DslError {
+    failed(format!("[{query}] queries are not currently supported on keyed [flattened] fields."))
+}
+
+/// StringFieldType.rangeQuery on the root field: a TermRangeQuery over
+/// its terms.
+pub(crate) fn root_range(
+    field: &str,
+    indexed: bool,
+    lower: Option<&str>,
+    upper: Option<&str>,
+    include_lower: bool,
+    include_upper: bool,
+) -> Result<Query, DslError> {
+    if !indexed {
+        return Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")));
+    }
+    let automaton =
+        ops::term_range_automaton(lower.map(str::as_bytes), upper.map(str::as_bytes), include_lower, include_upper);
+    Ok(automaton_query(field.to_string(), automaton, false, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const K: KeyedField = KeyedField { root: "f", key: "k", indexed: true, doc_values: true };
+
+    fn accepts(q: &Query, term: &str) -> bool {
+        match q {
+            Query::Automaton { automaton, binary, .. } => automaton.accepts_term(term.as_bytes(), *binary),
+            Query::DocValues { matcher: DvMatcher::Automaton { automaton, binary }, .. } => {
+                automaton.accepts_term(term.as_bytes(), *binary)
+            }
+            other => panic!("not an automaton: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keyed_queries_stay_within_their_key() {
+        assert_eq!(K.term("v").unwrap(), Query::Term { field: "f._keyed".into(), term: b"k\0v".to_vec() });
+        let exists = K.exists();
+        assert!(accepts(&exists, "k\0") && accepts(&exists, "k\0v") && !accepts(&exists, "kk\0v"));
+        // one open bound: the key's slice
+        let r = K.range(Some("b"), None, true, false).unwrap();
+        assert!(accepts(&r, "k\0b") && accepts(&r, "k\0zz") && !accepts(&r, "k\0a") && !accepts(&r, "l\0c"));
+        let r = K.range(None, Some("b"), false, false).unwrap();
+        assert!(accepts(&r, "k\0") && accepts(&r, "k\0a") && !accepts(&r, "k\0b") && !accepts(&r, "j\0a"));
+        assert!(K.range(None, None, true, true).is_err());
+        // a case-insensitive term matches the key exactly
+        let ci = K.term_case_insensitive("FOO").unwrap();
+        assert!(accepts(&ci, "k\0foo") && accepts(&ci, "k\0Foo") && !accepts(&ci, "K\0foo") && !accepts(&ci, "k\0foox"));
+        let p = K.prefix("fO", true).unwrap();
+        assert!(accepts(&p, "k\0Foo") && !accepts(&p, "K\0foo"));
+        let dv = KeyedField { indexed: false, ..K };
+        assert!(matches!(dv.prefix("Fo", false).unwrap(), Query::DocValues { .. }));
+        assert!(dv.range(Some("a"), None, true, true).is_err());
+    }
+}

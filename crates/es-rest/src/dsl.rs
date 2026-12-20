@@ -174,6 +174,9 @@ pub enum FieldKind {
     Date(&'static es_data::date::DateFormatter, es_data::date::Resolution),
     /// ES `ip`: 16-byte InetAddressPoint points (ip_query.rs)
     Ip,
+    /// a key of a flattened field (`root.key`, KeyedFlattenedFieldType):
+    /// queries run against the root's keyed field (flattened_query.rs)
+    FlattenedKeyed,
     Unmapped,
     Unsupported,
 }
@@ -185,6 +188,8 @@ pub enum FieldKind {
 pub enum ExistsVia {
     FieldExists,
     FieldNames,
+    /// RootFlattenedFieldType: a FieldExistsQuery of the keyed field
+    FlattenedRoot,
 }
 
 /// A mapped field (an entry of MappingLookup's field types): its query
@@ -231,7 +236,7 @@ impl MappedField {
 /// The names of the field types a mapping served here holds.
 const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
-    "boolean", "ip", "binary", "geo_point", "dense_vector",
+    "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -318,8 +323,31 @@ impl FieldTypes<'_> {
             return FieldKind::Unsupported;
         }
         match self {
-            FieldTypes::Mapping(m) => m.get(field).map(|f| f.kind).unwrap_or(FieldKind::Unmapped),
+            FieldTypes::Mapping(m) => m
+                .get(field)
+                .map(|f| f.kind)
+                .or_else(|| self.flattened_key(field).map(|_| FieldKind::FlattenedKeyed))
+                .unwrap_or(FieldKind::Unmapped),
         }
+    }
+
+    /// FieldTypeLookup.getDynamicField: a key of a flattened field, under
+    /// the first of the name's dot-prefixes that is one (a mapped name is
+    /// never a key).
+    pub(crate) fn flattened_key<'f>(&self, field: &'f str) -> Option<crate::flattened_query::KeyedField<'f>> {
+        let FieldTypes::Mapping(m) = self;
+        if m.parse_only || m.contains_key(field) {
+            return None;
+        }
+        field.match_indices('.').find_map(|(i, _)| {
+            let root = &field[..i];
+            m.get(root).filter(|f| f.type_name == "flattened").map(|f| crate::flattened_query::KeyedField {
+                root,
+                key: &field[i + 1..],
+                indexed: f.indexed,
+                doc_values: f.doc_values,
+            })
+        })
     }
 
     pub fn limits(&self) -> QueryLimits {
@@ -383,7 +411,7 @@ impl FieldTypes<'_> {
     pub(crate) fn matching_field_names(&self, pattern: &str) -> Result<Vec<String>, DslError> {
         let FieldTypes::Mapping(m) = self;
         if !crate::glob::is_simple_match_pattern(pattern) {
-            let known = self.is_metadata(pattern) || m.contains_key(pattern);
+            let known = self.is_metadata(pattern) || m.contains_key(pattern) || self.flattened_key(pattern).is_some();
             return Ok(if known { vec![pattern.to_string()] } else { Vec::new() });
         }
         if let Some(meta) = METADATA_FIELDS.iter().find(|f| self.is_metadata(f) && crate::glob::glob_match(pattern, f)) {
@@ -401,10 +429,16 @@ impl FieldTypes<'_> {
         if METADATA_FIELDS.contains(&field) {
             return metadata_exists(field);
         }
+        if let Some(keyed) = self.flattened_key(field) {
+            return Ok(keyed.exists());
+        }
         let mapped = m.get(field).expect("a matching field name");
         Ok(match mapped.exists {
             ExistsVia::FieldExists => Query::FieldExists { field: field.into() },
             ExistsVia::FieldNames => Query::Term { field: "_field_names".into(), term: field.as_bytes().to_vec() },
+            ExistsVia::FlattenedRoot => {
+                Query::FieldExists { field: format!("{field}{}", crate::flattened_query::KEYED_FIELD_SUFFIX) }
+            }
         })
     }
 }
@@ -581,7 +615,8 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     let indexed = mapped_indexed(def);
     match ty {
         "text" if indexed => FieldKind::Text,
-        "keyword" => FieldKind::Keyword,
+        // RootFlattenedFieldType: a StringFieldType over the root's terms
+        "keyword" | "flattened" => FieldKind::Keyword,
         "boolean" => FieldKind::Boolean,
         "date" | "date_nanos" => date_kind(ty, def),
         "ip" => FieldKind::Ip,
@@ -641,6 +676,16 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
         let split = def.get("split_queries_on_whitespace").and_then(Value::as_bool).unwrap_or(false);
         f.keyword_search = analysis.keyword_search_analyzer(normalizer, split);
         f.keyword_quote = analysis.keyword_quote_analyzer(normalizer);
+    }
+    if ty == "flattened" {
+        // TextSearchInfo.SIMPLE_MATCH_ONLY (the keyword analyzer), or
+        // WHITESPACE_MATCH_ONLY (the whitespace analyzer, for phrases too)
+        let split = def.get("split_queries_on_whitespace").and_then(Value::as_bool).unwrap_or(false);
+        f.keyword_search = analysis.keyword_search_analyzer(None, split);
+        f.keyword_quote = f.keyword_search.clone();
+        if f.doc_values {
+            f.exists = ExistsVia::FlattenedRoot;
+        }
     }
     f
 }
@@ -1011,6 +1056,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                 ));
             }
             let q = match kind {
+                FieldKind::FlattenedKeyed => {
+                    let keyed = types.flattened_key(field).expect("a key");
+                    keyed.terms(&arr.iter().map(value_to_string).collect::<Result<Vec<_>, _>>()?)?
+                }
                 FieldKind::Keyword | FieldKind::Text => crate::multi_term::string_terms_query(
                     field,
                     arr.iter()
@@ -1102,10 +1151,12 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                 // the whole value; another search analyzer (a normalizer,
                 // the whitespace analyzer) makes term queries of its tokens
                 // (createBooleanQuery; a phrase of one term is a term query)
-                FieldKind::Keyword => {
+                FieldKind::Keyword | FieldKind::FlattenedKeyed => {
                     let phrase = name == "match_phrase";
+                    // a key searches with its root's analyzers
                     let analyzer = types
                         .mapped(field)
+                        .or_else(|| types.flattened_key(field).and_then(|k| types.mapped(k.root)))
                         .and_then(|m| if phrase { m.keyword_quote.clone() } else { m.keyword_search.clone() });
                     match analyzer {
                         None => term_query(field, text, types)?,
@@ -1114,7 +1165,7 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                                 .analyze(&value_to_string(text)?)
                                 .tokens
                                 .into_iter()
-                                .map(|t| string_term_query(field, t.term, types))
+                                .map(|t| term_query(field, &Value::String(t.term), types))
                                 .collect::<Result<Vec<_>, _>>()?;
                             match terms.len() {
                                 // zero_terms_query: none
@@ -1164,6 +1215,40 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
                     crate::ip_query::range_query(field, bounds.from, bounds.to, points).map_err(to_query_failure)?
                 }
                 FieldKind::Unmapped => Query::MatchNone,
+                // RangeQueryBuilder.doToQuery: no bound is an exists query;
+                // else the key's or the root's TermRangeQuery
+                FieldKind::FlattenedKeyed => {
+                    let keyed = types.flattened_key(field).expect("a key");
+                    let bounds = range_bounds(o);
+                    let from = bounds.from.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
+                    let to = bounds.to.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
+                    match (&from, &to) {
+                        (None, None) => exists_query(field, types)?,
+                        _ => keyed.range(
+                            from.as_ref().map(|(s, _)| s.as_str()),
+                            to.as_ref().map(|(s, _)| s.as_str()),
+                            from.as_ref().is_some_and(|(_, incl)| *incl),
+                            to.as_ref().is_some_and(|(_, incl)| *incl),
+                        )?,
+                    }
+                }
+                FieldKind::Keyword if types.mapped(field).is_some_and(|m| m.type_name == "flattened") => {
+                    let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+                    let bounds = range_bounds(o);
+                    let from = bounds.from.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
+                    let to = bounds.to.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
+                    match (&from, &to) {
+                        (None, None) => exists_query(field, types)?,
+                        _ => crate::flattened_query::root_range(
+                            field,
+                            indexed,
+                            from.as_ref().map(|(s, _)| s.as_str()),
+                            to.as_ref().map(|(s, _)| s.as_str()),
+                            from.as_ref().is_none_or(|(_, incl)| *incl),
+                            to.as_ref().is_none_or(|(_, incl)| *incl),
+                        )?,
+                    }
+                }
                 // SimpleMappedFieldType.rangeQuery's default (the _id field
                 // type's), an IllegalArgumentException
                 // SearchExecutionContext.toQuery wraps
@@ -1267,6 +1352,30 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             }
             None => Err(unsupported("the [knn] query is not supported yet")),
         },
+        // FuzzyQueryBuilder, for a plain value (its `value`, `boost` and
+        // `_name` at most): an unmapped field rewrites to match_none
+        // (doRewrite), a key of a flattened field refuses it (fuzzyQuery);
+        // the query is not ported otherwise
+        "fuzzy" => {
+            let simple = body.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()).and_then(|(field, spec)| {
+                let plain = |v: &Value| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_));
+                let well_formed = match spec {
+                    Value::Object(opts) => {
+                        opts.get("value").is_some_and(plain)
+                            && opts.get("boost").is_none_or(Value::is_number)
+                            && opts.get("_name").is_none_or(Value::is_string)
+                            && opts.keys().all(|k| ["value", "boost", "_name"].contains(&k.as_str()))
+                    }
+                    v => plain(v),
+                };
+                well_formed.then(|| (field.as_str(), spec.get("_name").and_then(Value::as_str).map(str::to_string)))
+            });
+            match simple.map(|(field, name)| (types.kind(field), name)) {
+                Some((FieldKind::Unmapped, name)) => named(cx, "fuzzy", name, Query::MatchNone),
+                Some((FieldKind::FlattenedKeyed, _)) => Err(crate::flattened_query::unsupported_on_keyed("fuzzy")),
+                _ => Err(unsupported("the [fuzzy] query is not supported yet")),
+            }
+        }
         other if REGISTERED_QUERIES.contains(&other) => Err(unsupported(format!("the [{other}] query is not supported yet"))),
         other => Err(err(
             "parsing_exception",
@@ -1497,6 +1606,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         // termQuery is termsQuery of the one value
         FieldKind::Id => id_terms(std::slice::from_ref(value)),
         FieldKind::Keyword | FieldKind::Text => string_term_query(field, value_to_string(value)?, types),
+        FieldKind::FlattenedKeyed => types.flattened_key(field).expect("a key").term(&value_to_string(value)?),
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
             crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)

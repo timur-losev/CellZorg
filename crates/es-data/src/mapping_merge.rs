@@ -241,6 +241,30 @@ fn params(f: &FieldMapping) -> Vec<Param> {
         ],
         // merged by dense_vector::merge
         LeafKind::DenseVector(_) => Vec::new(),
+        // FlattenedFieldMapper.Builder: Parameter.docValuesParam is a plain
+        // boolean; preserve_leaf_arrays compares the enum (its default
+        // when not given)
+        LeafKind::Flattened(fl) => vec![
+            index,
+            Param::flag("doc_values", Equal, f.doc_values),
+            Param::updateable("depth_limit"),
+            Param::nullable("null_value", fl.null_value.clone()),
+            Param::updateable("eager_global_ordinals"),
+            Param::updateable("ignore_above"),
+            Param::new("index_options", Equal, index_options_name(fl.index_options)),
+            Param::nullable("similarity", e.similarity.clone()),
+            Param::updateable("split_queries_on_whitespace"),
+            Param::updateable("meta"),
+            Param::new(
+                "preserve_leaf_arrays",
+                Equal,
+                match fl.preserve_leaf_arrays_exact {
+                    Some(true) => "exact",
+                    Some(false) => "lossy",
+                    None => "default",
+                },
+            ),
+        ],
     }
 }
 

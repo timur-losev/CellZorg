@@ -1,0 +1,4861 @@
+[
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "depth_limit": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "fields": {
+       "k": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "copy_to": "x"
+     },
+     "x": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "index_options": "positions"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "index_options": "offsets"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "preserve_leaf_arrays": "bogus"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "ignore_above": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "null_value": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "unknown_param": 5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword",
+      "fields": {
+       "fl": {
+        "type": "flattened"
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "time_series_dimensions": [
+       "a"
+      ]
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat-bad",
+  "body": {
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened",
+      "properties": {
+       "a": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat-bad",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "f": {
+      "type": "flattened"
+     },
+     "dv": {
+      "type": "flattened",
+      "index": false
+     },
+     "g": {
+      "type": "flattened",
+      "ignore_above": 10
+     },
+     "nv": {
+      "type": "flattened",
+      "null_value": "NULL"
+     },
+     "nd": {
+      "type": "flattened",
+      "doc_values": false
+     },
+     "s": {
+      "type": "flattened",
+      "split_queries_on_whitespace": true
+     },
+     "dl": {
+      "type": "flattened",
+      "depth_limit": 2
+     },
+     "opt": {
+      "type": "flattened",
+      "eager_global_ordinals": true,
+      "index_options": "freqs",
+      "similarity": "BM25",
+      "meta": {
+       "unit": "none"
+      }
+     },
+     "lx": {
+      "type": "flattened",
+      "preserve_leaf_arrays": "exact"
+     },
+     "none": {
+      "type": "flattened",
+      "index": false,
+      "doc_values": false
+     },
+     "other": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_mapping"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_mapping/field/f,dv,g,opt?include_defaults=true",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_mapping/field/f.a"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_mapping",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "flattened",
+     "depth_limit": 30,
+     "ignore_above": 100,
+     "eager_global_ordinals": true,
+     "split_queries_on_whitespace": true
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_mapping",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "flattened",
+     "null_value": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_mapping",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "flattened",
+     "index": false
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_mapping",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "flattened",
+     "doc_values": false
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_mapping",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "keyword"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_mapping",
+  "body": {
+   "properties": {
+    "f": {
+     "type": "flattened"
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_mapping/field/f"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/1?refresh=true",
+  "body": {
+   "f": {
+    "a": "x",
+    "b": {
+     "c": "y",
+     "d": [
+      "z1",
+      "z2"
+     ]
+    },
+    "n": 42,
+    "t": true,
+    "fl": 1.5
+   },
+   "dv": {
+    "key": "Foo"
+   },
+   "g": {
+    "k": "longvalue12345",
+    "j": [
+     "short",
+     "muchlongervalue"
+    ]
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/2?refresh=true",
+  "body": {
+   "f": {
+    "a": "X",
+    "A": "x",
+    "e": null
+   },
+   "dv": {
+    "KEY": "foo"
+   },
+   "g": {
+    "k": "short"
+   },
+   "nv": {
+    "k": null,
+    "l": [
+     null,
+     "v"
+    ]
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/3?refresh=true",
+  "body": {
+   "f": {
+    "a": [
+     "x",
+     "w"
+    ],
+    "b": {
+     "c": "q"
+    }
+   },
+   "nv": {
+    "k": "real"
+   },
+   "nd": {
+    "k": "v"
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/4?refresh=true",
+  "body": {
+   "f": {},
+   "nd": {}
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/5?refresh=true",
+  "body": {
+   "f": {
+    "a.b": "dotted",
+    "a": {
+     "b": "nested"
+    }
+   },
+   "s": {
+    "x": "hello world"
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/6?refresh=true",
+  "body": {
+   "other": 1
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/7?refresh=true",
+  "body": {
+   "f": {
+    "k1": "alpha",
+    "k2": "beta",
+    "k10": "gamma",
+    "": "emptykey"
+   },
+   "s": {
+    "x": "hello"
+   },
+   "dl": {
+    "a": {
+     "b": "c"
+    }
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/8?refresh=true",
+  "body": {
+   "f": null,
+   "g": null,
+   "opt": {
+    "a": [
+     "b",
+     "a",
+     "b"
+    ]
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/9?refresh=true",
+  "body": {
+   "none": {
+    "a": "b"
+   },
+   "f": {
+    "date": "2020-01-01",
+    "num": "10",
+    "num2": "9"
+   }
+  },
+  "mask": [
+   "\"_seq_no\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": "string"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": [
+    "a"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": [
+    {
+     "a": "b"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "dl": {
+    "a": {
+     "b": {
+      "c": "d"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "dl": {
+    "a": [
+     {
+      "b": {
+       "c": "d"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": {
+    "a\u0000b": "c"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": {
+    "a": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "f": {
+    "a": {
+     "b": null
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "body": {
+   "lx": {
+    "a": [
+     "b",
+     "a"
+    ]
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat/_doc/bad?refresh=true",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "X"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "y"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "42"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": 42
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "true"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": true
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": "1.5"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": 1.5
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a": "X"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.A": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.b.c": "y"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.b": "y"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.b.d": "z2"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.n": 42
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.t": true
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a.b": "dotted"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a.b": "nested"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.": "emptykey"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.missing": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "dv.key": "Foo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "dv.key": "foo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "dv": "Foo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "g.k": "short"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "g.k": "longvalue12345"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "g": "longvalue12345"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "nv.k": "NULL"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "nv": "NULL"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "nv.l": "NULL"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "nd.k": "v"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "nd": "v"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "none.a": "b"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "none": "b"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f._keyed": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.date": "2020-01-01"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "opt.a": "a"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a": {
+      "value": "x",
+      "boost": 2,
+      "_name": "t1"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "f.a": [
+      "x",
+      "w"
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "f": [
+      "x",
+      "q",
+      "nope"
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "dv.key": [
+      "Foo",
+      "foo"
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "dv.KEY": [
+      "Foo",
+      "foo"
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "none.a": [
+      "b"
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a": {
+      "value": "x",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a": {
+      "value": "X",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f": {
+      "value": "X",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "dv.key": {
+      "value": "FOO",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "dv.KEY": {
+      "value": "FOO",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "dv": {
+      "value": "foo",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.k1": {
+      "value": "ALPHA",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "none.a": {
+      "value": "B",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "term": {
+     "f.a": {
+      "value": "",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "x",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f.a": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f.a": {
+      "query": "x",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f.a": "x w"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f.a": {
+      "query": "x w",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": "hello world"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s": {
+      "query": "hello world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s.x": "hello world"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s.x": {
+      "query": "hello world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s.x": "world"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "s.x": {
+      "query": "world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f.b.c": "y"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f.b.c": {
+      "query": "y",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "dv.key": "Foo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "dv.key": {
+      "query": "Foo",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": "hello world"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "f": {
+      "query": "hello world",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g.j": "short"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match": {
+     "g.j": {
+      "query": "short",
+      "operator": "and"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "f.a": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s.x": "world"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "s": "hello"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f.a"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f.b"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f.b.c"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f.missing"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f.e"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "dv"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "dv.key"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "dv.KEY"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "g"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "g.k"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "nv"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "nv.k"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "nv.l"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "nd"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "nd.k"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "none"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "none.a"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f."
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f.*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "f*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "dl.a"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "exists": {
+     "field": "dl.a.b"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k1": {
+      "gte": "a"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k1": {
+      "lt": "b"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k2": {
+      "gt": "alpha",
+      "lte": "z"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k1": {
+      "gte": "alpha",
+      "lte": "alpha"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k1": {
+      "gt": "alpha"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k": {
+      "gte": "a"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.num": {
+      "gte": "10"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.num2": {
+      "gte": 10
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.num": {
+      "lte": 9
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.a": {}
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k1": {
+      "gte": null,
+      "lte": null
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f": {
+      "gte": "w",
+      "lt": "y"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f": {
+      "gt": "x"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f": {
+      "lte": "X"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f": {}
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "dv.key": {
+      "gte": "a"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "dv": {
+      "gte": "a"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.date": {
+      "gte": "2019",
+      "format": "yyyy"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "nd.k": {
+      "gte": "a"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "none.a": {
+      "gte": "a"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "range": {
+     "f.k1": {
+      "gte": "a",
+      "boost": 3,
+      "_name": "r"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f": {
+      "value": "x",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f": "X"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f": {
+      "value": "X",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.a": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.a": {
+      "value": "x",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k": "al"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k": {
+      "value": "al",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k1": "al"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k1": {
+      "value": "al",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k1": ""
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k1": {
+      "value": "",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "dv.key": "Fo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "dv.key": {
+      "value": "Fo",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "dv.key": "fo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "dv.key": {
+      "value": "fo",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "dv": "Fo"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "dv": {
+      "value": "Fo",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "none.a": "b"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "none.a": {
+      "value": "b",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "nd.k": "v"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "nd.k": {
+      "value": "v",
+      "case_insensitive": true
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k1": {
+      "value": "al",
+      "rewrite": "scoring_boolean"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "f.k1": {
+      "value": "al",
+      "rewrite": "bogus"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "f": "x*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "f.a": "x*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "f.a": {
+      "value": "x*",
+      "rewrite": "bogus"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "dv.key": "F*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "f.missing": "x*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "f": "x.*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "f.a": "x.*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "f.a": {
+      "value": "x*",
+      "rewrite": "bogus"
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "dv.key": "F*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "f.missing": "x*"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "regexp": {
+     "f.a": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "fuzzy": {
+     "f.a": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "fuzzy": {
+     "f.a": {
+      "value": "x",
+      "fuzziness": 1
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "fuzzy": {
+     "missing": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "fuzzy": {
+     "f": "x"
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": [
+      {
+       "term": {
+        "f.a": "x"
+       }
+      }
+     ],
+     "must_not": [
+      {
+       "exists": {
+        "field": "f.b.d"
+       }
+      }
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "filter": [
+      {
+       "range": {
+        "f.k1": {
+         "gte": "a"
+        }
+       }
+      },
+      {
+       "prefix": {
+        "f.k2": "b"
+       }
+      }
+     ]
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "constant_score": {
+     "filter": {
+      "term": {
+       "f": "x"
+      }
+     }
+    }
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "f"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "f.a"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "f.b",
+    "f.b.c",
+    "f.b.d",
+    "f.a.b",
+    "f.n",
+    "f.t",
+    "f.fl"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "g",
+    "g.k",
+    "g.j"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "nv",
+    "nv.k",
+    "nv.l"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "dv",
+    "dv.key",
+    "nd",
+    "none",
+    "opt"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "f*"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "*"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    "f.*"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    {
+     "field": "f.a",
+     "format": "x"
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    {
+     "field": "f",
+     "format": "x"
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    {
+     "field": "f.*",
+     "include_unmapped": true
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "fields": [
+    {
+     "field": "*",
+     "include_unmapped": true
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "f"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "f.a",
+    "f.b.d",
+    "f.n",
+    "f.missing"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "dv.key",
+    "dv.KEY",
+    "g.k",
+    "g",
+    "nv.k",
+    "nv.l",
+    "opt.a",
+    "opt"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "dv"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false,
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "nd"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "nd.k"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    {
+     "field": "f.a",
+     "format": "x"
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    {
+     "field": "f",
+     "format": "x"
+    }
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "f.a"
+   ],
+   "fields": [
+    "f.a"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "docvalue_fields": [
+    "f"
+   ],
+   "fields": [
+    "f"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "size": 20,
+   "sort": [
+    "_doc"
+   ],
+   "_source": false,
+   "stored_fields": [
+    "f",
+    "f.a"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_doc/1?stored_fields=f,f.a"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 20,
+   "_source": false,
+   "sort": [
+    {
+     "f": "asc"
+    },
+    "_doc"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 20,
+   "_source": false,
+   "sort": [
+    {
+     "f": "desc"
+    },
+    "_doc"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 20,
+   "_source": false,
+   "sort": [
+    {
+     "f.a": "asc"
+    },
+    "_doc"
+   ]
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "f"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "g",
+      "order": {
+       "_key": "asc"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "nd"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "value_count": {
+      "field": "f"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-flat/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "t": {
+     "terms": {
+      "field": "f.a"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\"\\s*:\\s*\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_field_caps?fields=f,dv,g,nv,nd,s,dl,opt,lx,none,other,f.*",
+  "unordered_member": "fields"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_field_caps?fields=f.a,f,dv.key"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-flat/_count?q=f:x",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-flat"
+ }
+]

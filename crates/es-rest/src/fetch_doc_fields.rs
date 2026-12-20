@@ -212,6 +212,9 @@ enum DocValue {
     Tsid(String),
     /// the SORTED _ts_routing_hash (its Uid-decoded text)
     RoutingHash(String),
+    /// KeyedFlattenedFieldData: the SORTED_SET values of a flattened
+    /// field's keyed field under one key (`key\0`), the key stripped
+    Keyed { field: String, prefix: Vec<u8> },
 }
 
 /// One leaf's doc values of a field, by document.
@@ -257,7 +260,12 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
         out.sort_by(|a, b| a.0.cmp(&b.0));
         return out;
     }
-    all.into_iter().filter(|(n, _)| n == pattern).collect()
+    let mut out: Vec<_> = all.into_iter().filter(|(n, _)| n == pattern).collect();
+    // FieldTypeLookup.get: a key of a flattened field
+    if out.is_empty() && mapping.flattened_child(pattern).is_some() {
+        out.push((pattern.to_string(), None));
+    }
+    out
 }
 
 impl DocFieldsPlan {
@@ -284,7 +292,10 @@ impl DocFieldsPlan {
             }
         }
         for f in resolve_doc_values(mapping, doc_values) {
-            let fetcher = doc_value_fetcher(mapping, index, &f.field, f.format.as_deref())?;
+            let fetcher = match mapping.flattened_child(&f.field) {
+            Some((root, key)) => keyed_doc_values(root, key, f.format.as_deref())?,
+            None => doc_value_fetcher(mapping, index, &f.field, f.format.as_deref())?,
+        };
             plan.doc_values.push((f.field.clone(), fetcher));
         }
         Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty()).then_some(plan))
@@ -297,7 +308,10 @@ impl DocFieldsPlan {
             .iter()
             .map(|(_, dv)| {
                 Ok(match dv {
-                    DocValue::Terms { field, .. } | DocValue::Tsid(field) | DocValue::RoutingHash(field) => {
+                    DocValue::Terms { field, .. }
+                    | DocValue::Tsid(field)
+                    | DocValue::RoutingHash(field)
+                    | DocValue::Keyed { field, .. } => {
                         LeafColumn::Terms(seg.ordinal_dv_by_doc(field).map_err(internal)?)
                     }
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
@@ -373,7 +387,8 @@ pub(crate) fn check_doc_value_limit(count: usize, max: usize) -> Result<(), EsEx
 
 fn display(fm: &FieldMapping) -> Result<Display, EsException> {
     Ok(match &fm.kind {
-        LeafKind::Text { .. } | LeafKind::Keyword { .. } | LeafKind::MatchOnlyText => Display::Text,
+        // a flattened field stores nothing
+        LeafKind::Text { .. } | LeafKind::Keyword { .. } | LeafKind::MatchOnlyText | LeafKind::Flattened(_) => Display::Text,
         LeafKind::Number { .. } => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
@@ -509,8 +524,26 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             DocValue::Date { field, printer: date_printer.expect("a date printer"), resolution: *resolution }
         }
         LeafKind::Binary => DocValue::Binary(field),
+        // the root's own doc values, written when it indexes terms
+        // (hasRootDocValues); else RootFlattenedFromKeyedFieldData
+        LeafKind::Flattened(_) if fm.index => DocValue::Terms { field, ip: false },
         _ => return Err(unsupported()),
     })
+}
+
+/// KeyedFlattenedFieldType.docValueFormat and fielddataBuilder (the
+/// field type's name is the keyed field's).
+fn keyed_doc_values(root: &FieldMapping, key: &str, format: Option<&str>) -> Result<DocValue, EsException> {
+    let field = format!("{}{}", root.full_path, crate::flattened_query::KEYED_FIELD_SUFFIX);
+    if format.is_some() {
+        return Err(EsException::illegal_argument(format!("Field [{field}] of type [flattened] does not support custom formats")));
+    }
+    if !root.doc_values {
+        return Err(EsException::illegal_argument(format!(
+            "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [flattened]. Use doc values instead."
+        )));
+    }
+    Ok(DocValue::Keyed { field, prefix: format!("{key}\0").into_bytes() })
 }
 
 impl DocValue {
@@ -530,6 +563,11 @@ impl DocValue {
             (DocValue::RoutingHash(_), LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()
                 .map(|&o| Fetched::Str(es_codec::uid::decode_id(&terms[o as usize])))
+                .collect(),
+            (DocValue::Keyed { prefix, .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
+                .iter()
+                .filter_map(|&o| terms[o as usize].strip_prefix(prefix.as_slice()))
+                .map(|v| Fetched::Str(String::from_utf8_lossy(v).into_owned()))
                 .collect(),
             (DocValue::Terms { ip, .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()

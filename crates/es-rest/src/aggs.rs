@@ -784,6 +784,14 @@ fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
         }
         _ => None,
     };
+    // a flattened root without terms has no doc values of its own: its
+    // values are the keyed field's, keys stripped (RootFlattenedFromKeyedFieldData)
+    if types.mapped(&spec.field).is_some_and(|m| m.type_name == "flattened" && !m.indexed && m.doc_values) {
+        return Err(unsupported(format!(
+            "aggregations on the flattened field [{}] without [index] are not supported yet",
+            spec.field
+        )));
+    }
     // (MappedFieldType.failIfNoDocValues for keyword, ip, numeric and date
     // fields)
     if let Some(m) = types.mapped(&spec.field) {

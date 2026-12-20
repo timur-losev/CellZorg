@@ -303,6 +303,11 @@ pub(crate) enum Lookup {
 /// points).
 pub(crate) fn field_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, DslError> {
     match types.mapped(field) {
+        // a flattened root has no doc values of its own without terms:
+        // StringFieldType's failIfNotIndexed
+        Some(m) if m.type_name == "flattened" && !m.indexed => {
+            Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")))
+        }
         Some(m) if !m.indexed && m.doc_values => Ok(Lookup::DocValues),
         Some(m) if !m.indexed => {
             Err(failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values.")))
@@ -387,6 +392,9 @@ fn check_length(kind: MultiTerm, value: &str, types: &FieldTypes) -> Result<(), 
 /// doIndexMetadataRewrite, then doToQuery and the field type's factory.
 pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError> {
     let field = p.field.as_str();
+    if let Some(keyed) = types.flattened_key(field) {
+        return keyed_query(p, keyed, types);
+    }
     let unmapped = types.kind(field) == FieldKind::Unmapped;
     match p.kind {
         MultiTerm::Prefix => {
@@ -457,6 +465,31 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                     automaton_query(field, lookup, automaton, false)
                 }
             })
+        }
+    }
+}
+
+/// The queries of a key of a flattened field: its prefix query; the
+/// wildcard and regexp queries are refused once the builder has read the
+/// rewrite method (and checked the pattern's length).
+fn keyed_query(p: &Parsed, keyed: crate::flattened_query::KeyedField, types: &FieldTypes) -> Result<Query, DslError> {
+    match p.kind {
+        MultiTerm::Prefix => {
+            check_length(p.kind, &p.value, types)?;
+            let rewrite = parse_rewrite_method(p.rewrite.as_deref())?;
+            let q = keyed.prefix(&p.value, p.case_insensitive)?;
+            let lookup = if keyed.indexed { Lookup::Terms } else { Lookup::DocValues };
+            check_rewrite(p, lookup, rewrite)?;
+            Ok(q)
+        }
+        MultiTerm::Wildcard => {
+            parse_rewrite_method(p.rewrite.as_deref())?;
+            Err(crate::flattened_query::unsupported_on_keyed("wildcard"))
+        }
+        MultiTerm::Regexp => {
+            check_length(p.kind, &p.value, types)?;
+            parse_rewrite_method(p.rewrite.as_deref())?;
+            Err(crate::flattened_query::unsupported_on_keyed("regexp"))
         }
     }
 }
@@ -557,6 +590,7 @@ fn collapse_consecutive_quantifiers(pattern: &str) -> String {
 pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
     match types.kind(field) {
         FieldKind::Unmapped => Ok(Query::MatchNone),
+        FieldKind::FlattenedKeyed => types.flattened_key(field).expect("a key").term_case_insensitive(&value_to_string(value)?),
         FieldKind::Keyword | FieldKind::Text => {
             let text = crate::dsl::indexed_value_for_search(field, value_to_string(value)?, types);
             Ok(match field_lookup(field, types)? {

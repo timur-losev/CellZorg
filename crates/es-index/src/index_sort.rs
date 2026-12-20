@@ -375,7 +375,15 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                 return Err(docvalues_not_found(field, "match_only_text fields do not support sorting and aggregations".into()))
             }
             _ if !ft.doc_values && !matches!(ft.kind, LeafKind::DenseVector(_)) => return Err(no_doc_values()),
-            LeafKind::Keyword { .. } | LeafKind::Ip { .. } => SortField::SortedSet {
+            // RootFlattenedFieldType.fielddataBuilder: the root's own doc
+            // values, which only an indexed field writes (otherwise
+            // RootFlattenedFromKeyedFieldData reads the keyed ones)
+            LeafKind::Flattened(_) if !ft.index => {
+                return Err(EsException::not_supported(format!(
+                    "sorting an index on field [{field}] of type [flattened] without [index] is not supported yet"
+                )))
+            }
+            LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Flattened(_) => SortField::SortedSet {
                 field: field.to_string(),
                 reverse: s.reverse,
                 selector: if s.max { SetSelector::Max } else { SetSelector::Min },

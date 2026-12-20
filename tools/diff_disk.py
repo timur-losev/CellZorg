@@ -1436,6 +1436,67 @@ SCENARIOS["match_only_text"] = [
 ]
 
 
+# flattened: the root's terms and doc values (written when it indexes
+# terms) and the keyed field's `key\0value` terms and doc values; doc
+# values only, no doc values (_field_names), ignore_above, null_value,
+# depth, arrays, empty objects; one segment per document, then merged
+MAPPINGS["flattened"] = {"properties": {
+    "f": {"type": "flattened"},
+    "dv": {"type": "flattened", "index": False},
+    "g": {"type": "flattened", "ignore_above": 10},
+    "nv": {"type": "flattened", "null_value": "NULL"},
+    "nd": {"type": "flattened", "doc_values": False},
+    "opt": {"type": "flattened", "eager_global_ordinals": True, "index_options": "freqs"},
+    "none": {"type": "flattened", "index": False, "doc_values": False},
+    "other": {"type": "long"},
+}}
+_FLATTENED_DOCS = [
+    {"f": {"a": "x", "b": {"c": "y", "d": ["z1", "z2"]}, "n": 42, "t": True, "fl": 1.5},
+     "dv": {"key": "Foo"}, "g": {"k": "longvalue12345", "j": ["short", "muchlongervalue"]}},
+    {"f": {"a": "X", "A": "x", "e": None}, "dv": {"KEY": "foo"}, "g": {"k": "short"}, "nv": {"k": None, "l": [None, "v"]}},
+    {"f": {"a": ["x", "w"], "b": {"c": "q"}}, "nv": {"k": "real"}, "nd": {"k": "v"}},
+    {"f": {}, "nd": {}},
+    {"f": {"a.b": "dotted", "a": {"b": "nested"}}},
+    {"other": 1},
+    {"f": {"k1": "alpha", "k2": "beta", "k10": "gamma", "": "emptykey"}},
+    {"f": None, "g": None, "opt": {"a": ["b", "a", "b"]}},
+    {"none": {"a": "b"}, "f": {"date": "2020-01-01", "num": "10", "num2": "9"}},
+]
+
+
+def _flattened_bulk(start, n):
+    lines = []
+    for i in range(start, start + n):
+        doc = {"f": {"k%d" % (i % 4): "v%d" % (i % 7), "o": {"p": ["q%d" % (i % 3), "r"]}}}
+        if i % 3 == 0:
+            doc["dv"] = {"a": "A%d" % (i % 5)}
+        if i % 4 == 0:
+            doc["g"] = {"s": "tiny", "l": "x" * (5 + i % 10)}
+        if i % 5 == 0:
+            doc["nd"] = {"z": i}
+        lines.append('{"index":{"_id":"b%d"}}' % i)
+        lines.append(json.dumps(doc))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["flattened"] = [
+    step
+    for i, doc in enumerate(_FLATTENED_DOCS, 1)
+    for step in [("index %d" % i, "PUT", "/_doc/%d" % i, doc, None), ("refresh", "POST", "/_refresh", None, None)]
+] + [
+    ("index b0..39", "POST", "/_bulk", None, _flattened_bulk(0, 40)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("delete 3", "DELETE", "/_doc/3", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["flattened_one"] = MAPPINGS["flattened"]
+SCENARIOS["flattened_one"] = [
+    ("index 1..9, b0..39", "POST", "/_bulk", None, "".join(
+        '{"index":{"_id":"%d"}}\n%s\n' % (i, json.dumps(d)) for i, d in enumerate(_FLATTENED_DOCS, 1)) + _flattened_bulk(0, 40)),
+    ("flush", "POST", "/_flush", None, None),
+]
+
 def call(base, method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
     ctype = "application/x-ndjson" if raw is not None else "application/json"

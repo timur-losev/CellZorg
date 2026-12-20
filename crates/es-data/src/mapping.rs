@@ -214,6 +214,40 @@ pub enum LeafKind {
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
     GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
     DenseVector(Box<dense_vector::DenseVector>),
+    /// FlattenedFieldMapper: the leaf values of an object, indexed as
+    /// keywords under the field's name and, prefixed with their key, under
+    /// `<name>._keyed`
+    Flattened(Box<Flattened>),
+}
+
+/// FlattenedFieldMapper.Builder's own parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flattened {
+    /// depth_limit (Defaults.DEPTH_LIMIT)
+    pub depth_limit: i32,
+    pub null_value: Option<String>,
+    /// ignore_above: longer values are not indexed (None: no limit)
+    pub ignore_above: Option<usize>,
+    /// index_options as given: FlattenedFieldParser indexes its terms as
+    /// StringFields (docs only) whatever it says
+    pub index_options: IndexOptionsParam,
+    /// preserve_leaf_arrays as given: exact (true) or lossy
+    pub preserve_leaf_arrays_exact: Option<bool>,
+}
+
+/// FlattenedFieldMapper.Defaults.DEPTH_LIMIT
+pub const FLATTENED_DEPTH_LIMIT: i32 = 20;
+
+impl Default for Flattened {
+    fn default() -> Self {
+        Flattened {
+            depth_limit: FLATTENED_DEPTH_LIMIT,
+            null_value: None,
+            ignore_above: None,
+            index_options: IndexOptionsParam::Docs,
+            preserve_leaf_arrays_exact: None,
+        }
+    }
 }
 
 impl LeafKind {
@@ -230,6 +264,7 @@ impl LeafKind {
             LeafKind::MatchOnlyText => "match_only_text",
             LeafKind::GeoPoint { .. } => "geo_point",
             LeafKind::DenseVector(_) => "dense_vector",
+            LeafKind::Flattened(_) => "flattened",
         }
     }
 
@@ -627,6 +662,10 @@ pub struct ModeDefaults {
     /// on host.name with IndexSettings.useDocValuesSkipperForHostName keeps
     /// that keyword in doc values with a skip index, without terms
     pub host_name_skipper: bool,
+    /// IndexSettings.useTimeSeriesDocValuesFormat
+    /// (index.use_time_series_doc_values_format, by default on in the
+    /// columnar modes): flattened fields keep binary doc values
+    pub ts_doc_values_format: bool,
 }
 
 impl Default for FieldLimits {
@@ -1111,6 +1150,11 @@ impl Mapping {
                     // ignore_above (no limit at Integer.MAX_VALUE)
                     if ignore_above.is_none() && d.ignore_above != i32::MAX {
                         *ignore_above = Some(d.ignore_above as usize);
+                    }
+                }
+                LeafKind::Flattened(fl) => {
+                    if fl.ignore_above.is_none() && d.ignore_above != i32::MAX {
+                        fl.ignore_above = Some(d.ignore_above as usize);
                     }
                 }
                 _ => {}
@@ -1658,6 +1702,20 @@ impl Mapping {
         }
         find(&self.root, full_path)
     }
+
+    /// FieldTypeLookup.getDynamicField: a name that is not a mapped field
+    /// but lies below a flattened field (the first of its dot-separated
+    /// prefixes that is one) is that field's keyed sub-field: the
+    /// flattened field and the key.
+    pub fn flattened_child<'a>(&self, name: &'a str) -> Option<(&FieldMapping, &'a str)> {
+        if self.lookup(name).is_some() {
+            return None;
+        }
+        name.match_indices('.').find_map(|(dot, _)| {
+            let root = self.lookup(&name[..dot])?;
+            matches!(root.kind, LeafKind::Flattened(_)).then(|| (root, &name[dot + 1..]))
+        })
+    }
 }
 
 /// Character.isWhitespace (what String.isBlank tests): Unicode space,
@@ -1886,7 +1944,7 @@ pub(crate) fn template_mapper(
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
-    "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text",
+    "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -2074,6 +2132,12 @@ const IP_PARAMS: &[&str] = &[
     "on_script_error", "meta", "time_series_dimension",
 ];
 const BINARY_PARAMS: &[&str] = &["meta", "store", "doc_values", "multi_value", "nullability", "on_failure"];
+/// FlattenedFieldMapper.Builder.getParameters
+const FLATTENED_PARAMS: &[&str] = &[
+    "index", "doc_values", "depth_limit", "null_value", "eager_global_ordinals", "ignore_above", "index_options",
+    "similarity", "split_queries_on_whitespace", "meta", "time_series_dimensions", "properties", "passthrough",
+    "preserve_leaf_arrays",
+];
 /// MatchOnlyTextFieldMapper.Builder.getParameters
 const MATCH_ONLY_TEXT_PARAMS: &[&str] = &["meta", "doc_values", "multi_value", "nullability", "on_failure", "index"];
 const GEO_POINT_PARAMS: &[&str] = &[
@@ -2081,7 +2145,8 @@ const GEO_POINT_PARAMS: &[&str] = &[
     "time_series_dimension", "time_series_metric",
 ];
 /// Parameter.acceptsNull
-const NULLABLE_PARAMS: &[&str] = &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric"];
+const NULLABLE_PARAMS: &[&str] =
+    &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric", "passthrough"];
 
 /// FieldMapper.Builder.parse's own keys, whatever the field type: `type`,
 /// the multi-fields, copy_to, boost and synthetic_source_keep. True when
@@ -2193,6 +2258,7 @@ fn parse_leaf(
             "binary" => LeafKind::Binary,
             "match_only_text" => LeafKind::MatchOnlyText,
             "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true },
+            "flattened" => LeafKind::Flattened(Box::default()),
             _ => return unknown_type(ty, name),
         },
         index: ty != "binary",
@@ -2214,6 +2280,7 @@ fn parse_leaf(
         "binary" => BINARY_PARAMS,
         "geo_point" => GEO_POINT_PARAMS,
         "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
+        "flattened" => FLATTENED_PARAMS,
         _ => NUMBER_PARAMS,
     };
     let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [{ty}] is not supported yet");
@@ -2290,6 +2357,35 @@ fn parse_leaf(
                     f.time_series_metric = Some("position");
                     configured.push("time_series_metric");
                 }
+            }
+            ("depth_limit", LeafKind::Flattened(fl)) => fl.depth_limit = int_param(v)?,
+            ("null_value", LeafKind::Flattened(fl)) => fl.null_value = (!v.is_null()).then(|| java_text(v)),
+            ("index_options", LeafKind::Flattened(fl)) => {
+                fl.index_options = if restricted(v, k, &["docs", "freqs"])? == "docs" {
+                    IndexOptionsParam::Docs
+                } else {
+                    IndexOptionsParam::Freqs
+                };
+            }
+            // dimensions of a time_series index (routing on keys), the
+            // mapped sub-fields (properties) and passthrough
+            ("time_series_dimensions", LeafKind::Flattened(_)) => {
+                if !matches!(v, Value::Array(a) if a.is_empty()) {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("properties", LeafKind::Flattened(_)) => {
+                if !matches!(v, Value::Object(o) if o.is_empty()) {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("passthrough", LeafKind::Flattened(_)) => {
+                if !v.is_null() {
+                    pending.unsupported(unsupported(k));
+                }
+            }
+            ("preserve_leaf_arrays", LeafKind::Flattened(fl)) => {
+                fl.preserve_leaf_arrays_exact = Some(restricted(v, k, &["lossy", "exact"])? == "exact");
             }
             ("meta", _) => f.echo.meta = parse_meta(name, v)?,
             ("eager_global_ordinals", _) => f.echo.eager_global_ordinals = bool_param(v, k)?,
@@ -2509,6 +2605,13 @@ fn parse_leaf(
                     }
                 }
             }
+            "depth_limit" => {
+                if let LeafKind::Flattened(fl) = &f.kind {
+                    if fl.depth_limit < 0 {
+                        return Err(iae(format!("[depth_limit] must be positive, got [{}]", fl.depth_limit)));
+                    }
+                }
+            }
             "position_increment_gap" => {
                 if let Some(g) = gap {
                     if g < 0 {
@@ -2570,6 +2673,26 @@ fn parse_leaf(
     }
     if let (Some(n), LeafKind::Keyword { ignore_above: slot, .. }) = (ignore_above, &mut f.kind) {
         *slot = Some(n as usize);
+    }
+    if let LeafKind::Flattened(fl) = &mut f.kind {
+        if let Some(n) = ignore_above {
+            fl.ignore_above = Some(n as usize);
+        }
+        // FlattenedFieldMapper.Builder.build
+        if !f.multi_fields.is_empty() {
+            pending.build(iae(format!("flattened field [{name}] does not support [fields]")));
+        }
+        let copies = match obj.get("copy_to") {
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Null) | None => false,
+            Some(_) => true,
+        };
+        if copies {
+            pending.build(iae(format!("flattened field [{name}] does not support [copy_to]")));
+        }
+        if in_multi_field {
+            pending.unsupported(format!("a multi-field [{full}] of type [flattened] is not supported yet"));
+        }
     }
     if let LeafKind::Keyword { normalizer, skip_original_value: skip, skip_original_value_default: default, .. } = &mut f.kind {
         // the boolParam's default, from the normalizer as given

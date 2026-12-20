@@ -789,6 +789,9 @@ impl Kind {
             LeafKind::MatchOnlyText => Kind::MatchOnlyText,
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
+            // RootFlattenedFieldType.fielddataBuilder with root doc values:
+            // SortedSetOrdinalsIndexFieldData, as a keyword's
+            LeafKind::Flattened(_) => Kind::Keyword,
         }
     }
 
@@ -943,6 +946,19 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                     f.field
                 )));
             }
+        }
+        if let Some((root, _)) = mapping.flattened_child(&f.field) {
+            return Err(EsException::not_supported(format!(
+                "sorting on [{}], a key of the flattened field [{}], is not supported yet",
+                f.field, root.full_path
+            )));
+        }
+        if let Some(fm) = mapping.lookup(&f.field).filter(|fm| matches!(fm.kind, LeafKind::Flattened(_)) && !fm.index && fm.doc_values) {
+            // without root doc values: RootFlattenedFromKeyedFieldData
+            return Err(EsException::not_supported(format!(
+                "sorting on the flattened field [{}] without [index] is not supported yet",
+                fm.full_path
+            )));
         }
         match mapping.lookup(&f.field) {
             Some(fm) => Resolved {

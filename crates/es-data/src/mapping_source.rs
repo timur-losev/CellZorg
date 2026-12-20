@@ -381,6 +381,45 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             dv.write_params(f.index, &mut put);
             meta(e, &mut put);
         }
+        // FieldMapper.Builder.toXContent: the configured parameters in
+        // getParameters order
+        LeafKind::Flattened(fl) => {
+            put_index(m, f, &mut put);
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            if fl.depth_limit != crate::mapping::FLATTENED_DEPTH_LIMIT {
+                put("depth_limit", fl.depth_limit.into());
+            }
+            if let Some(n) = &fl.null_value {
+                put("null_value", n.clone().into());
+            }
+            if e.eager_global_ordinals {
+                put("eager_global_ordinals", true.into());
+            }
+            if let Some(n) = fl.ignore_above {
+                if n != m.param_defaults.ignore_above as usize {
+                    put("ignore_above", (n as i64).into());
+                }
+            }
+            if fl.index_options != IndexOptionsParam::Docs {
+                put("index_options", index_options_name(fl.index_options).into());
+            }
+            if let Some(s) = &e.similarity {
+                put("similarity", s.clone().into());
+            }
+            if e.split_queries_on_whitespace {
+                put("split_queries_on_whitespace", true.into());
+            }
+            meta(e, &mut put);
+            // its default: lossy unless the index keeps arrays or all of
+            // the source (index.mapping.synthetic_source_keep)
+            if let Some(exact) = fl.preserve_leaf_arrays_exact {
+                if exact != (m.source.keep != crate::mapping::SourceKeepMode::None) {
+                    put("preserve_leaf_arrays", if exact { "exact" } else { "lossy" }.into());
+                }
+            }
+        }
         LeafKind::Boolean { null_value, ignore_malformed } => {
             meta(e, &mut put);
             if !f.doc_values {

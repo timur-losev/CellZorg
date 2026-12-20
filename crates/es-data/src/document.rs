@@ -2347,7 +2347,21 @@ fn index_geo_point(ctx: &mut Ctx, f: &FieldMapping, p: crate::geo::GeoPoint) -> 
 /// The error is located where the parser stands after reading the value
 /// for the preview: at an object's closing bracket.
 fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
-    parse_create_field(ctx, f, node).map_err(|cause| {
+    // a flattened value fails at the token its parser stands on (the
+    // object past the depth limit, the leaf value)
+    let mut node = node;
+    let result = match &f.kind {
+        LeafKind::Flattened(fl) => match parse_flattened(ctx, f, fl, node) {
+            // what this port does not serve is not a parse failure
+            Err((cause, _)) if cause.error_type == "feature_not_supported" => return Err(cause),
+            other => other.map_err(|(cause, at)| {
+                node = at;
+                cause
+            }),
+        },
+        _ => parse_create_field(ctx, f, node),
+    };
+    result.map_err(|cause| {
         let shown = match (&f.kind, &node.val) {
             // Jackson hands out the number as the type last read from it: a
             // float field read a decimal token as a float
@@ -2800,6 +2814,197 @@ fn text_of(node: &Node) -> Result<String, DocError> {
     })
 }
 
+/// FlattenedFieldMapper.parseCreateField; a failure comes with the node
+/// the parser stood on (FieldMapper.parse previews the value read from
+/// there).
+fn parse_flattened<'n>(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    fl: &crate::mapping::Flattened,
+    node: &'n Node,
+) -> Result<(), (DocError, &'n Node)> {
+    let name = f.full_path.as_str();
+    if matches!(node.val, JVal::Null) {
+        return Ok(());
+    }
+    // IndexType.NONE: the value is skipped
+    if !f.index && !f.doc_values {
+        return Ok(());
+    }
+    if ctx.mapping.mode.ts_doc_values_format {
+        return Err((
+            DocError::new(
+                "feature_not_supported",
+                format!(
+                    "field [{name}] of type [flattened] in an index that uses the time series doc values format (binary doc values) is not supported yet"
+                ),
+            ),
+            node,
+        ));
+    }
+    // preserve_leaf_arrays: exact (its default when the index keeps arrays
+    // in synthetic source) records each key's array offsets in a
+    // <name>.offsets binary doc value (FlattenedFieldArrayContext)
+    let exact = fl.preserve_leaf_arrays_exact.unwrap_or(ctx.mapping.source.keep != crate::mapping::SourceKeepMode::None);
+    if exact && f.doc_values {
+        return Err((
+            DocError::new(
+                "feature_not_supported",
+                format!("field [{name}] of type [flattened] with [preserve_leaf_arrays] [exact] is not supported yet"),
+            ),
+            node,
+        ));
+    }
+    // FlattenedFieldParser.parse: ensureExpectedToken(START_OBJECT)
+    let JVal::Obj(entries) = &node.val else {
+        return Err((
+            DocError::parsing_at(
+                node,
+                format!("Failed to parse object: expecting token of type [START_OBJECT] but found [{}]", node.val.token_name()),
+            ),
+            node,
+        ));
+    };
+    let mut path = Vec::new();
+    flatten_object(ctx, f, fl, entries, &mut path)?;
+    if !f.doc_values {
+        ctx.add_to_field_names(name);
+    }
+    Ok(())
+}
+
+/// FlattenedFieldParser.parseObject: each entry of an object under the
+/// keys of the objects above it (`path`).
+fn flatten_object<'n>(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    fl: &crate::mapping::Flattened,
+    entries: &'n [(String, Node)],
+    path: &mut Vec<String>,
+) -> Result<(), (DocError, &'n Node)> {
+    for (name, value) in entries {
+        flatten_value(ctx, f, fl, name, value, path)?;
+    }
+    Ok(())
+}
+
+/// FlattenedFieldParser.parseFieldValue: an object adds its key to the
+/// path (within the depth limit), an array's elements are values of the
+/// same key, and a leaf value (its text, as the parser gives it) or a null
+/// is added under its key.
+fn flatten_value<'n>(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    fl: &crate::mapping::Flattened,
+    name: &str,
+    node: &'n Node,
+    path: &mut Vec<String>,
+) -> Result<(), (DocError, &'n Node)> {
+    let at = |e: DocError| (e, node);
+    match &node.val {
+        JVal::Obj(entries) => {
+            path.push(name.to_string());
+            // validateDepthLimit
+            if path.len() as i64 + 1 > fl.depth_limit as i64 {
+                return Err(at(DocError::iae(format!(
+                    "The provided [flattened] field [{}] exceeds the maximum depth limit of [{}].",
+                    f.full_path, fl.depth_limit
+                ))));
+            }
+            flatten_object(ctx, f, fl, entries, path)?;
+            path.pop();
+            Ok(())
+        }
+        JVal::Arr(items) => items.iter().try_for_each(|item| flatten_value(ctx, f, fl, name, item, path)),
+        JVal::Null => {
+            let key = flattened_key(path, name).map_err(at)?;
+            match &fl.null_value {
+                Some(v) => add_flattened_value(ctx, f, fl, &key, v).map_err(at),
+                None => Ok(()),
+            }
+        }
+        _ => {
+            let key = flattened_key(path, name).map_err(at)?;
+            add_flattened_value(ctx, f, fl, &key, &text_of(node).map_err(at)?).map_err(at)
+        }
+    }
+}
+
+/// ContentPath.pathAsText: the keys joined by dots; a key may not hold
+/// the separator of keyed values.
+fn flattened_key(path: &[String], name: &str) -> Result<String, DocError> {
+    let mut key = path.join(".");
+    if !key.is_empty() {
+        key.push('.');
+    }
+    key.push_str(name);
+    if key.contains('\0') {
+        return Err(DocError::iae(format!(
+            "Keys in [flattened] fields cannot contain the reserved character \\0. Offending key: [{key}]."
+        )));
+    }
+    Ok(key)
+}
+
+/// FlattenedFieldParser.addField, standard doc values: the value under the
+/// field's name and `key\0value` under `<name>._keyed`, both indexed as
+/// StringFields (docs, no norms) and kept in sorted-set doc values; a
+/// value longer than ignore_above is only kept (as its keyed form) for
+/// synthetic source.
+fn add_flattened_value(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    fl: &crate::mapping::Flattened,
+    key: &str,
+    value: &str,
+) -> Result<(), DocError> {
+    let root = f.full_path.as_str();
+    let keyed_name = format!("{root}{FLATTENED_KEYED_SUFFIX}");
+    let mut keyed = Vec::with_capacity(key.len() + 1 + value.len());
+    keyed.extend_from_slice(key.as_bytes());
+    keyed.push(0);
+    keyed.extend_from_slice(value.as_bytes());
+    if fl.ignore_above.is_some_and(|limit| value.encode_utf16().count() > limit) {
+        if ctx.synthetic {
+            let mut copy = DocField::new(format!("{root}{FLATTENED_KEYED_IGNORED_SUFFIX}"));
+            copy.stored = Some(StoredW::Bin(keyed));
+            ctx.fields.push(copy);
+        }
+        return Ok(());
+    }
+    // the keyed term within IndexWriter.MAX_TERM_LENGTH
+    if keyed.len() > MAX_TERM_LENGTH {
+        let shown: String = key.chars().take(50).collect();
+        return Err(DocError::iae(format!(
+            "Flattened field [{root}] contains a field whose keyed encoding is longer than the allowed max length of {MAX_TERM_LENGTH} bytes. Key length: {}, value length: {} for key starting with [{shown}]",
+            key.encode_utf16().count(),
+            value.encode_utf16().count()
+        )));
+    }
+    // the root's doc values only with its terms (hasRootDocValues)
+    for (name, bytes, doc_values) in
+        [(root.to_string(), value.as_bytes().to_vec(), f.doc_values && f.index), (keyed_name, keyed, f.doc_values)]
+    {
+        if !f.index && !doc_values {
+            continue;
+        }
+        let mut field = DocField::new(name);
+        if f.index {
+            field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(bytes.clone())));
+        }
+        if doc_values {
+            field.doc_value = Some(DocValue::SortedSet(bytes));
+        }
+        ctx.fields.push(field);
+    }
+    Ok(())
+}
+
+/// FlattenedFieldMapper.KEYED_FIELD_SUFFIX
+pub const FLATTENED_KEYED_SUFFIX: &str = "._keyed";
+/// FlattenedFieldMapper.KEYED_IGNORED_VALUES_FIELD_SUFFIX
+pub const FLATTENED_KEYED_IGNORED_SUFFIX: &str = "._keyed._ignored";
+
 /// CustomBinaryDocValuesField.binaryValue: the values sorted (unsigned)
 /// and unique, as vInt count then vInt length + bytes each.
 fn encode_binary_doc_value(mut values: Vec<Vec<u8>>) -> Vec<u8> {
@@ -2922,6 +3127,7 @@ pub fn normalize_keyword(normalizer: &crate::analysis::NamedAnalyzer, value: &st
 fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
     let name = f.full_path.as_str();
     match &f.kind {
+        LeafKind::Flattened(fl) => parse_flattened(ctx, f, fl, node).map_err(|(cause, _)| cause)?,
         LeafKind::Keyword { ignore_above, null_value, norms, index_options, normalizer, .. } => {
             let value = match &node.val {
                 JVal::Null => null_value.clone(),
@@ -3734,6 +3940,82 @@ mod tests {
     }
 
     #[test]
+    fn flattened_values_index_under_the_root_and_their_keys() {
+        let m = mapping(json!({"properties": {
+            "f": {"type": "flattened", "ignore_above": 4, "null_value": "N", "depth_limit": 2},
+            "dv": {"type": "flattened", "index": false},
+            "nd": {"type": "flattened", "doc_values": false},
+        }}));
+        let src = br#"{"f": {"a": "x", "b": {"c": [1, null, "long value"]}}, "dv": {"k": "v"}, "nd": {"k": "v"}}"#;
+        let doc = parse_document(&m, "1", src, &SEQ).unwrap();
+        let flat: Vec<(String, Vec<u8>, bool, bool)> = doc
+            .fields
+            .iter()
+            .filter(|f| ["f", "f._keyed", "dv", "dv._keyed", "nd", "nd._keyed"].contains(&f.name.as_str()))
+            .map(|f| {
+                let bytes = match (&f.invert, &f.doc_value) {
+                    (Some((_, _, InvertValue::Term(b))), _) | (None, Some(DocValue::SortedSet(b))) => b.clone(),
+                    other => panic!("unexpected {other:?}"),
+                };
+                (f.name.clone(), bytes, f.invert.is_some(), f.doc_value.is_some())
+            })
+            .collect();
+        let want: Vec<(String, Vec<u8>, bool, bool)> = vec![
+            ("f".into(), b"x".to_vec(), true, true),
+            ("f._keyed".into(), b"a\0x".to_vec(), true, true),
+            ("f".into(), b"1".to_vec(), true, true),
+            ("f._keyed".into(), b"b.c\01".to_vec(), true, true),
+            // null_value; "long value" is over ignore_above
+            ("f".into(), b"N".to_vec(), true, true),
+            ("f._keyed".into(), b"b.c\0N".to_vec(), true, true),
+            // doc values only: no root field at all
+            ("dv._keyed".into(), b"k\0v".to_vec(), false, true),
+            ("nd".into(), b"v".to_vec(), true, false),
+            ("nd._keyed".into(), b"k\0v".to_vec(), true, false),
+        ];
+        assert_eq!(flat, want);
+        // only the field without doc values is in _field_names
+        let field_names: Vec<Vec<u8>> = doc
+            .fields
+            .iter()
+            .filter(|f| f.name == "_field_names")
+            .filter_map(|f| match &f.invert {
+                Some((_, _, InvertValue::Term(b))) => Some(b.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(field_names, vec![b"nd".to_vec()]);
+    }
+
+    #[test]
+    fn flattened_failures_point_at_the_token_the_parser_stood_on() {
+        let m = mapping(json!({"properties": {"f": {"type": "flattened", "depth_limit": 2}}}));
+        let fail = |src: &str| {
+            let e = parse_document(&m, "1", src.as_bytes(), &SEQ).unwrap_err();
+            (e.reason, e.caused_by.map(|c| c.reason).unwrap_or_default())
+        };
+        // past the depth limit: the object, previewed and located at its end
+        assert_eq!(
+            fail(r#"{"f":{"a":{"b":{"c":"d"}}}}"#),
+            (
+                "[1:24] failed to parse field [f] of type [flattened] in document with id '1'. Preview of field's value: '{c=d}'".into(),
+                "The provided [flattened] field [f] exceeds the maximum depth limit of [2].".into()
+            )
+        );
+        // a key with the separator: the value
+        assert_eq!(
+            fail("{\"f\":{\"a\\u0000b\":\"c\"}}"),
+            (
+                "[1:18] failed to parse field [f] of type [flattened] in document with id '1'. Preview of field's value: 'c'".into(),
+                "Keys in [flattened] fields cannot contain the reserved character \\0. Offending key: [a\u{0}b].".into()
+            )
+        );
+        // not an object
+        let e = parse_document(&m, "1", br#"{"f": "x"}"#, &SEQ).unwrap_err();
+        assert_eq!(e.caused_by.unwrap().reason, "Failed to parse object: expecting token of type [START_OBJECT] but found [VALUE_STRING]");
+    }
+
+    #[test]
     fn field_order_and_metadata() {
         let m = mapping(json!({"properties": {
             "title": {"type": "text", "fields": {"raw": {"type": "keyword", "ignore_above": 3}}},
@@ -4106,14 +4388,14 @@ mod tests {
         let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "match_pattern": "regex", "mapping": {}}}]}))
             .unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
-        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "flattened"}}}]}));
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "completion"}}}]}));
         assert!(e.is_ok(), "a type Elasticsearch builds is valid");
         let e = Mapping::parse(&json!({"dynamic_templates": {"t": {}}})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: Dynamic template syntax error. An array of named objects is expected.");
         let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"mapping": {}}, "u": {"mapping": {}}}]})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: A dynamic template must be defined with a name");
         // the document parse fails once a template that cannot be built applies
-        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "flattened"}}}]}));
+        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "completion"}}}]}));
         let e = parse_document(&m, "x", br#"{"a": "v"}"#, &SEQ).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
     }

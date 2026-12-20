@@ -6,8 +6,8 @@
 //   lucene/core/src/java/org/apache/lucene/util/automaton/{Automaton,Transition,
 //   Automata,Operations,StateSet,IntSet,FrozenIntSet,CaseFolding,
 //   TooComplexToDeterminizeException,CompiledAutomaton}.java
-//   lucene/core/src/java/org/apache/lucene/search/{PrefixQuery,WildcardQuery}.java
-//     (toAutomaton)
+//   lucene/core/src/java/org/apache/lucene/search/{PrefixQuery,WildcardQuery,
+//     TermRangeQuery}.java (toAutomaton)
 //
 // Finite-state automata over Unicode code points (or bytes, for a binary
 // automaton), built the way Lucene builds them. The construction is
@@ -509,6 +509,197 @@ pub fn make_char_class(starts: &[i32], ends: &[i32]) -> Automaton {
     }
     a.finish_state();
     a
+}
+
+/// Automata.makeAnyBinary: every binary term.
+pub fn make_any_binary() -> Automaton {
+    let mut a = Automaton::new();
+    let s = a.create_state();
+    a.set_accept(s, true);
+    a.add_transition(s, s, 0, 255);
+    a.finish_state();
+    a
+}
+
+/// Automata.makeNonEmptyBinary: every binary term but the empty one.
+pub fn make_non_empty_binary() -> Automaton {
+    let mut a = Automaton::new();
+    let s1 = a.create_state();
+    let s2 = a.create_state();
+    a.set_accept(s2, true);
+    a.add_transition(s1, s2, 0, 255);
+    a.add_transition(s2, s2, 0, 255);
+    a.finish_state();
+    a
+}
+
+/// Automata.makeBinary: exactly the term's bytes.
+pub fn make_binary(term: &[u8]) -> Automaton {
+    let mut a = Automaton::new();
+    let mut last = a.create_state();
+    for &b in term {
+        let state = a.create_state();
+        a.add_transition(last, state, i32::from(b), i32::from(b));
+        last = state;
+    }
+    a.set_accept(last, true);
+    a.finish_state();
+    a
+}
+
+/// Automata.makeBinaryInterval: the deterministic, minimal automaton of
+/// the binary terms between `min` and `max` (unsigned byte order; None:
+/// open, which must be inclusive).
+pub fn make_binary_interval(min: Option<&[u8]>, min_inclusive: bool, max: Option<&[u8]>, max_inclusive: bool) -> Automaton {
+    assert!(min.is_some() || min_inclusive, "minInclusive must be true when min is null (open ended)");
+    assert!(max.is_some() || max_inclusive, "maxInclusive must be true when max is null (open ended)");
+    let (min, min_inclusive) = match min {
+        Some(m) => (m, min_inclusive),
+        None => (&[][..], true),
+    };
+    let cmp = match max {
+        Some(max) => min.cmp(max),
+        None => {
+            if min.is_empty() {
+                return if min_inclusive { make_any_binary() } else { make_non_empty_binary() };
+            }
+            std::cmp::Ordering::Less
+        }
+    };
+    match cmp {
+        std::cmp::Ordering::Equal => {
+            return if !min_inclusive || !max_inclusive { make_empty() } else { make_binary(min) };
+        }
+        // max < min
+        std::cmp::Ordering::Greater => return make_empty(),
+        std::cmp::Ordering::Less => {}
+    }
+    if let Some(max) = max.filter(|max| max.starts_with(min) && max[min.len()..].iter().all(|&b| b == 0)) {
+        // the finite case, no sink state: bar -> bar\0+
+        let mut max_length = max.len();
+        if !max_inclusive {
+            max_length -= 1;
+        }
+        if max_length == min.len() {
+            return if !min_inclusive { make_empty() } else { make_binary(min) };
+        }
+        let mut a = Automaton::new();
+        let mut last = a.create_state();
+        for &b in min {
+            let state = a.create_state();
+            a.add_transition(last, state, i32::from(b), i32::from(b));
+            last = state;
+        }
+        if min_inclusive {
+            a.set_accept(last, true);
+        }
+        for _ in min.len()..max_length {
+            let state = a.create_state();
+            a.add_transition(last, state, 0, 0);
+            a.set_accept(state, true);
+            last = state;
+        }
+        a.finish_state();
+        return a;
+    }
+    let mut a = Automaton::new();
+    let start = a.create_state();
+    let sink = a.create_state();
+    a.set_accept(sink, true);
+    // this state accepts all suffixes
+    a.add_transition(sink, sink, 0, 255);
+    let mut equal_prefix = true;
+    let mut last = start;
+    let mut first_max_state = -1;
+    let mut shared_prefix_length = 0;
+    for (i, &b) in min.iter().enumerate() {
+        let min_label = i32::from(b);
+        let max_label = match max {
+            Some(max) if equal_prefix && i < max.len() => i32::from(max[i]),
+            _ => -1,
+        };
+        let next = if min_inclusive && i == min.len() - 1 && (!equal_prefix || min_label != max_label) {
+            sink
+        } else {
+            a.create_state()
+        };
+        if equal_prefix {
+            if min_label == max_label {
+                // still in the shared prefix
+                a.add_transition(last, next, min_label, min_label);
+            } else if let Some(max) = max {
+                // the first point where min and max diverge
+                debug_assert!(max_label > min_label);
+                a.add_transition(last, next, min_label, min_label);
+                if max_label > min_label + 1 {
+                    a.add_transition(last, sink, min_label + 1, max_label - 1);
+                }
+                // fork off the path for max
+                if max_inclusive || i < max.len() - 1 {
+                    first_max_state = a.create_state();
+                    if i < max.len() - 1 {
+                        a.set_accept(first_max_state, true);
+                    }
+                    a.add_transition(last, first_max_state, max_label, max_label);
+                }
+                equal_prefix = false;
+                shared_prefix_length = i;
+            } else {
+                equal_prefix = false;
+                shared_prefix_length = 0;
+                a.add_transition(last, sink, min_label + 1, 0xff);
+                a.add_transition(last, next, min_label, min_label);
+            }
+        } else {
+            // already diverged
+            a.add_transition(last, next, min_label, min_label);
+            if min_label < 255 {
+                a.add_transition(last, sink, min_label + 1, 255);
+            }
+        }
+        last = next;
+    }
+    // accept any suffix appended to the min term
+    if !equal_prefix && last != sink && last != start {
+        a.add_transition(last, sink, 0, 255);
+    }
+    if min_inclusive {
+        // accept exactly the min term
+        a.set_accept(last, true);
+    }
+    if let Some(max) = max {
+        if first_max_state == -1 {
+            // min was a full prefix of max
+            shared_prefix_length = min.len();
+        } else {
+            last = first_max_state;
+            shared_prefix_length += 1;
+        }
+        for (i, &b) in max.iter().enumerate().skip(shared_prefix_length) {
+            let max_label = i32::from(b);
+            if max_label > 0 {
+                a.add_transition(last, sink, 0, max_label - 1);
+            }
+            if max_inclusive || i < max.len() - 1 {
+                let next = a.create_state();
+                if i < max.len() - 1 {
+                    a.set_accept(next, true);
+                }
+                a.add_transition(last, next, max_label, max_label);
+                last = next;
+            }
+        }
+        if max_inclusive {
+            a.set_accept(last, true);
+        }
+    }
+    a.finish_state();
+    a
+}
+
+/// TermRangeQuery.toAutomaton: an open bound is inclusive.
+pub fn term_range_automaton(lower: Option<&[u8]>, upper: Option<&[u8]>, include_lower: bool, include_upper: bool) -> Automaton {
+    make_binary_interval(lower, include_lower || lower.is_none(), upper, include_upper || upper.is_none())
 }
 
 /// Automata.makeString over code points.
@@ -1330,6 +1521,41 @@ mod tests {
 
     fn accepts(a: &Automaton, s: &str) -> bool {
         a.accepts_term(s.as_bytes(), false)
+    }
+
+    #[test]
+    fn binary_intervals_accept_the_terms_between_their_bounds() {
+        // every term of up to 3 bytes over a small alphabet, against
+        // bounds drawn from the same set (and open ones)
+        let alphabet = [0u8, 1, b'a', b'b', 255];
+        let mut terms: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut frontier = terms.clone();
+        for _ in 0..3 {
+            let next: Vec<Vec<u8>> =
+                frontier.iter().flat_map(|t| alphabet.iter().map(move |b| [t.as_slice(), &[*b]].concat())).collect();
+            terms.extend(next.iter().cloned());
+            frontier = next;
+        }
+        let bounds: Vec<Option<&[u8]>> = std::iter::once(None).chain(terms.iter().step_by(7).map(|t| Some(t.as_slice()))).collect();
+        for lower in &bounds {
+            for upper in &bounds {
+                for (il, iu) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let a = term_range_automaton(*lower, *upper, il, iu);
+                    assert!(a.num_states() == 0 || a.is_deterministic());
+                    for t in &terms {
+                        let above = match lower {
+                            None => true,
+                            Some(l) => t.as_slice() > *l || (il && t.as_slice() == *l),
+                        };
+                        let below = match upper {
+                            None => true,
+                            Some(u) => t.as_slice() < *u || (iu && t.as_slice() == *u),
+                        };
+                        assert_eq!(a.accepts_term(t, true), above && below, "{lower:?} {il} {upper:?} {iu} {t:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

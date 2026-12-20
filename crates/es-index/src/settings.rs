@@ -748,6 +748,10 @@ pub fn mode_defaults(
         host_name_skipper: mode.logsdb_like()
             && sorted_on(es_data::mapping::HOST_NAME_FIELD)
             && doc_values_skipper_for_host_name(get)?,
+        ts_doc_values_format: match get(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT) {
+            Some(text) => parse_bool_setting(&text)?,
+            None => mode.is_columnar(),
+        },
     })
 }
 

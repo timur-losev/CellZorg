@@ -30,6 +30,7 @@ pub mod documents;
 pub mod dsl;
 pub mod fetch_doc_fields;
 pub mod fetch_fields;
+pub(crate) mod flattened_query;
 pub mod features;
 pub mod field_caps;
 pub mod fs_probe;
