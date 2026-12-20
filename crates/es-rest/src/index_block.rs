@@ -155,7 +155,7 @@ pub fn add_index_block(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let options = IndicesOptions::from_request(req, BLOCK_OPTIONS)?;
     req.finish_prepare()?;
     validate(&expressions, block)?;
-    fail_destructive(node.settings.destructive_requires_name, &expressions)?;
+    fail_destructive(node.destructive_requires_name(), &expressions)?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, false, &expressions)?;
     check_block(&project, block, &names)?;
@@ -200,7 +200,7 @@ pub fn remove_index_block(node: &Node, req: &RestRequest) -> Result<Response, Es
     let options = IndicesOptions::from_request(req, BLOCK_OPTIONS)?;
     req.finish_prepare()?;
     validate(&expressions, block)?;
-    fail_destructive(node.settings.destructive_requires_name, &expressions)?;
+    fail_destructive(node.destructive_requires_name(), &expressions)?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, false, &expressions)?;
     check_block(&project, block, &names)?;

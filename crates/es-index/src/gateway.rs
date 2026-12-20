@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use es_codec::cluster_state::{self, CommitData, DocKind, StateDoc, StateWriter};
-use es_codec::index_metadata::{mapping_sha256, IndexMetadata, INDEX_VERSION_CURRENT, NODE_VERSION_CURRENT};
+use es_codec::index_metadata::{mapping_sha256, IndexMetadata, SettingValue, INDEX_VERSION_CURRENT, NODE_VERSION_CURRENT};
 use es_codec::smile::{self, SmileValue};
 use es_codec::smile_gen::SmileGenerator;
 use es_codec::state_format;
@@ -438,6 +438,70 @@ impl GatewayState {
     /// The global metadata as stored (`meta-data`).
     pub fn global_metadata(&self) -> Option<&SmileValue> {
         self.global.get("meta-data")
+    }
+
+    /// Metadata.persistentSettings: the global metadata's `settings`, as
+    /// Settings.fromXContent reads them (nested objects flatten into dotted
+    /// keys, arrays are list settings, other scalars read as their text).
+    pub fn persistent_settings(&self) -> crate::cluster_settings::FlatSettings {
+        fn walk(prefix: &str, v: &SmileValue, out: &mut crate::cluster_settings::FlatSettings) {
+            let text = |v: &SmileValue| match v {
+                SmileValue::String(s) => Some(s.clone()),
+                SmileValue::Bool(b) => Some(b.to_string()),
+                SmileValue::Int(i) => Some(i.to_string()),
+                SmileValue::Long(l) => Some(l.to_string()),
+                _ => None,
+            };
+            match v {
+                SmileValue::Object(fields) => {
+                    for (k, child) in fields {
+                        let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                        walk(&key, child, out);
+                    }
+                }
+                SmileValue::Array(items) => {
+                    out.insert(prefix.to_string(), SettingValue::List(items.iter().filter_map(text).collect()));
+                }
+                scalar => {
+                    if let Some(t) = text(scalar) {
+                        out.insert(prefix.to_string(), SettingValue::Str(t));
+                    }
+                }
+            }
+        }
+        let mut out = crate::cluster_settings::FlatSettings::new();
+        if let Some(settings) = self.global.get("meta-data").and_then(|m| m.get("settings")) {
+            walk("", settings, &mut out);
+        }
+        out
+    }
+
+    /// Metadata.toXContent (gateway): the persistent settings, flat and
+    /// sorted, follow the coordination metadata, and only when there are
+    /// any.
+    pub(crate) fn set_persistent_settings(&mut self, settings: &crate::cluster_settings::FlatSettings) -> Result<(), BoxErr> {
+        let SmileValue::Object(fields) = meta_data(&mut self.global)? else {
+            return Err("global metadata [meta-data] is not an object".into());
+        };
+        fields.retain(|(k, _)| k != "settings");
+        if settings.is_empty() {
+            return Ok(());
+        }
+        let value = SmileValue::Object(
+            settings
+                .iter()
+                .map(|(k, v)| {
+                    let v = match v {
+                        SettingValue::Str(s) => SmileValue::String(s.clone()),
+                        SettingValue::List(l) => SmileValue::Array(l.iter().map(|s| SmileValue::String(s.clone())).collect()),
+                    };
+                    (k.clone(), v)
+                })
+                .collect(),
+        );
+        let at = fields.iter().position(|(k, _)| k == "cluster_coordination").map_or(0, |i| i + 1);
+        fields.insert(at, ("settings".to_string(), value));
+        Ok(())
     }
 
     /// A cluster custom of the metadata (Metadata.customs), as stored.

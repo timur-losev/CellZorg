@@ -75,8 +75,8 @@ pub struct NodeSettings {
     /// cluster.name (ClusterName.DEFAULT: "elasticsearch")
     pub cluster_name: String,
     /// action.destructive_requires_name (DestructiveOperations.REQUIRES_NAME_SETTING,
-    /// default true). Elasticsearch also updates it through the cluster
-    /// settings API, which this node does not serve yet.
+    /// default true); a value in the cluster settings wins
+    /// (Node::destructive_requires_name)
     pub destructive_requires_name: bool,
     /// action.auto_create_index (AutoCreateIndex.AUTO_CREATE_INDEX_SETTING,
     /// default "true"); dynamic in Elasticsearch, a node setting here
@@ -224,6 +224,16 @@ impl Node {
         out
     }
 
+    /// DestructiveOperations.destructiveRequiresName: the cluster settings'
+    /// value (ClusterSettings.applySettings puts the metadata settings over
+    /// the node's), else the node setting.
+    pub fn destructive_requires_name(&self) -> bool {
+        self.indices
+            .as_ref()
+            .and_then(|i| i.cluster_settings().destructive_requires_name())
+            .unwrap_or(self.settings.destructive_requires_name)
+    }
+
     pub fn indices_service(&self) -> Result<&Arc<IndicesService>, EsException> {
         self.indices
             .as_ref()
@@ -260,7 +270,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
-    "field_caps",
+    "field_caps", "cluster.get_settings", "cluster.put_settings",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -482,6 +492,13 @@ impl Node {
             ("GET", ["_cluster", "state", metric, indices]) => {
                 bind(r, &[("metric", metric), ("indices", indices)]);
                 ("cluster.state", Box::new(|r| crate::cluster_state::cluster_state(self, r)))
+            }
+            // RestClusterGetSettingsAction, RestClusterUpdateSettingsAction
+            ("GET", ["_cluster", "settings"]) => {
+                ("cluster.get_settings", Box::new(|r| crate::cluster_settings::get_cluster_settings(self, r)))
+            }
+            ("PUT", ["_cluster", "settings"]) => {
+                ("cluster.put_settings", Box::new(|r| crate::cluster_settings::put_cluster_settings(self, r)))
             }
             // RestUpdateDesiredNodesAction, RestGetDesiredNodesAction,
             // RestDeleteDesiredNodesAction

@@ -11,6 +11,7 @@
 pub mod aliases;
 pub mod blocks;
 pub mod byte_size;
+pub mod cluster_settings;
 pub mod desired_nodes;
 pub mod engine;
 pub mod errors;

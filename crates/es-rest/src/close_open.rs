@@ -88,7 +88,7 @@ pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     if expressions.is_empty() {
         return Err(EsException::validation(&["index is missing".to_string()]));
     }
-    fail_destructive(node.settings.destructive_requires_name, &expressions)?;
+    fail_destructive(node.destructive_requires_name(), &expressions)?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, false, &expressions)?;
     // TransportCloseIndexAction.checkBlock
@@ -129,7 +129,7 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
     if expressions.is_empty() {
         return Err(EsException::validation(&["index is missing".to_string()]));
     }
-    fail_destructive(node.settings.destructive_requires_name, &expressions)?;
+    fail_destructive(node.destructive_requires_name(), &expressions)?;
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
     // TransportOpenIndexAction.checkBlock

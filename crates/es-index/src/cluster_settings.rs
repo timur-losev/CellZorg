@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/common/settings/SettingsUpdater.java (updateSettings)
+//   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
+//     (updateSettings, isValidDelete, applyDeletes, ARCHIVED_SETTINGS_PREFIX)
+//   server/src/main/java/org/elasticsearch/action/admin/cluster/settings/TransportClusterUpdateSettingsAction.java
+//   server/src/main/java/org/elasticsearch/cluster/metadata/Metadata.java
+//     (settings(): the persistent settings, the transient ones over them)
+//   server/src/main/java/org/elasticsearch/common/settings/Setting.java
+//     (intSetting, boolSetting, enumSetting: their parsers and errors)
+//   server/src/main/java/org/elasticsearch/synonyms/SynonymsManagementAPIService.java (MAX_SYNONYM_RULES_SETTING)
+//   server/src/main/java/org/elasticsearch/action/support/DestructiveOperations.java (REQUIRES_NAME_SETTING)
+//   server/src/main/java/org/elasticsearch/cluster/routing/allocation/decider/EnableAllocationDecider.java
+//     (CLUSTER_ROUTING_ALLOCATION_ENABLE_SETTING, Allocation)
+//   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (SETTING_CLUSTER_MAX_SHARDS_PER_NODE)
+//   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
+//     env/Environment.java (the static node settings named here)
+//
+// The cluster-level settings of the metadata: the persistent ones, which
+// the global metadata document stores, and the transient ones, which live
+// as long as this process. The cluster settings API updates them as
+// SettingsUpdater does. The registry here knows the settings this node
+// honours (MODELLED) and a few static node settings; any other key answers
+// feature_not_supported (DIVERGENCES D-0036), since the default
+// distribution's registry holds x-pack settings this repository may not
+// read, so no name can be called unknown with certainty. Keys already in
+// the persistent settings (an Elasticsearch data path may hold any dynamic
+// setting) are carried through and can be removed.
+
+use std::collections::BTreeMap;
+
+use es_codec::index_metadata::SettingValue;
+
+use crate::errors::EsException;
+use crate::settings::{parse_bool_setting, parse_int_setting, SettingRaw};
+
+/// SynonymsManagementAPIService.MAX_SYNONYM_RULES_SETTING (Dynamic, NodeScope)
+pub const MAX_SYNONYM_RULES: &str = "synonyms.max_synonym_rules";
+/// its default (MAX_SYNONYM_RULES)
+pub const DEFAULT_MAX_SYNONYM_RULES: i64 = 100_000;
+/// DestructiveOperations.REQUIRES_NAME_SETTING (Dynamic, NodeScope)
+pub const DESTRUCTIVE_REQUIRES_NAME: &str = "action.destructive_requires_name";
+/// EnableAllocationDecider.CLUSTER_ROUTING_ALLOCATION_ENABLE_SETTING (Dynamic, NodeScope)
+pub const ALLOCATION_ENABLE: &str = "cluster.routing.allocation.enable";
+/// ShardLimitValidator.SETTING_CLUSTER_MAX_SHARDS_PER_NODE (Dynamic, NodeScope)
+pub const MAX_SHARDS_PER_NODE: &str = "cluster.max_shards_per_node";
+/// its default
+pub const DEFAULT_MAX_SHARDS_PER_NODE: i64 = 1000;
+
+/// The dynamic cluster settings this node honours.
+const MODELLED: [&str; 4] = [MAX_SYNONYM_RULES, DESTRUCTIVE_REQUIRES_NAME, ALLOCATION_ENABLE, MAX_SHARDS_PER_NODE];
+
+/// Static node settings this node knows (Node.NODE_NAME_SETTING,
+/// ClusterName.CLUSTER_NAME_SETTING, Environment.PATH_DATA_SETTING,
+/// Node.NODE_EXTERNAL_ID_SETTING; node.attr. is a prefix setting).
+const STATIC_NODE_SETTINGS: [&str; 4] = ["node.name", "cluster.name", "path.data", "node.external_id"];
+const NODE_ATTR_PREFIX: &str = "node.attr.";
+
+/// AbstractScopedSettings.ARCHIVED_SETTINGS_PREFIX
+const ARCHIVED_SETTINGS_PREFIX: &str = "archived.";
+
+/// Flat settings keys in sorted (TreeMap) order.
+pub type FlatSettings = BTreeMap<String, SettingValue>;
+
+/// EnableAllocationDecider.Allocation
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allocation {
+    All,
+    Primaries,
+    NewPrimaries,
+    None,
+}
+
+/// Setting.enumSetting's parser: Enum.valueOf over the upper-cased text.
+fn parse_allocation(value: &str) -> Result<Allocation, EsException> {
+    match value.to_uppercase().as_str() {
+        "ALL" => Ok(Allocation::All),
+        "PRIMARIES" => Ok(Allocation::Primaries),
+        "NEW_PRIMARIES" => Ok(Allocation::NewPrimaries),
+        "NONE" => Ok(Allocation::None),
+        other => Err(EsException::illegal_argument(format!(
+            "No enum constant org.elasticsearch.cluster.routing.allocation.decider.EnableAllocationDecider.Allocation.{other}"
+        ))),
+    }
+}
+
+/// Setting.get over a modelled setting's text (Setting.validateWithoutDependencies).
+fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
+    match key {
+        MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
+        DESTRUCTIVE_REQUIRES_NAME => parse_bool_setting(text).map(|_| ()),
+        ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
+        _ => unreachable!("not a modelled cluster setting: {key}"),
+    }
+}
+
+pub fn is_modelled(key: &str) -> bool {
+    MODELLED.contains(&key)
+}
+
+/// A static setting this node knows: updating it is refused as
+/// Elasticsearch refuses it.
+fn is_known_static(key: &str) -> bool {
+    STATIC_NODE_SETTINGS.contains(&key) || (key.starts_with(NODE_ATTR_PREFIX) && key.len() > NODE_ATTR_PREFIX.len())
+}
+
+/// Settings.get: a list reads as java.util.List.toString.
+fn text_of(v: &SettingValue) -> String {
+    match v {
+        SettingValue::Str(s) => s.clone(),
+        SettingValue::List(l) => format!("[{}]", l.join(", ")),
+    }
+}
+
+/// Regex.simpleMatch
+fn simple_match(pattern: &str, key: &str) -> bool {
+    crate::glob::glob_match(pattern, key)
+}
+
+/// The metadata's cluster settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClusterSettings {
+    pub persistent: FlatSettings,
+    pub transient: FlatSettings,
+}
+
+impl ClusterSettings {
+    /// Metadata.settings(): a transient value wins over a persistent one.
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.transient.get(key).or_else(|| self.persistent.get(key)).map(text_of)
+    }
+
+    /// The effective value of a modelled int setting (its default when the
+    /// metadata does not set it; values in the metadata passed validation).
+    fn int_value(&self, key: &str, default: i64) -> i64 {
+        self.get(key).and_then(|t| parse_int_setting(&t, 1, i32::MAX as i64, key).ok()).unwrap_or(default)
+    }
+
+    pub fn max_synonym_rules(&self) -> i64 {
+        self.int_value(MAX_SYNONYM_RULES, DEFAULT_MAX_SYNONYM_RULES)
+    }
+
+    pub fn max_shards_per_node(&self) -> i64 {
+        self.int_value(MAX_SHARDS_PER_NODE, DEFAULT_MAX_SHARDS_PER_NODE)
+    }
+
+    pub fn allocation_enable(&self) -> Allocation {
+        self.get(ALLOCATION_ENABLE).and_then(|t| parse_allocation(&t).ok()).unwrap_or(Allocation::All)
+    }
+
+    /// action.destructive_requires_name when the metadata sets it (the
+    /// node setting applies otherwise: ClusterSettings.applySettings puts
+    /// the metadata settings over the node's).
+    pub fn destructive_requires_name(&self) -> Option<bool> {
+        self.get(DESTRUCTIVE_REQUIRES_NAME).and_then(|t| parse_bool_setting(&t).ok())
+    }
+}
+
+/// The settings an update applied, and whether the metadata changed.
+#[derive(Debug, Clone, Default)]
+pub struct ClusterSettingsUpdate {
+    pub transient_updates: FlatSettings,
+    pub persistent_updates: FlatSettings,
+    pub changed: bool,
+    pub settings: ClusterSettings,
+}
+
+fn to_value(raw: &SettingRaw) -> Option<SettingValue> {
+    match raw {
+        SettingRaw::Str(s) => Some(SettingValue::Str(s.clone())),
+        SettingRaw::List(l) => Some(SettingValue::List(l.clone())),
+        SettingRaw::Null => None,
+    }
+}
+
+/// AbstractScopedSettings.isValidDelete(key, onlyDynamic = true) over the
+/// target: a modelled (dynamic, not final) setting, an archived one, or a
+/// setting the metadata already holds (only dynamic settings get there).
+fn is_valid_delete(key: &str, target: &FlatSettings) -> bool {
+    is_modelled(key) || key.starts_with(ARCHIVED_SETTINGS_PREFIX) || target.contains_key(key)
+}
+
+/// AbstractScopedSettings.updateSettings(toApply, target, updates, type,
+/// onlyDynamic = true): whether the target changed.
+fn update_scope(
+    to_apply: &BTreeMap<String, SettingRaw>,
+    target: &mut FlatSettings,
+    updates: &mut FlatSettings,
+    scope: &str,
+) -> Result<bool, EsException> {
+    let mut changed = false;
+    let mut to_remove = Vec::new();
+    let mut builder = FlatSettings::new();
+    for (key, raw) in to_apply {
+        let is_delete = matches!(raw, SettingRaw::Null);
+        if is_delete && (is_valid_delete(key, target) || key.ends_with('*')) {
+            // accepted deletes: the wildcard expressions are resolved below
+            to_remove.push(key.clone());
+        } else if is_known_static(key) {
+            return Err(EsException::illegal_argument(format!("{scope} setting [{key}], not dynamically updateable")));
+        } else if !is_modelled(key) {
+            return Err(EsException::not_supported(format!("the {scope} cluster setting [{key}] is not supported yet")));
+        } else {
+            let value = to_value(raw).expect("a modelled setting's null is a valid delete");
+            validate_value(key, &text_of(&value))?;
+            changed |= target.get(key) != Some(&value);
+            builder.insert(key.clone(), value.clone());
+            updates.insert(key.clone(), value);
+        }
+    }
+    // applyDeletes: each expression removes the target's keys it matches
+    for pattern in &to_remove {
+        let keys: Vec<String> = target.keys().filter(|k| simple_match(pattern, k)).cloned().collect();
+        for k in keys {
+            if is_valid_delete(&k, target) {
+                target.remove(&k);
+                changed = true;
+            }
+        }
+    }
+    target.extend(builder);
+    Ok(changed)
+}
+
+/// SettingsUpdater.updateSettings: the transient settings, then the
+/// persistent ones.
+pub fn update(
+    current: &ClusterSettings,
+    transient_to_apply: &BTreeMap<String, SettingRaw>,
+    persistent_to_apply: &BTreeMap<String, SettingRaw>,
+) -> Result<ClusterSettingsUpdate, EsException> {
+    let mut out = ClusterSettingsUpdate { settings: current.clone(), ..Default::default() };
+    out.changed |= update_scope(transient_to_apply, &mut out.settings.transient, &mut out.transient_updates, "transient")?;
+    out.changed |= update_scope(persistent_to_apply, &mut out.settings.persistent, &mut out.persistent_updates, "persistent")?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, SettingRaw> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.map(|s| SettingRaw::Str(s.to_string())).unwrap_or(SettingRaw::Null)))
+            .collect()
+    }
+
+    #[test]
+    fn updates_and_resets_like_the_settings_updater() {
+        let none = BTreeMap::new();
+        let u = update(&ClusterSettings::default(), &none, &raw(&[(MAX_SYNONYM_RULES, Some("3"))])).unwrap();
+        assert!(u.changed);
+        assert_eq!(u.settings.max_synonym_rules(), 3);
+        assert_eq!(u.persistent_updates.len(), 1);
+        // the same value again changes nothing but is still reported
+        let again = update(&u.settings, &none, &raw(&[(MAX_SYNONYM_RULES, Some("3"))])).unwrap();
+        assert!(!again.changed);
+        assert_eq!(again.persistent_updates.len(), 1);
+        // a transient value wins
+        let t = update(&u.settings, &raw(&[(MAX_SYNONYM_RULES, Some("5"))]), &none).unwrap();
+        assert_eq!(t.settings.max_synonym_rules(), 5);
+        // a wildcard delete runs before the request's own puts
+        let w = update(&t.settings, &none, &raw(&[("synonyms.*", None), (MAX_SHARDS_PER_NODE, Some("7"))])).unwrap();
+        assert_eq!(w.settings.persistent.len(), 1);
+        assert_eq!(w.settings.max_shards_per_node(), 7);
+        assert_eq!(w.settings.max_synonym_rules(), 5);
+    }
+
+    #[test]
+    fn refuses_like_the_setting_definitions() {
+        let none = BTreeMap::new();
+        let e = update(&ClusterSettings::default(), &none, &raw(&[(MAX_SYNONYM_RULES, Some("0"))])).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [0] for setting [synonyms.max_synonym_rules] must be >= 1");
+        let e = update(&ClusterSettings::default(), &none, &raw(&[(ALLOCATION_ENABLE, Some("bogus"))])).unwrap_err();
+        assert!(e.reason.ends_with("EnableAllocationDecider.Allocation.BOGUS"));
+        let e = update(&ClusterSettings::default(), &none, &raw(&[("node.name", Some("x"))])).unwrap_err();
+        assert_eq!(e.reason, "persistent setting [node.name], not dynamically updateable");
+        let e = update(&ClusterSettings::default(), &raw(&[("foo.bar", None)]), &none).unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
+        let ok = update(&ClusterSettings::default(), &none, &raw(&[("archived.foo", None)])).unwrap();
+        assert!(!ok.changed);
+        assert_eq!(parse_allocation("New_Primaries").unwrap(), Allocation::NewPrimaries);
+    }
+}

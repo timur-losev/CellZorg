@@ -265,7 +265,7 @@ pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     if expressions.is_empty() {
         return Err(EsException::validation(&["index / indices is missing".to_string()]));
     }
-    fail_destructive(node.settings.destructive_requires_name, &expressions)?;
+    fail_destructive(node.destructive_requires_name(), &expressions)?;
     // masterOperation: concreteIndices against the cluster state
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, false, &expressions)?;

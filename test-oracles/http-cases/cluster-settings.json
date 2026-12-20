@@ -1,0 +1,977 @@
+[
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "compare": false,
+  "body": {
+   "persistent": {
+    "*": null
+   },
+   "transient": {
+    "*": null
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-3",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings=true&settings_filter=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?local=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?local=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?include_defaults=false"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?include_defaults=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?master_timeout=10s"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?master_timeout=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?timeout=10s"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?human"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings=bogus"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 3
+   },
+   "transient": {
+    "action": {
+     "destructive_requires_name": false
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?settings_filter=synonyms.*"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?settings_filter=action.destructive_requires_name,x&flat_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 3
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?flat_settings=true",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": "3"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?flat_settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": "+5",
+    "cluster.routing.allocation.enable": "New_Primaries"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster": {
+     "routing.allocation.enable": "primaries",
+     "max_shards_per_node": 1000
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?settings_filter=cluster.*",
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "all"
+   },
+   "transient": {
+    "cluster.routing.allocation.enable": "none"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?flat_settings=bogus",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 4
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?timeout=10s&master_timeout=1m",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 9
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?timeout=0",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 9
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?timeout=bogus",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 9
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?master_timeout=bogus",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 9
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?bogus=1",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 9
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": -1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": -1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": ""
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": ""
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 1.5
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 1.5
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 3000000000
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 3000000000
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "cluster.max_shards_per_node": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": "1k"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "cluster.max_shards_per_node": "1k"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "bogus"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "cluster.routing.allocation.enable": "bogus"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": ""
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "cluster.routing.allocation.enable": ""
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": true
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "cluster.routing.allocation.enable": true
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "action.destructive_requires_name": "yes"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "action.destructive_requires_name": "yes"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "action.destructive_requires_name": "TRUE"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "action.destructive_requires_name": "TRUE"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "action.destructive_requires_name": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "action.destructive_requires_name": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "node.name": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "node.name": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "node.name": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "node.name": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.name": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "cluster.name": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "path.data": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "path.data": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "node.attr.testattr": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "node.attr.testattr": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": 0,
+    "cluster.max_shards_per_node": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "synonyms.max_synonym_rules": 0,
+    "cluster.max_shards_per_node": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": 0
+   },
+   "transient": {
+    "synonyms.max_synonym_rules": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {},
+   "transient": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "settings": {
+    "synonyms.max_synonym_rules": 3
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "a": {}
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "raw": "5"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "raw": "[]"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": 5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": 3000000000
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": 99999999999999999999
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": 1.5
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": "x",
+   "persistent": null
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "synonyms.max_synonym_rules": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "archived.foo": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "archived.*": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.*": null,
+    "cluster.max_shards_per_node": 7
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "*": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.*": null
+   },
+   "transient": {
+    "cluster.*": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "nope.*": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs-1",
+  "compare": false,
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "action.destructive_requires_name": true
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-*"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs-*/_close"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs-*/_block/write"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "action.destructive_requires_name": false
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-*"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "action.destructive_requires_name": null
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-*"
+ },
+ {
+  "method": "HEAD",
+  "path": "/zz-cs-1"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": 1
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs-2",
+  "body": {
+   "settings": {
+    "number_of_shards": 2000,
+    "number_of_replicas": 0
+   }
+  },
+  "mask": [
+   "currently has \\[\\d+\\]"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": 3000
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs-2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1025,
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "compare": false,
+  "body": {
+   "persistent": {
+    "*": null
+   },
+   "transient": {
+    "*": null
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs-3",
+  "compare": false
+ }
+]

@@ -1,0 +1,69 @@
+[
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "compare": false,
+  "body": {
+   "persistent": {
+    "*": null
+   },
+   "transient": {
+    "*": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "foo.bar": 1,
+    "synonyms.max_synonym_rules": 0
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "foo.bar": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "indices.recovery.max_bytes_per_sec": "50mb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "search.allow_expensive_queries": false
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?include_defaults=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "compare": false,
+  "body": {
+   "persistent": {
+    "*": null
+   },
+   "transient": {
+    "*": null
+   }
+  }
+ }
+]

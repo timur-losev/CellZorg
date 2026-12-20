@@ -15,6 +15,7 @@ pub mod aliases;
 pub mod auto_create;
 pub mod can_match;
 pub mod close_open;
+pub mod cluster_settings;
 pub mod cluster_state;
 pub mod desired_nodes;
 pub mod documents;

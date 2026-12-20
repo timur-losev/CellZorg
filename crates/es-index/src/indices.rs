@@ -88,6 +88,7 @@ use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
 
 use crate::blocks::ClusterBlock;
+use crate::cluster_settings::{Allocation, ClusterSettings, ClusterSettingsUpdate, ALLOCATION_ENABLE};
 use crate::aliases::{
     apply_alias_actions, check_new_index_aliases, check_not_system_name, validate_alias, validate_project, AliasAction,
     AliasHolder, AliasProject,
@@ -129,10 +130,6 @@ const TRANSLOG_RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 /// IndexService.GLOBAL_CHECKPOINT_SYNC_INTERVAL_SETTING default (the
 /// setting is registered in tests only)
 const GLOBAL_CHECKPOINT_SYNC_INTERVAL: Duration = Duration::from_secs(30);
-/// ShardLimitValidator.SETTING_CLUSTER_MAX_SHARDS_PER_NODE default (a
-/// dynamic cluster setting in Elasticsearch; the cluster settings API is
-/// not served here)
-const MAX_SHARDS_PER_NODE: i64 = 1000;
 /// ReferenceDocs.MAX_SHARDS_PER_NODE as a 9.6 release renders it
 const MAX_SHARDS_PER_NODE_DOCS: &str =
     "https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards?version=9.6#troubleshooting-max-shards-open";
@@ -1091,6 +1088,9 @@ pub struct IndicesService {
     /// the persisted cluster state; its lock serialises creation and
     /// deletion (the master's cluster-state update thread)
     pub(crate) gateway: Mutex<GatewayState>,
+    /// the metadata's cluster settings (the persistent ones are the
+    /// gateway's too); written under the gateway lock
+    cluster_settings: RwLock<ClusterSettings>,
     stopped: AtomicBool,
 }
 
@@ -1247,15 +1247,46 @@ impl IndicesService {
         }
         let owned: Vec<IndexMetadata> = map.values().map(|s| s.metadata()).collect();
         let oldest = gateway.oldest_index_version(&owned);
+        let cluster_settings = ClusterSettings { persistent: gateway.persistent_settings(), transient: Default::default() };
+        for key in cluster_settings.persistent.keys().filter(|k| !crate::cluster_settings::is_modelled(k)) {
+            eprintln!("persistent cluster setting [{key}] is kept in the cluster state but not applied by this node");
+        }
         let svc = IndicesService {
             env,
             foreign,
             indices: RwLock::new(map),
             gateway: Mutex::new(gateway),
+            cluster_settings: RwLock::new(cluster_settings),
             stopped: AtomicBool::new(false),
         };
         svc.write_node_metadata(oldest)?;
         Ok(Arc::new(svc))
+    }
+
+    /// The metadata's cluster settings.
+    pub fn cluster_settings(&self) -> ClusterSettings {
+        self.cluster_settings.read().unwrap().clone()
+    }
+
+    /// TransportClusterUpdateSettingsAction: the update task (SettingsUpdater),
+    /// and the state it publishes when the settings changed (an update that
+    /// changes nothing publishes nothing). The reroute that follows a change
+    /// moves no shard here: every primary is on this node and no replica
+    /// can be.
+    pub fn update_cluster_settings(
+        &self,
+        transient: &BTreeMap<String, crate::settings::SettingRaw>,
+        persistent: &BTreeMap<String, crate::settings::SettingRaw>,
+    ) -> Result<ClusterSettingsUpdate, EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let update = crate::cluster_settings::update(&self.cluster_settings(), transient, persistent)?;
+        if update.changed {
+            let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
+            gateway.set_persistent_settings(&update.settings.persistent).map_err(publish_failed)?;
+            gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
+            *self.cluster_settings.write().unwrap() = update.settings.clone();
+        }
+        Ok(update)
     }
 
     pub fn node_id(&self) -> &str {
@@ -1368,7 +1399,7 @@ impl IndicesService {
     }
 
     /// ShardLimitValidator.validateShardLimit for a new index: the normal
-    /// group's cluster.max_shards_per_node (1000) times the one data node.
+    /// group's cluster.max_shards_per_node times the one data node.
     /// The frozen group has no frozen node here, so it never limits.
     fn validate_shard_limit(&self, shards: u32, replicas: u32) -> Result<(), EsException> {
         self.validate_new_shards(shards as i64 * (1 + replicas as i64))
@@ -1380,7 +1411,7 @@ impl IndicesService {
         if new_shards <= 0 {
             return Ok(());
         }
-        let max_shards_in_cluster = MAX_SHARDS_PER_NODE;
+        let max_shards_in_cluster = self.cluster_settings().max_shards_per_node();
         let current = self.total_open_shards();
         if current + new_shards > max_shards_in_cluster {
             return Err(EsException::validation_base(&[format!(
@@ -1667,6 +1698,14 @@ impl IndicesService {
         // ProjectMetadata.withAddedIndex
         check_new_index_aliases(&meta, |n| self.get(n).is_some() || self.foreign.contains_key(n), &streams)?;
         validate_project(&self.alias_holders(&self.owned_metadata(Some(&meta), &[])), &streams)?;
+        // EnableAllocationDecider: under `none` the new primaries (an empty
+        // store each) stay unassigned, which this node does not model
+        if self.cluster_settings().allocation_enable() == Allocation::None {
+            return Err(EsException::not_supported(format!(
+                "creating index [{}] while [{ALLOCATION_ENABLE}] is [none] is not supported yet: its primaries would stay unassigned",
+                req.name
+            )));
+        }
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // the master publishes the new index (3) before any shard exists
