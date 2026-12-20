@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit a779e85 (YAML run 64), with the `match_only_text` field type (indexing, fetching, term vectors and field capabilities; its queries are not ported yet) and the synonyms management APIs (synonym sets and rules kept in the `.synonyms` system index, and the feature state reset). Since then, index statistics (`GET /_stats`: the shards' indexing, get, search, refresh, flush, merge and bulk counters, and their document, segment, store and translog figures, per shard, index and cluster) are in, which run 65 will count, and the cat APIs for aliases, document counts, health, templates, indices and shards, which run 66 will count.*
+*Last updated 2026-12-20, at commit 610773c (YAML run 65), with index statistics (`GET /_stats`: the shards' indexing, get, search, refresh, flush, merge and bulk counters, and their document, segment, store and translog figures, per shard, index and cluster). Since then, the cat APIs for aliases, document counts, health, templates, indices and shards are in, which run 66 will count.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,166 of 2,595 (44.9%)**, run on d19faf2 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,210 of 2,595 (46.6%)**, run on 205b64e against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -82,6 +82,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | translog index settings | 1113 (42.9%) |
 | 2026-12-20 | cluster settings API | 1116 (43.0%) |
 | 2026-12-20 | `match_only_text` and synonyms management APIs | 1166 (44.9%) |
+| 2026-12-20 | index statistics | 1210 (46.6%) |
 
 ## Milestones
 
