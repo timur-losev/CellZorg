@@ -5,10 +5,10 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   rest/action/document/RestTermVectorsAction.java (readURIParameters)
 //   rest/action/document/RestMultiTermVectorsAction.java
-//   action/termvectors/TermVectorsRequest.java (parseRequest, validate)
+//   action/termvectors/TermVectorsRequest.java (parseRequest, validate, setSplitShardCountSummary)
 //   action/termvectors/MultiTermVectorsRequest.java (add, validate)
 //   action/termvectors/TransportTermVectorsAction.java (shards, resolveRequest)
-//   action/termvectors/TransportMultiTermVectorsAction.java (executeOnce)
+//   action/termvectors/TransportMultiTermVectorsAction.java (executeOnce; RoutingMissingException items)
 //   action/termvectors/TransportShardMultiTermsVectorAction.java (shardOperation)
 //   action/termvectors/TermVectorsWriter.java, TermVectorsFields.java
 //   action/termvectors/TermVectorsResponse.java, MultiTermVectorsResponse.java
@@ -519,7 +519,13 @@ pub fn term_vectors(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     // shards(): an artificial document without routing goes to the first
     // shard (OperationRouting.searchShards, sorted by shard id)
     let shard = match (&r.doc, &r.routing) {
-        (Some(_), None) => 0,
+        (Some(_), None) => {
+            // TermVectorsRequest.setSplitShardCountSummary then runs
+            // IndexRouting.getShard over the counter's id: a required
+            // _routing refuses the artificial document
+            svc.check_routing_required(r.id.as_deref().expect("assigned"), None)?;
+            0
+        }
         _ => svc.id_shard(r.id.as_deref().expect("validated"), r.routing.as_deref())?,
     };
     let body = shard_term_vectors(&svc, shard, &r)?;
@@ -652,8 +658,11 @@ fn multi_item(node: &Node, r: &mut TvRequest, index: &str, id: &str) -> Result<S
     let (svc, routing) = resolve_get_index(node, index, r.routing.clone()).map_err(|e| (index.to_string(), e))?;
     r.routing = routing;
     slice_requirement(r, index, "mtermvectors request").map_err(|e| (index.to_string(), e))?;
-    let shard = svc.id_shard(id, r.routing.as_deref()).map_err(|e| (index.to_string(), e))?;
     let concrete = svc.name().to_string();
+    // OperationRouting.shardId: a RoutingMissingException names the
+    // concrete index (an artificial document's counter id included)
+    svc.check_routing_required(id, r.routing.as_deref()).map_err(|e| (concrete.clone(), e))?;
+    let shard = svc.id_shard(id, r.routing.as_deref()).map_err(|e| (index.to_string(), e))?;
     read_block(&svc).map_err(|e| (concrete.clone(), e))?;
     shard_term_vectors(&svc, shard, r).map_err(|e| (concrete, e))
 }

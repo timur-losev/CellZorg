@@ -38,6 +38,10 @@
 //   server/src/main/java/org/elasticsearch/action/UnavailableShardsException.java (buildMessage)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkShardRequest.java (toString)
 //   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java (toString), DeleteRequest.java (toString)
+//   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java, DeleteRequest.java,
+//     update/UpdateRequest.java (routing: an empty routing is none)
+//   server/src/main/java/org/elasticsearch/action/bulk/BulkOperation.java (a missing required routing
+//     fails the item under the index as requested)
 //   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java
 //     (checkRequestBlock: READ)
 //   server/src/main/java/org/elasticsearch/action/support/WriteRequest.java (RefreshPolicy.parse)
@@ -632,7 +636,10 @@ pub fn execute_writes(
     // shard requests: (service, shard id, [(item position, item, generated
     // timestamp, the index as requested)])
     let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64, String)>)> = Vec::new();
-    for item in items {
+    for mut item in items {
+        // IndexRequest, DeleteRequest and UpdateRequest.routing: an empty
+        // routing is none
+        item.routing = item.routing.filter(|r| !r.is_empty());
         let pos = outcomes.len();
         let fail = |item: &WriteItem, e: EsException| ItemOutcome {
             op: item.op_name(),
@@ -742,7 +749,6 @@ pub fn execute_writes(
         };
         outcomes.push(None);
         // IndexRequest.autoGenerateId
-        let mut item = item;
         // the shard request answers for the concrete index, with the
         // routing an alias may have set; a failure of the whole shard
         // request names the index as requested (BulkItemRequest.index())
@@ -763,7 +769,22 @@ pub fn execute_writes(
                     // autoGenerateTimeBasedId in a logsdb index
                     item.id = Some(if svc.uses_time_based_ids() { base64_k_ordered_uuid() } else { base64_uuid() });
                 }
-                svc.shard_for(item.id.as_deref().expect("assigned"), item.routing.as_deref())
+                // indexShard / updateShard / deleteShard check a required
+                // _routing; BulkOperation names the index as requested
+                let id = item.id.as_deref().expect("assigned");
+                if let Err(e) = svc.check_routing_required(id, item.routing.as_deref()) {
+                    outcomes[pos] = Some(ItemOutcome {
+                        op: item.op_name(),
+                        index: requested,
+                        id: item.id.clone(),
+                        routing: item.routing.clone(),
+                        result: Err(e),
+                        forced_refresh: false,
+                        get: None,
+                    });
+                    continue;
+                }
+                svc.shard_for(id, item.routing.as_deref())
             }
         };
         match groups.iter_mut().find(|(s, id, _)| Arc::ptr_eq(s, &svc) && *id == shard) {

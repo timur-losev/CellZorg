@@ -5,7 +5,7 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   rest/action/document/RestMultiGetAction.java
 //   action/get/MultiGetRequest.java (add, parseDocuments, parseIds, validate)
-//   action/get/TransportMultiGetAction.java (executeOnce)
+//   action/get/TransportMultiGetAction.java (executeOnce; RoutingMissingException items)
 //   action/get/TransportShardMultiGetAction.java (per-item failures)
 //   action/get/MultiGetResponse.java (toXContentChunked)
 //   index/SliceIndexing.java (validateUserSliceValue, validateSliceRoutingRequirement)
@@ -436,6 +436,9 @@ fn get_item(
         return Err((index.to_string(), e));
     }
     let concrete = svc.name().to_string();
+    // OperationRouting.shardId: a RoutingMissingException names the
+    // concrete index
+    svc.check_routing_required(id, routing.as_deref()).map_err(|e| (concrete.clone(), e))?;
     // the shard request: TransportShardMultiGetAction.checkRequestBlock
     read_block(&svc).map_err(|e| (concrete.clone(), e))?;
     let shard = || {

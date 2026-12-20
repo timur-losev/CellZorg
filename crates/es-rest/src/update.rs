@@ -16,7 +16,8 @@
 //   server/src/main/java/org/elasticsearch/common/xcontent/XContentHelper.java (update, convertToMap)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java, Engine.java
 //     (get with if_seq_no / if_primary_term)
-//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource.updateShard)
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource.updateShard,
+//     IdAndRoutingOnly.updateShard: checkRoutingRequired)
 //
 // The update API: POST /{index}/_update/{id}. A partial document merges
 // into the stored source (XContentHelper.update), which is written back
@@ -302,7 +303,9 @@ fn copy_structure(n: &JNode) -> Vec<u8> {
 /// RestUpdateAction.prepareRequest, then the transport action.
 pub fn update_document(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let mut r = UpdateRequest::new(req.param("index").unwrap_or_default(), req.param("id").unwrap_or_default());
-    r.routing = parse_routing(req)?;
+    // UpdateRequest.routing and the doc's IndexRequest.routing: an empty
+    // routing is none
+    r.routing = parse_routing(req)?.filter(|r| !r.is_empty());
     r.doc_routing = r.routing.clone();
     let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
@@ -369,8 +372,10 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait: &Act
     if let Some(e) = index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
         return Err(e);
     }
-    // shards(): IndexRouting.updateShard (a time_series index takes none)
+    // shards(): IndexRouting.updateShard (a time_series index takes none;
+    // a required _routing must be given)
     svc.check_update_routing()?;
+    svc.check_routing_required(&r.id, r.routing.as_deref())?;
     let mut retry_count = 0;
     loop {
         match shard_operation(node, &r, &svc, refresh, wait) {

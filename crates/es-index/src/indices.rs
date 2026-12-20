@@ -39,7 +39,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (metadata field
 //     mappers first: fields and objects defined more than once), DocumentMapper.java (validate)
 //   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource:
-//     getShard, updateShard, collectSearchShards, error; shouldUseTimeBasedId)
+//     getShard, updateShard, collectSearchShards, error; shouldUseTimeBasedId;
+//     IdAndRoutingOnly.checkRoutingRequired)
+//   server/src/main/java/org/elasticsearch/action/RoutingMissingException.java
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (LOGSDB.getDefaultMapping)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
@@ -574,9 +576,22 @@ impl IndexService {
 
     /// IndexRouting.getShard / deleteShard: the shard of the document an
     /// operation names by id (a time_series index: the routing hash the id
-    /// carries; an invalid id is not found).
+    /// carries; an invalid id is not found), routing checked against a
+    /// required _routing first.
     pub fn id_shard(&self, id: &str, routing: Option<&str>) -> Result<u32, EsException> {
+        self.check_routing_required(id, routing)?;
         self.routing.id_shard(&self.name, id, routing)
+    }
+
+    /// IndexRouting.IdAndRoutingOnly.checkRoutingRequired: an index whose
+    /// mapping requires _routing refuses an operation by id without one
+    /// (RoutingMissingException; a time_series index never requires it).
+    pub fn check_routing_required(&self, id: &str, routing: Option<&str>) -> Result<(), EsException> {
+        if routing.is_none() && self.mapping().metadata.routing_required() {
+            return Err(EsException::new("routing_missing_exception", format!("routing is required for [{}]/[{id}]", self.name), 400)
+                .with_index(&self.name, "_na_"));
+        }
+        Ok(())
     }
 
     /// The shard of a time_series document whose routing fields hash to
@@ -2317,16 +2332,12 @@ pub(crate) fn check_new_mapping(
 }
 
 /// The metadata mapper parameters this node does not honour yet: a
-/// disabled or filtered _source, a required _routing (which only a
-/// time_series index refuses).
+/// disabled or filtered _source.
 pub(crate) fn check_metadata_supported(mapping: &Mapping) -> Result<(), EsException> {
     if mapping.metadata.source.as_ref().is_some_and(|p| !p.is_default()) {
         return Err(EsException::not_supported(
             "metadata field [_source] with [enabled: false], [includes] or [excludes] is not supported yet",
         ));
-    }
-    if mapping.metadata.routing_required() {
-        return Err(EsException::not_supported("metadata field [_routing] with [required: true] is not supported yet"));
     }
     Ok(())
 }
