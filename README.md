@@ -21,11 +21,12 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 2634854 (YAML run 59), with term vectors: the `term_vector` mapping parameter, the Lucene90 term vectors files (byte-identical to Elasticsearch's at flush, merge and index sort), and the `_termvectors` and `_mtermvectors` APIs. Since then, index creation and document writes wait for active shard copies as Elasticsearch does on one node, and a mapping's required `_routing` is enforced; runs 60 and 61 will count them.*
+*Last updated 2026-12-20, at commit 64b4f93 (YAML run 60), with waiting for active shard copies: index creation and document writes wait for them as Elasticsearch does on one node, where only primaries start. Since then, a mapping's required `_routing` is enforced; run 61 will count it.*
+
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,099 of 2,595 (42.4%)**, run on 551873c against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,107 of 2,595 (42.7%)**, run on 66496fc against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 122,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -75,6 +76,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | desired nodes | 1072 (41.3%) |
 | 2026-12-20 | field capabilities | 1096 (42.2%) |
 | 2026-12-20 | term vectors | 1099 (42.4%) |
+| 2026-12-20 | waiting for active shard copies | 1107 (42.7%) |
 
 ## Milestones
 
