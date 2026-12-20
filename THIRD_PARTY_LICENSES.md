@@ -17,6 +17,16 @@ https://www.apache.org/licenses/LICENSE-2.0
 
 Apache Lucene is a trademark of The Apache Software Foundation.
 
+The Levenshtein automata tables in `crates/core-codec-lucene/src/levenshtein.rs`
+are copied from Lucene's `Lev1ParametricDescription.java`,
+`Lev1TParametricDescription.java`, `Lev2ParametricDescription.java` and
+`Lev2TParametricDescription.java`. Lucene's NOTICE.txt states for them: the
+levenshtein automata tables (under core/src/java/org/apache/lucene/util/automaton)
+were automatically generated with the moman/finenight FSA library, created by
+Jean-Philippe Barrette-LaPierre. This library is available under an MIT license,
+see http://sites.google.com/site/rrettesite/moman and
+http://bitbucket.org/jpbarrette/moman/overview/
+
 ## Guava (via Elasticsearch)
 
 `crates/es-data/src/inet.rs` is derived from Elasticsearch's

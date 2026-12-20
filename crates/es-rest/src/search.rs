@@ -168,6 +168,12 @@ fn internal(e: impl std::fmt::Display) -> EsException {
     EsException::internal(e.to_string())
 }
 
+/// A failure of the search runtime running `query`: an interval rule's
+/// expansion limit as Elasticsearch reports it, anything else internal.
+fn search_failure(query: &Query) -> impl Fn(core_codec_lucene::reader::BoxErr) -> EsException + '_ {
+    move |e| crate::intervals_query::search_failure(e.as_ref(), query).unwrap_or_else(|| internal(e))
+}
+
 type Kinds = dsl::FieldMap;
 
 /// A concrete index a search reaches.
@@ -1097,11 +1103,11 @@ impl Node {
                     }
                 }
             } else {
-                total = count(&mut reader, query).map_err(internal)?;
+                total = count(&mut reader, query).map_err(search_failure(query))?;
                 aggs = if specs.is_empty() {
                     None
                 } else {
-                    let matching = matching_docs(&mut reader, query).map_err(internal)?;
+                    let matching = matching_docs(&mut reader, query).map_err(search_failure(query))?;
                     let types = dsl::FieldTypes::Mapping(kinds);
                     Some(crate::aggs::collect(&reader, &matching, &specs, &types, query.rewrites_to_match_all()).map_err(dsl_exception)?)
                 };
@@ -1110,11 +1116,11 @@ impl Node {
                         Some(sort) => {
                             // the comparators exist once the top-docs collector does
                             sort.check_missing()?;
-                            let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(internal)?;
+                            let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
                             max_score = all.first().map(|h| h.score);
                             sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
                         }
-                        None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(internal)?,
+                        None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
                     }
                 }
             }
@@ -1123,7 +1129,7 @@ impl Node {
             let mut named_scores = Vec::new();
             if is_search && from + size > 0 {
                 for (name, q) in &named {
-                    named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(internal)?));
+                    named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
             }
             Ok(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early })

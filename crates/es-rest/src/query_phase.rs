@@ -209,7 +209,10 @@ pub(crate) fn collect(
             }
         }
     }
-    let matches = live_matches_by_leaf(reader, query, sim).map_err(|e| EsException::new("exception", e.to_string(), 500))?;
+    let matches = live_matches_by_leaf(reader, query, sim).map_err(|e| {
+        crate::intervals_query::search_failure(e.as_ref(), query)
+            .unwrap_or_else(|| EsException::new("exception", e.to_string(), 500))
+    })?;
     let shortcut_total = shortcut.then(|| matches.iter().map(Vec::len).sum());
     let mut leaves = Vec::with_capacity(matches.len());
     let mut collected: i64 = 0;

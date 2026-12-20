@@ -20,6 +20,8 @@
 //   lucene/core/src/java/org/apache/lucene/util/QueryBuilder.java (newGraphSynonymQuery)
 //   lucene/core/src/java/org/apache/lucene/search/IndexSearcher.java (search:
 //     the leaves in order, each collected in docID order)
+//   lucene/queries/src/java/org/apache/lucene/queries/intervals/{IntervalQuery,
+//     IntervalScorer}.java (the iterators and the scoring live in intervals.rs)
 //
 // Search runtime over IndexReader leaves:
 // - TermQuery scored with BM25 (k1 1.2, b 0.75) using corpus-wide stats
@@ -50,6 +52,8 @@
 //   MUST+SHOULD combined with an f32 add (ReqOptSumScorer); MUST_NOT excludes.
 // - ToParentBlockJoinQuery: each child match joins the next parent of its
 //   block, the parent scoring its children per the ScoreMode.
+// - IntervalQuery: the docs with an interval of the source, scored by the
+//   saturation function (pivot 1) of IntervalScorer's sloppy frequency.
 // Every entry point first rewrites the query (rewrite.rs), as IndexSearcher
 // does before it builds a weight.
 // Top-k by (score desc, global docID asc). Scores are bit-equal to Lucene.
@@ -209,6 +213,10 @@ pub enum Query {
     /// FieldExistsQuery for the whole long range, nothing when lo > hi,
     /// the skippers' global bounds) match the same docs.
     SortedNumericRange { field: String, lo: i64, hi: i64 },
+    /// IntervalQuery(field, source) with the default saturation score
+    /// function (pivot 1): the docs with at least one interval, scored
+    /// `boost * (1 - 1 / (1 + freq))` from IntervalScorer's sloppy freq
+    Intervals { field: String, source: Arc<crate::intervals::IntervalsSource> },
 }
 
 /// Which doc values a `Query::DocValues` accepts.
@@ -540,7 +548,8 @@ fn build_scorers(
         | Query::Rewrite(_)
         | Query::Automaton { .. }
         | Query::DocValues { .. }
-        | Query::SortedNumericRange { .. } => {}
+        | Query::SortedNumericRange { .. }
+        | Query::Intervals { .. } => {}
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
         Query::Bool { must, should, must_not, filter } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
@@ -895,6 +904,12 @@ fn eval_leaf(
                 }
             }
             Ok(out)
+        }
+        // IntervalWeight: an IntervalScorer over the source's iterator
+        // (no corpus statistics); deleted docs are filtered by the callers
+        Query::Intervals { field, source } => {
+            let mut leaf = crate::intervals::SegmentLeaf::new(seg);
+            crate::intervals::score_leaf(&mut leaf, field, source, boost)
         }
         Query::LongRange { field, lo, hi } => range_matches(seg, field, &sortable(*lo), &sortable(*hi), boost),
         Query::IntRange { field, lo, hi } => {

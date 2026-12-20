@@ -228,7 +228,7 @@ pub(crate) fn failed(message: impl std::fmt::Display) -> DslError {
     err("query_shard_exception", format!("failed to create query: {message}"))
 }
 
-fn automaton_error(e: AutomatonError) -> DslError {
+pub(crate) fn automaton_error(e: AutomatonError) -> DslError {
     match e {
         AutomatonError::Unsupported(m) => unsupported(m),
         other => failed(other.message()),

@@ -208,6 +208,9 @@ pub struct MappedField {
     /// of split_queries_on_whitespace)
     pub keyword_search: Option<Arc<NamedAnalyzer>>,
     pub keyword_quote: Option<Arc<NamedAnalyzer>>,
+    /// a text field's search analyzer as the index names it (its
+    /// normalize() included: TextSearchInfo.searchAnalyzer)
+    pub search_named: Option<Arc<NamedAnalyzer>>,
     pub indexed: bool,
     pub doc_values: bool,
     pub type_name: &'static str,
@@ -225,6 +228,7 @@ impl MappedField {
             search_quote_analyzer: Analyzer::Standard,
             keyword_search: None,
             keyword_quote: None,
+            search_named: None,
             indexed: true,
             doc_values: true,
             type_name: "",
@@ -258,6 +262,8 @@ pub struct FieldMap {
     /// a time_series index: only its mappings hold the _tsid and
     /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
     pub time_series: bool,
+    /// the index's analyzers (SearchExecutionContext.getIndexAnalyzers)
+    pub analyzers: Arc<IndexAnalyzers>,
     /// a query is parsed only, not built against an index: every field,
     /// metadata ones included, reads as unmapped, so that only what
     /// QueryBuilder.fromXContent rejects fails (the field caps index
@@ -353,6 +359,12 @@ impl FieldTypes<'_> {
     pub fn limits(&self) -> QueryLimits {
         let FieldTypes::Mapping(m) = self;
         m.limits
+    }
+
+    /// SearchExecutionContext.getIndexAnalyzers
+    pub(crate) fn analyzers(&self) -> &IndexAnalyzers {
+        let FieldTypes::Mapping(m) = self;
+        &m.analyzers
     }
 
     /// The index is in the time_series mode.
@@ -546,6 +558,7 @@ pub fn kinds_from_mapping(mapping: &Value) -> FieldMap {
 /// The field map of a mapping source, for an index with these analyzers.
 pub fn kinds_from_mapping_with(mapping: &Value, analysis: &IndexAnalyzers) -> FieldMap {
     let mut out = FieldMap::new();
+    out.analyzers = Arc::new(analysis.clone());
     let root = mapping.get("_doc").unwrap_or(mapping);
     if let Some(props) = root.get("properties").and_then(Value::as_object) {
         flatten_props("", props, analysis, &mut out);
@@ -667,6 +680,7 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
             (Resolved::Found(s), Resolved::Found(q)) => {
                 f.search_analyzer = s.analyzer.clone();
                 f.search_quote_analyzer = q.analyzer.clone();
+                f.search_named = Some(s);
             }
             _ => f.kind = FieldKind::Unsupported,
         }
@@ -1356,6 +1370,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
         // `_name` at most): an unmapped field rewrites to match_none
         // (doRewrite), a key of a flattened field refuses it (fuzzyQuery);
         // the query is not ported otherwise
+        "intervals" => {
+            let (q, name) = crate::intervals_query::parse(body, types)?;
+            named(cx, "intervals", name, q)
+        }
         "fuzzy" => {
             let simple = body.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()).and_then(|(field, spec)| {
                 let plain = |v: &Value| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_));
@@ -1684,7 +1702,7 @@ fn boolean_value(value: &Value) -> Result<bool, DslError> {
 /// Elasticsearch exception inside stays the root cause the response
 /// names, which is all this node reports of the wrapping (DIVERGENCES
 /// D-0001).
-fn to_query_failure(e: DslError) -> DslError {
+pub(crate) fn to_query_failure(e: DslError) -> DslError {
     if es_index::errors::is_java_exception(e.kind) {
         DslError { to_query_cause: Some(e.kind), ..failed(e.reason) }
     } else {
