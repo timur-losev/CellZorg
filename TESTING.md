@@ -216,6 +216,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-20 | the intervals query: every rule (match, any_of, all_of, prefix, wildcard, regexp, fuzzy, range) and filter but the script filter, scored as Lucene's IntervalQuery (f0b8811) | 1382 (53.3%): no regressions; 25 new passes, all in `search/230_interval_query`; its one failure left runs on a columnar index |
 | 2026-12-20 | every option of `match`, `match_bool_prefix`, the fuzzy query, `minimum_should_match` and `adjust_pure_negative`, sloppy phrases, multi-term rewrites against the reader (deac28a) | 1389 (53.5%): no regressions; 7 new passes, six in `search/310_match_bool_prefix` and the doc-values fuzzy query of `search/390_doc_values_search` |
 | 2026-12-20 | `match_phrase_prefix`: prefixes expanded against the reader, `max_expansions`, `slop`, zero-term and synonym handling (7f67862) | 1389 (53.5%): no regressions and no new passes; the suites do not test `match_phrase_prefix` beyond what passed before, and the HTTP cases (`match-phrase-prefix.json`) compare 145 of 145 |
+| 2026-12-20 | `multi_match`: every type, fields and patterns with boosts, `cross_fields` groups by analyzer, `tie_breaker`, the builder's checks and messages (195440a) | 1398 (53.9%): no regressions, 9 new passes (the `multi_match` tests of search/310_match_bool_prefix); the HTTP cases (`multi-match.json`) compare 233 of 233 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
