@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 7e6e85c (YAML run 78), with `combined_fields`. Since then, `simple_query_string` is in, which run 79 will count.*
+*Last updated 2026-12-20, at commit 0e5a61e (YAML run 79), with `simple_query_string`.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,399 of 2,595 (53.9%)**, run on e42d5ed against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,399 of 2,595 (53.9%)**, run on 82abd9f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -96,6 +96,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | match_phrase_prefix | 1389 (53.5%) |
 | 2026-12-20 | multi_match | 1398 (53.9%) |
 | 2026-12-20 | combined_fields | 1399 (53.9%) |
+| 2026-12-20 | simple_query_string | 1399 (53.9%) |
 
 ## Milestones
 
@@ -136,8 +137,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. `query_string` (Lucene's classic query parser; about 50 failing YAML
-   tests use it), the parse-time checks of `bool` (its parser's
+1. `query_string` (Lucene's classic query parser; about 25 failing YAML
+   tests need it), the parse-time checks of `bool` (its parser's
    error wrapping, the nesting and clause limits), span queries for phrases over multi-word synonyms, then
    the flattened field's synthetic source and mapped sub-fields.
 2. Cluster statistics (`_cluster/stats`) on top of the node statistics,
