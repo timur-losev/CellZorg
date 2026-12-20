@@ -32,6 +32,8 @@
 //     TermStates), lucene/core/src/java/org/apache/lucene/index/TermStates.java,
 //   lucene/core/src/java/org/apache/lucene/search/{MultiTermQuery,FuzzyQuery}.java (the
 //     rewrites live in multi_term.rs)
+//   lucene/core/src/java/org/apache/lucene/search/Query.java (rewrite(IndexSearcher),
+//     equals: the extension point of Query::Custom)
 //   tests: lucene/core/src/test/org/apache/lucene/search/{TestBooleanMinShouldMatch,
 //   TestBoolean2,TestBooleanRewrites}.java (randBoolQuery, testRandom)
 //
@@ -262,6 +264,36 @@ pub enum Query {
     /// docFreq (`total_term_freq` is the adjusted totalTermFreq, which BM25
     /// does not read). Equal to the plain `Query::Term` in `rewrite::same`.
     TermWithStates { field: String, term: Vec<u8>, doc_freq: u64, total_term_freq: u64 },
+    /// A query class defined outside Lucene (an Elasticsearch query) that
+    /// IndexSearcher.rewrite rewrites against the reader into the queries
+    /// above (`ReaderRewrite`). Like a `Query::MultiTerm`, the search entry
+    /// points rewrite it before a weight is built.
+    Custom(CustomQuery),
+}
+
+/// Query.rewrite(IndexSearcher) and Query.equals of a query class defined
+/// outside Lucene: Lucene's extension point for a query that is not a
+/// query of its own until a reader is at hand.
+pub trait ReaderRewrite: std::fmt::Debug + Send + Sync {
+    /// One rewrite step against the reader (IndexSearcher.rewrite goes on
+    /// rewriting what it returns).
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr>;
+
+    /// Query.equals: the same class (`as_any` downcasts the other) and
+    /// the same parameters.
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool;
+
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// The query of a `Query::Custom`.
+#[derive(Debug, Clone)]
+pub struct CustomQuery(pub Arc<dyn ReaderRewrite>);
+
+impl PartialEq for CustomQuery {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.equals(&*other.0)
+    }
 }
 
 /// Which doc values a `Query::DocValues` accepts.
@@ -621,7 +653,7 @@ fn build_scorers(
         | Query::DocValues { .. }
         | Query::SortedNumericRange { .. }
         | Query::Intervals { .. } => {}
-        Query::MultiTerm { .. } => return Err(not_rewritten()),
+        Query::MultiTerm { .. } | Query::Custom(_) => return Err(not_rewritten()),
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
         Query::Bool { must, should, must_not, filter, .. } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
@@ -681,9 +713,10 @@ fn range_matches(
     Ok(out)
 }
 
-/// A `Query::MultiTerm` reached a weight: the entry points rewrite it first.
+/// A `Query::MultiTerm` or `Query::Custom` reached a weight: the entry
+/// points rewrite it first.
 fn not_rewritten() -> BoxErr {
-    "a multi-term query was not rewritten against the reader before the search".into()
+    "a query was not rewritten against the reader before the search".into()
 }
 
 /// TermScorer over one segment: the term's docs, each scored from its
@@ -826,7 +859,7 @@ fn eval_leaf(
             let scorer = scorers.get(&term_states_key(field, term, *doc_freq, boost)).and_then(Option::as_ref);
             term_leaf(seg, field, term, scorer)
         }
-        Query::MultiTerm { .. } => Err(not_rewritten()),
+        Query::MultiTerm { .. } | Query::Custom(_) => Err(not_rewritten()),
         Query::Phrase { field, terms, positions, slop } => {
             let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&phrase_key(field, terms, boost)) else {

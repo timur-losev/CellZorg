@@ -34,6 +34,7 @@ pub(crate) mod flattened_query;
 pub(crate) mod fuzziness;
 pub(crate) mod intervals_query;
 pub(crate) mod match_builders;
+pub(crate) mod multi_phrase_prefix;
 pub mod features;
 pub mod field_caps;
 pub mod fs_probe;

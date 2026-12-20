@@ -69,7 +69,7 @@ use std::time::Instant;
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code, JavaHashSet};
 use core_codec_lucene::knn::merge_top_docs;
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, Similarity};
+use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, RewriteMethod, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
 use crate::fetch_doc_fields::{DocFieldsPlan, LeafColumn, SourceRequest, StoredFieldsContext};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
@@ -584,6 +584,16 @@ impl Translated {
         fn scored(q: &Query) -> bool {
             match q {
                 Query::Term { .. } | Query::Phrase { .. } | Query::Synonym { .. } | Query::MultiPhrase { .. } => true,
+                // a phrase prefix (MultiPhrasePrefixQuery), and the rewrites
+                // of a multi-term query into scored term queries
+                Query::Custom(_) => true,
+                Query::MultiTerm { method, .. } => !matches!(
+                    method,
+                    RewriteMethod::ConstantScore
+                        | RewriteMethod::ConstantScoreBlended
+                        | RewriteMethod::ConstantScoreBoolean
+                        | RewriteMethod::TopTermsBoost(_)
+                ),
                 Query::Bool { must, should, .. } => must.iter().chain(should).any(scored),
                 Query::Boost { query, .. } => scored(query),
                 Query::DisMax { disjuncts, .. } => disjuncts.iter().any(scored),

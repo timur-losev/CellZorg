@@ -50,13 +50,17 @@
 
 use crate::multi_term::{RewriteMethod, TermSelector, TooManyClauses};
 use crate::reader::BoxErr;
-use crate::search::Query;
+use crate::search::{CustomQuery, Query};
 
 /// What a rewrite needs of IndexSearcher.
 pub(crate) trait Searcher {
     /// MultiTermQuery.rewrite(IndexSearcher); None leaves the query as it
     /// is (no reader to rewrite it against).
     fn rewrite_multi_term(&mut self, field: &str, terms: &TermSelector, method: RewriteMethod) -> Result<Option<Query>, BoxErr>;
+
+    /// Query.rewrite(IndexSearcher) of a query class defined outside
+    /// Lucene; None leaves it as it is (no reader).
+    fn rewrite_custom(&mut self, q: &CustomQuery) -> Result<Option<Query>, BoxErr>;
 
     /// IndexSearcher.getMaxClauseCount.
     fn max_clause_count(&self) -> usize;
@@ -67,6 +71,10 @@ struct NoReader;
 
 impl Searcher for NoReader {
     fn rewrite_multi_term(&mut self, _: &str, _: &TermSelector, _: RewriteMethod) -> Result<Option<Query>, BoxErr> {
+        Ok(None)
+    }
+
+    fn rewrite_custom(&mut self, _: &CustomQuery) -> Result<Option<Query>, BoxErr> {
         Ok(None)
     }
 
@@ -110,6 +118,7 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
             Query::ToParentBlockJoin { child: Box::new(child), parents: parents.clone(), score_mode: *score_mode }
         }),
         Query::MultiTerm { field, terms, method } => cx.rewrite_multi_term(field, terms, *method)?,
+        Query::Custom(c) => cx.rewrite_custom(c)?,
         _ => None,
     })
 }

@@ -1133,6 +1133,10 @@ fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, D
             let (q, name) = crate::match_builders::match_phrase_query(body, types)?;
             named(cx, "match_phrase", name, q)
         }
+        "match_phrase_prefix" => {
+            let (q, name) = crate::match_builders::match_phrase_prefix_query(body, types)?;
+            named(cx, "match_phrase_prefix", name, q)
+        }
         "match_bool_prefix" => {
             let (q, name) = crate::match_builders::match_bool_prefix_query(body, types)?;
             named(cx, "match_bool_prefix", name, q)

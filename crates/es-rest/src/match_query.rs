@@ -5,14 +5,14 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/search/MatchQueryParser.java
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java
-//     (TextFieldType.phraseQuery, multiPhraseQuery, checkForPositions;
-//     createPhraseQuery)
+//     (TextFieldType.phraseQuery, multiPhraseQuery, phrasePrefixQuery,
+//     checkForPositions; createPhraseQuery, createPhrasePrefixQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java
 //     (phraseQuery, multiPhraseQuery, phrasePrefixQuery: the refusals)
 //   server/src/main/java/org/elasticsearch/index/query/ZeroTermsQueryOption.java
 //
-// MatchQueryParser: the query a match, match_phrase or match_bool_prefix
-// query makes of a field and a value. The value goes through the field's
+// MatchQueryParser: the query a match, match_phrase, match_phrase_prefix
+// or match_bool_prefix query makes of a field and a value. The value goes through the field's
 // search analyzer (its search quote analyzer for phrases, or the analyzer
 // the query names); the query is shaped by what the analysis gave: a term
 // query for one token, a boolean query of a clause per position, synonyms
@@ -23,17 +23,19 @@
 // the whole value. The field type builds each term, fuzzy, prefix and
 // phrase query (`MatchField`).
 //
-// Not ported: phrase prefixes (match_phrase_prefix, and the phrase prefix
-// a match_bool_prefix query makes of a multi-word synonym at its end),
-// whose MultiPhrasePrefixQuery expands the prefix over the index's terms;
-// a phrase without slop over a token graph (analyzeGraphPhrase builds span
-// queries); both answer feature_not_supported. Graph queries are never
-// disabled here: the one filter that disables them (shingle) is not
-// ported. Text fields that answer from their values (strict columnar
-// indices) are not served.
+// A phrase prefix is a MultiPhrasePrefixQuery (multi_phrase_prefix.rs),
+// which expands its last position's prefixes over the index's terms. The
+// index_prefixes subfield that answers it otherwise is refused by the
+// mapping.
+//
+// Not ported: a phrase or phrase prefix without slop over a token graph
+// (analyzeGraphPhrase builds span queries), which answers
+// unsupported_query_exception. Graph queries are never disabled here: the
+// one filter that disables them (shingle) is not ported. Text fields that
+// answer from their values (strict columnar indices) are not served.
 
 use core_analysis_lucene::graph::TokenGraph;
-use core_analysis_lucene::{Analyzed, Token};
+use core_analysis_lucene::{Analyzed, Token, TokenType};
 use core_codec_lucene::search::{Query, RewriteMethod};
 
 use crate::dsl::{err, unsupported, DslError};
@@ -85,6 +87,12 @@ pub trait MatchField {
     fn name(&self) -> &str;
     /// MappedFieldType.typeName
     fn type_name(&self) -> &str;
+    /// MappedFieldType.name, which the type's refusals name: the field's
+    /// own name but for a key of a flattened field (its type is the root's
+    /// `_keyed` field's)
+    fn type_field_name(&self) -> &str {
+        self.name()
+    }
     /// TextSearchInfo.hasPositions
     fn has_positions(&self) -> bool;
     /// a TextFieldType or KeywordFieldType: the types whose whole value
@@ -134,6 +142,9 @@ pub struct MatchQueryParser {
     /// Occur.MUST (operator `and`), else SHOULD
     pub must: bool,
     pub phrase_slop: i32,
+    /// maxExpansions: the terms a phrase prefix expands to (the fuzzy
+    /// options carry their own)
+    pub max_expansions: i32,
     pub fuzzy: Option<FuzzyOptions>,
     pub lenient: bool,
     pub zero_terms_query: ZeroTermsQuery,
@@ -145,6 +156,8 @@ impl Default for MatchQueryParser {
         MatchQueryParser {
             must: false,
             phrase_slop: 0,
+            // FuzzyQuery.defaultMaxExpansions
+            max_expansions: 50,
             fuzzy: None,
             lenient: false,
             zero_terms_query: ZeroTermsQuery::None,
@@ -179,7 +192,7 @@ impl MatchQueryParser {
                     "illegal_argument_exception",
                     format!(
                         "Field [{}] of type [{}] does not support {} queries",
-                        field.name(),
+                        field.type_field_name(),
                         field.type_name(),
                         kind.query_name()
                     ),
@@ -195,9 +208,20 @@ impl MatchQueryParser {
                     self.new_term_query(field, value)
                 };
             }
-            Analysis::KeywordAnalyzer => {
-                return Err(unsupported("the [match_phrase_prefix] query is not supported yet"));
-            }
+            // KeywordTokenizer: the whole value as one token, even an
+            // empty one
+            Analysis::KeywordAnalyzer => Analyzed {
+                tokens: vec![Token {
+                    term: value.to_string(),
+                    start_offset: 0,
+                    end_offset: value.len(),
+                    position_increment: 1,
+                    position_length: 1,
+                    token_type: TokenType::Word,
+                }],
+                final_offset: value.len(),
+                final_position_increment: 0,
+            },
             Analysis::Analyzed(a) => a,
         };
         let builder = Builder { parser: self, field, auto_phrase: self.auto_generate_synonyms_phrase_query && field.has_positions() };
@@ -255,7 +279,7 @@ impl Builder<'_> {
         // phase 2: a term, boolean, or phrase query
         let q = match tokens {
             [] => return Ok(None),
-            [_] if kind == MatchType::PhrasePrefix => self.phrase_prefix()?,
+            [_] if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, slop)?,
             [t] => self.analyze_term(t, analyzed.final_offset, kind == MatchType::BooleanPrefix)?,
             _ if is_graph => match kind {
                 MatchType::Phrase | MatchType::PhrasePrefix => self.analyze_graph_phrase(tokens, kind, slop)?,
@@ -268,7 +292,7 @@ impl Builder<'_> {
                     self.analyze_phrase(tokens, slop)?
                 }
             }
-            _ if kind == MatchType::PhrasePrefix => self.phrase_prefix()?,
+            _ if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, slop)?,
             // QueryBuilder.analyzeBoolean: one position, with synonyms
             _ if position_count == 1 => self.new_synonym_query(tokens.iter()),
             _ => self.analyze_multi_boolean(tokens, analyzed.final_offset, must, kind == MatchType::BooleanPrefix)?,
@@ -276,9 +300,29 @@ impl Builder<'_> {
         Ok(Some(q))
     }
 
-    /// analyzePhrasePrefix
-    fn phrase_prefix(&self) -> Result<Query, DslError> {
-        Err(unsupported("the [match_phrase_prefix] query is not supported yet"))
+    /// analyzePhrasePrefix: the field type's phrasePrefixQuery, lenient.
+    fn analyze_phrase_prefix(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+        let q = self.phrase_prefix_query(tokens, slop);
+        self.parser.lenient_or(q)
+    }
+
+    /// MappedFieldType.phrasePrefixQuery, which only TextFieldType serves:
+    /// positions are checked for when more than one token asks about them.
+    fn phrase_prefix_query(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+        if !self.field.is_text() {
+            return Err(err(
+                "illegal_argument_exception",
+                format!(
+                    "Can only use phrase prefix queries on text fields - not on [{}] which is of type [{}]",
+                    self.field.type_field_name(),
+                    self.field.type_name()
+                ),
+            ));
+        }
+        if tokens.len() > 1 {
+            check_for_positions(self.field, false)?;
+        }
+        Ok(phrase_prefix(self.field.name(), tokens, slop, self.parser.max_expansions))
     }
 
     fn new_term_query(&self, t: &Token) -> Result<Query, DslError> {
@@ -355,7 +399,7 @@ impl Builder<'_> {
                 "illegal_argument_exception",
                 format!(
                     "Can only use phrase queries on text fields - not on [{}] which is of type [{}]",
-                    self.field.name(),
+                    self.field.type_field_name(),
                     self.field.type_name()
                 ),
             ));
@@ -501,6 +545,29 @@ fn multi_phrase(field: &str, tokens: &[Token], slop: i32) -> Query {
     Query::multi_phrase(field, terms, positions, slop)
 }
 
+/// TextFieldMapper.createPhrasePrefixQuery without a prefix subfield: the
+/// tokens stacked at a position as one entry, at the position the
+/// increments add up to, the last entry's terms the prefixes.
+fn phrase_prefix(field: &str, tokens: &[Token], slop: i32, max_expansions: i32) -> Query {
+    let mut term_arrays: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut positions = Vec::new();
+    let mut current: Vec<Vec<u8>> = Vec::new();
+    let mut position = -1i32;
+    for t in tokens {
+        if t.position_increment != 0 {
+            if !current.is_empty() {
+                term_arrays.push(std::mem::take(&mut current));
+                positions.push(position);
+            }
+            position += t.position_increment as i32;
+        }
+        current.push(t.term.as_bytes().to_vec());
+    }
+    term_arrays.push(current);
+    positions.push(position);
+    crate::multi_phrase_prefix::MultiPhrasePrefixQuery::query(field, term_arrays, positions, slop, max_expansions)
+}
+
 /// A failure of GraphTokenStreamFiniteStrings: an
 /// IllegalArgumentException, or the IllegalStateException of a stream
 /// starting with a stacked token.
@@ -584,6 +651,71 @@ mod tests {
 
     fn bool_of(must: Vec<Query>, should: Vec<Query>) -> Query {
         Query::Bool { must, should, must_not: vec![], filter: vec![], minimum_should_match: 0 }
+    }
+
+    /// A keyword field: no phrase of any kind.
+    struct K;
+
+    impl MatchField for K {
+        fn name(&self) -> &str {
+            "k"
+        }
+        fn type_name(&self) -> &str {
+            "keyword"
+        }
+        fn has_positions(&self) -> bool {
+            false
+        }
+        fn is_text_or_keyword(&self) -> bool {
+            true
+        }
+        fn is_text(&self) -> bool {
+            false
+        }
+        fn term_query(&self, term: &str) -> Result<Query, DslError> {
+            Ok(tq(term))
+        }
+        fn fuzzy_query(&self, term: &str, _: &FuzzyOptions) -> Result<Query, DslError> {
+            Ok(tq(term))
+        }
+        fn prefix_query(&self, term: &str) -> Result<Query, DslError> {
+            Ok(pq(term))
+        }
+    }
+
+    #[test]
+    fn phrase_prefixes_make_multi_phrase_prefix_queries() {
+        use crate::multi_phrase_prefix::MultiPhrasePrefixQuery;
+        let p = MatchQueryParser { phrase_slop: 1, max_expansions: 7, ..MatchQueryParser::default() };
+        let mppq = |terms: Vec<Vec<&str>>, positions: Vec<i32>| {
+            let terms = terms.iter().map(|ts| ts.iter().map(|t| t.as_bytes().to_vec()).collect()).collect();
+            MultiPhrasePrefixQuery::query("f", terms, positions, 1, 7)
+        };
+        let pp = |f: &F, tokens: Vec<Token>| parse(&p, MatchType::PhrasePrefix, f, tokens);
+        assert_eq!(pp(&P, vec![t("quick", 1, 1), t("bro", 1, 1)]).unwrap(), mppq(vec![vec!["quick"], vec!["bro"]], vec![0, 1]));
+        // stacked terms share a position; a gap the analysis left stays
+        assert_eq!(
+            pp(&P, vec![t("a", 1, 1), t("b", 2, 1), t("c", 0, 1)]).unwrap(),
+            mppq(vec![vec!["a"], vec!["b", "c"]], vec![0, 2])
+        );
+        // one token asks nothing of positions
+        let no_pos = F { positions: false };
+        assert_eq!(pp(&no_pos, vec![t("qu", 1, 1)]).unwrap(), mppq(vec![vec!["qu"]], vec![0]));
+        assert_eq!(
+            pp(&no_pos, vec![t("a", 1, 1), t("b", 1, 1)]).unwrap_err().reason,
+            "field:[f] was indexed without position data; cannot run PhraseQuery"
+        );
+        // no token: the zero terms query
+        assert_eq!(pp(&P, vec![]).unwrap(), Query::MatchNone);
+        // the whole value of a keyword analysis is one token, which only a
+        // text field takes
+        let e = p.parse(MatchType::PhrasePrefix, &K, Analysis::KeywordAnalyzer, "Br").unwrap_err();
+        assert_eq!(
+            (e.kind, e.reason.as_str()),
+            ("illegal_argument_exception", "Can only use phrase prefix queries on text fields - not on [k] which is of type [keyword]")
+        );
+        let lenient = MatchQueryParser { lenient: true, ..p };
+        assert_eq!(lenient.parse(MatchType::PhrasePrefix, &K, Analysis::KeywordAnalyzer, "Br").unwrap(), Query::MatchNone);
     }
 
     #[test]

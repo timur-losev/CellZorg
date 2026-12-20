@@ -615,6 +615,10 @@ impl crate::rewrite::Searcher for ReaderSearcher<'_> {
         rewrite(self.reader, field, terms, method, self.max_clause_count).map(Some)
     }
 
+    fn rewrite_custom(&mut self, q: &crate::search::CustomQuery) -> Result<Option<Query>, BoxErr> {
+        q.0.rewrite(self.reader).map(Some)
+    }
+
     fn max_clause_count(&self) -> usize {
         self.max_clause_count
     }

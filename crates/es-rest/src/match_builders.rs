@@ -4,13 +4,18 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/query/{MatchQueryBuilder,
-//   MatchPhraseQueryBuilder,MatchBoolPrefixQueryBuilder,FuzzyQueryBuilder,
-//   Operator}.java (fromXContent, the setters' checks, doToQuery, doRewrite)
+//   MatchPhraseQueryBuilder,MatchPhrasePrefixQueryBuilder,
+//   MatchBoolPrefixQueryBuilder,FuzzyQueryBuilder,Operator}.java
+//   (fromXContent, the setters' checks, doToQuery, doRewrite)
 //   server/src/main/java/org/elasticsearch/index/mapper/{MappedFieldType,
 //   StringFieldType,KeywordFieldMapper}.java (fuzzyQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,
+//   TextFamilyFieldType}.java (termQuery, prefixQuery of a text field that
+//   indexes nothing: failIfNotIndexedNorDocValuesFallback)
 //   server/src/main/java/org/elasticsearch/lucene/search/FuzzyQueries.java (create)
 //
-// The match, match_phrase, match_bool_prefix and fuzzy queries: their
+// The match, match_phrase, match_phrase_prefix, match_bool_prefix and
+// fuzzy queries: their
 // bodies read as the builders' fromXContent reads them (a field holding
 // either the value or its options), checked as their setters check them,
 // then built into Lucene queries through MatchQueryParser (match_query.rs)
@@ -326,6 +331,57 @@ fn parse_match_phrase(body: &Value) -> Result<PhraseOptions<'_>, DslError> {
     Ok(PhraseOptions { field, value, analyzer, boost, name, slop, zero_terms_query: zero_terms })
 }
 
+/// The options of a match_phrase_prefix query.
+struct PhrasePrefixOptions<'a> {
+    field: &'a str,
+    value: &'a Value,
+    analyzer: Option<String>,
+    boost: f32,
+    name: Option<String>,
+    slop: i32,
+    max_expansions: i32,
+    zero_terms_query: ZeroTermsQuery,
+}
+
+/// MatchPhrasePrefixQueryBuilder.fromXContent, then its constructor and
+/// setters (analyzer, slop, maxExpansions, queryName, boost,
+/// zeroTermsQuery).
+fn parse_match_phrase_prefix(body: &Value) -> Result<PhrasePrefixOptions<'_>, DslError> {
+    const NAME: &str = "match_phrase_prefix";
+    let mut value = None;
+    let mut analyzer = None;
+    let mut boost = 1.0f32;
+    let mut slop = 0;
+    let mut max_expansions = DEFAULT_MAX_EXPANSIONS;
+    let mut zero_terms = ZeroTermsQuery::None;
+    let mut name = None;
+    let (field, direct) = read_body(NAME, body, |k, v| {
+        match k {
+            "query" => value = object_text(v),
+            "analyzer" => analyzer = Some(text(NAME, k, v)?),
+            "boost" => boost = boost_value(NAME, v)?,
+            "slop" => slop = int_value(NAME, k, v)?,
+            "max_expansions" => max_expansions = int_value(NAME, k, v)?,
+            "_name" => name = Some(name_text(NAME, v)?),
+            "zero_terms_query" => zero_terms = zero_terms_query(NAME, k, v)?,
+            _ => return Err(parsing(format!("[{NAME}] query does not support [{k}]"))),
+        }
+        Ok(())
+    })?;
+    let value = direct.or(value);
+    // the constructor refuses only a null field name
+    let field = field.ok_or_else(|| illegal("[match_phrase_prefix] requires fieldName"))?;
+    let value = value.ok_or_else(|| illegal("[match_phrase_prefix] requires query value"))?;
+    if slop < 0 {
+        return Err(illegal("No negative slop allowed."));
+    }
+    if max_expansions < 0 {
+        return Err(illegal("No negative maxExpansions allowed."));
+    }
+    check_boost(NAME, body, boost)?;
+    Ok(PhrasePrefixOptions { field, value, analyzer, boost, name, slop, max_expansions, zero_terms_query: zero_terms })
+}
+
 /// doToQuery's check of the analyzer a query names (a
 /// QueryShardException), and the analyzer.
 fn named_analyzer(
@@ -355,6 +411,9 @@ struct MappedType<'a> {
     kind: FieldKind,
     type_name: &'a str,
     has_positions: bool,
+    /// MappedFieldType.name: a flattened key's type is its root's
+    /// `_keyed` field
+    type_field_name: String,
     /// A text field that indexes no terms and keeps no values to read
     /// (its analyzers ported): a TextFieldType whose term and prefix
     /// queries fail in failIfNotIndexedNorDocValuesFallback, whose phrases
@@ -384,7 +443,11 @@ impl<'a> MappedType<'a> {
         };
         let has_positions = kind == FieldKind::Text && mapped.is_some_and(|m| m.has_positions);
         let unindexed_text = is_unindexed_text(field, types);
-        MappedType { field, types, kind, type_name, has_positions, unindexed_text }
+        let type_field_name = match types.flattened_key(field) {
+            Some(k) if kind == FieldKind::FlattenedKeyed => format!("{}._keyed", k.root),
+            _ => field.to_string(),
+        };
+        MappedType { field, types, kind, type_name, has_positions, type_field_name, unindexed_text }
     }
 
     /// getAnalyzer (the analyzer the query names, else the field's search
@@ -430,6 +493,10 @@ impl MatchField for MappedType<'_> {
 
     fn type_name(&self) -> &str {
         self.type_name
+    }
+
+    fn type_field_name(&self) -> &str {
+        &self.type_field_name
     }
 
     fn has_positions(&self) -> bool {
@@ -506,6 +573,7 @@ fn match_to_query(o: &MatchOptions, kind: MatchType, types: &FieldTypes) -> Resu
     let parser = MatchQueryParser {
         must: o.must,
         phrase_slop: 0,
+        max_expansions: o.max_expansions,
         fuzzy: fuzzy_options(o, rewrite),
         lenient: o.lenient,
         zero_terms_query: o.zero_terms_query,
@@ -536,6 +604,20 @@ pub(crate) fn match_phrase_query(body: &Value, types: &FieldTypes) -> Result<(Qu
     let named = named_analyzer("match_phrase", &o.analyzer, types)?;
     let parser = MatchQueryParser { phrase_slop: o.slop, zero_terms_query: o.zero_terms_query, ..MatchQueryParser::default() };
     let q = parse_field(&parser, MatchType::Phrase, o.field, named.as_deref(), o.value, types).map_err(to_query_failure)?;
+    Ok((Query::boosted(q, o.boost), o.name))
+}
+
+/// A match_phrase_prefix query: the query (boosted) and its name.
+pub(crate) fn match_phrase_prefix_query(body: &Value, types: &FieldTypes) -> Result<(Query, Option<String>), DslError> {
+    let o = parse_match_phrase_prefix(body)?;
+    let named = named_analyzer("match_phrase_prefix", &o.analyzer, types)?;
+    let parser = MatchQueryParser {
+        phrase_slop: o.slop,
+        max_expansions: o.max_expansions,
+        zero_terms_query: o.zero_terms_query,
+        ..MatchQueryParser::default()
+    };
+    let q = parse_field(&parser, MatchType::PhrasePrefix, o.field, named.as_deref(), o.value, types).map_err(to_query_failure)?;
     Ok((Query::boosted(q, o.boost), o.name))
 }
 

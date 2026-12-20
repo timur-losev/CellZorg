@@ -8,7 +8,7 @@
 //     boostAndQueryNameToXContent)
 //   server/src/main/java/org/elasticsearch/index/query/{BaseTermQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
-//   MatchBoolPrefixQueryBuilder,FuzzyQueryBuilder,
+//   MatchPhrasePrefixQueryBuilder,MatchBoolPrefixQueryBuilder,FuzzyQueryBuilder,
 //   RangeQueryBuilder,ExistsQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
 //   IdsQueryBuilder,BoolQueryBuilder,NestedQueryBuilder,ConstantScoreQueryBuilder,
 //   DisMaxQueryBuilder,PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder}.java
@@ -68,6 +68,7 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "terms" => terms(body, stage)?,
         "match" => match_query(body, stage)?,
         "match_phrase" => match_phrase(body, stage)?,
+        "match_phrase_prefix" => match_phrase_prefix(body, stage)?,
         "match_bool_prefix" => match_bool_prefix(body, stage)?,
         "fuzzy" => fuzzy(body, stage)?,
         "range" => range(body, stage)?,
@@ -360,6 +361,36 @@ fn match_query(body: &Value, stage: Stage) -> Option<String> {
 
 /// MatchPhraseQueryBuilder.doXContent: the analyzer, slop, zero terms
 /// query and name are set before the boost.
+/// MatchPhrasePrefixQueryBuilder.doXContent: zeroTermsQuery is set after
+/// the boost.
+fn match_phrase_prefix(body: &Value, stage: Stage) -> Option<String> {
+    let (field, o) = field_query(body, "query")?;
+    let mut f = Obj::new();
+    f.field("query", scalar(o.get("query")?)?);
+    if let Some(a) = o.get("analyzer") {
+        f.field("analyzer", string(&option_text(a)?));
+    }
+    if let Some(v) = o.get("slop") {
+        let n = option_int("match_phrase_prefix", "slop", v)?;
+        if n != 0 {
+            f.field("slop", n.to_string());
+        }
+    }
+    if let Some(v) = o.get("max_expansions") {
+        let n = option_int("match_phrase_prefix", "max_expansions", v)?;
+        if n != 50 {
+            f.field("max_expansions", n.to_string());
+        }
+    }
+    if stage == Stage::Built {
+        if let Some(all) = option_all(o.get("zero_terms_query"))? {
+            f.field("zero_terms_query", all);
+        }
+    }
+    boost_and_name(&mut f, &o, stage, true)?;
+    Some(Obj::new().field(&field, f.done()).done())
+}
+
 fn match_phrase(body: &Value, stage: Stage) -> Option<String> {
     let (field, o) = field_query(body, "query")?;
     let mut f = Obj::new();

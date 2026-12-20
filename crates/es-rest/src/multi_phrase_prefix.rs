@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0
+//   server/src/main/java/org/elasticsearch/common/lucene/search/MultiPhrasePrefixQuery.java
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// MultiPhrasePrefixQuery: a phrase whose last position matches every term
+// starting with one of its terms. Against a reader it rewrites to a
+// MultiPhraseQuery holding, at the last position, the terms the prefixes
+// expand to: the leaves in order, each one's terms of the field from the
+// prefix on in term order, gathered into a set until it holds
+// maxExpansions terms (a prefix after the first one adds one more before
+// the gathering stops). No position, or no expansion, matches nothing.
+//
+// JVM artifact: the HashSet whose iteration order puts the expansions into
+// the MultiPhraseQuery. Here they stay in the order they were found. The
+// order changes neither the documents a position matches (the union of
+// its terms' postings) nor the scores (the statistics of a position's
+// terms are summed in double, as are the scores of the BooleanQuery a
+// MultiPhraseQuery of one position rewrites to).
+
+use std::any::Any;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
+
+/// MultiPhrasePrefixQuery, as TextFieldMapper.createPhrasePrefixQuery
+/// builds it.
+#[derive(Debug, Clone)]
+pub(crate) struct MultiPhrasePrefixQuery {
+    field: String,
+    /// the terms at each position, in the order they were added
+    term_arrays: Vec<Vec<Vec<u8>>>,
+    positions: Vec<i32>,
+    max_expansions: i32,
+    slop: i32,
+}
+
+impl MultiPhrasePrefixQuery {
+    /// The query with its setters applied (setSlop, setMaxExpansions) and
+    /// each position's terms added (add(Term[], int)).
+    pub(crate) fn query(field: &str, term_arrays: Vec<Vec<Vec<u8>>>, positions: Vec<i32>, slop: i32, max_expansions: i32) -> Query {
+        debug_assert_eq!(term_arrays.len(), positions.len());
+        Query::Custom(CustomQuery(Arc::new(MultiPhrasePrefixQuery {
+            field: field.to_string(),
+            term_arrays,
+            positions,
+            max_expansions,
+            slop,
+        })))
+    }
+
+    /// getPrefixTerms: the terms of the field starting with `prefix`, the
+    /// leaves in order, into `terms` until it holds maxExpansions of them.
+    fn prefix_terms(&self, terms: &mut Expansions, prefix: &[u8], reader: &mut IndexReader) -> Result<(), BoxErr> {
+        for leaf in reader.leaves.iter_mut() {
+            let Some(data) = leaf.seg.field_data(&self.field)? else {
+                continue;
+            };
+            // seekCeil, then next() while the term starts with the prefix
+            for (term, _) in data.terms.range(prefix.to_vec()..) {
+                if !term.starts_with(prefix) {
+                    break;
+                }
+                terms.add(term);
+                if terms.len() as i64 >= i64::from(self.max_expansions) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The HashSet<Term> of the expansions, kept in the order they were added.
+#[derive(Default)]
+struct Expansions {
+    seen: HashSet<Vec<u8>>,
+    terms: Vec<Vec<u8>>,
+}
+
+impl Expansions {
+    fn add(&mut self, term: &[u8]) {
+        if self.seen.insert(term.to_vec()) {
+            self.terms.push(term.to_vec());
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.terms.len()
+    }
+}
+
+impl ReaderRewrite for MultiPhrasePrefixQuery {
+    /// rewrite(IndexSearcher)
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        let Some((suffix_terms, rest)) = self.term_arrays.split_last() else {
+            // Queries.NO_DOCS_INSTANCE
+            return Ok(Query::MatchNone);
+        };
+        let mut terms = Expansions::default();
+        for term in suffix_terms {
+            self.prefix_terms(&mut terms, term, reader)?;
+            if terms.len() as i64 > i64::from(self.max_expansions) {
+                break;
+            }
+        }
+        if terms.len() == 0 {
+            return Ok(Query::MatchNone);
+        }
+        let mut term_arrays = rest.to_vec();
+        term_arrays.push(terms.terms);
+        Ok(Query::multi_phrase(&self.field, term_arrays, self.positions.clone(), self.slop))
+    }
+
+    /// equals: the slop, the terms and the positions (the field is the
+    /// terms', the expansion limit not compared)
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<MultiPhrasePrefixQuery>().is_some_and(|o| {
+            self.slop == o.slop && self.positions == o.positions && self.field == o.field && self.term_arrays == o.term_arrays
+        })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_codec_lucene::index_writer::{IndexWriter, WriterConfig};
+    use core_codec_lucene::indexing_chain::{DocField, IndexOptions, InvertState, InvertToken, InvertValue};
+    use core_codec_lucene::lucene104_codec::Lucene104Codec;
+    use core_codec_lucene::norms::length_norm;
+
+    /// An index of field `f`, one segment per slice, each text split on
+    /// spaces.
+    fn index(name: &str, segments: &[&[&str]]) -> (std::path::PathBuf, IndexReader) {
+        let dir = std::env::temp_dir().join(format!("cz-mppq-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config =
+            WriterConfig { soft_deletes_field: None, retention_field: None, index_sort: Vec::new(), parent_field: None, keep_commits: false };
+        let mut writer = IndexWriter::create(&dir, Box::new(Lucene104Codec { compound: false }), config).unwrap();
+        let norm = |_: &str, _: IndexOptions, st: &InvertState| length_norm((st.length - st.num_overlap) as i32);
+        for segment in segments {
+            for text in *segment {
+                let mut offset = 0;
+                let tokens = text
+                    .split(' ')
+                    .map(|t| {
+                        let tok = InvertToken {
+                            term: t.as_bytes().to_vec(),
+                            position_increment: 1,
+                            start_offset: offset,
+                            end_offset: offset + t.len(),
+                        };
+                        offset += t.len() + 1;
+                        tok
+                    })
+                    .collect();
+                let mut field = DocField::new("f");
+                field.invert = Some((
+                    IndexOptions::DocsAndFreqsAndPositions,
+                    false,
+                    InvertValue::Tokens {
+                        tokens,
+                        final_offset: offset,
+                        final_position_increment: 0,
+                        position_increment_gap: 0,
+                        offset_gap: 1,
+                    },
+                ));
+                writer.add_document(&[field], &norm).unwrap();
+            }
+            writer.commit(Vec::new(), &mut || 0).unwrap();
+        }
+        drop(writer);
+        (dir.clone(), IndexReader::open(&dir, None).unwrap())
+    }
+
+    fn terms(ts: &[&str]) -> Vec<Vec<u8>> {
+        ts.iter().map(|t| t.as_bytes().to_vec()).collect()
+    }
+
+    fn rewrite(q: &Query, reader: &mut IndexReader) -> Query {
+        let Query::Custom(c) = q else { panic!("a custom query") };
+        c.0.rewrite(reader).unwrap()
+    }
+
+    #[test]
+    fn prefixes_expand_over_the_leaves_in_order() {
+        let (dir, mut reader) = index("expand", &[&["quick brown fox", "quack"], &["quick brawn", "quicker brownie"]]);
+        let q = |last: &[&str], max: i32| {
+            MultiPhrasePrefixQuery::query("f", vec![terms(&["quick"]), terms(last)], vec![0, 1], 0, max)
+        };
+        // the first leaf's terms in term order, then the second's not seen
+        assert_eq!(
+            rewrite(&q(&["br"], 50), &mut reader),
+            Query::multi_phrase("f", vec![terms(&["quick"]), terms(&["brown", "brawn", "brownie"])], vec![0, 1], 0)
+        );
+        // stopped as soon as the set holds max_expansions terms
+        assert_eq!(rewrite(&q(&["br"], 1), &mut reader), Query::multi_phrase("f", vec![terms(&["quick"]), terms(&["brown"])], vec![0, 1], 0));
+        assert_eq!(rewrite(&q(&["br"], 0), &mut reader), Query::multi_phrase("f", vec![terms(&["quick"]), terms(&["brown"])], vec![0, 1], 0));
+        // a second prefix adds one more term before the gathering stops
+        assert_eq!(
+            rewrite(&q(&["br", "qu"], 1), &mut reader),
+            Query::multi_phrase("f", vec![terms(&["quick"]), terms(&["brown", "quack"])], vec![0, 1], 0)
+        );
+        // no expansion, no position: nothing
+        assert_eq!(rewrite(&q(&["zz"], 50), &mut reader), Query::MatchNone);
+        let empty = MultiPhrasePrefixQuery::query("f", Vec::new(), Vec::new(), 0, 50);
+        assert_eq!(rewrite(&empty, &mut reader), Query::MatchNone);
+        // one position: a disjunction of the expansions
+        let one = MultiPhrasePrefixQuery::query("f", vec![terms(&["quic"])], vec![0], 0, 50);
+        assert_eq!(rewrite(&one, &mut reader), Query::multi_phrase("f", vec![terms(&["quick", "quicker"])], vec![0], 0));
+        // searched through IndexSearcher.rewrite
+        let hits = core_codec_lucene::search::search(&mut reader, &q(&["bro"], 50), 10).unwrap();
+        assert_eq!(hits.iter().map(|h| h.doc).collect::<Vec<_>>(), vec![0]);
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn equal_as_lucene_compares_them() {
+        let a = MultiPhrasePrefixQuery::query("f", vec![terms(&["a"]), terms(&["b"])], vec![0, 1], 1, 50);
+        assert_eq!(a, MultiPhrasePrefixQuery::query("f", vec![terms(&["a"]), terms(&["b"])], vec![0, 1], 1, 10));
+        assert_ne!(a, MultiPhrasePrefixQuery::query("f", vec![terms(&["a"]), terms(&["b"])], vec![0, 2], 1, 50));
+        assert_ne!(a, MultiPhrasePrefixQuery::query("f", vec![terms(&["a"]), terms(&["b"])], vec![0, 1], 0, 50));
+        assert_ne!(a, Query::MatchNone);
+    }
+}
