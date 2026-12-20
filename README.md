@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-20, at commit 3d57db2 (YAML run 77), with `multi_match`. Since then, `combined_fields` is in, which run 78 will count.*
+*Last updated 2026-12-20, at commit 7e6e85c (YAML run 78), with `combined_fields`.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,398 of 2,595 (53.9%)**, run on 195440a against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,399 of 2,595 (53.9%)**, run on e42d5ed against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 130,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -95,6 +95,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | match options, match_bool_prefix, fuzzy query | 1389 (53.5%) |
 | 2026-12-20 | match_phrase_prefix | 1389 (53.5%) |
 | 2026-12-20 | multi_match | 1398 (53.9%) |
+| 2026-12-20 | combined_fields | 1399 (53.9%) |
 
 ## Milestones
 
