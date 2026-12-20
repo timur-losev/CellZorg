@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (SyntheticSourceFieldLoader below subobjects false: dotted leaf names)
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceLoader.java (Synthetic, SyntheticLeaf)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (SyntheticSourceFieldLoader)
 //   server/src/main/java/org/elasticsearch/index/mapper/CompositeSyntheticFieldLoader.java
@@ -982,11 +983,13 @@ pub(crate) fn offsets_value_text(kind: &LeafKind, value: &OffsetKey) -> Result<S
 fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<ObjectLoader, String> {
     let offsets = |f: &FieldMapping| offsets_field(mapping, f);
     let mut children = Vec::new();
-    for m in o.properties.values() {
+    for (name, m) in &o.properties {
         match m {
             Mapper::Object(child) => children.push(Child::Object(object_loader(mapping, child, false)?)),
+            // the leaf name is the key (dots and all below an object with
+            // subobjects false)
             Mapper::Leaf(f) => match field_support(f, &offsets)? {
-                Support::Native(loader) => children.push(Child::Field(loader)),
+                Support::Native(loader) => children.push(Child::Field(loader.with_leaf(name))),
                 // FALLBACK fields have no loader (NOTHING)
                 Support::Fallback => {}
             },
@@ -1409,6 +1412,166 @@ mod tests {
         assert!(e.reason.contains("failed to parse field [labels] of type [flattened]"), "{}", e.reason);
         let cause = e.caused_by.unwrap();
         assert!(cause.reason.contains("failed to parse field [labels.status_code] of type [long]"), "{}", cause.reason);
+    }
+
+    #[test]
+    fn objects_without_subobjects_hold_dotted_fields() {
+        // ObjectMapper.Builder.buildMappers flattens the object children
+        let m = Mapping::parse(&serde_json::json!({"subobjects": false, "properties": {
+            "host.name": {"type": "keyword"},
+            "metrics": {"properties": {"time": {"type": "long"}, "time.max": {"type": "long"}}}
+        }}))
+        .unwrap();
+        let keys: Vec<&String> = m.root.properties.keys().collect();
+        assert_eq!(keys, ["host.name", "metrics.time", "metrics.time.max"]);
+        assert_eq!(m.lookup("metrics.time.max").unwrap().full_path, "metrics.time.max");
+        assert_eq!(
+            crate::mapping_source::mapping_source(&m),
+            serde_json::json!({"_doc": {"subobjects": false, "properties": {
+                "host.name": {"type": "keyword"},
+                "metrics.time": {"type": "long"},
+                "metrics.time.max": {"type": "long"}
+            }}})
+        );
+        // ensureBuilderFlattenable
+        let refused = |o: serde_json::Value| {
+            Mapping::parse(&serde_json::json!({"subobjects": false, "properties": {"o": o}})).unwrap_err().reason
+        };
+        let prefix = "Object mapper [o] was found in a context where subobjects is set to false. Auto-flattening [o] failed because ";
+        assert_eq!(
+            refused(serde_json::json!({"dynamic": false, "properties": {"a": {"type": "long"}}})),
+            format!("{prefix}the value of [dynamic] (FALSE) is not compatible with the value from its parent context (TRUE)")
+        );
+        assert_eq!(
+            refused(serde_json::json!({"enabled": false})),
+            format!("{prefix}the value of [enabled] is [false]; no fields with the prefix [o] are allowed")
+        );
+        assert_eq!(refused(serde_json::json!({"type": "object", "subobjects": true})), format!("{prefix}the value of [subobjects] is [true]"));
+        // a nested object stays, renamed; its fields belong to it
+        let e = Mapping::parse(&serde_json::json!({"subobjects": false, "properties": {
+            "n": {"type": "nested"}, "n.x": {"type": "long"}
+        }}))
+        .unwrap_err();
+        assert_eq!(
+            e.reason,
+            "Failed to parse mapping: Field [n.x] cannot be added because [n] is a nested field; its sub-fields must be declared within its [properties]"
+        );
+    }
+
+    #[test]
+    fn documents_below_objects_without_subobjects() {
+        let m = synthetic(serde_json::json!({"properties": {"metrics": {"subobjects": false, "properties": {
+            "host.name": {"type": "keyword"},
+            "time": {"type": "long"},
+            "time.max": {"type": "long"}
+        }}}}));
+        // a dotted key reaching the object names one of its fields; an
+        // object below it is flattened, as is a field given an object
+        let expected = r#"{"metrics":{"host.name":"localhost","time":10,"time.max":100}}"#;
+        assert_eq!(round_trip(&m, r#"{"metrics.host.name": "localhost", "metrics.time": 10, "metrics.time.max": 100}"#), expected);
+        assert_eq!(round_trip(&m, r#"{"metrics": {"host": {"name": "localhost"}, "time": 10, "time.max": 100}}"#), expected);
+        assert_eq!(
+            round_trip(&m, r#"{"metrics": {"host.name": "localhost", "time": {"max": 100}}}"#),
+            r#"{"metrics":{"host.name":"localhost","time.max":100}}"#
+        );
+        // new fields are the object's, dots and all
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", br#"{"metrics": {"time.min": 1, "a": {"b": {"c": "x"}}}}"#, &seq).unwrap();
+        let merged = m.merge_dynamic(&parsed.dynamic_update.unwrap()).unwrap();
+        let crate::mapping::Mapper::Object(metrics) = &merged.root.properties["metrics"] else { panic!("an object") };
+        let keys: Vec<&String> = metrics.properties.keys().collect();
+        assert_eq!(keys, ["a.b.c", "host.name", "time", "time.max", "time.min"]);
+        assert!(matches!(merged.lookup("metrics.a.b.c").unwrap().kind, LeafKind::Text { .. }));
+        assert_eq!(
+            round_trip(&merged, r#"{"metrics": {"time.min": 1, "a.b": {"c": "x"}}}"#),
+            r#"{"metrics":{"a.b.c":"x","time.min":1}}"#
+        );
+        // an update's dotted names meet the object's fields
+        let root = Mapping::parse(&serde_json::json!({"subobjects": false, "properties": {"user.id": {"type": "long"}}})).unwrap();
+        let update = Mapping::parse_put(&serde_json::json!({"properties": {"user.id": {"type": "keyword"}}})).unwrap();
+        match root.merge_update(&update) {
+            Err(crate::mapping_merge::MergeError::IllegalArgument(e)) => {
+                assert_eq!(e, "mapper [user.id] cannot be changed from type [long] to [keyword]")
+            }
+            other => panic!("{other:?}"),
+        }
+        let update = Mapping::parse_put(&serde_json::json!({"subobjects": true})).unwrap();
+        match root.merge_update(&update) {
+            Err(crate::mapping_merge::MergeError::Mapper(e)) => {
+                assert_eq!(e, "the [subobjects] parameter can't be updated for the object mapping [_doc]")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn pass_through_objects_alias_their_fields_at_the_root() {
+        let m = Mapping::parse(&serde_json::json!({"properties": {
+            "status": {"type": "keyword"},
+            "attributes": {"type": "passthrough", "priority": 10, "properties": {
+                "host.name": {"type": "keyword"}, "status": {"type": "keyword"}, "env": {"type": "keyword"}
+            }},
+            "resource": {"properties": {"attributes": {"type": "passthrough", "priority": 20, "properties": {
+                "env": {"type": "keyword"}
+            }}}},
+            "labels": {"type": "flattened", "passthrough": {"priority": 5}, "properties": {"env": {"type": "keyword"}, "n": {"type": "long"}}}
+        }}))
+        .unwrap();
+        assert_eq!(
+            crate::mapping_source::mapping_source(&m)["_doc"]["properties"]["attributes"],
+            serde_json::json!({"type": "passthrough", "priority": 10, "properties": {
+                "env": {"type": "keyword"}, "host.name": {"type": "keyword"}, "status": {"type": "keyword"}
+            }})
+        );
+        assert_eq!(
+            crate::mapping_source::mapping_source(&m)["_doc"]["properties"]["labels"]["passthrough"],
+            serde_json::json!({"priority": 5})
+        );
+        // the highest priority wins; a concrete field wins over them all
+        let aliases: Vec<(String, String)> =
+            m.passthrough_aliases().into_iter().map(|(a, f)| (a, f.full_path.clone())).collect();
+        assert_eq!(
+            aliases,
+            [
+                ("env".to_string(), "resource.attributes.env".to_string()),
+                ("host.name".to_string(), "attributes.host.name".to_string()),
+                ("n".to_string(), "labels.n".to_string()),
+            ]
+        );
+        // its fields are named below it, dots and all
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parsed = parse_document(&m, "1", br#"{"attributes": {"host": {"name": "a"}, "x.y": 1}}"#, &seq).unwrap();
+        assert!(parsed.fields.iter().any(|f| f.name == "attributes.host.name"));
+        let merged = m.merge_dynamic(&parsed.dynamic_update.unwrap()).unwrap();
+        assert!(merged.lookup("attributes.x.y").is_some());
+        // refusals: no priority, a priority twice, subobjects
+        let e = Mapping::parse(&serde_json::json!({"properties": {"a": {"type": "passthrough"}}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Pass-through object [a] is missing a non-negative value for parameter [priority]");
+        let e = Mapping::parse(&serde_json::json!({"properties": {
+            "a": {"type": "passthrough", "priority": 1}, "b": {"type": "passthrough", "priority": 1}
+        }}))
+        .unwrap_err();
+        assert_eq!(e.reason, "Pass-through source [b] has a conflicting param [priority=1] with source [a]");
+        let e = Mapping::parse(&serde_json::json!({"properties": {"a": {"type": "passthrough", "priority": 1, "subobjects": false}}}))
+            .unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Mapping definition for [a] has unsupported parameters:  [subobjects : false]");
+        // an object becomes a pass-through one, its fields flattened
+        let plain = Mapping::parse(&serde_json::json!({"properties": {"o": {"properties": {"p": {"properties": {"q": {"type": "long"}}}}}}}))
+            .unwrap();
+        let update = Mapping::parse_put(&serde_json::json!({"properties": {"o": {"type": "passthrough", "priority": 3}}})).unwrap();
+        let merged = plain.merge_update(&update).unwrap();
+        assert_eq!(
+            crate::mapping_source::mapping_source(&merged)["_doc"]["properties"]["o"],
+            serde_json::json!({"type": "passthrough", "priority": 3, "properties": {"p.q": {"type": "long"}}})
+        );
+        let update = Mapping::parse_put(&serde_json::json!({"properties": {"o": {"type": "object", "subobjects": true}}})).unwrap();
+        match merged.merge_update(&update) {
+            Err(crate::mapping_merge::MergeError::IllegalArgument(e)) => assert_eq!(
+                e,
+                "can't merge a passthrough mapping [o] with an object mapping that is either root or has subobjects enabled"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

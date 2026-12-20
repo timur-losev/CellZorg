@@ -282,6 +282,12 @@ pub fn mapping_exception(e: MappingError) -> EsException {
     if e.error_type == "feature_not_supported" {
         return EsException::not_supported(e.reason);
     }
+    // thrown while the parsed mapping is built: reported alone (a
+    // MapperException has no status of its own)
+    if e.cause_type.is_empty() {
+        let status = if e.error_type == "mapper_exception" { 500 } else { 400 };
+        return EsException::new(e.error_type, e.reason, status);
+    }
     let inner = e.reason.strip_prefix("Failed to parse mapping: ").unwrap_or(&e.reason).to_string();
     // a NullPointerException without a message: "Failed to parse mapping: null"
     let null_reason = e.cause_type == "null_pointer_exception" && inner == "null";
@@ -2289,7 +2295,8 @@ impl IndicesService {
             // MapperService.merge(MAPPING_UPDATE): the update parsed with
             // the index's analyzers
             let (incoming, build_failure) =
-                Mapping::parse_put_builders(body, &svc.mapping().analysis).map_err(mapping_exception)?;
+                Mapping::parse_put_builders_into(body, &svc.mapping().analysis, Some(&svc.mapping()))
+                    .map_err(mapping_exception)?;
             let incoming = &incoming;
             // the update's _source mapper as built for the index
             let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));

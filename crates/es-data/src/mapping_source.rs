@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (toXContent); ObjectMapper.java (subobjects)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
@@ -98,6 +99,24 @@ fn dynamic_name(d: Dynamic) -> &'static str {
 /// nested object (NestedObjectMapper.toXContent) always writes its type,
 /// then include_in_parent when given as true and include_in_root when true.
 fn object_header(o: &ObjectMapping, out: &mut Map<String, Value>, is_root: bool) {
+    // PassThroughObjectMapper.toXContent: its type, its own parameters,
+    // dynamic and enabled
+    if let Some(pt) = &o.passthrough {
+        out.insert("type".into(), "passthrough".into());
+        if let Some(d) = pt.dimensions {
+            out.insert("time_series_dimension".into(), d.into());
+        }
+        if pt.priority >= 0 {
+            out.insert("priority".into(), pt.priority.into());
+        }
+        if let Some(d) = o.dynamic {
+            out.insert("dynamic".into(), dynamic_name(d).into());
+        }
+        if !o.enabled {
+            out.insert("enabled".into(), false.into());
+        }
+        return;
+    }
     if let Some(n) = &o.nested {
         out.insert("type".into(), "nested".into());
         if n.explicit_include_in_parent && n.include_in_parent {
@@ -114,6 +133,9 @@ fn object_header(o: &ObjectMapping, out: &mut Map<String, Value>, is_root: bool)
     }
     if !o.enabled {
         out.insert("enabled".into(), false.into());
+    }
+    if let Some(sub) = o.subobjects {
+        out.insert("subobjects".into(), sub.into());
     }
     if let Some(keep) = o.source_keep {
         out.insert("synthetic_source_keep".into(), keep.as_str().into());
@@ -414,6 +436,10 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("split_queries_on_whitespace", true.into());
             }
             meta(e, &mut put);
+            // the map as given
+            if let Some((given, _)) = &fl.passthrough {
+                put("passthrough", Value::Object(given.clone()));
+            }
             // its default: lossy unless the index keeps arrays or all of
             // the source (index.mapping.synthetic_source_keep)
             if let Some(exact) = fl.preserve_leaf_arrays_exact {

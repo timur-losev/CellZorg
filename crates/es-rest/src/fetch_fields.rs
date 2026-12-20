@@ -5,6 +5,7 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (valueFetcher: SourceValueFetcher.toString)
+//   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
 //   search/builder/SearchSourceBuilder.java (the `fields` key)
 //   index/mapper/{ValueFetcher,SourceValueFetcher,DocValueFetcher,StoredValueFetcher}.java
@@ -278,6 +279,15 @@ impl FieldFetcher {
     /// name), sorted by name, each with its type's fetcher.
     pub(crate) fn create(mapping: &Mapping, index: &str, fields: &[FieldAndFormat]) -> Result<FieldFetcher, EsException> {
         let mapped = mapped_fields(mapping);
+        // FieldTypeLookup's pass-through aliases: fetched as their fields,
+        // named as asked
+        let aliases: Vec<(String, &FieldMapping, &str)> = mapping
+            .passthrough_aliases()
+            .into_iter()
+            .filter_map(|(alias, target)| {
+                mapped.iter().find(|(fm, _)| fm.full_path == target.full_path).map(|&(fm, path)| (alias, fm, path))
+            })
+            .collect();
         // _tsid and _ts_routing_hash are field types of time_series
         // indices only (elsewhere unmapped names)
         let time_series = mapping.time_series.is_some();
@@ -306,8 +316,15 @@ impl FieldFetcher {
                         resolved.push((fm.full_path.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Mapped(fm, source_path)));
                     }
                 }
+                for (alias, fm, source_path) in &aliases {
+                    if all || glob_match(pattern, alias) {
+                        resolved.push((alias.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Mapped(fm, source_path)));
+                    }
+                }
             } else if let Some(&(fm, source_path)) = mapped.iter().find(|(fm, _)| fm.full_path == pattern) {
                 resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
+            } else if let Some((alias, fm, source_path)) = aliases.iter().find(|(alias, _, _)| alias == pattern) {
+                resolved.push((alias.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
             } else if mapping.flattened_child(pattern).is_some() {
                 // a concrete name only: wildcards match mapped fields
                 resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Keyed));

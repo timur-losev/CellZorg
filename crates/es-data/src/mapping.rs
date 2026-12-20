@@ -3,6 +3,11 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (Subobjects.from, Builder.buildMappers, flattenBuildersIfNeeded,
+//     asFlattenedFieldBuilders, ensureBuilderFlattenable, the nested-prefix check)
+//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (TypeParser, Builder.build, checkForDuplicatePriorities)
+//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughFieldSource.java, MappingLookup.java, FieldTypeLookup.java (the pass-through aliases)
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (addDynamicMapper below subobjects false)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (Builder.getParameters, the doc_values default)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParser.java
@@ -110,6 +115,13 @@ impl MappingError {
     /// An IllegalArgumentException wrapped by MapperService.
     pub fn parse_iae(reason: impl Into<String>) -> Self {
         MappingError { cause_type: "illegal_argument_exception", ..Self::parse(reason) }
+    }
+    /// An exception thrown while the parsed mapping is built (after
+    /// MapperService.parseMapping returned, so not wrapped in its "Failed
+    /// to parse mapping: ..."): reported alone, without a cause. Its
+    /// cause_type is empty.
+    pub fn built(error_type: &'static str, reason: impl Into<String>) -> Self {
+        MappingError { error_type, reason: reason.into(), cause_type: "", nested: Vec::new() }
     }
     pub fn not_supported(reason: impl Into<String>) -> Self {
         MappingError {
@@ -239,9 +251,17 @@ pub struct Flattened {
     /// dots) a field of its own, full path `<name>.<key>`, in key order
     /// (a TreeMap). Their values are indexed by them, not as keyed values.
     pub properties: Vec<FieldMapping>,
+    /// passthrough as given (an object with a priority), and that
+    /// priority: a passthrough source when non-negative
+    pub passthrough: Option<(serde_json::Map<String, Value>, i32)>,
 }
 
 impl Flattened {
+    /// PassThroughFieldSource.isPassthrough and priority
+    pub fn passthrough_priority(&self) -> Option<i32> {
+        self.passthrough.as_ref().map(|(_, p)| *p).filter(|p| *p >= 0)
+    }
+
     /// The mapped sub-field of a key (mappedSubFields.get).
     pub fn mapped_sub_field(&self, root: &str, key: &str) -> Option<&FieldMapping> {
         self.properties.iter().find(|p| p.full_path.strip_prefix(root).and_then(|r| r.strip_prefix('.')) == Some(key))
@@ -260,6 +280,7 @@ impl Default for Flattened {
             index_options: IndexOptionsParam::Docs,
             preserve_leaf_arrays_exact: None,
             properties: Vec::new(),
+            passthrough: None,
         }
     }
 }
@@ -459,6 +480,22 @@ pub struct ObjectMapping {
     pub seq: u32,
     /// a nested object's own parameters (None: a plain object)
     pub nested: Option<Nested>,
+    /// subobjects as given (Explicit<Subobjects>; None is the implicit
+    /// true). Below an object with subobjects false the property names
+    /// hold dots: its fields are its own, under their dotted path, and it
+    /// holds no plain objects (nested ones only).
+    pub subobjects: Option<bool>,
+    /// a pass-through object's own parameters (PassThroughObjectMapper),
+    /// whose subobjects are always false
+    pub passthrough: Option<PassThrough>,
+}
+
+/// PassThroughObjectMapper's parameters: the priority (-1 when not
+/// given, which building refuses) and time_series_dimension as given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassThrough {
+    pub priority: i32,
+    pub dimensions: Option<bool>,
 }
 
 /// NestedObjectMapper's include_in_parent and include_in_root, each with
@@ -503,7 +540,37 @@ impl ObjectMapping {
             source_keep: None,
             seq: 0,
             nested: None,
+            subobjects: None,
+            passthrough: None,
         }
+    }
+
+    /// Subobjects.DISABLED (a pass-through object's implicit value)
+    pub fn subobjects_disabled(&self) -> bool {
+        self.subobjects == Some(false) || self.passthrough.is_some()
+    }
+
+    /// The child on the way to `rest`, a path below this object: the
+    /// mapper whose name is all of it (with "" left), else the object
+    /// whose name is a dotted prefix of it (with what follows the dot).
+    /// Below an object with subobjects false the names hold dots, and only
+    /// a nested object can be on the way.
+    pub fn step<'m, 'r>(&'m self, rest: &'r str) -> Option<(&'m Mapper, &'r str)> {
+        if let Some(m) = self.properties.get(rest) {
+            return Some((m, ""));
+        }
+        let mut from = 0;
+        while let Some(i) = rest[from..].find('.') {
+            let dot = from + i;
+            if let Some(m @ Mapper::Object(_)) = self.properties.get(&rest[..dot]) {
+                return Some((m, &rest[dot + 1..]));
+            }
+            if !self.subobjects_disabled() {
+                return None;
+            }
+            from = dot + 1;
+        }
+        None
     }
 
     /// NestedObjectMapper.isNested
@@ -827,6 +894,17 @@ struct Pending {
     nested_fields: u32,
     /// the index's analyzers (MappingParserContext.getIndexAnalyzers)
     analysis: Arc<IndexAnalyzers>,
+    /// the properties being parsed are flattened when built (their object
+    /// has subobjects false, or is a plain object below one): a dotted
+    /// name stays whole, as building renames them all by their dotted
+    /// path (ES keeps the builders in a list and merges a name met twice
+    /// only when the object is built, which flattening skips)
+    flat: bool,
+    /// a mapping update's: the objects of the index's mapping with
+    /// subobjects false ("" the root). ObjectMapper.Builder.merge flattens
+    /// the update's builders below them before it merges a name met twice,
+    /// so their properties are flat as well
+    flat_paths: std::collections::BTreeSet<String>,
 }
 
 impl Pending {
@@ -950,10 +1028,11 @@ fn restricted(v: &Value, param: &str, accepted: &[&str]) -> Result<String, Mappi
 }
 
 /// ObjectMapper.Subobjects.from
-fn parse_subobjects(v: &Value) -> Result<(), MappingError> {
+fn parse_subobjects(v: &Value) -> Result<bool, MappingError> {
     match v {
-        Value::Bool(_) => Ok(()),
-        Value::String(s) if s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false") => Ok(()),
+        Value::Bool(b) => Ok(*b),
+        Value::String(s) if s.eq_ignore_ascii_case("true") => Ok(true),
+        Value::String(s) if s.eq_ignore_ascii_case("false") => Ok(false),
         other => Err(failed("parse_exception", format!("unknown subobjects value: {}", java_text(other)))),
     }
 }
@@ -1299,16 +1378,16 @@ impl Mapping {
         any(&self.root)
     }
 
-    /// The object mapper at a dotted full path ("" is the root). Property
-    /// names never hold a dot: subobjects are always on here.
+    /// The object mapper at a dotted full path ("" is the root).
     pub fn object(&self, path: &str) -> Option<&ObjectMapping> {
         let mut o = &self.root;
-        if path.is_empty() {
-            return Some(o);
-        }
-        for part in path.split('.') {
-            match o.properties.get(part) {
-                Some(Mapper::Object(child)) => o = child,
+        let mut rest = path;
+        while !rest.is_empty() {
+            match o.step(rest) {
+                Some((Mapper::Object(child), next)) => {
+                    o = child;
+                    rest = next;
+                }
                 _ => return None,
             }
         }
@@ -1325,17 +1404,17 @@ impl Mapping {
     pub fn nested_parent(&self, full_path: &str) -> Option<&str> {
         let mut o = &self.root;
         let mut found = None;
-        let parts: Vec<&str> = full_path.split('.').collect();
-        for part in &parts[..parts.len() - 1] {
-            match o.properties.get(*part) {
-                Some(Mapper::Object(child)) => {
-                    if child.is_nested() {
-                        found = Some(child.full_path.as_str());
-                    }
-                    o = child;
-                }
-                _ => break,
+        let mut rest = full_path;
+        // the objects strictly above the path
+        while let Some((Mapper::Object(child), next)) = o.step(rest) {
+            if next.is_empty() {
+                break;
             }
+            if child.is_nested() {
+                found = Some(child.full_path.as_str());
+            }
+            o = child;
+            rest = next;
         }
         found
     }
@@ -1383,11 +1462,22 @@ impl Mapping {
         v: &Value,
         analysis: &Arc<IndexAnalyzers>,
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
+        Self::parse_put_builders_into(v, analysis, None)
+    }
+
+    /// parse_put_builders of an update to `existing`, whose objects with
+    /// subobjects false keep the update's dotted names below them whole.
+    pub fn parse_put_builders_into(
+        v: &Value,
+        analysis: &Arc<IndexAnalyzers>,
+        existing: Option<&Mapping>,
+    ) -> Result<(Mapping, Option<MappingError>), MappingError> {
+        let flat_paths = existing.map(Mapping::flat_object_paths).unwrap_or_default();
         let empty = serde_json::Map::new();
         let obj = v.as_object().unwrap_or(&empty);
         match obj.iter().next() {
             Some((k, inner)) if k == "_doc" => match inner {
-                Value::Object(inner) => Self::parse_root_builders(inner, analysis),
+                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths),
                 // RootObjectMapper.parse removes "subobjects" from the null map
                 Value::Null => Err(failed(
                     "null_pointer_exception",
@@ -1403,15 +1493,45 @@ impl Mapping {
                     ))
                 }
             },
-            _ => Self::parse_root_builders(obj, analysis),
+            _ => Self::parse_root_builders(obj, analysis, flat_paths),
         }
+    }
+
+    /// The paths of the objects with subobjects false ("" the root).
+    fn flat_object_paths(&self) -> std::collections::BTreeSet<String> {
+        fn walk(o: &ObjectMapping, out: &mut std::collections::BTreeSet<String>) {
+            if o.subobjects_disabled() {
+                out.insert(o.full_path.clone());
+            }
+            for m in o.properties.values() {
+                if let Mapper::Object(c) = m {
+                    walk(c, out);
+                }
+            }
+        }
+        let mut out = std::collections::BTreeSet::new();
+        walk(&self.root, &mut out);
+        out
     }
 
     /// RootObjectMapper.parse and MappingParser.parseToBuilder on the root
     /// object's own map, then the build.
     fn parse_root(obj: &serde_json::Map<String, Value>, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
-        match Self::parse_root_builders(obj, analysis)? {
-            (m, None) => Ok(m),
+        match Self::parse_root_builders(obj, analysis, Default::default())? {
+            (mut m, None) => {
+                // MapperService.applyFieldsBudget merges the builders into
+                // an empty root, flattening its children when it has
+                // subobjects false (a failure there is not wrapped); then
+                // RootObjectMapper.Builder.build: buildMappers, then the
+                // MappingLookup of the built mapping
+                if m.root.subobjects_disabled() {
+                    let dynamic = m.root.dynamic.unwrap_or(Dynamic::True);
+                    flatten_children(&mut m.root, dynamic)?;
+                }
+                flatten_subobjects(&mut m.root, Dynamic::True)?;
+                m.check_passthrough_priorities().map_err(|e| MappingError::built("mapper_exception", e))?;
+                Ok(m)
+            }
             (_, Some(e)) => Err(e),
         }
     }
@@ -1420,8 +1540,9 @@ impl Mapping {
     fn parse_root_builders(
         obj: &serde_json::Map<String, Value>,
         analysis: &Arc<IndexAnalyzers>,
+        flat_paths: std::collections::BTreeSet<String>,
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
-        let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
+        let mut pending = Pending { analysis: analysis.clone(), flat_paths, ..Pending::default() };
         let mut root = ObjectMapping::new("");
         let mut m = Mapping {
             root: root.clone(),
@@ -1442,9 +1563,8 @@ impl Mapping {
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
-        if let Some(sub) = obj.get("subobjects") {
-            parse_subobjects(sub)?;
-            pending.unsupported(root_unsupported("subobjects"));
+        if let Some(sub) = obj.get("subobjects").filter(|v| !v.is_null()) {
+            root.subobjects = Some(parse_subobjects(sub)?);
         }
         let mut remaining: Vec<(&String, &Value)> = Vec::new();
         for (k, val) in obj {
@@ -1456,7 +1576,11 @@ impl Mapping {
                     root.enabled = node_bool(val, "enabled.enabled")?;
                     root.explicit_enabled = true;
                 }
-                "properties" => parse_properties(val, "", &mut root.properties, &mut pending)?,
+                "properties" => {
+                    pending.flat = root.subobjects_disabled() || pending.flat_paths.contains("");
+                    parse_properties(val, "", &mut root.properties, &mut pending)?;
+                    pending.flat = false;
+                }
                 "synthetic_source_keep" => {
                     let keep = source_keep_mode(val)?;
                     if keep == SourceKeepMode::All {
@@ -1654,16 +1778,34 @@ impl Mapping {
         let conflict = |path: &str| MergeError::IllegalArgument(format!("can't merge a non object mapping [{path}] with an object mapping"));
         let mut merged = self.clone();
         for (path, mapper) in &update.mappers {
-            let parts: Vec<&str> = path.split('.').collect();
-            let (leaf, parents) = parts.split_last().expect("a path has a name");
+            // ObjectMapper.Builder.addDynamic: below an object with
+            // subobjects false the rest of the path names a field of that
+            // object, unless a dotted prefix of it is a nested object
             let mut obj = &mut merged.root;
-            for (i, p) in parents.iter().enumerate() {
-                obj = match obj.properties.get_mut(*p) {
-                    Some(Mapper::Object(o)) => o,
-                    _ => return Err(conflict(&parts[..=i].join("."))),
+            let mut rest = path.as_str();
+            let leaf = loop {
+                let next = if obj.subobjects_disabled() {
+                    let nested = (0..rest.len())
+                        .filter(|&i| rest.as_bytes()[i] == b'.')
+                        .find(|&i| matches!(obj.properties.get(&rest[..i]), Some(Mapper::Object(o)) if o.is_nested()));
+                    match nested {
+                        Some(i) => (&rest[..i], &rest[i + 1..]),
+                        None => break rest,
+                    }
+                } else {
+                    match rest.split_once('.') {
+                        Some(split) => split,
+                        None => break rest,
+                    }
                 };
-            }
-            match (obj.properties.get(*leaf), mapper) {
+                let at = &path[..path.len() - next.1.len() - 1];
+                obj = match obj.properties.get_mut(next.0) {
+                    Some(Mapper::Object(o)) => o,
+                    _ => return Err(conflict(at)),
+                };
+                rest = next.1;
+            };
+            match (obj.properties.get(leaf), mapper) {
                 (None, m) => {
                     obj.properties.insert(leaf.to_string(), m.clone());
                 }
@@ -1717,6 +1859,83 @@ impl Mapping {
         let mut out = Vec::new();
         walk(&self.root, &mut out);
         out
+    }
+
+    /// MappingLookup's passThroughSources: the pass-through objects, and
+    /// the flattened fields that pass mapped sub-fields through; each with
+    /// its full path, priority and the fields it passes through (an
+    /// object's field children, a flattened field's mapped sub-fields)
+    /// with the leaf name each is reachable by at the root.
+    pub fn passthrough_sources(&self) -> Vec<(&str, i32, Vec<(&str, &FieldMapping)>)> {
+        fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<(&'m str, i32, Vec<(&'m str, &'m FieldMapping)>)>) {
+            if let Some(pt) = &o.passthrough {
+                let subs = o
+                    .properties
+                    .iter()
+                    .filter_map(|(k, m)| match m {
+                        Mapper::Leaf(f) => Some((k.as_str(), f)),
+                        Mapper::Object(_) => None,
+                    })
+                    .collect();
+                out.push((&o.full_path, pt.priority, subs));
+            }
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Object(c) => walk(c, out),
+                    Mapper::Leaf(f) => {
+                        if let LeafKind::Flattened(fl) = &f.kind {
+                            if let Some(priority) = fl.passthrough_priority().filter(|_| !fl.properties.is_empty()) {
+                                let subs = fl
+                                    .properties
+                                    .iter()
+                                    .map(|p| (p.full_path.strip_prefix(&f.full_path).map_or("", |k| &k[1..]), p))
+                                    .collect();
+                                out.push((&f.full_path, priority, subs));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
+    }
+
+    /// PassThroughObjectMapper.checkForDuplicatePriorities: two sources
+    /// with one priority (Elasticsearch meets the sources in an order its
+    /// immutable maps salt per JVM; here by path).
+    pub fn check_passthrough_priorities(&self) -> Result<(), String> {
+        let mut sources = self.passthrough_sources();
+        sources.sort_by(|a, b| a.0.cmp(b.0));
+        let mut seen: std::collections::HashMap<i32, &str> = std::collections::HashMap::new();
+        for (path, priority, _) in sources {
+            if let Some(conflict) = seen.insert(priority, path) {
+                return Err(format!(
+                    "Pass-through source [{path}] has a conflicting param [priority={priority}] with source [{conflict}]"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// FieldTypeLookup's pass-through aliases
+    /// (PassThroughFieldSource.resolveConflictingPriorities): each passed
+    /// through field by its leaf name, the highest priority winning, a
+    /// concrete field of that name winning over them all.
+    pub fn passthrough_aliases(&self) -> BTreeMap<String, &FieldMapping> {
+        let mut best: BTreeMap<String, (i32, &FieldMapping)> = BTreeMap::new();
+        for (_, priority, subs) in self.passthrough_sources() {
+            for (leaf, f) in subs {
+                match best.get(leaf) {
+                    Some((p, _)) if *p >= priority => {}
+                    _ => {
+                        best.insert(leaf.to_string(), (priority, f));
+                    }
+                }
+            }
+        }
+        best.into_iter().filter(|(name, _)| self.lookup(name).is_none()).map(|(name, (_, f))| (name, f)).collect()
     }
 
     /// The mapper at a full dotted path, if mapped (multi-fields included).
@@ -1822,7 +2041,8 @@ fn property_type(key: &str, obj: &serde_json::Map<String, Value>) -> Result<Stri
     Ok(ty)
 }
 
-/// ObjectMapper.TypeParser.parseProperties
+/// ObjectMapper.TypeParser.parseProperties. Under subobjects false a
+/// dotted name is the name of one mapper (Pending::flat).
 fn parse_properties(
     v: &Value,
     parent: &str,
@@ -1845,6 +2065,13 @@ fn parse_properties(
             _ => return Err(mpe(format!("Expected map for property [fields] on field [{key}] but got a class java.lang.String"))),
         };
         let ty = property_type(key, obj)?;
+        if pending.flat {
+            let full = if parent.is_empty() { key.clone() } else { format!("{parent}.{key}") };
+            if let Some(mapper) = parse_mapper(&full, key, key, &ty, obj, pending)? {
+                insert_path(out, parent, &[key.as_str()], mapper, pending);
+            }
+            continue;
+        }
         // "a.b" in properties means object a with property b; Java's
         // String.split drops trailing empty strings
         let mut parts: Vec<&str> = key.split('.').collect();
@@ -1897,6 +2124,146 @@ fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str],
         Mapper::Object(o) => insert_path(&mut o.properties, &full, &parts[1..], m, pending),
         Mapper::Leaf(_) => pending.build(conflict(&full)),
     }
+}
+
+/// Dynamic.toString: the enum constant's name.
+fn dynamic_constant(d: Dynamic) -> &'static str {
+    match d {
+        Dynamic::True => "TRUE",
+        Dynamic::False => "FALSE",
+        Dynamic::Strict => "STRICT",
+        Dynamic::Runtime => "RUNTIME",
+    }
+}
+
+/// ObjectMapper.Builder.buildMappers (flattenBuildersIfNeeded) from `o`
+/// down: an object with subobjects false takes the fields of its plain
+/// object children as its own, named by their dotted path below it
+/// (asFlattenedFieldBuilders), and keeps its nested children, renamed the
+/// same way; then each child object builds. `inherited`: the dynamic of
+/// the context `o` builds in (the root's is true).
+///
+/// This is the build (MapperService.buildMapping), whose failures are
+/// wrapped in "Failed to parse mapping: ..."; the objects a merge flattens
+/// first (flatten_children: the root's children when an index is created,
+/// an object on both sides of an update) fail unwrapped.
+pub(crate) fn flatten_subobjects(o: &mut ObjectMapping, inherited: Dynamic) -> Result<(), MappingError> {
+    // the context its children build in (createChildContext)
+    let dynamic = o.dynamic.unwrap_or(inherited);
+    if o.subobjects_disabled() {
+        flatten_children(o, dynamic).map_err(|e| match e.cause_type {
+            "" => failed(e.error_type, e.reason),
+            _ => e,
+        })?;
+        check_nested_prefixes(o)?;
+    }
+    for m in o.properties.values_mut() {
+        if let Mapper::Object(c) = m {
+            flatten_subobjects(c, dynamic)?;
+        }
+    }
+    Ok(())
+}
+
+/// flattenBuildersIfNeeded on one object's children (the object's own
+/// subobjects aside: a merge flattens an update's children when the merged
+/// object has subobjects false). `dynamic`: the context they build in.
+pub(crate) fn flatten_children(o: &mut ObjectMapping, dynamic: Dynamic) -> Result<(), MappingError> {
+    let mut children: Vec<(String, Mapper)> = std::mem::take(&mut o.properties).into_iter().collect();
+    children.sort_by_key(|(_, m)| mapper_seq(m));
+    let parent = o.full_path.clone();
+    for (key, m) in children {
+        match m {
+            Mapper::Object(c) if !c.is_nested() => flatten_object_into(&parent, c, dynamic, &mut o.properties)?,
+            m => {
+                o.properties.insert(key, m);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn mapper_seq(m: &Mapper) -> u32 {
+    match m {
+        Mapper::Leaf(f) => f.seq,
+        Mapper::Object(o) => o.seq,
+    }
+}
+
+/// ObjectMapper.Builder.asFlattenedFieldBuilders: `c`'s fields (and
+/// nested objects) under `parent`, keyed by their path below it; a field
+/// met twice keeps the last (HashMap.put).
+fn flatten_object_into(
+    parent: &str,
+    c: ObjectMapping,
+    dynamic: Dynamic,
+    out: &mut BTreeMap<String, Mapper>,
+) -> Result<(), MappingError> {
+    ensure_flattenable(&c, dynamic)?;
+    let mut children: Vec<Mapper> = c.properties.into_values().collect();
+    children.sort_by_key(mapper_seq);
+    let key = |full: &str| full.strip_prefix(parent).and_then(|k| k.strip_prefix('.')).unwrap_or(full).to_string();
+    for m in children {
+        match m {
+            Mapper::Object(child) if !child.is_nested() => flatten_object_into(parent, child, dynamic, out)?,
+            Mapper::Object(child) => {
+                out.insert(key(&child.full_path), Mapper::Object(child));
+            }
+            Mapper::Leaf(f) => {
+                out.insert(key(&f.full_path), Mapper::Leaf(f));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// ObjectMapper.Builder.ensureBuilderFlattenable
+fn ensure_flattenable(c: &ObjectMapping, dynamic: Dynamic) -> Result<(), MappingError> {
+    let fail = |reason: String| {
+        let full = &c.full_path;
+        Err(MappingError::built(
+            "mapper_parsing_exception",
+            format!(
+                "Object mapper [{full}] was found in a context where subobjects is set to false. Auto-flattening [{full}] failed because {reason}"
+            ),
+        ))
+    };
+    if let Some(d) = c.dynamic.filter(|d| *d != dynamic) {
+        return fail(format!(
+            "the value of [dynamic] ({}) is not compatible with the value from its parent context ({})",
+            dynamic_constant(d),
+            dynamic_constant(dynamic)
+        ));
+    }
+    if let Some(keep) = c.source_keep {
+        return fail(format!("the value of [synthetic_source_keep] is [ {} ]", keep.as_str()));
+    }
+    if !c.enabled {
+        return fail(format!("the value of [enabled] is [false]; no fields with the prefix [{}] are allowed", c.full_path));
+    }
+    if c.subobjects == Some(true) {
+        return fail("the value of [subobjects] is [true]".into());
+    }
+    Ok(())
+}
+
+/// The ObjectMapper constructor of an object with subobjects false: a
+/// nested child's fields belong in its own properties, so a dotted name
+/// below a nested child's is refused.
+fn check_nested_prefixes(o: &ObjectMapping) -> Result<(), MappingError> {
+    for (key, m) in &o.properties {
+        let Mapper::Object(nested) = m else { continue };
+        let prefix = format!("{key}.");
+        if let Some(conflict) = o.properties.keys().find(|k| k.starts_with(&prefix)) {
+            return Err(mpe(format!(
+                "Field [{}{}] cannot be added because [{}] is a nested field; its sub-fields must be declared within its [properties]",
+                nested.full_path,
+                &conflict[key.len()..],
+                nested.full_path
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The mapper a field definition (`{"type": ..., ...}`) gives at `full`;
@@ -2009,6 +2376,9 @@ fn parse_mapper(
     if ty == "object" {
         return parse_object(full, name, key, obj, false, pending).map(|o| Some(Mapper::Object(o)));
     }
+    if ty == "passthrough" {
+        return parse_passthrough(full, name, key, obj, pending).map(|o| Some(Mapper::Object(o)));
+    }
     if ty == "nested" {
         // NestedObjectMapper.TypeParser: the nested fields limit first
         pending.nested_fields += 1;
@@ -2041,9 +2411,8 @@ fn parse_object(
 ) -> Result<ObjectMapping, MappingError> {
     let mut o = ObjectMapping { seq: pending.next_seq(), ..ObjectMapping::new(full) };
     let unsupported = |k: &str| format!("[{k}] on object [{full}] is not supported yet");
-    if let Some(sub) = obj.get("subobjects") {
-        parse_subobjects(sub)?;
-        pending.unsupported(unsupported("subobjects"));
+    if let Some(sub) = obj.get("subobjects").filter(|v| !v.is_null()) {
+        o.subobjects = Some(parse_subobjects(sub)?);
     }
     if nested {
         let mut n = Nested::default();
@@ -2067,7 +2436,13 @@ fn parse_object(
                 o.enabled = node_bool(v, "enabled.enabled")?;
                 o.explicit_enabled = true;
             }
-            "properties" => parse_properties(v, full, &mut o.properties, pending)?,
+            "properties" => {
+                let outer = pending.flat;
+                pending.flat = o.subobjects_disabled() || (outer && !nested) || pending.flat_paths.contains(full);
+                let parsed = parse_properties(v, full, &mut o.properties, pending);
+                pending.flat = outer;
+                parsed?
+            }
             "synthetic_source_keep" => o.source_keep = Some(source_keep_mode(v)?),
             // the legacy parameter keeps arrays, whatever its value
             "store_array_source" => o.source_keep = Some(SourceKeepMode::Arrays),
@@ -2083,6 +2458,70 @@ fn parse_object(
         pending.build(failed(
             "mapper_exception",
             format!("parameter [ synthetic_source_keep ] can't be set to [arrays] for nested object [{full}]"),
+        ));
+    }
+    Ok(o)
+}
+
+/// PassThroughObjectMapper.TypeParser.parse: parsePassthrough (its
+/// time_series_dimension and priority, a null of either left in the map),
+/// then parseObjectFields; `subobjects` is not one of its parameters.
+/// Built, a priority left out is refused.
+fn parse_passthrough(
+    full: &str,
+    name: &str,
+    key: &str,
+    obj: &serde_json::Map<String, Value>,
+    pending: &mut Pending,
+) -> Result<ObjectMapping, MappingError> {
+    let mut pt = PassThrough { priority: -1, dimensions: None };
+    if let Some(v) = obj.get("time_series_dimension").filter(|v| !v.is_null()) {
+        // sic: no dot between the name and the parameter
+        pt.dimensions = Some(node_bool(v, &format!("{name}time_series_dimension"))?);
+    }
+    if let Some(v) = obj.get("priority").filter(|v| !v.is_null()) {
+        pt.priority = int_param(v)?;
+    }
+    let rest: serde_json::Map<String, Value> = obj
+        .iter()
+        .filter(|(k, v)| !(matches!(k.as_str(), "time_series_dimension" | "priority") && !v.is_null()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut o = ObjectMapping { seq: pending.next_seq(), passthrough: Some(pt), ..ObjectMapping::new(full) };
+    let mut remaining: Vec<(&String, &Value)> = Vec::new();
+    for (k, v) in &rest {
+        match k.as_str() {
+            "type" => {}
+            "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
+            "enabled" => {
+                o.enabled = node_bool(v, "enabled.enabled")?;
+                o.explicit_enabled = true;
+            }
+            "properties" => {
+                let outer = pending.flat;
+                pending.flat = true;
+                let parsed = parse_properties(v, full, &mut o.properties, pending);
+                pending.flat = outer;
+                parsed?
+            }
+            "synthetic_source_keep" => o.source_keep = Some(source_keep_mode(v)?),
+            "store_array_source" => o.source_keep = Some(SourceKeepMode::Arrays),
+            "include_in_all" => pending.unsupported(format!("[include_in_all] on object [{full}] is not supported yet")),
+            _ => remaining.push((k, v)),
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(mpe(format!("Mapping definition for [{key}] has unsupported parameters: {}", remaining_fields(&remaining))));
+    }
+    if pt.dimensions == Some(true) {
+        // Builder.add: setInheritDimensionParameterFromParentObject
+        pending.unsupported(format!("[time_series_dimension] on the pass-through object [{full}] is not supported yet"));
+    }
+    // the PassThroughObjectMapper constructor
+    if pt.priority < 0 {
+        pending.build(failed(
+            "mapper_exception",
+            format!("Pass-through object [{full}] is missing a non-negative value for parameter [priority]"),
         ));
     }
     Ok(o)
@@ -2423,13 +2862,15 @@ fn parse_leaf(
             ("properties", LeafKind::Flattened(fl)) => fl.properties = parse_flattened_properties(full, name, v, pending)?,
             // FlattenedFieldMapper.Builder.passthrough: an object with a
             // priority, which its validator wants non-negative
-            ("passthrough", LeafKind::Flattened(_)) => match v {
-                Value::Null => {}
+            ("passthrough", LeafKind::Flattened(fl)) => match v {
+                Value::Null => fl.passthrough = None,
                 Value::Object(o) => {
                     let Some(priority) = o.get("priority") else {
                         return Err(mpe("[passthrough] requires a [priority] field"));
                     };
-                    passthrough = Some(int_param(priority)?);
+                    let priority = int_param(priority)?;
+                    passthrough = Some(priority);
+                    fl.passthrough = Some((o.clone(), priority));
                 }
                 other => {
                     return Err(mpe(format!(
@@ -2754,8 +3195,6 @@ fn parse_leaf(
             if fl.properties.is_empty() {
                 pending.build(mpe(format!("Flattened field [{name}] has [passthrough] set but no [properties] defined")));
             }
-            // the sub-fields' names resolved at the root (FieldTypeLookup)
-            pending.unsupported(unsupported("passthrough"));
         }
     }
     if let LeafKind::Keyword { normalizer, skip_original_value: skip, skip_original_value_default: default, .. } = &mut f.kind {

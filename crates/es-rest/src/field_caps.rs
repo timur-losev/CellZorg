@@ -5,6 +5,8 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (familyTypeName, isSearchable, isAggregatable)
+//   action/fieldcaps/FieldCapabilitiesFetcher.java (isUnderSubobjectsFalseMapper, isPassthrough,
+//     the pass-through aliases)
 //   rest/action/RestFieldCapabilitiesAction.java (prepareRequest, PARSER)
 //   action/fieldcaps/FieldCapabilitiesRequest.java (DEFAULT_INDICES_OPTIONS, validate)
 //   action/fieldcaps/TransportFieldCapabilitiesAction.java (doExecuteForked, checkIndexBlocks,
@@ -295,8 +297,11 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
                 dimension: time_series && f.time_series_dimension,
                 metric: if time_series { f.time_series_metric.map(str::to_string) } else { None },
                 // MappingLookup.isPassthrough: a PassThroughFieldSource
-                // (FlattenedFieldMapper, whose passthrough is not served)
-                passthrough: matches!(f.kind, LeafKind::Flattened(_)).then_some(false),
+                // (FlattenedFieldMapper) says whether it passes through
+                passthrough: match &f.kind {
+                    LeafKind::Flattened(fl) => Some(fl.passthrough_priority().is_some()),
+                    _ => None,
+                },
                 meta,
             },
             mapper: Some(f),
@@ -343,6 +348,14 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
         });
     }
     walk(&mapping.root, time_series, &mut out);
+    // FieldTypeLookup's pass-through aliases: their fields' types under
+    // the alias (not flagged: isPassthrough looks the alias up by name)
+    for (alias, target) in mapping.passthrough_aliases() {
+        if let Some(ft) = out.iter().find(|ft| ft.mapper.is_some_and(|m| std::ptr::eq(m, target))) {
+            let cap = FieldCap { passthrough: None, ..ft.cap.clone() };
+            out.push(FieldType { name: alias, cap, mapper: Some(target), multi: false, constant: false });
+        }
+    }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
@@ -411,6 +424,20 @@ struct Options<'r> {
     include_empty_fields: bool,
 }
 
+/// FieldCapabilitiesFetcher.isUnderSubobjectsFalseMapper: the nearest
+/// object mapper above `path` (the root is none) has subobjects false, so
+/// the dots in the name below it are part of a field's name.
+fn under_subobjects_false(mapping: &Mapping, path: &str) -> bool {
+    let mut ancestor = path;
+    while let Some(dot) = ancestor.rfind('.') {
+        ancestor = &ancestor[..dot];
+        if let Some(o) = mapping.object(ancestor) {
+            return o.subobjects_disabled();
+        }
+    }
+    false
+}
+
 /// FieldCapabilitiesFetcher.retrieveFieldCaps over one index: the fields
 /// in the order of its java.util.HashMap. `has_value` says whether the
 /// shards' field infos hold a field (include_empty_fields=false).
@@ -426,7 +453,9 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
         if !(match_all || simple_match_any(o.fields, &ft.name)) && !(include_dimensions && ft.mapper.is_some_and(|m| m.time_series_dimension)) {
             continue;
         }
-        let has = o.include_empty_fields || ft.constant || has_value(&ft.name);
+        // MappedFieldType.name: an alias's field
+        let ft_name = ft.mapper.map_or(ft.name.as_str(), |m| m.full_path.as_str());
+        let has = o.include_empty_fields || ft.constant || has_value(ft_name);
         if !(has && o.filter.test(ft, mapping)) {
             continue;
         }
@@ -435,7 +464,7 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
         if !include_parents {
             continue;
         }
-        let mut parent = ft.name.as_str();
+        let mut parent = ft_name;
         while let Some(dot) = parent.rfind('.') {
             parent = &parent[..dot];
             if map.contains_key(parent) {
@@ -443,7 +472,7 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
             }
             // getFieldType: a key below a flattened field has the keyed
             // field type, so it is no object
-            if !names.contains(parent) && mapping.flattened_child(parent).is_none() {
+            if !names.contains(parent) && mapping.flattened_child(parent).is_none() && !under_subobjects_false(mapping, parent) {
                 let nested = mapping.nested_object(parent).is_some();
                 order.insert(parent);
                 map.insert(
@@ -455,9 +484,14 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
                         aggregatable: false,
                         dimension: false,
                         metric: None,
-                        // MappingLookup.isPassthrough: false for an object,
-                        // not applicable to a nested one
-                        passthrough: if nested { None } else { Some(false) },
+                        // MappingLookup.isPassthrough: a pass-through
+                        // object's, false for any other object (mapped or
+                        // not), not applicable to a nested one
+                        passthrough: if nested {
+                            None
+                        } else {
+                            Some(mapping.object(parent).is_some_and(|p| p.passthrough.is_some()))
+                        },
                         meta: Vec::new(),
                     },
                 );

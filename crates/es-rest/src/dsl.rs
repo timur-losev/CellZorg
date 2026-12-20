@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (pass-through aliases resolved to their source field)
 //   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
@@ -277,6 +278,9 @@ pub struct FieldMap {
     /// filter, which Elasticsearch parses on the coordinator and only
     /// rewrites)
     pub parse_only: bool,
+    /// FieldTypeLookup's pass-through aliases: a name reaching a passed
+    /// through field (the alias, its full path)
+    pub aliases: std::collections::BTreeMap<String, String>,
 }
 
 /// The search limits of an index (index.max_result_window,
@@ -343,6 +347,11 @@ impl FieldTypes<'_> {
         if self.is_metadata(field) {
             return FieldKind::Unsupported;
         }
+        // a pass-through alias reaches its field's type; the queries that
+        // do not resolve it (FieldTypes::resolve) refuse it
+        if m.aliases.contains_key(field) {
+            return FieldKind::Unsupported;
+        }
         match self {
             FieldTypes::Mapping(m) => m
                 .get(field)
@@ -350,6 +359,13 @@ impl FieldTypes<'_> {
                 .or_else(|| self.flattened_key(field).map(|_| FieldKind::FlattenedKeyed))
                 .unwrap_or(FieldKind::Unmapped),
         }
+    }
+
+    /// The field a name reaches (FieldTypeLookup.get then
+    /// MappedFieldType.name): a pass-through alias's field, else the name.
+    pub fn resolve<'s>(&'s self, field: &'s str) -> &'s str {
+        let FieldTypes::Mapping(m) = self;
+        m.aliases.get(field).map_or(field, String::as_str)
     }
 
     /// FieldTypeLookup.getDynamicField: a key of a flattened field, under
@@ -437,7 +453,12 @@ impl FieldTypes<'_> {
     /// is refused (their exists queries differ; see `metadata_exists`).
     pub(crate) fn matching_field_names(&self, pattern: &str) -> Result<Vec<String>, DslError> {
         let FieldTypes::Mapping(m) = self;
+        // a pass-through alias is one of FieldTypeLookup's names, whose
+        // field type is its source field's: it stands here as that field
         if !crate::glob::is_simple_match_pattern(pattern) {
+            if let Some(target) = m.aliases.get(pattern) {
+                return Ok(vec![target.clone()]);
+            }
             let known = self.is_metadata(pattern) || m.contains_key(pattern) || self.flattened_key(pattern).is_some();
             return Ok(if known { vec![pattern.to_string()] } else { Vec::new() });
         }
@@ -446,7 +467,9 @@ impl FieldTypes<'_> {
                 "a field pattern [{pattern}] that matches the metadata field [{meta}] is not supported yet"
             )));
         }
-        Ok(m.keys().filter(|f| crate::glob::glob_match(pattern, f)).cloned().collect())
+        let mut names: Vec<String> = m.keys().filter(|f| crate::glob::glob_match(pattern, f)).cloned().collect();
+        names.extend(m.aliases.iter().filter(|(a, _)| crate::glob::glob_match(pattern, a)).map(|(_, t)| t.clone()));
+        Ok(names)
     }
 
     /// The `exists` query of one field (MappedFieldType.existsQuery and the
@@ -617,6 +640,7 @@ fn mapped_indexed(def: &Value) -> bool {
 /// (off by default in a time_series index).
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
+    fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
     for (path, f) in fields.iter_mut() {
         if let (FieldKind::Text, Some(m)) = (&f.kind, mapping.lookup(path)) {
             if let es_data::mapping::LeafKind::Text { norms, .. } = m.kind {
@@ -1235,6 +1259,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "exists" => parse_exists(body, types, cx),
         "term" => {
             let (field, spec) = single_field("term", body)?;
+            let field = types.resolve(field);
             let (value, (boost, name), case_insensitive) = match spec {
                 Value::Object(o) => {
                     check_keys("term", o, KeyStyle::Manual, &["value", "term", "boost", "_name", "case_insensitive"], &[])?;
@@ -1284,6 +1309,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 .as_array()
                 .ok_or_else(|| unsupported("[terms] lookup form is not supported yet"))?;
             let (boost, name) = standard_fields("terms", o, body)?;
+            let field = types.resolve(field);
             let kind = types.kind(field);
             // doToQuery, once doRewrite left a mapped field with values;
             // wrapped by SearchExecutionContext.toQuery
@@ -1388,6 +1414,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         }
         "range" => {
             let (field, spec) = single_field("range", body)?;
+            let field = types.resolve(field);
             let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
             check_keys("range", o, KeyStyle::Manual, &["gte", "gt", "lte", "lt", "format", "boost", "_name"], &["time_zone", "relation"])?;
             let (boost, name) = standard_fields("range", o, body)?;

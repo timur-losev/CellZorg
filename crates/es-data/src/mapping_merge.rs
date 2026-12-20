@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (Builder.merge: object to pass-through, priority)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (checkForDuplicatePriorities)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (its parameters: meta updateable, index not)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
@@ -49,6 +51,7 @@
 use core_codec_lucene::java_hash::hash_map_order;
 
 use crate::mapping::dense_vector::{self, Invalid};
+use crate::mapping::Dynamic;
 use crate::mapping::{
     FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping, NESTED_FIELDS_LIMIT,
 };
@@ -435,10 +438,17 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
     Ok(merged)
 }
 
-/// ObjectMapper.Builder.merge: `enabled` when given, `dynamic` when given,
-/// then the children (mergeChildMappers): a new one is added within the
-/// budget, an existing one merges, an omitted one stays.
-fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &str, budget: &mut Budget) -> Result<(), MergeError> {
+/// ObjectMapper.Builder.merge: `enabled` and `subobjects` when given,
+/// `dynamic` when given, then the children (mergeChildMappers): a new one
+/// is added within the budget, an existing one merges, an omitted one
+/// stays. `inherited`: the dynamic of the context the object merges in.
+fn merge_object(
+    existing: &mut ObjectMapping,
+    incoming: &ObjectMapping,
+    path: &str,
+    inherited: Dynamic,
+    budget: &mut Budget,
+) -> Result<(), MergeError> {
     // ObjectMapper.Builder.mergeWith and NestedObjectMapper.Builder.merge:
     // nested meets nested only, and its includes may not change (the
     // incoming builder's values, before Builder.build adjusts them)
@@ -456,8 +466,41 @@ fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &s
         }
         _ => return Err(nested_conflict(path)),
     }
+    // PassThroughObjectMapper: an object may become a pass-through one
+    // (ObjectMapper.Builder.mergeWith converts it) and a pass-through one
+    // may take a plain object's fields, unless the object is the root or
+    // has subobjects true; a pass-through object keeps the higher
+    // priority and a given time_series_dimension
+    let passthrough_conflict = || {
+        MergeError::IllegalArgument(format!(
+            "can't merge a passthrough mapping [{path}] with an object mapping that is either root or has subobjects enabled"
+        ))
+    };
+    match (&mut existing.passthrough, &incoming.passthrough) {
+        (None, Some(theirs)) => {
+            if path == "_doc" || existing.subobjects == Some(true) {
+                return Err(passthrough_conflict());
+            }
+            existing.passthrough = Some(crate::mapping::PassThrough { priority: theirs.priority.max(-1), dimensions: theirs.dimensions });
+            existing.subobjects = None;
+            let dynamic = existing.dynamic.unwrap_or(inherited);
+            crate::mapping::flatten_children(existing, dynamic).map_err(MergeError::Parse)?;
+        }
+        (Some(mine), Some(theirs)) => {
+            mine.priority = mine.priority.max(theirs.priority);
+            if theirs.dimensions.is_some() {
+                mine.dimensions = theirs.dimensions;
+            }
+        }
+        (Some(_), None) if incoming.subobjects == Some(true) => return Err(passthrough_conflict()),
+        _ => {}
+    }
     if incoming.explicit_enabled && existing.enabled != incoming.enabled {
         return Err(MergeError::Mapper(format!("the [enabled] parameter can't be updated for the object mapping [{path}]")));
+    }
+    // a given value must equal the existing one (which stays implicit)
+    if incoming.subobjects.is_some_and(|sub| sub == existing.subobjects_disabled()) {
+        return Err(MergeError::Mapper(format!("the [subobjects] parameter can't be updated for the object mapping [{path}]")));
     }
     // ObjectMapper.Builder.merge (MAPPING_UPDATE): a given value must
     // equal the existing one
@@ -471,6 +514,19 @@ fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &s
     if incoming.dynamic.is_some() {
         existing.dynamic = incoming.dynamic;
     }
+    // the merged dynamic is the context's (withDynamic); with subobjects
+    // false the update's object children are flattened first, so that
+    // their fields meet the object's by dotted name
+    let dynamic = existing.dynamic.unwrap_or(inherited);
+    let flattened;
+    let incoming = if existing.subobjects_disabled() {
+        let mut flat = incoming.clone();
+        crate::mapping::flatten_children(&mut flat, dynamic).map_err(MergeError::Parse)?;
+        flattened = flat;
+        &flattened
+    } else {
+        incoming
+    };
     let children = hash_ordered(
         incoming
             .properties
@@ -496,7 +552,7 @@ fn merge_object(existing: &mut ObjectMapping, incoming: &ObjectMapping, path: &s
             (Some(Mapper::Leaf(mine)), Mapper::Leaf(theirs)) => *mine = merge_field(mine, theirs, budget)?,
             (Some(Mapper::Object(mine)), Mapper::Object(theirs)) => {
                 let child_path = theirs.full_path.clone();
-                merge_object(mine, theirs, &child_path, budget)?
+                merge_object(mine, theirs, &child_path, dynamic, budget)?
             }
             (Some(_), Mapper::Leaf(f)) => return Err(object_conflict(&f.full_path)),
             (Some(_), Mapper::Object(o)) => return Err(object_conflict(&o.full_path)),
@@ -542,7 +598,7 @@ impl Mapping {
         // MappingBuilder.mergeWith: the root object (its fullPath is the
         // type), then the root parameters given (RootObjectMapper), then
         // _meta, which an update replaces as a whole
-        merge_object(&mut merged.root, &incoming.root, "_doc", &mut budget)?;
+        merge_object(&mut merged.root, &incoming.root, "_doc", Dynamic::True, &mut budget)?;
         if incoming.numeric_detection.is_some() {
             merged.numeric_detection = incoming.numeric_detection;
         }
@@ -561,7 +617,10 @@ impl Mapping {
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
         }
+        // the merged builders build (buildMappers), then MappingLookup
+        crate::mapping::flatten_subobjects(&mut merged.root, Dynamic::True).map_err(MergeError::Parse)?;
         merged.build();
+        merged.check_passthrough_priorities().map_err(MergeError::Mapper)?;
         Ok(merged)
     }
 
@@ -570,14 +629,22 @@ impl Mapping {
     /// index, which `incoming` carries), every failure wrapped.
     pub fn first_update(incoming: &Mapping) -> Result<Mapping, MergeError> {
         let limit = incoming.field_limits.total;
-        // applyFieldsBudget: the builders merged into an empty one
-        if incoming.root.properties.values().map(total_fields).sum::<usize>() as i64 > limit {
+        // applyFieldsBudget: the builders merged into an empty one (the
+        // root's children flattened first when it has subobjects false),
+        // then built
+        let mut built = incoming.clone();
+        if built.root.subobjects_disabled() {
+            let dynamic = built.root.dynamic.unwrap_or(Dynamic::True);
+            crate::mapping::flatten_children(&mut built.root, dynamic).map_err(MergeError::Parse)?;
+        }
+        if built.root.properties.values().map(total_fields).sum::<usize>() as i64 > limit {
             return Err(MergeError::Parse(MappingError::parse_iae(format!(
                 "Failed to parse mapping: Limit of total fields [{limit}] has been exceeded"
             ))));
         }
-        let mut built = incoming.clone();
+        crate::mapping::flatten_subobjects(&mut built.root, Dynamic::True).map_err(MergeError::Parse)?;
         built.build();
+        built.check_passthrough_priorities().map_err(MergeError::Mapper)?;
         Ok(built)
     }
 }

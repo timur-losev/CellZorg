@@ -5,6 +5,7 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder)
+//   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
 //   search/sort/{SortFieldValidation,ShardDocSortField}.java
 //   search/searchafter/SearchAfterBuilder.java
@@ -959,7 +960,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 fm.full_path
             )));
         }
-        match mapping.lookup(&f.field) {
+        // a pass-through alias sorts on its field
+        let aliases = mapping.passthrough_aliases();
+        match mapping.lookup(&f.field).or_else(|| aliases.get(&f.field).copied()) {
             // KeyedFlattenedFieldType: named <root>._keyed
             None if mapping.flattened_child(&f.field).is_some() => {
                 let (root, key) = mapping.flattened_child(&f.field).expect("a key");

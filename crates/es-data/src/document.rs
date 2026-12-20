@@ -3,6 +3,9 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (parseObject, parseObjectDynamic, parseArray and the
+//     withinLeafObject paths below subobjects false; shouldFlattenObject)
+//   server/src/main/java/org/elasticsearch/index/mapper/DotExpandingXContentParser.java (no expansion within leaf objects)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (parseCreateField: DOCS-only tokens without norms, _field_names)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (postParse,
@@ -287,6 +290,12 @@ struct Ctx<'a> {
     /// an array of (non-nested) objects (maybeCloneForArray); a nested
     /// document starts outside it (Scope.NESTED)
     array_scope: bool,
+    /// ContentPath.isWithinLeafObject, as DotExpandingXContentParser reads
+    /// it: inside an object with subobjects false a dotted field name is
+    /// one name (and the rest of a dotted key that reaches such an object
+    /// is one name); with the root's subobjects false the parser expands
+    /// no dots at all
+    no_dots: bool,
     /// FieldArrayContext: the array offsets each field recorded, in the
     /// order the fields first recorded
     offsets: Vec<OffsetsEntry>,
@@ -480,7 +489,9 @@ fn template_failure(location: &str, e: crate::mapping::MappingError) -> DocError
         chain = Some(d);
     }
     let reason = e.reason.strip_prefix("Failed to parse mapping: ").unwrap_or(&e.reason).to_string();
-    let mut cause = DocError::new(e.cause_type, reason);
+    // a failure building the mapping has no cause type of its own
+    let ty = if e.cause_type.is_empty() { e.error_type } else { e.cause_type };
+    let mut cause = DocError::new(ty, reason);
     cause.caused_by = chain.map(Box::new);
     failed_to_parse(location, cause)
 }
@@ -850,6 +861,7 @@ pub fn parse_request_document(
         recorded: false,
         array_parent: false,
         array_scope: false,
+        no_dots: mapping.root.subobjects_disabled(),
         offsets: Vec::new(),
         in_multi_field: false,
         ignored_source: Vec::new(),
@@ -1045,7 +1057,7 @@ fn store_array_in_ignored_source(ctx: &mut Ctx, entry: &mut OffsetsEntry, size: 
     }
     let value = xcontent_data::encode_json(&format!("[{}]", parts.join(",")));
     let field = field.to_string();
-    ctx.add_ignored_source(&field, offset_of(&field), value);
+    ctx.add_ignored_source(&field, offset_of(ctx.mapping, &field), value);
     Ok(())
 }
 
@@ -1422,8 +1434,23 @@ fn offset_in(parent: &str) -> usize {
     }
 }
 
-/// The parent offset of a mapper at `full` (path.lastIndexOf(leafName)).
-fn offset_of(full: &str) -> usize {
+/// The parent offset of a mapper at `full` (path.lastIndexOf(leafName)):
+/// below an object with subobjects false the leaf name holds dots, so the
+/// parent is that object; else the name ends at the last dot (a parent
+/// this document creates is not in the mapping yet).
+fn offset_of(mapping: &Mapping, full: &str) -> usize {
+    let mut o = &mapping.root;
+    let mut rest = full;
+    while let Some((Mapper::Object(child), next)) = o.step(rest) {
+        if next.is_empty() {
+            break;
+        }
+        o = child;
+        rest = next;
+    }
+    if o.subobjects_disabled() {
+        return offset_in(&o.full_path);
+    }
     full.rfind('.').map_or(0, |i| utf16_len(&full[..i]) + 1)
 }
 
@@ -1483,8 +1510,18 @@ fn precaptured(
 fn parse_object(ctx: &mut Ctx, obj: &ObjectMapping, entries: &[(String, Node)], inherited: Dynamic) -> Result<(), DocError> {
     // parseObject: the object is its values' immediate parent
     let parent = std::mem::replace(&mut ctx.array_parent, false);
-    let result = parse_object_entries(ctx, obj, entries, inherited);
+    let result = within(ctx, obj, |ctx| parse_object_entries(ctx, obj, entries, inherited));
     ctx.array_parent = parent;
+    result
+}
+
+/// DocumentParser.doParseObject: below an object with subobjects false
+/// the parser is within a leaf object.
+fn within<T>(ctx: &mut Ctx, obj: &ObjectMapping, parse: impl FnOnce(&mut Ctx) -> T) -> T {
+    let old = ctx.no_dots;
+    ctx.no_dots |= obj.subobjects_disabled();
+    let result = parse(ctx);
+    ctx.no_dots = old;
     result
 }
 
@@ -1498,7 +1535,15 @@ fn parse_object_entries(
     for (key, node) in entries {
         // the parser stands on the field name when either check fails
         let at = node.key_location();
-        let parts = expand_dots(key).map_err(|reason| failed_to_parse(&at, DocError::iae(reason)))?;
+        let parts = if ctx.no_dots {
+            // innerParseObject's own check (the parser expands nothing)
+            if key.is_empty() {
+                return Err(failed_to_parse(&at, DocError::iae("Field name cannot be an empty string")));
+            }
+            vec![key.as_str()]
+        } else {
+            expand_dots(key).map_err(|reason| failed_to_parse(&at, DocError::iae(reason)))?
+        };
         // DocumentParser.innerParseObject: throwFieldNameBlank
         if parts.len() == 1 && java_is_blank(parts[0]) {
             let path = if obj.full_path.is_empty() { parts[0].to_string() } else { format!("{}.{}", obj.full_path, parts[0]) };
@@ -1549,6 +1594,15 @@ fn java_is_blank(s: &str) -> bool {
 }
 
 fn parse_path(ctx: &mut Ctx, obj: &ObjectMapping, parts: &[&str], node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
+    // DotExpandingXContentParser: the rest of a dotted key that reaches
+    // an object with subobjects false is one name
+    if ctx.no_dots && parts.len() > 1 {
+        let joined = parts.join(".");
+        return parse_path(ctx, obj, &[joined.as_str()], node, dynamic);
+    }
+    if obj.subobjects_disabled() {
+        return parse_flat(ctx, obj, parts[0], node, dynamic);
+    }
     // Mapping.findMetadataOrRootMapper: at the root, a metadata field's
     // name reaches that field's mapper (a dotted key's made-up object too)
     if obj.full_path.is_empty() {
@@ -1653,7 +1707,7 @@ fn parse_mapped(
         // _ignored_source: FallbackPostMapper.captureParent)
         Mapper::Object(child) if !rest.is_empty() && !child.enabled => {
             let value = xcontent_data::encode_token(&collapsed(node, rest));
-            ctx.add_ignored_source(&child.full_path, offset_of(&child.full_path), value);
+            ctx.add_ignored_source(&child.full_path, offset_of(ctx.mapping, &child.full_path), value);
             Ok(())
         }
         Mapper::Object(child) if !rest.is_empty() => {
@@ -1663,13 +1717,15 @@ fn parse_mapped(
             let parse = |ctx: &mut Ctx| {
                 if child.is_nested() {
                     let (line, column) = node.key.unwrap_or((node.line, node.column));
-                    in_nested_doc(ctx, child, &format!("{line}:{column}"), |ctx| parse_path(ctx, child, rest, node, d))
+                    in_nested_doc(ctx, child, &format!("{line}:{column}"), |ctx| {
+                        within(ctx, child, |ctx| parse_path(ctx, child, rest, node, d))
+                    })
                 } else {
-                    parse_path(ctx, child, rest, node, d)
+                    within(ctx, child, |ctx| parse_path(ctx, child, rest, node, d))
                 }
             };
             if captures_object(ctx, child) {
-                return precaptured(ctx, &child.full_path, offset_of(&child.full_path), &collapsed(node, rest), parse);
+                return precaptured(ctx, &child.full_path, offset_of(ctx.mapping, &child.full_path), &collapsed(node, rest), parse);
             }
             parse(ctx)
         }
@@ -1694,7 +1750,7 @@ fn parse_object_value(
     if !child.enabled {
         // kept whole in _ignored_source (captureParent, or capture of the
         // whole array in parseArrayElements), Reason.OBJECT_DISABLED
-        ctx.add_ignored_source(&child.full_path, offset_of(&child.full_path), xcontent_data::encode_token(node));
+        ctx.add_ignored_source(&child.full_path, offset_of(ctx.mapping, &child.full_path), xcontent_data::encode_token(node));
         return Ok(());
     }
     // synthetic_source_keep keeps the object (or the array of them) as sent
@@ -1709,7 +1765,7 @@ fn parse_object_value(
         _ => captures_object(ctx, child),
     };
     if capture {
-        return precaptured(ctx, &child.full_path, offset_of(&child.full_path), node, |ctx| {
+        return precaptured(ctx, &child.full_path, offset_of(ctx.mapping, &child.full_path), node, |ctx| {
             parse_object_contents(ctx, child, node, dynamic, in_array)
         });
     }
@@ -1766,6 +1822,96 @@ fn parse_object_contents(
     }
 }
 
+/// A value at `name` (dots and all) of an object with subobjects false:
+/// its mapper's, unless that is a field that does not parse objects and
+/// the value is an object, whose fields then are the object's own, named
+/// below `name` (DocumentParser.shouldFlattenObject); an unmapped object
+/// whose name prefixes mapped fields is flattened the same way, as are
+/// the elements of an unmapped array whose name does (parseArray).
+fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
+    match (obj.properties.get(name), &node.val) {
+        (Some(Mapper::Leaf(f)), JVal::Obj(entries)) if !parses_object(f) => flatten_entries(ctx, obj, name, entries, dynamic),
+        (Some(m), _) => parse_mapped(ctx, m, &[], node, dynamic, false),
+        (None, JVal::Obj(entries)) if has_mapped_prefix(obj, name) => flatten_entries(ctx, obj, name, entries, dynamic),
+        (None, JVal::Arr(items)) if has_mapped_prefix(obj, name) => {
+            let parent = std::mem::replace(&mut ctx.array_parent, true);
+            let result = items.iter().try_for_each(|item| parse_flat(ctx, obj, name, item, dynamic));
+            ctx.array_parent = parent;
+            result
+        }
+        // parseObjectDynamic does not skip it under dynamic false: its
+        // fields are flattened, each meets the dynamic setting itself
+        (None, JVal::Obj(entries)) => parse_flat_object(ctx, obj, name, entries, node, dynamic),
+        (None, _) => parse_unmapped(ctx, obj, name, &[], node, dynamic, false),
+    }
+}
+
+/// FieldMapper.supportsParsingObject: the field types that take an object
+/// as a value.
+fn parses_object(f: &FieldMapping) -> bool {
+    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::Flattened(_))
+}
+
+/// ObjectMapper.hasMappedFieldsWithPrefix: a field of the object is named
+/// below `prefix`.
+fn has_mapped_prefix(obj: &ObjectMapping, prefix: &str) -> bool {
+    let below = format!("{prefix}.");
+    obj.properties.range(below.clone()..).next().is_some_and(|(k, _)| k.starts_with(&below))
+}
+
+/// DocumentParser.parseObjectOrNested with a flat parent name: the
+/// object's fields are parsed as the parent object's, each name prefixed.
+fn flatten_entries(
+    ctx: &mut Ctx,
+    obj: &ObjectMapping,
+    prefix: &str,
+    entries: &[(String, Node)],
+    dynamic: Dynamic,
+) -> Result<(), DocError> {
+    let parent = std::mem::replace(&mut ctx.array_parent, false);
+    let result = entries.iter().try_for_each(|(key, node)| parse_flat(ctx, obj, &format!("{prefix}.{key}"), node, dynamic));
+    ctx.array_parent = parent;
+    result
+}
+
+/// parseObjectDynamic below an object with subobjects false: strict
+/// refuses it; else only an object template is looked for, and one that
+/// maps a field (geo_point, flattened) creates it; a nested template is
+/// refused, and anything else (no template, an object one, dynamic
+/// runtime or false) flattens the object into its parent.
+fn parse_flat_object(
+    ctx: &mut Ctx,
+    obj: &ObjectMapping,
+    name: &str,
+    entries: &[(String, Node)],
+    node: &Node,
+    dynamic: Dynamic,
+) -> Result<(), DocError> {
+    let location = node.location();
+    if dynamic == Dynamic::Strict {
+        return parse_unmapped(ctx, obj, name, &[], node, dynamic, false);
+    }
+    let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
+    if dynamic != Dynamic::Runtime {
+        match ctx.template_mapper(&full, name, XContentFieldType::Object, None, &location)? {
+            Some(Mapper::Object(o)) if o.is_nested() => {
+                return Err(DocError::parsing(
+                    &location,
+                    format!("Tried to add nested object [{name}] to object [{}] which does not support subobjects", object_name(obj)),
+                ));
+            }
+            Some(Mapper::Leaf(_)) => {
+                let Some(m) = dynamic_object(ctx, &full, &location, dynamic, obj, node, &[])? else {
+                    return Ok(());
+                };
+                return parse_mapped(ctx, &m, &[], node, dynamic, false);
+            }
+            Some(Mapper::Object(_)) | None => {}
+        }
+    }
+    flatten_entries(ctx, obj, name, entries, dynamic)
+}
+
 /// A value at a path the parent's mapping does not hold (parseObjectDynamic,
 /// parseArrayDynamic, parseNullValue, parseDynamicValue): strict rejects
 /// it, false skips it, true maps it with the mapper this document already
@@ -1811,7 +1957,7 @@ fn parse_unmapped(
     }
     let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
     if !rest.is_empty() {
-        let Some(m) = dynamic_object(ctx, &full, &location, dynamic, &obj.full_path, node, rest)? else {
+        let Some(m) = dynamic_object(ctx, &full, &location, dynamic, obj, node, rest)? else {
             return Ok(());
         };
         return parse_mapped(ctx, &m, rest, node, dynamic, false);
@@ -1871,8 +2017,9 @@ fn parse_unmapped(
             }
             Ok(())
         }
+        JVal::Obj(entries) if obj.subobjects_disabled() => parse_flat_object(ctx, obj, name, entries, node, dynamic),
         JVal::Obj(_) => {
-            let Some(m) = dynamic_object(ctx, &full, &location, dynamic, &obj.full_path, node, rest)? else {
+            let Some(m) = dynamic_object(ctx, &full, &location, dynamic, obj, node, rest)? else {
                 return Ok(());
             };
             parse_mapped(ctx, &m, &[], node, dynamic, in_array)
@@ -1913,20 +2060,23 @@ fn dynamic_object(
     full: &str,
     location: &str,
     dynamic: Dynamic,
-    parent: &str,
+    parent_obj: &ObjectMapping,
     node: &Node,
     rest: &[&str],
 ) -> Result<Option<Rc<Mapper>>, DocError> {
+    let parent = parent_obj.full_path.as_str();
     if let Some(m) = ctx.dynamic.get(full) {
         return Ok(Some(m));
     }
     if dynamic == Dynamic::Runtime {
         return Ok(Some(Rc::new(Mapper::Object(ObjectMapping::new(full)))));
     }
-    let name = full.rsplit('.').next().unwrap_or(full);
+    let name = full.strip_prefix(parent).and_then(|n| n.strip_prefix('.')).unwrap_or(full);
+    // createDynamicObjectMapperBuilder: a plain object takes its parent's
+    // subobjects as given
     let mapper = match ctx.template_mapper(full, name, XContentFieldType::Object, None, location)? {
         Some(m) => m,
-        None => Mapper::Object(ObjectMapping::new(full)),
+        None => Mapper::Object(ObjectMapping { subobjects: parent_obj.subobjects, ..ObjectMapping::new(full) }),
     };
     let added = ctx.add_dynamic(full, mapper, location, parent, node, rest)?;
     if added.is_none() {
@@ -2159,7 +2309,7 @@ pub fn mapped_vector_schema(mapping: &crate::mapping::Mapping, path: &str) -> Op
 /// `captured` is the value as a capture copies it (see collapsed).
 fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node, captured: &Node) -> Result<(), DocError> {
     if ctx.can_add_ignored() && precaptures(ctx, f, node) {
-        return precaptured(ctx, &f.full_path, offset_of(&f.full_path), captured, |ctx| parse_leaf_values(ctx, f, node));
+        return precaptured(ctx, &f.full_path, offset_of(ctx.mapping, &f.full_path), captured, |ctx| parse_leaf_values(ctx, f, node));
     }
     parse_leaf_values(ctx, f, node)
 }
