@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 2bf7d80 (YAML run 92), with the unified highlighter's term extraction mode.*
-
-*Since then: `dense_vector` fields inside nested objects in `_source` and nested fields in `fields` (6f36a0a); the inner hits of nested queries (8ed53eb).*
+*Last updated 2026-12-21, at commit b444a6d (YAML run 93), with `dense_vector` fields inside nested objects, nested fields in `fields` and the inner hits of nested queries.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,525 of 2,595 (58.8%)**, run on 8980f42 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,541 of 2,595 (59.4%)**, run on 8ed53eb against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -110,6 +108,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | the fvh highlighter | 1518 (58.5%) |
 | 2026-12-21 | n-grams, english and unified matched_fields | 1521 (58.6%) |
 | 2026-12-21 | the unified highlighter's term extraction mode | 1525 (58.8%) |
+| 2026-12-21 | nested vectors, nested fields and inner hits | 1541 (59.4%) |
 
 ## Milestones
 
