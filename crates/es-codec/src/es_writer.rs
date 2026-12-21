@@ -191,6 +191,7 @@ fn push_group(
     suffix: &str,
     fields: &[(i32, FieldPostingsIn)],
     has_prox: bool,
+    has_offsets: bool,
     max_doc: i32,
 ) {
     if format == crate::es812_postings::CODEC_NAME {
@@ -204,7 +205,7 @@ fn push_group(
         files.push((format!("{seg}_{suffix}.tmd"), g.tmd));
         return;
     }
-    let g = build_postings_group(seg_id, suffix, fields, has_prox);
+    let g = build_postings_group(seg_id, suffix, fields, has_prox, has_offsets);
     files.push((format!("{seg}_{suffix}.doc"), g.doc));
     if let Some(pos) = g.pos {
         files.push((format!("{seg}_{suffix}.pos"), pos));
@@ -307,6 +308,7 @@ fn write_segment(
     let by_number: std::collections::HashMap<i32, &FieldData> = fields.iter().map(|f| (f.number, f)).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
+    let has_offsets = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets);
 
     // ---- postings: _id through the bloom filter, the rest the default
     // format (Lucene104 or ES812Postings).
@@ -330,7 +332,7 @@ fn write_segment(
     let postings_format = options.postings_format();
     if let Some((id_number, id_in)) = id_group.first() {
         let id_number = *id_number;
-        push_group(&mut files, seg, seg_id, postings_format, ID_POSTINGS_SUFFIX, &id_group, has_prox, max_doc);
+        push_group(&mut files, seg, seg_id, postings_format, ID_POSTINGS_SUFFIX, &id_group, has_prox, has_offsets, max_doc);
         let id_terms: Vec<Vec<u8>> = id_in.terms.keys().cloned().collect();
         let (bfm, bfi) = bloom_filter::build_bloom_files(
             seg_id,
@@ -344,7 +346,7 @@ fn write_segment(
     }
     if !group.is_empty() {
         let suffix = format!("{postings_format}_0");
-        push_group(&mut files, seg, seg_id, postings_format, &suffix, &group, has_prox, max_doc);
+        push_group(&mut files, seg, seg_id, postings_format, &suffix, &group, has_prox, has_offsets, max_doc);
     }
 
     // ---- stored fields

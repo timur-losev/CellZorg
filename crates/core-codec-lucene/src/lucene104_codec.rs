@@ -84,7 +84,8 @@ pub fn write_segment(
     sort_by_field_name(&mut group, |n| by_number[&n].name.clone());
     if !group.is_empty() {
         let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
-        let g = build_postings_group(seg_id, POSTINGS_SUFFIX, &group, has_prox);
+        let has_offsets = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets);
+        let g = build_postings_group(seg_id, POSTINGS_SUFFIX, &group, has_prox, has_offsets);
         files.push((format!("{seg}_{POSTINGS_SUFFIX}.doc"), g.doc));
         if let Some(pos) = g.pos {
             files.push((format!("{seg}_{POSTINGS_SUFFIX}.pos"), pos));

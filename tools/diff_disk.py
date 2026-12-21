@@ -310,11 +310,14 @@ SCENARIOS["offsets"] = [
     ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
     ("flush", "POST", "/_flush", None, None),
 ]
+# the flushed segments alone
+SCENARIOS["offsets_flush"] = SCENARIOS["offsets"][:4] + SCENARIOS["offsets"][5:]
 MAPPINGS["offsets"] = {"properties": {
     "o": {"type": "text", "index_options": "offsets"},
     "ov": {"type": "text", "index_options": "offsets", "term_vector": "with_positions_offsets", "position_increment_gap": 5},
     "p": {"type": "text"},
 }}
+MAPPINGS["offsets_flush"] = MAPPINGS["offsets"]
 
 
 SCENARIOS["custom_analyzers"] = [

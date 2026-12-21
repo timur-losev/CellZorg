@@ -113,12 +113,15 @@ pub struct FieldPostingsIn {
 /// TreeSet; see `sort_by_field_name`). `segment_has_prox`: whether ANY field
 /// of the SEGMENT (not just this group) has positions — it gates .pos file
 /// creation and the .psm pos-length slot, exactly like Lucene's
-/// fieldInfos.hasProx().
+/// fieldInfos.hasProx(). `segment_has_offsets` likewise gates the .pay
+/// file and its .psm slot (fieldInfos.hasOffsets(); no field stores
+/// payloads): a group without offset fields still gets one.
 pub fn build_postings_group(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
     fields: &[(i32, FieldPostingsIn)],
     segment_has_prox: bool,
+    segment_has_offsets: bool,
 ) -> PostingsGroup {
     use crate::postings_writer::{IndexOpts, PostingsWriter};
 
@@ -131,9 +134,8 @@ pub fn build_postings_group(
     } else {
         None
     };
-    // .pay: a segment whose fields have offsets (FieldInfos.hasOffsets; no
-    // field stores payloads)
-    let mut pay_out = if segment_has_prox && fields.iter().any(|(_, f)| f.opts == IndexOpts::Offsets) {
+    // .pay: a segment whose fields have offsets
+    let mut pay_out = if segment_has_offsets {
         let mut p = Output::new();
         p.write_index_header("Lucene104PostingsWriterPay", 0, seg_id, suffix);
         Some(p)
@@ -1120,7 +1122,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     }
     let mut group_input: Vec<(i32, FieldPostingsIn)> = group_input.into_iter().collect();
     sort_by_field_name(&mut group_input, |n| fields.iter().find(|f| f.number == n).expect("field").name.clone());
-    let group = build_postings_group(&seg_id, pf_suffix, &group_input, segment_has_prox);
+    let group = build_postings_group(&seg_id, pf_suffix, &group_input, segment_has_prox, false);
     files.push((format!("{seg}_{pf_suffix}.doc"), group.doc));
     if let Some(pos) = group.pos {
         files.push((format!("{seg}_{pf_suffix}.pos"), pos));
@@ -1394,13 +1396,13 @@ mod tests {
         // an empty string was indexed): the group is written as if the
         // field were not there, and nothing panics
         let id = [7u8; ID_LENGTH];
-        let with = build_postings_group(&id, "Lucene104_0", &[(1, field(&[])), (2, field(&["a", "b"])), (3, field(&[]))], true);
-        let without = build_postings_group(&id, "Lucene104_0", &[(2, field(&["a", "b"]))], true);
+        let with = build_postings_group(&id, "Lucene104_0", &[(1, field(&[])), (2, field(&["a", "b"])), (3, field(&[]))], true, false);
+        let without = build_postings_group(&id, "Lucene104_0", &[(2, field(&["a", "b"]))], true, false);
         assert_eq!((with.doc, with.pos, with.psm), (without.doc, without.pos, without.psm));
         assert_eq!((with.tim, with.tip, with.tmd), (without.tim, without.tip, without.tmd));
         // a group of empty fields alone still has the headers and footers
         // and a zero field count, no panic
-        let empty = build_postings_group(&id, "Lucene104_0", &[(1, field(&[]))], true);
+        let empty = build_postings_group(&id, "Lucene104_0", &[(1, field(&[]))], true, false);
         assert!(!empty.tmd.is_empty());
     }
 
@@ -1413,7 +1415,7 @@ mod tests {
         let names: Vec<String> = (0..30).map(|i| format!("a{i:02}")).chain(["b".to_string()]).collect();
         let terms: Vec<&str> = names.iter().map(String::as_str).collect();
         let id = [7u8; ID_LENGTH];
-        let group = build_postings_group(&id, "Lucene104_0", &[(0, field(&terms))], true);
+        let group = build_postings_group(&id, "Lucene104_0", &[(0, field(&terms))], true, false);
         let lookup = |n: i32| (n == 0).then_some(IndexOptions::DocsAndFreqsAndPositions);
         let meta = crate::terms::read_terms_meta(&group.tmd, &id, "Lucene104_0", &lookup).unwrap();
         assert_eq!(meta[0].num_terms, 31);

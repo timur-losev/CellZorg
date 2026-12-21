@@ -93,7 +93,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
             .collect()
     };
     let id_postings = vec![(0, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(&id_terms) })];
-    let delegate = build_postings_group(&seg_id, "0", &id_postings, false);
+    let delegate = build_postings_group(&seg_id, "0", &id_postings, false, false);
     files.push((format!("{seg}_0.doc"), delegate.doc));
     files.push((format!("{seg}_0.psm"), delegate.psm));
     files.push((format!("{seg}_0.tim"), delegate.tim));
@@ -132,7 +132,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
         .map(|(f, terms)| (*f, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(terms) }))
         .collect();
     sort_by_field_name(&mut kw_input, |num| keyword_names[(num - kw_base) as usize].clone());
-    let group = build_postings_group(&seg_id, "Lucene104_0", &kw_input, false);
+    let group = build_postings_group(&seg_id, "Lucene104_0", &kw_input, false, false);
     files.push((format!("{seg}_Lucene104_0.doc"), group.doc));
     files.push((format!("{seg}_Lucene104_0.psm"), group.psm));
     files.push((format!("{seg}_Lucene104_0.tim"), group.tim));
