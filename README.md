@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 7e50773 (YAML run 90), with the fvh highlighter (term vectors with offsets, matched fields, every boundary scanner) after the plain highlighter.*
-
-*Since then: n-gram filters and tokenizers, the english analyzer and the unified highlighter's matched_fields (630550f).*
+*Last updated 2026-12-21, at commit 56fd436 (YAML run 91), with n-gram tokenizers and filters, the english analyzer and the unified highlighter's matched_fields after the fvh highlighter.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,518 of 2,595 (58.5%)**, run on 5bc590c against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,521 of 2,595 (58.6%)**, run on 630550f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 180,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -108,6 +106,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | sentence and word fragments | 1496 (57.6%) |
 | 2026-12-21 | the plain highlighter | 1512 (58.3%) |
 | 2026-12-21 | the fvh highlighter | 1518 (58.5%) |
+| 2026-12-21 | n-grams, english and unified matched_fields | 1521 (58.6%) |
 
 ## Milestones
 
