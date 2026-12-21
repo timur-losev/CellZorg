@@ -555,13 +555,29 @@ impl Translated {
     /// weight matches mode does not serve.
     fn highlight_query(&self) -> crate::highlight::HighlightQuery {
         use crate::highlight::HighlightQuery;
+        // a knn query's hits: a KnnScoreDocQuery, a leaf of no field
+        let knn_leaf = || Query::DocScores(std::sync::Arc::new(Default::default()));
+        let main = match &self.main {
+            MainPlan::None => None,
+            MainPlan::Query(q, _) => Some(q.clone()),
+            MainPlan::Knn(..) => Some(knn_leaf()),
+        };
         if !self.knn.is_empty() {
-            return HighlightQuery::Knn;
+            // buildFilteredQuery: the query and each knn entry's hits as
+            // should clauses, one alone as itself
+            let mut should: Vec<Query> = main.into_iter().collect();
+            should.extend(self.knn.iter().map(|_| knn_leaf()));
+            let q = if should.len() == 1 {
+                should.pop().expect("one")
+            } else {
+                Query::Bool { must: Vec::new(), should, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }
+            };
+            return HighlightQuery::Knn(q);
         }
-        match &self.main {
-            MainPlan::None => HighlightQuery::Query(Query::MatchAll),
-            MainPlan::Query(q, knns) if knns.is_empty() => HighlightQuery::Query(q.clone()),
-            _ => HighlightQuery::Knn,
+        match (&self.main, main) {
+            (MainPlan::Query(_, knns), Some(q)) if knns.is_empty() => HighlightQuery::Query(q),
+            (_, Some(q)) => HighlightQuery::Knn(q),
+            (_, None) => HighlightQuery::Query(Query::MatchAll),
         }
     }
 

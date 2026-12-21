@@ -24,10 +24,12 @@
 // figures, which is all a `Query::TermWithStates` keeps).
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use core_codec_lucene::reader::{BoxErr, IndexReader};
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
+use core_codec_lucene::uh_terms::{Occur, QueryVisitor};
 
 use crate::dsl::{err, DslError};
 
@@ -127,6 +129,24 @@ impl BlendedTermQuery {
 /// least it.
 fn adjust_df(ctx: TermStats, new_doc_freq: i32) -> TermStats {
     TermStats { doc_freq: new_doc_freq, total_term_freq: ctx.total_term_freq.max(i64::from(new_doc_freq)) }
+}
+
+impl BlendedTermQuery {
+    /// visit: nothing when a field of the terms is not accepted, else the
+    /// terms under a SHOULD.
+    pub(crate) fn visit(&self, visitor: &mut dyn QueryVisitor) {
+        let fields: HashSet<&str> = self.terms.iter().map(|(f, _)| f.as_str()).collect();
+        for field in fields {
+            if !visitor.accept_field(field) {
+                return;
+            }
+        }
+        if visitor.sub_visitor(Occur::Should, false) {
+            for (field, term) in &self.terms {
+                visitor.consume_term(field, term);
+            }
+        }
+    }
 }
 
 impl ReaderRewrite for BlendedTermQuery {

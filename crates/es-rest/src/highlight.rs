@@ -25,7 +25,12 @@
 // shard builds its context, then for each hit and each field the field's
 // values joined by U+0000, analyzed into a one-document MemoryIndex beside
 // the segment, the query's matches in that field (weight matches mode)
-// grouped into passages, the best ones formatted with the tags.
+// grouped into passages, the best ones formatted with the tags. When
+// weight matches are off (the index setting, require_field_match false, a
+// knn or nested query in the highlighted query) the offsets come from
+// Lucene's term extraction mode instead (core_codec_lucene::uh_terms),
+// with CustomUnifiedHighlighter's hooks for Elasticsearch's own queries
+// (preSpanQueryRewrite, the visits of its query classes).
 //
 // The plain highlighter runs Lucene's Highlighter over each value
 // (core_codec_lucene::plain_highlight); the fvh highlighter Lucene's
@@ -33,11 +38,9 @@
 // (core_codec_lucene::vector_highlight), with CustomFieldQuery's flatten
 // cases here.
 //
-// Not served (explicit errors): the unified highlighter's term-extraction
-// mode, which Elasticsearch uses when weight matches are off (the index
-// setting, require_field_match false, a knn or script query in the
-// highlighted query); stored fields as the value source; break iterators of a locale other than the
-// root one.
+// Not served (explicit errors): stored fields as the value source; break
+// iterators of a locale other than the root one; the plain and fvh
+// highlighters over a query holding a knn search.
 //
 // JVM artifacts not carried over: the per-request cache of highlighters
 // and the lazily loaded field values (computed per hit here); the
@@ -49,7 +52,10 @@ use core_codec_lucene::java_hash::{hash_map_order, JavaHashSet};
 use core_codec_lucene::matches::{self, MemoryField, SegmentDocsCache};
 use core_codec_lucene::memory_index::{memory_term_vector, MemoryValue};
 use core_codec_lucene::reader::{BoxErr, IndexReader};
-use core_codec_lucene::search::Query;
+use core_codec_lucene::search::{CustomQuery, Query};
+use core_codec_lucene::spans::{SpanCustom, SpanQuery};
+use core_codec_lucene::uh_terms::{self as uh, QueryVisitor, TermModeHooks};
+use core_codec_lucene::multi_term::TermSelector;
 use core_codec_lucene::vector_highlight::{self as vh, FlatSet, Flattener};
 use core_codec_lucene::uhighlight::{
     highlight_offsets, multi_value_tokens, offsets_of_matches, OffsetMatch, AnalyzedValue, HighlightToken, Passage, PassageScorer,
@@ -510,24 +516,39 @@ pub(crate) fn build(req: &HighlightRequest, types: &dsl::FieldTypes, limits: &ds
 pub(crate) enum HighlightQuery {
     Query(Query),
     /// a query holding a knn search (CustomUnifiedHighlighter's
-    /// weightMatchesUnsupported)
-    Knn,
+    /// weightMatchesUnsupported), its knn parts as KnnScoreDocQuery leaves
+    Knn(Query),
 }
 
 /// Where the unified highlighter reads offsets from
 /// (DefaultHighlighter.getOffsetSource). The matches are the same from
 /// each: the field's value re-analyzed gives the tokens the index holds,
 /// so they are always found over the one-document MemoryIndex; the source
-/// decides only whether the index.highlight.max_analyzed_offset check
-/// applies (CustomUnifiedHighlighter.highlightField: ANALYSIS only, before
-/// getOptimizedOffsetSource).
+/// decides whether the index.highlight.max_analyzed_offset check applies
+/// (CustomUnifiedHighlighter.highlightField: ANALYSIS only, before
+/// getOptimizedOffsetSource) and, in the term extraction mode, which
+/// strategy getOptimizedOffsetSource picks (ANALYSIS keeps only the tokens
+/// the query may highlight).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum OffsetSource {
     Analysis,
     TermVectors,
-    /// offsets in the postings (index_options: offsets), with or without
-    /// term vectors (POSTINGS, POSTINGS_WITH_TERM_VECTORS)
+    /// offsets in the postings (index_options: offsets), without term
+    /// vectors (POSTINGS)
     Postings,
+    /// POSTINGS_WITH_TERM_VECTORS
+    PostingsWithTermVectors,
+}
+
+impl OffsetSource {
+    fn lucene(self) -> uh::OffsetSource {
+        match self {
+            OffsetSource::Analysis => uh::OffsetSource::Analysis,
+            OffsetSource::TermVectors => uh::OffsetSource::TermVectors,
+            OffsetSource::Postings => uh::OffsetSource::Postings,
+            OffsetSource::PostingsWithTermVectors => uh::OffsetSource::PostingsWithTermVectors,
+        }
+    }
 }
 
 /// A field to highlight on an index: its name, the highlighter's
@@ -587,7 +608,11 @@ fn field_analysis(mapping: &Mapping, fm: &FieldMapping) -> Option<FieldAnalysis>
             let source = if mapping.source.mode == es_data::mapping::SourceMode::Synthetic {
                 OffsetSource::Analysis
             } else if *index_options == es_data::mapping::IndexOptionsParam::Offsets {
-                OffsetSource::Postings
+                if *term_vector != "no" {
+                    OffsetSource::PostingsWithTermVectors
+                } else {
+                    OffsetSource::Postings
+                }
             } else if term_vector.contains("offsets") {
                 OffsetSource::TermVectors
             } else {
@@ -797,33 +822,48 @@ impl HighlightPlan {
                 ));
             }
         }
-        let query = match query {
-            HighlightQuery::Query(q) => q,
-            HighlightQuery::Knn => {
-                return Err(EsException::not_supported(
-                    "highlighting a query holding a knn search (the unified highlighter's term extraction mode) is not supported yet",
-                ))
-            }
+        let (query, knn) = match query {
+            HighlightQuery::Query(q) => (q, false),
+            HighlightQuery::Knn(q) => (q, true),
+        };
+        let failure = |e: core_codec_lucene::reader::BoxErr| {
+            crate::search::runtime_failure(e.as_ref(), query).unwrap_or_else(|| highlight_failure(e))
         };
         // CustomUnifiedHighlighter: the WEIGHT_MATCHES flag
-        if !self.weight_matches || !o.require_field_match || has_script_query(query) {
-            return Err(EsException::not_supported(
-                "highlighting without weight matches (the unified highlighter's term extraction mode: \
-                 index.highlight.weight_matches_mode.enabled false, require_field_match false, or a script query) \
-                 is not supported yet",
-            ));
-        }
+        let term_mode =
+            knn || !self.weight_matches || !o.require_field_match || has_script_query(query) || has_nested_query(query);
         let query_max_offset = o.max_analyzed_offset.map(|m| if m < 0 { self.max_analyzed_offset } else { m });
+        // the term extraction mode's components of each field the offsets
+        // come from (each masked field, else the field), with the offset
+        // source getOptimizedOffsetSource picks for it
+        let term_components: Option<Vec<(uh::Components, uh::OffsetSource)>> = if term_mode {
+            let mut walker = uh::Walker { reader: &mut *input.reader, hooks: &EsTermHooks };
+            let all_terms = walker.extract_terms(query).map_err(failure)?;
+            let mut list = Vec::with_capacity(field.masked.len() + 1);
+            for name in field.masked.iter().map(|m| m.name.as_str()).chain(std::iter::once(field.name.as_str())) {
+                let matcher = term_field_matcher(name, field.masked.is_empty() && !o.require_field_match);
+                let c = walker.components(query, &matcher, &all_terms).map_err(failure)?;
+                let source = uh::optimized_offset_source(field.offset_source.lucene(), &c);
+                list.push((c, source));
+            }
+            Some(list)
+        } else {
+            None
+        };
         // highlightField: NoOpOffsetStrategy (the query reads nothing of
         // the field) and no summary asked for; masked fields make a
         // MultiFieldsOffsetStrategy, never a no-op
-        if field.masked.is_empty() && !matches::reads_field(query, &field.name) && o.no_match_size == 0 {
+        let reads = |i: usize, name: &str| match &term_components {
+            Some(list) => list[i].1 != uh::OffsetSource::NoneNeeded,
+            None => matches::reads_field(query, name),
+        };
+        if field.masked.is_empty() && !reads(0, &field.name) && o.no_match_size == 0 {
             return Ok(None);
         }
         // the offset source: with masked fields, the first one's
         // (NONE_NEEDED when the query reads nothing of it)
         let offset_source = match field.masked.first() {
-            Some(m) if !matches::reads_field(query, &m.name) => None,
+            Some(m) if !reads(0, &m.name) => None,
             _ => Some(field.offset_source),
         };
         let values = self.load_values(field, input)?;
@@ -855,9 +895,6 @@ impl HighlightPlan {
             n => n as usize,
         };
         let offsets = {
-            let failure = |e: core_codec_lucene::reader::BoxErr| {
-                crate::search::runtime_failure(e.as_ref(), query).unwrap_or_else(|| highlight_failure(e))
-            };
             // each masked field's offsets, then the field's own
             // (MultiFieldsOffsetStrategy), merged as MultiOffsetsEnum's
             // queue orders them
@@ -867,8 +904,25 @@ impl HighlightPlan {
                 .iter()
                 .map(|m| (m.name.as_str(), &m.analyzer, m.position_increment_gap))
                 .chain(std::iter::once((field.name.as_str(), &field.analyzer, field.position_increment_gap)));
-            for (name, analyzer, gap) in sources {
+            for (i, (name, analyzer, gap)) in sources.enumerate() {
                 let memory = Self::memory_field(name, analyzer, gap, &content, query_max_offset)?;
+                if let Some(list) = &term_components {
+                    // FieldOffsetStrategy.getOffsetsEnum of the strategy
+                    // the source names
+                    let (c, source) = &list[i];
+                    let matcher = term_field_matcher(name, field.masked.is_empty() && !o.require_field_match);
+                    let mut walker = uh::Walker { reader: &mut *input.reader, hooks: &EsTermHooks };
+                    let found = match source {
+                        uh::OffsetSource::NoneNeeded => Vec::new(),
+                        uh::OffsetSource::Analysis => {
+                            let kept = uh::keep_words(&memory, c, &matcher, &mut walker);
+                            walker.offsets(c, &kept, &matcher).map_err(failure)?
+                        }
+                        _ => walker.offsets(c, &memory, &matcher).map_err(failure)?,
+                    };
+                    lists.push(found);
+                    continue;
+                }
                 let rewritten = matches::rewrite(input.reader, &memory, query).map_err(failure)?;
                 let found = matches::field_matches(input.reader, input.leaf, input.doc, &memory, &rewritten, cache).map_err(failure)?;
                 lists.push(offsets_of_matches(&found.unwrap_or_default()));
@@ -921,7 +975,7 @@ impl HighlightPlan {
         let o = &field.options;
         let query = match query {
             HighlightQuery::Query(q) => q,
-            HighlightQuery::Knn => {
+            HighlightQuery::Knn(_) => {
                 return Err(EsException::not_supported(
                     "highlighting a query holding a knn search with the fvh highlighter is not supported yet",
                 ))
@@ -1038,7 +1092,7 @@ impl HighlightPlan {
         let o = &field.options;
         let query = match query {
             HighlightQuery::Query(q) => q,
-            HighlightQuery::Knn => {
+            HighlightQuery::Knn(_) => {
                 return Err(EsException::not_supported(
                     "highlighting a query holding a knn search with the plain highlighter is not supported yet",
                 ))
@@ -1579,6 +1633,81 @@ fn has_script_query(q: &Query) -> bool {
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => has_script_query(inner),
         Query::DisMax { disjuncts, .. } => disjuncts.iter().any(has_script_query),
         _ => false,
+    }
+}
+
+/// CustomUnifiedHighlighter.weightMatchesUnsupported: a nested query
+/// (an ESToParentBlockJoinQuery parent of a visited query), wherever it
+/// sits, must_not clauses included.
+fn has_nested_query(q: &Query) -> bool {
+    match q {
+        Query::ToParentBlockJoin { .. } => true,
+        Query::Bool { must, should, must_not, filter, .. } => {
+            must.iter().chain(should).chain(must_not).chain(filter).any(has_nested_query)
+        }
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => has_nested_query(inner),
+        Query::DisMax { disjuncts, .. } => disjuncts.iter().any(has_nested_query),
+        _ => false,
+    }
+}
+
+/// The unified highlighter's field matcher: with masked fields the
+/// default (the field itself); else DefaultHighlighter.fieldMatcher, the
+/// field itself when require_field_match, every field but _id (whose
+/// terms are not UTF-8) when not.
+fn term_field_matcher(name: &str, any_field: bool) -> impl Fn(&str) -> bool + '_ {
+    move |f: &str| if any_field { f != "_id" } else { f == name }
+}
+
+/// CustomUnifiedHighlighter's extension points and the visits of
+/// Elasticsearch's own query classes, for the term extraction mode.
+struct EsTermHooks;
+
+impl TermModeHooks for EsTermHooks {
+    fn visits_itself(&self, q: &CustomQuery) -> bool {
+        let a = q.0.as_any();
+        a.is::<crate::blended_term_query::BlendedTermQuery>() || a.is::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>()
+    }
+
+    fn visit_custom(&self, q: &CustomQuery, v: &mut dyn QueryVisitor) {
+        let a = q.0.as_any();
+        if let Some(b) = a.downcast_ref::<crate::blended_term_query::BlendedTermQuery>() {
+            b.visit(v);
+        } else if let Some(m) = a.downcast_ref::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>() {
+            // the label: the query (its toString)
+            m.visit(v, format!("{q:?}").as_bytes());
+        }
+    }
+
+    /// SpanMultiTermQueryWrapper.visit of a span_multi rewritten with
+    /// SpanBooleanQueryRewriteWithMaxClause
+    fn visit_span_custom(&self, q: &SpanCustom, v: &mut dyn QueryVisitor) {
+        if let Some(s) = q.0.as_any().downcast_ref::<crate::span_rewrite::SpanBooleanRewriteWithMaxClause>() {
+            uh::visit_span_multi_term(v, &s.field, &s.terms, s.query_string.as_bytes());
+        }
+    }
+
+    /// preSpanQueryRewrite: a MultiPhrasePrefixQuery's span query, a
+    /// nested query's child
+    fn pre_span_rewrite(&self, q: &Query) -> Option<Vec<Query>> {
+        match q {
+            Query::ToParentBlockJoin { child, .. } => Some(vec![(**child).clone()]),
+            Query::Custom(c) => c
+                .0
+                .as_any()
+                .downcast_ref::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>()
+                .map(|m| vec![Query::Span { query: m.pre_span_rewrite().into() }]),
+            _ => None,
+        }
+    }
+
+    fn rewrite_span_custom(
+        &self,
+        q: &SpanCustom,
+        terms: &mut dyn FnMut(&str, &TermSelector) -> Result<Vec<Vec<u8>>, BoxErr>,
+    ) -> Option<Result<SpanQuery, BoxErr>> {
+        let s = q.0.as_any().downcast_ref::<crate::span_rewrite::SpanBooleanRewriteWithMaxClause>()?;
+        Some(terms(&s.field, &s.terms).and_then(|t| s.rewrite_terms(t)))
     }
 }
 

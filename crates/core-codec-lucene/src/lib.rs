@@ -38,6 +38,7 @@ pub mod break_iterator;
 pub mod matches;
 pub mod plain_highlight;
 pub mod uhighlight;
+pub mod uh_terms;
 pub mod vector_highlight;
 pub mod memory_index;
 pub mod multi_term;

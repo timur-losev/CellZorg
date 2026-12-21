@@ -663,6 +663,15 @@ pub(crate) fn span_top_terms_from(
 /// term once per leaf that has it (getTermsEnum over every leaf's terms),
 /// for the collectors of rewrite methods defined outside Lucene.
 pub fn enumerated_terms(reader: &mut IndexReader, field: &str, selector: &TermSelector) -> Result<Vec<Vec<u8>>, BoxErr> {
+    enumerated_terms_from(reader, field, selector)
+}
+
+/// `enumerated_terms` over the terms of any source.
+pub(crate) fn enumerated_terms_from(
+    reader: &mut dyn TermSource,
+    field: &str,
+    selector: &TermSelector,
+) -> Result<Vec<Vec<u8>>, BoxErr> {
     let spec = TermsEnumSpec::new(selector)?;
     let mut out = Vec::new();
     collect_terms(reader, field, &spec, &mut |bytes, _, _| {

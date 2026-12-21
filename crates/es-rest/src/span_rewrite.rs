@@ -48,10 +48,11 @@ pub(crate) struct SpanBooleanRewriteWithMaxClause {
     pub hard_limit: bool,
 }
 
-impl SpanReaderRewrite for SpanBooleanRewriteWithMaxClause {
-    fn rewrite(&self, reader: &mut IndexReader) -> Result<SpanQuery, BoxErr> {
+impl SpanBooleanRewriteWithMaxClause {
+    /// rewrite over the terms the wrapped query's terms enum returns.
+    pub(crate) fn rewrite_terms(&self, enumerated: Vec<Vec<u8>>) -> Result<SpanQuery, BoxErr> {
         let mut queries: BTreeSet<Vec<u8>> = BTreeSet::new();
-        for term in core_codec_lucene::multi_term::enumerated_terms(reader, &self.field, &self.terms)? {
+        for term in enumerated {
             if queries.len() as i64 >= self.max_expansions as i64 {
                 if self.hard_limit {
                     return Err(Box::new(
@@ -77,6 +78,12 @@ impl SpanReaderRewrite for SpanBooleanRewriteWithMaxClause {
             1 => clauses.pop().expect("one"),
             _ => SpanQuery::Or { field: Some(self.field.clone()), clauses },
         })
+    }
+}
+
+impl SpanReaderRewrite for SpanBooleanRewriteWithMaxClause {
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<SpanQuery, BoxErr> {
+        self.rewrite_terms(core_codec_lucene::multi_term::enumerated_terms(reader, &self.field, &self.terms)?)
     }
 
     fn field(&self) -> &str {

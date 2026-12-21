@@ -331,7 +331,7 @@ impl SpanQuery {
                         String::from_utf8_lossy(term)
                     ))));
                 }
-                Some(Box::new(TermSpans::new(postings)))
+                Some(Box::new(TermSpans::new(postings, field, term)))
             }
             SpanQuery::Gap { width, .. } => Some(Box::new(GapSpans { doc: -1, pos: -1, width: *width })),
             SpanQuery::NoSpans { .. } => None,
@@ -476,13 +476,23 @@ pub(crate) trait Spans {
     fn skip_to_position(&mut self, _position: i32) -> Option<i32> {
         None
     }
+    /// collect(SpanCollector): the leaf terms of the current span, each
+    /// as collectLeaf sees it (the term's field and bytes, its position);
+    /// a gap has none
+    fn collect(&self, _out: &mut Vec<Leaf>) {}
 }
+
+/// A leaf of a span: the term (field, bytes) and its position.
+pub(crate) type Leaf = (String, Vec<u8>, i32);
 
 type BoxSpans = Box<dyn Spans>;
 
 /// TermSpans
 struct TermSpans {
     postings: std::rc::Rc<TermPostings>,
+    /// the Term (collectLeaf reports it)
+    field: String,
+    term: Vec<u8>,
     /// the index of the next document; `cur` the current one's
     next: usize,
     cur: usize,
@@ -493,8 +503,18 @@ struct TermSpans {
 }
 
 impl TermSpans {
-    fn new(postings: std::rc::Rc<TermPostings>) -> Self {
-        TermSpans { postings, next: 0, cur: 0, doc: -1, freq: 0, count: 0, position: -1 }
+    fn new(postings: std::rc::Rc<TermPostings>, field: &str, term: &[u8]) -> Self {
+        TermSpans {
+            postings,
+            field: field.to_string(),
+            term: term.to_vec(),
+            next: 0,
+            cur: 0,
+            doc: -1,
+            freq: 0,
+            count: 0,
+            position: -1,
+        }
     }
 
     fn land(&mut self) -> i32 {
@@ -514,6 +534,9 @@ impl TermSpans {
 }
 
 impl Spans for TermSpans {
+    fn collect(&self, out: &mut Vec<Leaf>) {
+        out.push((self.field.clone(), self.term.clone(), self.position));
+    }
     fn doc_id(&self) -> i32 {
         self.doc
     }
@@ -724,6 +747,11 @@ fn advance_position(spans: &mut dyn Spans, position: i32) -> i32 {
 }
 
 impl Spans for NearOrdered {
+    fn collect(&self, out: &mut Vec<Leaf>) {
+        for s in &self.subs {
+            s.collect(out);
+        }
+    }
     conjunction_docs!();
 
     fn matches(&mut self) -> bool {
@@ -860,6 +888,11 @@ impl NearUnordered {
 }
 
 impl Spans for NearUnordered {
+    fn collect(&self, out: &mut Vec<Leaf>) {
+        for s in &self.subs {
+            s.collect(out);
+        }
+    }
     conjunction_docs!();
 
     fn matches(&mut self) -> bool {
@@ -969,6 +1002,11 @@ impl ContainSpans {
 }
 
 impl Spans for ContainSpans {
+    /// the big spans' leaves, then the little ones'
+    fn collect(&self, out: &mut Vec<Leaf>) {
+        self.subs[BIG].collect(out);
+        self.subs[LITTLE].collect(out);
+    }
     conjunction_docs!();
 
     fn matches(&mut self) -> bool {
@@ -1158,6 +1196,11 @@ impl OrSpans {
 }
 
 impl Spans for OrSpans {
+    fn collect(&self, out: &mut Vec<Leaf>) {
+        if let Some(top) = self.top_position {
+            self.subs[top].collect(out);
+        }
+    }
     fn doc_id(&self) -> i32 {
         self.docs[self.heap[0]]
     }
@@ -1355,6 +1398,9 @@ impl FilterSpans {
 }
 
 impl Spans for FilterSpans {
+    fn collect(&self, out: &mut Vec<Leaf>) {
+        self.inner.collect(out);
+    }
     fn doc_id(&self) -> i32 {
         self.inner.doc_id()
     }
@@ -1457,6 +1503,27 @@ pub(crate) fn span_positions(query: &SpanQuery, leaf: &mut dyn IntervalsLeaf) ->
             let mut start = spans.next_start_position();
             while start != NO_MORE_POSITIONS {
                 out.push((start, spans.end_position() - 1));
+                start = spans.next_start_position();
+            }
+        }
+        doc = spans.next_doc();
+    }
+    Ok(out)
+}
+
+/// Each span of every document with the leaves it collects
+/// (Spans.collect at each start position).
+pub(crate) fn span_leaves(query: &SpanQuery, leaf: &mut dyn IntervalsLeaf) -> Result<Vec<Leaf>, BoxErr> {
+    let mut out = Vec::new();
+    let Some(mut spans) = query.spans(leaf)? else {
+        return Ok(out);
+    };
+    let mut doc = spans.next_doc();
+    while doc != NO_MORE_DOCS {
+        if !spans.two_phase() || spans.matches() {
+            let mut start = spans.next_start_position();
+            while start != NO_MORE_POSITIONS {
+                spans.collect(&mut out);
                 start = spans.next_start_position();
             }
         }

@@ -24,7 +24,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::multi_term::TermSelector;
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
+use core_codec_lucene::spans::{SpanQuery, SpanRewrite};
+use core_codec_lucene::uh_terms::{Occur, QueryVisitor, TermMatcher};
 
 /// MultiPhrasePrefixQuery, as TextFieldMapper.createPhrasePrefixQuery
 /// builds it.
@@ -90,6 +93,78 @@ impl Expansions {
 
     fn len(&self) -> usize {
         self.terms.len()
+    }
+}
+
+impl MultiPhrasePrefixQuery {
+    /// visit: the terms of the positions but the last (a SHOULD for a
+    /// position of several), then each prefix of the last position's
+    /// terms as a prefix automaton, labelled by the query.
+    pub(crate) fn visit(&self, visitor: &mut dyn QueryVisitor, label: &[u8]) {
+        if !visitor.accept_field(&self.field) || !visitor.sub_visitor(Occur::Must, false) {
+            return;
+        }
+        let Some((last, rest)) = self.term_arrays.split_last() else { return };
+        for terms in rest {
+            if terms.len() == 1 {
+                visitor.consume_term(&self.field, &terms[0]);
+            } else if visitor.sub_visitor(Occur::Should, false) {
+                for t in terms {
+                    visitor.consume_term(&self.field, t);
+                }
+            }
+        }
+        for prefix in last {
+            let automaton = Arc::new(core_codec_lucene::automaton::prefix_automaton(prefix));
+            visitor.consume_terms_matching(label, &self.field, TermMatcher::Automaton { automaton, binary: true });
+        }
+    }
+
+    /// CustomUnifiedHighlighter.preSpanQueryRewrite: the span query the
+    /// highlighter extracts in its place, a span_near of the positions
+    /// (a span_or of several terms), the last position's terms as
+    /// SpanMultiTermQueryWrappers of their PrefixQuery.
+    pub(crate) fn pre_span_rewrite(&self) -> SpanQuery {
+        let size_minus_1 = self.term_arrays.len() as i64 - 1;
+        let mut position_span_queries: Vec<SpanQuery> = Vec::with_capacity(self.positions.len());
+        for (i, terms) in self.term_arrays.iter().enumerate() {
+            let mut inner: Vec<SpanQuery> = terms
+                .iter()
+                .map(|t| {
+                    if i as i64 == size_minus_1 {
+                        let automaton = Arc::new(core_codec_lucene::automaton::prefix_automaton(t));
+                        SpanQuery::MultiTerm {
+                            field: self.field.clone(),
+                            terms: TermSelector::Automaton { automaton, binary: true },
+                            rewrite: SpanRewrite::Scoring,
+                            // PrefixQuery.toString()
+                            query: format!("{}:{}*", self.field, String::from_utf8_lossy(t)),
+                        }
+                    } else {
+                        SpanQuery::Term { field: self.field.clone(), term: t.clone() }
+                    }
+                })
+                .collect();
+            position_span_queries.push(if inner.len() > 1 {
+                SpanQuery::Or { field: Some(self.field.clone()), clauses: inner }
+            } else {
+                inner.pop().expect("a term at each position")
+            });
+        }
+        if position_span_queries.len() == 1 {
+            return position_span_queries.pop().expect("one");
+        }
+        // sum position increments beyond 1
+        let mut position_gaps = 0;
+        if self.positions.len() >= 2 {
+            position_gaps = 0.max(self.positions[self.positions.len() - 1] - self.positions[0] - self.positions.len() as i32 + 1);
+        }
+        SpanQuery::Near {
+            field: Some(self.field.clone()),
+            clauses: position_span_queries,
+            slop: self.slop + position_gaps,
+            in_order: self.slop == 0,
+        }
     }
 }
 
