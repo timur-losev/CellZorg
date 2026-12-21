@@ -29,7 +29,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 |---|---|
 | Elasticsearch YAML REST tests passed | **1,525 of 2,595 (58.8%)**, run on 8980f42 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 8 crates, about 180,000 lines of Rust |
+| Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
