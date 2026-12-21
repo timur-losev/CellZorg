@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 1822bbd (YAML run 115), with the cluster allocation explain API (the server's allocation deciders over this node's routing).*
+*Last updated 2026-12-21, at commit 3cdb05c (YAML run 116), with the health report API (the server's and the modules' health indicators).*
 
-*Since then: the health report API (49ebd7f).*
+*Since then: snapshot repositories, in progress.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,762 of 2,595 (67.9%)**, run on 5411531 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,773 of 2,595 (68.3%)**, run on 49ebd7f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 206,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -133,6 +133,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | `version`, `seq_no_primary_term` | 1728 (66.6%) |
 | 2026-12-21 | knn `rescore_vector` | 1737 (66.9%) |
 | 2026-12-21 | cluster allocation explain | 1762 (67.9%) |
+| 2026-12-21 | health report | 1773 (68.3%) |
 
 ## Milestones
 
@@ -173,15 +174,19 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The desired balance and cluster reroute APIs.
-2. Rescore (the `rescore` section and the rescorer retriever).
-3. The shard request cache.
-4. The remaining cat APIs (nodes, thread pools, circuit breakers,
+1. Snapshot repositories: registering, listing, verifying and removing
+   shared file system repositories (`path.repo`).
+2. Snapshots: creating, listing, restoring and deleting them in the
+   blob store repository format.
+3. The desired balance and cluster reroute APIs.
+4. Rescore (the `rescore` section and the rescorer retriever).
+5. The shard request cache.
+6. The remaining cat APIs (nodes, thread pools, circuit breakers,
    tasks), as far as this node can report them truthfully.
-5. Passthrough aliases in the remaining queries and aggregations.
-6. HNSW graphs: writing and searching segments of more than 1,042
+7. Passthrough aliases in the remaining queries and aggregations.
+8. HNSW graphs: writing and searching segments of more than 1,042
    vectors.
-7. The columnar and logsdb_columnar index modes (about 110 failing YAML
+9. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
    done.
