@@ -1665,7 +1665,7 @@ impl IndicesService {
     /// The shard copies of the open indices of the cluster state
     /// (Metadata.getTotalOpenIndexShards: primaries and replicas, assigned
     /// or not); read-only indices count too.
-    fn total_open_shards(&self) -> i64 {
+    pub fn total_open_shards(&self) -> i64 {
         let mut total = 0i64;
         for svc in self.all().iter().filter(|s| !s.is_closed()) {
             total += svc.number_of_shards() as i64 * (1 + svc.number_of_replicas() as i64);

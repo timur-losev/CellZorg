@@ -1,0 +1,1154 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   health/{RestGetHealthAction, GetHealthAction (Response.toXContentChunked), HealthService (getHealth),
+//     HealthIndicatorService (createIndicator), HealthIndicatorResult, HealthIndicatorImpact, Diagnosis,
+//     HealthStatus, ImpactArea}.java, health/node/HealthIndicatorDisplayValues.java
+//   cluster/coordination/{StableMasterHealthIndicatorService, CoordinationDiagnosticsService
+//     (getMasterIsStableResult, getDetails), MasterHistory}.java
+//   snapshots/RepositoryIntegrityHealthIndicatorService.java (calculate)
+//   health/node/DiskHealthIndicatorService.java, health/node/tracker/DiskHealthTracker.java,
+//     health/metadata/HealthMetadata.java (Disk.getFreeBytes)
+//   health/node/ShardsCapacityHealthIndicatorService.java, indices/ShardLimitValidator.java (LimitGroup)
+//   reservedstate/service/FileSettingsService.java (FileSettingsHealthIndicatorService)
+//   cluster/routing/allocation/shards/{ShardsAvailabilityHealthIndicatorService,
+//     StatefulShardsAvailabilityHealthIndicatorService}.java, cluster/routing/UnassignedInfo.java (Reason)
+//   cluster/routing/allocation/DataTier.java (parseTierList), common/ReferenceDocs.java,
+//   node/NodeConstruction.java (the indicators' order)
+// and modules/data-streams/src/main/java/org/elasticsearch/datastreams/lifecycle/health/
+//   DataStreamLifecycleHealthIndicatorService.java,
+// modules/health-shards-availability/src/main/java/org/elasticsearch/health/plugin/ShardsAvailabilityPlugin.java
+//
+// GET /_health_report[/{indicator}] on a single node, which is the master,
+// the health node and the only data node:
+//
+// * master_is_stable, the preflight indicator, is green: this node has
+//   been the master since it started, the only one in its history;
+// * repository_integrity: no snapshot repository can be registered here;
+// * disk: Elasticsearch's nodes report their disk health to the health
+//   node every `health.reporting.local.monitor.interval` (30s); this node
+//   reads its own at the request, the report its monitor would send next
+//   (DIVERGENCES D-0060);
+// * shards_capacity: the shard limit groups over this one data node;
+// * file_settings: this node runs no file-based settings service
+//   (D-0060);
+// * data_stream_lifecycle: this node runs no data stream lifecycle
+//   service, so the health node never receives its health info (D-0060);
+// * shards_availability: every primary is started here, every replica
+//   copy unassigned. A replica is diagnosed by the allocation explain
+//   port, over the server's deciders; the default distribution's x-pack
+//   data tier decider is not among them (DIVERGENCES D-0058), so an index
+//   with a tier preference gets the diagnosis Elasticsearch gives when no
+//   node of the tier says YES (D-0061).
+//
+// The default distribution adds x-pack indicators (cluster_state_encryption,
+// slm, ilm, dlm_frozen_transitions) this repository may not port: they are
+// not listed (DIVERGENCES D-0061).
+//
+// The indicators' settings (health.shards_availability.*_buffer_time,
+// health.shard_capacity.unhealthy_threshold.*,
+// cluster.max_shards_per_node.frozen) cannot be set here: their defaults
+// apply.
+
+use std::collections::BTreeSet;
+
+use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
+use es_index::errors::EsException;
+use es_index::indices::IndicesService;
+use es_index::stats::XContentBuilder;
+use serde_json::Value;
+
+use crate::action::Node;
+use crate::allocation_explain::HealthRouting;
+use crate::http::Response;
+use crate::rest::RestRequest;
+
+/// HealthService.HEALTH_API_ID_PREFIX
+const HEALTH_API_ID_PREFIX: &str = "elasticsearch:health:";
+
+/// ShardsAvailabilityHealthIndicatorService.REPLICA_INACTIVE_BUFFER_TIME
+/// default (every primary is active here: the primaries' buffer never
+/// applies)
+const REPLICA_INACTIVE_BUFFER_MILLIS: i64 = 25_000;
+/// health.shard_capacity.unhealthy_threshold.{yellow,red} defaults
+const SHARD_CAPACITY_THRESHOLD_YELLOW: i64 = 10;
+const SHARD_CAPACITY_THRESHOLD_RED: i64 = 5;
+/// ShardLimitValidator.SETTING_CLUSTER_MAX_SHARDS_PER_NODE_FROZEN default
+const MAX_SHARDS_PER_NODE_FROZEN: i64 = 3000;
+
+/// ReferenceDocs.CLUSTER_SHARD_LIMIT as a 9.6 release renders it
+const CLUSTER_SHARD_LIMIT_DOCS: &str = "https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/\
+                                        miscellaneous-cluster-settings?version=9.6#cluster-shard-limit";
+
+// ------------------------------------------------------------ the model
+
+/// HealthStatus, in the order of its values
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum HealthStatus {
+    Green,
+    Unknown,
+    Yellow,
+    Red,
+}
+
+impl HealthStatus {
+    const VALUES: [HealthStatus; 4] = [HealthStatus::Green, HealthStatus::Unknown, HealthStatus::Yellow, HealthStatus::Red];
+
+    fn x_content_value(self) -> &'static str {
+        match self {
+            HealthStatus::Green => "green",
+            HealthStatus::Unknown => "unknown",
+            HealthStatus::Yellow => "yellow",
+            HealthStatus::Red => "red",
+        }
+    }
+
+    fn indicates_health_problem(self) -> bool {
+        self > HealthStatus::Unknown
+    }
+}
+
+/// ImpactArea
+#[derive(Clone, Copy, Debug)]
+enum ImpactArea {
+    Search,
+    Ingest,
+    DeploymentManagement,
+}
+
+impl ImpactArea {
+    fn display_value(self) -> &'static str {
+        match self {
+            ImpactArea::Search => "search",
+            ImpactArea::Ingest => "ingest",
+            ImpactArea::DeploymentManagement => "deployment_management",
+        }
+    }
+}
+
+/// HealthIndicatorImpact
+#[derive(Debug)]
+struct Impact {
+    indicator: &'static str,
+    id: &'static str,
+    severity: i64,
+    description: String,
+    areas: &'static [ImpactArea],
+}
+
+/// Diagnosis.Definition
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Definition {
+    indicator: &'static str,
+    id: String,
+    cause: String,
+    action: String,
+    help_url: String,
+}
+
+impl Definition {
+    fn new(indicator: &'static str, id: impl Into<String>, cause: impl Into<String>, action: impl Into<String>, help_url: &str) -> Self {
+        Definition { indicator, id: id.into(), cause: cause.into(), action: action.into(), help_url: help_url.to_string() }
+    }
+
+    fn unique_id(&self) -> String {
+        format!("{HEALTH_API_ID_PREFIX}{}:diagnosis:{}", self.indicator, self.id)
+    }
+
+    /// The record's hashCode: its components' hash codes combined as
+    /// 31 * h + hash, in declaration order (what orders it in a HashMap).
+    fn hash_code(&self) -> i32 {
+        [self.indicator, &self.id, &self.cause, &self.action, &self.help_url]
+            .iter()
+            .fold(0i32, |h, s| h.wrapping_mul(31).wrapping_add(string_hash_code(s)))
+    }
+}
+
+/// Diagnosis.Resource
+#[derive(Debug)]
+enum Resource {
+    Indices(Vec<String>),
+    /// the nodes' id and name
+    Nodes(Vec<(String, String)>),
+}
+
+/// Diagnosis
+#[derive(Debug)]
+struct Diagnosis {
+    definition: Definition,
+    resources: Vec<Resource>,
+}
+
+/// HealthIndicatorResult
+#[derive(Debug)]
+struct IndicatorResult {
+    name: &'static str,
+    status: HealthStatus,
+    symptom: String,
+    /// the details object, rendered (None: HealthIndicatorDetails.EMPTY)
+    details: Option<String>,
+    impacts: Vec<Impact>,
+    diagnosis: Vec<Diagnosis>,
+}
+
+/// HealthIndicatorService.createIndicator: the three most severe impacts
+fn create_indicator(
+    name: &'static str,
+    status: HealthStatus,
+    symptom: impl Into<String>,
+    details: Option<String>,
+    mut impacts: Vec<Impact>,
+    diagnosis: Vec<Diagnosis>,
+) -> IndicatorResult {
+    // a stable sort, as Stream.sorted is on an ordered stream
+    impacts.sort_by_key(|i| i.severity);
+    impacts.truncate(3);
+    IndicatorResult { name, status, symptom: symptom.into(), details, impacts, diagnosis }
+}
+
+/// A details object built by `f`.
+fn details(f: impl FnOnce(&mut XContentBuilder)) -> Option<String> {
+    let mut b = XContentBuilder::new(false);
+    b.start_object(None);
+    f(&mut b);
+    b.end_object();
+    Some(b.into_string())
+}
+
+impl IndicatorResult {
+    /// HealthIndicatorResult.toXContentChunked
+    fn to_xcontent(&self, b: &mut XContentBuilder) {
+        b.start_object(Some(self.name));
+        b.field_str("status", self.status.x_content_value());
+        b.field_str("symptom", &self.symptom);
+        if let Some(d) = &self.details {
+            b.field_raw("details", d);
+        }
+        if !self.impacts.is_empty() {
+            b.start_array("impacts");
+            for i in &self.impacts {
+                b.start_object(None);
+                b.field_str("id", &format!("{HEALTH_API_ID_PREFIX}{}:impact:{}", i.indicator, i.id));
+                b.field_i64("severity", i.severity);
+                b.field_str("description", &i.description);
+                b.start_array("impact_areas");
+                for a in i.areas {
+                    b.value_str(a.display_value());
+                }
+                b.end_array();
+                b.end_object();
+            }
+            b.end_array();
+        }
+        if !self.diagnosis.is_empty() {
+            b.start_array("diagnosis");
+            for d in &self.diagnosis {
+                b.start_object(None);
+                b.field_str("id", &d.definition.unique_id());
+                b.field_str("cause", &d.definition.cause);
+                b.field_str("action", &d.definition.action);
+                b.field_str("help_url", &d.definition.help_url);
+                if !d.resources.is_empty() {
+                    b.start_object(Some("affected_resources"));
+                    for r in &d.resources {
+                        match r {
+                            Resource::Indices(values) => {
+                                b.start_array("indices");
+                                for v in values {
+                                    b.value_str(v);
+                                }
+                                b.end_array();
+                            }
+                            Resource::Nodes(nodes) => {
+                                b.start_array("nodes");
+                                for (id, name) in nodes {
+                                    b.start_object(None);
+                                    b.field_str("id", id);
+                                    b.field_str("name", name);
+                                    b.end_object();
+                                }
+                                b.end_array();
+                            }
+                        }
+                    }
+                    b.end_object();
+                }
+                b.end_object();
+            }
+            b.end_array();
+        }
+        b.end_object();
+    }
+}
+
+// ------------------------------------------------------------ display values
+
+fn indices_noun(count: usize) -> &'static str {
+    if count == 1 { "index" } else { "indices" }
+}
+
+fn are(count: usize) -> &'static str {
+    if count == 1 { "is" } else { "are" }
+}
+
+fn these(count: usize) -> &'static str {
+    if count == 1 { "this" } else { "these" }
+}
+
+fn regular_noun(noun: &str, count: usize) -> String {
+    if count == 1 { noun.to_string() } else { format!("{noun}s") }
+}
+
+fn regular_verb(verb: &str, count: usize) -> String {
+    if count == 1 { format!("{verb}s") } else { verb.to_string() }
+}
+
+/// IndexMetadata.priority (index.priority, 1 by default); -1 for an index
+/// the metadata does not hold
+fn index_priority(svc: &IndicesService, name: &str) -> i32 {
+    let text = match svc.get(name) {
+        Some(index) => index.setting_text("index.priority"),
+        None => match svc.foreign().get(name) {
+            Some(f) => f.metadata.pointer("/settings/index.priority").and_then(Value::as_str).map(str::to_string),
+            None => return -1,
+        },
+    };
+    text.and_then(|t| t.parse().ok()).unwrap_or(1)
+}
+
+/// indicesComparatorByPriorityAndProjectIndex: the higher index.priority
+/// first, then by name
+fn sorted_by_priority(svc: &IndicesService, indices: &BTreeSet<String>) -> Vec<String> {
+    let mut v: Vec<(i32, &String)> = indices.iter().map(|n| (index_priority(svc, n), n)).collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    v.into_iter().map(|(_, n)| n.clone()).collect()
+}
+
+/// getTruncatedProjectIndices: the first ten, sorted by priority
+fn truncated_indices(svc: &IndicesService, indices: &BTreeSet<String>) -> String {
+    let sorted = sorted_by_priority(svc, indices);
+    let mut s = sorted.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    if indices.len() > 10 {
+        s.push_str(", ...");
+    }
+    s
+}
+
+/// An index resource: the indices sorted by priority, at most `size`
+fn index_resource(svc: &IndicesService, indices: &BTreeSet<String>, size: usize) -> Resource {
+    Resource::Indices(sorted_by_priority(svc, indices).into_iter().take(size).collect())
+}
+
+// ------------------------------------------------------------ master_is_stable
+
+/// StableMasterHealthIndicatorService over CoordinationDiagnosticsService:
+/// this node has been the master since it started, and its master history
+/// holds it alone.
+fn master_is_stable(node: &Node, verbose: bool) -> IndicatorResult {
+    let details = verbose.then(|| {
+        details(|b| {
+            b.start_object(Some("current_master"));
+            b.field_str("node_id", &node.local.id);
+            b.field_str("name", &node.local.name);
+            b.end_object();
+            b.start_array("recent_masters");
+            b.start_object(None);
+            b.field_str("node_id", &node.local.id);
+            b.field_str("name", &node.local.name);
+            b.end_object();
+            b.end_array();
+        })
+    });
+    create_indicator(
+        "master_is_stable",
+        HealthStatus::Green,
+        "The cluster has a stable master node",
+        details.flatten(),
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+// ------------------------------------------------------------ repository_integrity
+
+/// RepositoryIntegrityHealthIndicatorService: no repository is registered
+fn repository_integrity() -> IndicatorResult {
+    create_indicator(
+        "repository_integrity",
+        HealthStatus::Green,
+        "No snapshot repositories configured.",
+        None,
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+// ------------------------------------------------------------ disk
+
+/// DiskHealthTracker.determineCurrentHealth for this node: its least
+/// available data path against the watermarks (no shard relocates here).
+fn node_disk_health(node: &Node, svc: &IndicesService) -> HealthStatus {
+    let path = std::path::absolute(svc.data_path()).unwrap_or_else(|_| svc.data_path().to_path_buf());
+    let Some(usage) = crate::fs_probe::fs_info(&path).filter(|fs| fs.total >= 0) else {
+        // Cause.NODE_HAS_NO_DISK_STATS
+        return HealthStatus::Unknown;
+    };
+    let w = &node.settings.disk_watermarks;
+    if usage.available < w.flood_stage.free_bytes_threshold(usage.total) {
+        HealthStatus::Red
+    } else if usage.available < w.high.free_bytes_threshold(usage.total) {
+        // a data node with no relocating shard
+        HealthStatus::Yellow
+    } else {
+        HealthStatus::Green
+    }
+}
+
+/// DiskHealthIndicatorService.calculate with this node's disk health info
+/// (DiskHealthAnalyzer: the node is a data node).
+fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> IndicatorResult {
+    const NAME: &str = "disk";
+    let node_health = node_disk_health(node, svc);
+    // the indices with an INDEX_READ_ONLY_ALLOW_DELETE_BLOCK
+    let mut blocked = BTreeSet::new();
+    // the indices with a shard copy on the node (RoutingNode.copyIndices)
+    let mut on_node = BTreeSet::new();
+    for index in svc.all() {
+        on_node.insert(index.name().to_string());
+        if index.setting_text("index.blocks.read_only_allow_delete").as_deref() == Some("true") {
+            blocked.insert(index.name().to_string());
+        }
+    }
+    for (name, f) in svc.foreign() {
+        on_node.insert(name.clone());
+        if f.metadata.pointer("/settings/index.blocks.read_only_allow_delete").and_then(Value::as_str) == Some("true") {
+            blocked.insert(name.clone());
+        }
+    }
+    let unhealthy = node_health.indicates_health_problem();
+    let status = if !unhealthy {
+        if blocked.is_empty() { HealthStatus::Green } else { HealthStatus::Red }
+    } else {
+        node_health.max(if blocked.is_empty() { HealthStatus::Green } else { HealthStatus::Red })
+    };
+    let roles = &node.local.roles;
+    // the unhealthy data nodes and the indices at risk on them
+    let data_nodes = usize::from(unhealthy);
+    let at_risk = if unhealthy { on_node } else { BTreeSet::new() };
+    let symptom = if status == HealthStatus::Green {
+        "The cluster has enough available disk space.".to_string()
+    } else if !blocked.is_empty() {
+        let mut s = format!("{} {} {} not allowed to be updated.", blocked.len(), indices_noun(blocked.len()), are(blocked.len()));
+        if data_nodes > 0 {
+            s.push_str(&format!(
+                " {data_nodes} {} {} out of disk or running low on disk space.",
+                regular_noun("node", data_nodes),
+                are(data_nodes)
+            ));
+        } else {
+            s.push_str(" The cluster is recovering and ingest capabilities should be restored within a few minutes.");
+        }
+        s
+    } else {
+        let mut sorted = roles.clone();
+        sorted.sort();
+        sorted.dedup();
+        format!(
+            "{data_nodes} {} with roles: [{}] {} out of disk or running low on disk space.",
+            regular_noun("node", data_nodes),
+            sorted.join(", "),
+            are(data_nodes)
+        )
+    };
+    let mut impacts = Vec::new();
+    if status != HealthStatus::Green {
+        if !blocked.is_empty() {
+            impacts.push(Impact {
+                indicator: NAME,
+                id: "ingest_capability_unavailable",
+                severity: 1,
+                description: format!(
+                    "Cannot insert or update documents in the affected indices [{}].",
+                    truncated_indices(svc, &blocked)
+                ),
+                areas: &[ImpactArea::Ingest],
+            });
+        } else {
+            if !at_risk.is_empty() {
+                impacts.push(Impact {
+                    indicator: NAME,
+                    id: "ingest_capability_at_risk",
+                    severity: 1,
+                    description: format!(
+                        "The cluster is at risk of not being able to insert or update documents in the affected indices [{}].",
+                        truncated_indices(svc, &at_risk)
+                    ),
+                    areas: &[ImpactArea::Ingest],
+                });
+            }
+            if data_nodes > 0 {
+                impacts.push(Impact {
+                    indicator: NAME,
+                    id: "ingest_capability_at_risk",
+                    severity: 2,
+                    description: format!(
+                        "{data_nodes} {} {} out of disk or running low on disk space. {} {} cannot be used to store data anymore.",
+                        regular_noun("node", data_nodes),
+                        are(data_nodes),
+                        these(data_nodes),
+                        regular_noun("node", data_nodes)
+                    ),
+                    areas: &[ImpactArea::DeploymentManagement],
+                });
+            }
+        }
+        // the affected roles: the unhealthy node's
+        if unhealthy && roles.contains(&"master") {
+            impacts.push(Impact {
+                indicator: NAME,
+                id: "cluster_stability_at_risk",
+                severity: 1,
+                description: "Cluster stability might be impaired.".to_string(),
+                areas: &[ImpactArea::DeploymentManagement],
+            });
+        }
+        if unhealthy {
+            let mut other: Vec<&str> =
+                roles.iter().copied().filter(|r| !role_can_contain_data(r) && *r != "master").collect();
+            other.sort();
+            other.dedup();
+            if !other.is_empty() {
+                impacts.push(Impact {
+                    indicator: NAME,
+                    id: "cluster_functionality_unavailable",
+                    severity: 3,
+                    description: format!("The [{}] functionality might be impaired.", other.join(", ")),
+                    areas: &[ImpactArea::DeploymentManagement],
+                });
+            }
+        }
+    }
+    let mut diagnosis = Vec::new();
+    if verbose && status != HealthStatus::Green && (!blocked.is_empty() || data_nodes > 0) {
+        let affected: BTreeSet<String> = blocked.union(&at_risk).cloned().collect();
+        let mut resources = Vec::new();
+        if data_nodes > 0 {
+            let nodes = vec![(node.local.id.clone(), node.local.name.clone())];
+            resources.push(Resource::Nodes(nodes.into_iter().take(size).collect()));
+        }
+        if !affected.is_empty() {
+            resources.push(index_resource(svc, &affected, size));
+        }
+        let n = affected.len();
+        let cause = if n == 0 {
+            "Disk is almost full.".to_string()
+        } else {
+            format!(
+                "{n} {} {} on nodes that have run or are likely to run out of disk space, this can temporarily disable writing \
+                 on {} {}.",
+                indices_noun(n),
+                regular_verb("reside", n),
+                these(n),
+                indices_noun(n)
+            )
+        };
+        diagnosis.push(Diagnosis {
+            definition: Definition::new(
+                NAME,
+                "add_disk_capacity_data_nodes",
+                cause,
+                "Enable autoscaling (if applicable), add disk capacity or free up disk space to resolve this. If you have \
+                 already taken action please wait for the rebalancing to complete.",
+                "https://ela.st/fix-data-disk",
+            ),
+            resources,
+        });
+    }
+    let details = if verbose {
+        details(|b| {
+            b.field_i64("indices_with_readonly_block", blocked.len() as i64);
+            for s in HealthStatus::VALUES {
+                let key = match s {
+                    HealthStatus::Green => "nodes_with_enough_disk_space",
+                    HealthStatus::Unknown => "nodes_with_unknown_disk_status",
+                    HealthStatus::Yellow => "nodes_over_high_watermark",
+                    HealthStatus::Red => "nodes_over_flood_stage_watermark",
+                };
+                b.field_i64(key, i64::from(s == node_health));
+            }
+        })
+    } else {
+        None
+    };
+    create_indicator(NAME, status, symptom, details, impacts, diagnosis)
+}
+
+/// DiscoveryNodeRole.canContainData
+fn role_can_contain_data(role: &str) -> bool {
+    role == "data" || role.starts_with("data_") || role == "index" || role == "search"
+}
+
+// ------------------------------------------------------------ shards_capacity
+
+/// ShardLimitValidator.Result of a limit group
+struct LimitResult {
+    can_add_shards: bool,
+    current_used_shards: Option<i64>,
+    max_shards_in_cluster: i64,
+}
+
+/// ShardLimitValidator.LimitGroup.checkShardLimit with `threshold` new
+/// shards of one replica, over this one data node (non-frozen and
+/// frozen). `group_shards` is the group's open shard count (every index
+/// here is in the normal group).
+fn check_shard_limit(max_per_node: i64, threshold: i64, current_open: i64, group_shards: i64) -> LimitResult {
+    let new_shards = threshold * 2;
+    let max_shards_in_cluster = max_per_node;
+    if current_open + new_shards > max_shards_in_cluster && group_shards + new_shards > max_shards_in_cluster {
+        return LimitResult { can_add_shards: false, current_used_shards: Some(group_shards), max_shards_in_cluster };
+    }
+    LimitResult { can_add_shards: true, current_used_shards: None, max_shards_in_cluster }
+}
+
+/// ShardsCapacityHealthIndicatorService.calculateFrom
+fn capacity_status(max_per_node: i64, current_open: i64, group_shards: i64) -> (HealthStatus, LimitResult) {
+    let red = check_shard_limit(max_per_node, SHARD_CAPACITY_THRESHOLD_RED, current_open, group_shards);
+    if !red.can_add_shards {
+        return (HealthStatus::Red, red);
+    }
+    let yellow = check_shard_limit(max_per_node, SHARD_CAPACITY_THRESHOLD_YELLOW, current_open, group_shards);
+    if !yellow.can_add_shards {
+        return (HealthStatus::Yellow, yellow);
+    }
+    (HealthStatus::Green, yellow)
+}
+
+/// ShardsCapacityHealthIndicatorService.calculate and mergeIndicators
+fn shards_capacity(svc: &IndicesService, verbose: bool) -> IndicatorResult {
+    const NAME: &str = "shards_capacity";
+    let current_open = svc.total_open_shards();
+    // LimitGroup.NORMAL and FROZEN, in applicableLimitGroups' order
+    let groups = [
+        ("data", capacity_status(svc.cluster_settings().max_shards_per_node(), current_open, current_open)),
+        ("frozen", capacity_status(MAX_SHARDS_PER_NODE_FROZEN, current_open, 0)),
+    ];
+    let status = groups.iter().map(|(_, (s, _))| *s).max().unwrap_or(HealthStatus::Green);
+    let mut symptom = String::new();
+    let mut diagnosis = Vec::new();
+    if status == HealthStatus::Green {
+        symptom.push_str("The cluster has enough room to add new shards.");
+    }
+    if status.indicates_health_problem() {
+        symptom.push_str("Cluster is close to reaching the configured maximum number of shards for ");
+        let names: Vec<&str> =
+            groups.iter().filter(|(_, (s, _))| s.indicates_health_problem()).map(|(n, _)| *n).collect();
+        symptom.push_str(names[0]);
+        for n in names.iter().take(names.len().saturating_sub(1)).skip(1) {
+            symptom.push_str(", ");
+            symptom.push_str(n);
+        }
+        if names.len() > 1 {
+            symptom.push_str(" and ");
+            symptom.push_str(names[names.len() - 1]);
+        }
+        symptom.push_str(" nodes.");
+        for n in names {
+            let (id, setting, kind) = match n {
+                "data" => ("decrease_shards_per_non_frozen_node", "cluster.max_shards_per_node", "non-frozen"),
+                _ => ("decrease_shards_per_frozen_node", "cluster.max_shards_per_node.frozen", "frozen"),
+            };
+            diagnosis.push(Diagnosis {
+                definition: Definition::new(
+                    NAME,
+                    id,
+                    format!("Elasticsearch is about to reach the maximum number of shards it can host as set by [{setting}]."),
+                    format!(
+                        "Increase the number of nodes in your cluster or remove some {kind} indices to reduce the number of \
+                         shards in the cluster."
+                    ),
+                    CLUSTER_SHARD_LIMIT_DOCS,
+                ),
+                resources: Vec::new(),
+            });
+        }
+    }
+    let impacts = match status {
+        HealthStatus::Red => vec![
+            Impact {
+                indicator: NAME,
+                id: "upgrade_blocked",
+                severity: 1,
+                description: "The cluster has too many used shards to be able to upgrade.".to_string(),
+                areas: &[ImpactArea::DeploymentManagement],
+            },
+            Impact {
+                indicator: NAME,
+                id: "creation_of_new_indices_blocked",
+                severity: 1,
+                description: "The cluster is running low on room to add new shards. Adding data to new indices is at risk"
+                    .to_string(),
+                areas: &[ImpactArea::Ingest],
+            },
+        ],
+        HealthStatus::Yellow => vec![
+            Impact {
+                indicator: NAME,
+                id: "upgrade_at_risk",
+                severity: 2,
+                description: "The cluster is running low on room to add new shard. Upgrading to a new version is at risk."
+                    .to_string(),
+                areas: &[ImpactArea::DeploymentManagement],
+            },
+            Impact {
+                indicator: NAME,
+                id: "creation_of_new_indices_at_risk",
+                severity: 2,
+                description: "The cluster is running low on room to add new shards. Adding data to new indices might soon \
+                              fail."
+                    .to_string(),
+                areas: &[ImpactArea::Ingest],
+            },
+        ],
+        _ => Vec::new(),
+    };
+    let details = if verbose {
+        details(|b| {
+            for (name, (_, result)) in &groups {
+                b.start_object(Some(name));
+                b.field_i64("max_shards_in_cluster", result.max_shards_in_cluster);
+                if let Some(used) = result.current_used_shards {
+                    b.field_i64("current_used_shards", used);
+                }
+                b.end_object();
+            }
+        })
+    } else {
+        None
+    };
+    create_indicator(NAME, status, symptom, details, impacts, if verbose { diagnosis } else { Vec::new() })
+}
+
+// ------------------------------------------------------------ file_settings
+
+/// FileSettingsHealthIndicatorService: FileSettingsHealthInfo.INDETERMINATE
+/// (no file-based settings service runs here)
+fn file_settings() -> IndicatorResult {
+    create_indicator("file_settings", HealthStatus::Green, "File-based settings are inactive", None, Vec::new(), Vec::new())
+}
+
+// ------------------------------------------------------------ data_stream_lifecycle
+
+/// DataStreamLifecycleHealthIndicatorService: no data stream lifecycle
+/// health info has been reported
+fn data_stream_lifecycle() -> IndicatorResult {
+    create_indicator(
+        "data_stream_lifecycle",
+        HealthStatus::Green,
+        "No data stream lifecycle health data available yet. Health information will be reported after the first run.",
+        None,
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+// ------------------------------------------------------------ shards_availability
+
+const SHARDS_AVAILABILITY: &str = "shards_availability";
+
+/// ShardsAvailabilityHealthIndicatorService.ACTION_CHECK_ALLOCATION_EXPLAIN_API
+fn action_check_allocation_explain_api() -> Definition {
+    Definition::new(
+        SHARDS_AVAILABILITY,
+        "explain_allocations",
+        "Elasticsearch isn't allowed to allocate some shards from these indices to any of the nodes in the cluster.",
+        "Diagnose the issue by calling the allocation explain API for an index [GET _cluster/allocation/explain]. Choose a \
+         node to which you expect a shard to be allocated, find this node in the node-by-node explanation, and address the \
+         reasons which prevent Elasticsearch from allocating the shard.",
+        "https://ela.st/diagnose-shards",
+    )
+}
+
+/// ACTION_ENABLE_CLUSTER_ROUTING_ALLOCATION
+fn action_enable_cluster_routing_allocation() -> Definition {
+    Definition::new(
+        SHARDS_AVAILABILITY,
+        "enable_cluster_allocations",
+        "Elasticsearch isn't allowed to allocate some shards from these indices because allocation for those shards has been \
+         disabled at the cluster level.",
+        "Check that the [cluster.routing.allocation.enable] cluster setting is set to [all].",
+        "https://ela.st/fix-cluster-allocation",
+    )
+}
+
+/// StatefulShardsAvailabilityHealthIndicatorService.ACTION_ENABLE_TIERS_LOOKUP
+fn action_enable_tier(tier: &str) -> Option<Definition> {
+    // DataTier.ALL_DATA_TIERS
+    if !["data_content", "data_hot", "data_warm", "data_cold", "data_frozen"].contains(&tier) {
+        return None;
+    }
+    Some(Definition::new(
+        SHARDS_AVAILABILITY,
+        format!("enable_data_tiers:tier:{tier}"),
+        "Elasticsearch isn't allowed to allocate some shards from these indices because the indices expect to be allocated \
+         to data tier nodes, but there were not any nodes with the expected tiers found in the cluster.",
+        format!("Add nodes with the [{tier}] role to the cluster."),
+        "https://ela.st/enable-tier",
+    ))
+}
+
+/// UnassignedInfo.Reason.isExpectedTransient
+fn is_expected_transient(reason: &str) -> bool {
+    matches!(
+        reason,
+        "INDEX_CREATED"
+            | "INDEX_REOPENED"
+            | "DANGLING_INDEX_IMPORTED"
+            | "NEW_INDEX_RESTORED"
+            | "EXISTING_INDEX_RESTORED"
+            | "REPLICA_ADDED"
+            | "REROUTE_CANCELLED"
+            | "FORCED_EMPTY_PRIMARY"
+            | "MANUAL_ALLOCATION"
+            | "INDEX_CLOSED"
+            | "RESHARD_ADDED"
+            | "RECOVERY_CANCELLED"
+    )
+}
+
+/// ShardsAvailabilityHealthIndicatorService.ShardAllocationCounts
+#[derive(Default)]
+struct ShardAllocationCounts {
+    unassigned: usize,
+    unassigned_provisional: usize,
+    started: usize,
+    indices_with_unavailable_shards: BTreeSet<String>,
+    indices_with_provisionally_unavailable_shards: BTreeSet<String>,
+    /// the diagnosis definitions with their indices, in insertion order
+    diagnosis_definitions: Vec<(Definition, BTreeSet<String>)>,
+}
+
+impl ShardAllocationCounts {
+    fn add_definition(&mut self, definition: Definition, index: &str) {
+        match self.diagnosis_definitions.iter_mut().find(|(d, _)| *d == definition) {
+            Some((_, set)) => {
+                set.insert(index.to_string());
+            }
+            None => self.diagnosis_definitions.push((definition, BTreeSet::from([index.to_string()]))),
+        }
+    }
+
+    fn are_all_available_or_provisionally_unavailable(&self) -> bool {
+        self.indices_with_unavailable_shards.is_empty()
+    }
+}
+
+/// hasDeciderResult: a node decision with the decider's decision of that type
+fn has_decider_result(node: &[(&'static str, &'static str)], decider: &str, ty: &str) -> bool {
+    node.iter().any(|(l, t)| *l == decider && *t == ty)
+}
+
+/// diagnoseAllocationResults over the node decisions' (decider, type)
+/// pairs: checkIsAllocationDisabled, then the stateful
+/// checkNodeRoleRelatedIssues.
+fn diagnose_allocation_results(
+    svc: &IndicesService,
+    index: &str,
+    nodes: &[Vec<(&'static str, &'static str)>],
+) -> Vec<Definition> {
+    let mut defs = Vec::new();
+    // checkIsAllocationDisabled (index.routing.allocation.enable cannot be
+    // set here: it is always ALL, and ACTION_ENABLE_INDEX_ROUTING_ALLOCATION
+    // never applies)
+    if nodes.iter().all(|n| has_decider_result(n, "enable", "NO"))
+        && svc.cluster_settings().allocation_enable() != es_index::cluster_settings::Allocation::All
+    {
+        defs.push(action_enable_cluster_routing_allocation());
+    }
+    // checkNodeRoleRelatedIssues: the tier preference, parsed as
+    // DataTier.parseTierList
+    let preference = svc
+        .get(index)
+        .and_then(|i| i.setting_text("index.routing.allocation.include._tier_preference"))
+        .unwrap_or_default();
+    if !preference.trim().is_empty() {
+        let data_tier_yes = nodes.iter().filter(|n| has_decider_result(n, "data_tier", "YES")).count();
+        if data_tier_yes == 0 {
+            for tier in preference.split(',') {
+                defs.extend(action_enable_tier(tier));
+            }
+        }
+        // else: the data tier decider, which this node does not have
+        // (DIVERGENCES D-0058), said YES somewhere
+    }
+    if defs.is_empty() {
+        defs.push(action_check_allocation_explain_api());
+    }
+    defs
+}
+
+/// ShardsAvailabilityHealthIndicatorService.calculate with the stateful
+/// ShardAllocationStatus.
+fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Result<IndicatorResult, EsException> {
+    let routing = HealthRouting::new(node)?;
+    let mut primaries = ShardAllocationCounts::default();
+    let mut replicas = ShardAllocationCounts::default();
+    let now = es_index::shard::now_millis();
+    for (i, index) in routing.indices().enumerate() {
+        for shard in 0..index.shards {
+            // the started primary
+            primaries.started += 1;
+            for (copy, u) in index.unassigned.iter().enumerate() {
+                // isProvisionallyInactive: the primary is active; no
+                // allocation failed, and the last allocation status is
+                // NO_ATTEMPT
+                let provisional = is_expected_transient(u.reason)
+                    && REPLICA_INACTIVE_BUFFER_MILLIS > 0
+                    && now - u.at_millis <= REPLICA_INACTIVE_BUFFER_MILLIS;
+                if provisional {
+                    replicas.indices_with_provisionally_unavailable_shards.insert(index.name.to_string());
+                    replicas.unassigned_provisional += 1;
+                } else {
+                    replicas.indices_with_unavailable_shards.insert(index.name.to_string());
+                    replicas.unassigned += 1;
+                }
+                if verbose && replicas.unassigned + replicas.unassigned_provisional <= size {
+                    // diagnoseUnassignedShardRouting: NO_ATTEMPT, not
+                    // delayed: explainAllocationsAndDiagnoseDeciders
+                    let defs = match routing.replica_no_decisions(i, shard, copy)? {
+                        Some(nodes) => diagnose_allocation_results(svc, index.name, &nodes),
+                        None => Vec::new(),
+                    };
+                    let defs = if defs.is_empty() { vec![action_check_allocation_explain_api()] } else { defs };
+                    for d in defs {
+                        replicas.add_definition(d, index.name);
+                    }
+                }
+            }
+        }
+    }
+
+    // StatefulShardAllocationStatus.getStatus
+    let status = if !primaries.are_all_available_or_provisionally_unavailable() {
+        HealthStatus::Red
+    } else if !replicas.are_all_available_or_provisionally_unavailable() {
+        HealthStatus::Yellow
+    } else {
+        HealthStatus::Green
+    };
+
+    // getSymptom
+    let message = |count: usize, singular: &str, plural: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {singular}")),
+        n => Some(format!("{n} {plural}")),
+    };
+    let mut symptom = String::from("This cluster has ");
+    if primaries.unassigned + primaries.unassigned_provisional + replicas.unassigned + replicas.unassigned_provisional > 0 {
+        let parts: Vec<String> = [
+            message(primaries.unassigned, "unavailable primary shard", "unavailable primary shards"),
+            message(primaries.unassigned_provisional, "creating primary shard", "creating primary shards"),
+            message(replicas.unassigned, "unavailable replica shard", "unavailable replica shards"),
+            message(replicas.unassigned_provisional, "creating replica shard", "creating replica shards"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        symptom.push_str(&parts.join(", "));
+        symptom.push('.');
+    } else {
+        symptom.push_str("all shards available.");
+    }
+
+    // getDetails
+    let details = if verbose {
+        details(|b| {
+            b.field_i64("unassigned_primaries", primaries.unassigned as i64);
+            b.field_i64("initializing_primaries", 0);
+            b.field_i64("creating_primaries", primaries.unassigned_provisional as i64);
+            b.field_i64("restarting_primaries", 0);
+            b.field_i64("started_primaries", primaries.started as i64);
+            b.field_i64("unassigned_replicas", replicas.unassigned as i64);
+            b.field_i64("initializing_replicas", 0);
+            b.field_i64("creating_replicas", replicas.unassigned_provisional as i64);
+            b.field_i64("restarting_replicas", 0);
+            b.field_i64("started_replicas", replicas.started as i64);
+        })
+    } else {
+        None
+    };
+
+    // getImpacts
+    let mut impacts = Vec::new();
+    if !primaries.indices_with_unavailable_shards.is_empty() {
+        let n = primaries.indices_with_unavailable_shards.len();
+        impacts.push(Impact {
+            indicator: SHARDS_AVAILABILITY,
+            id: "primary_unassigned",
+            severity: 1,
+            description: format!(
+                "Cannot add data to {n} {} [{}]. Searches might return incomplete results.",
+                indices_noun(n),
+                truncated_indices(svc, &primaries.indices_with_unavailable_shards)
+            ),
+            areas: &[ImpactArea::Ingest, ImpactArea::Search],
+        });
+    }
+    let replicas_only: BTreeSet<String> = replicas
+        .indices_with_unavailable_shards
+        .difference(&primaries.indices_with_unavailable_shards)
+        .cloned()
+        .collect();
+    if !replicas_only.is_empty() {
+        let n = replicas_only.len();
+        impacts.push(Impact {
+            indicator: SHARDS_AVAILABILITY,
+            id: "replica_unassigned",
+            severity: 2,
+            description: format!(
+                "Searches might be slower than usual. Fewer redundant copies of the data exist on {n} {} [{}].",
+                indices_noun(n),
+                truncated_indices(svc, &replicas_only)
+            ),
+            areas: &[ImpactArea::Search],
+        });
+    }
+
+    // getDiagnosis: a HashMap of the definitions, the primaries' first
+    let mut merged = primaries.diagnosis_definitions;
+    for (d, set) in replicas.diagnosis_definitions {
+        match merged.iter_mut().find(|(m, _)| *m == d) {
+            Some((_, s)) => s.extend(set),
+            None => merged.push((d, set)),
+        }
+    }
+    let mut diagnosis = Vec::new();
+    if verbose {
+        let hashes: Vec<i32> = merged.iter().map(|(d, _)| d.hash_code()).collect();
+        let mut slots: Vec<Option<(Definition, BTreeSet<String>)>> = merged.into_iter().map(Some).collect();
+        for i in hash_code_order(&hashes) {
+            let (definition, indices) = slots[i].take().expect("each slot is taken once");
+            // (ACTION_RESTORE_FROM_SNAPSHOT is never diagnosed here)
+            diagnosis.push(Diagnosis { definition, resources: vec![index_resource(svc, &indices, size)] });
+        }
+    }
+    Ok(create_indicator(SHARDS_AVAILABILITY, status, symptom, details, impacts, diagnosis))
+}
+
+// ------------------------------------------------------------ the action
+
+/// The indicators, in NodeConstruction's order: the server's, then the
+/// health plugins'.
+const INDICATORS: [&str; 7] = [
+    "master_is_stable",
+    "repository_integrity",
+    "disk",
+    "shards_capacity",
+    "file_settings",
+    "data_stream_lifecycle",
+    "shards_availability",
+];
+
+fn calculate(node: &Node, svc: &IndicesService, name: &str, verbose: bool, size: usize) -> Result<IndicatorResult, EsException> {
+    Ok(match name {
+        "master_is_stable" => master_is_stable(node, verbose),
+        "repository_integrity" => repository_integrity(),
+        "disk" => disk(node, svc, verbose, size),
+        "shards_capacity" => shards_capacity(svc, verbose),
+        "file_settings" => file_settings(),
+        "data_stream_lifecycle" => data_stream_lifecycle(),
+        _ => shards_availability(node, svc, verbose, size)?,
+    })
+}
+
+/// RestGetHealthAction and TransportGetHealthAction over HealthService.getHealth
+pub fn health_report(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let indicator = req.param("indicator");
+    let verbose = req.param_as_bool("verbose", true)?;
+    let size = req.param_as_int("size")?.unwrap_or(1000);
+    req.finish_prepare()?;
+    // GetHealthAction.Request.validate (before HealthService.getHealth
+    // could reject it)
+    if size < 0 {
+        return Err(EsException::validation(&["The size parameter must be a positive integer".to_string()]));
+    }
+    let svc = node.indices_service()?;
+    // the preflight indicator (master_is_stable) is green: every indicator
+    // is calculated
+    let mut results = Vec::new();
+    for name in INDICATORS {
+        if indicator.as_deref().is_none_or(|i| i == name) {
+            results.push(calculate(node, svc, name, verbose, size as usize)?);
+        }
+    }
+    if results.is_empty() {
+        if let Some(name) = &indicator {
+            return Err(EsException::new("resource_not_found_exception", format!("Did not find indicator {name}"), 404));
+        }
+    }
+
+    // GetHealthAction.Response.toXContentChunked
+    let mut b = XContentBuilder::new(req.human());
+    b.start_object(None);
+    if indicator.is_none() {
+        // HealthStatus.merge
+        let status = results.iter().map(|r| r.status).max().unwrap_or(HealthStatus::Green);
+        b.field_str("status", status.x_content_value());
+    }
+    b.field_str("cluster_name", &node.settings.cluster_name);
+    b.start_object(Some("indicators"));
+    for r in &results {
+        r.to_xcontent(&mut b);
+    }
+    b.end_object();
+    b.end_object();
+    Ok(Response::json(200, b.into_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statuses_merge_by_value() {
+        let merged = [HealthStatus::Green, HealthStatus::Red, HealthStatus::Unknown].into_iter().max();
+        assert_eq!(merged, Some(HealthStatus::Red));
+        assert!(!HealthStatus::Unknown.indicates_health_problem());
+        assert!(HealthStatus::Yellow.indicates_health_problem());
+    }
+
+    #[test]
+    fn shard_capacity_turns_yellow_then_red() {
+        assert_eq!(capacity_status(1000, 970, 970).0, HealthStatus::Green);
+        assert_eq!(capacity_status(1000, 981, 981).0, HealthStatus::Yellow);
+        let (status, result) = capacity_status(1000, 991, 991);
+        assert_eq!(status, HealthStatus::Red);
+        assert_eq!(result.current_used_shards, Some(991));
+        // the frozen group holds no shard
+        assert_eq!(capacity_status(3000, 2995, 0).0, HealthStatus::Green);
+    }
+
+    #[test]
+    fn impacts_keep_the_three_most_severe_in_order() {
+        let impact = |id, severity| Impact { indicator: "disk", id, severity, description: String::new(), areas: &[] };
+        let r = create_indicator(
+            "disk",
+            HealthStatus::Red,
+            "",
+            None,
+            vec![impact("a", 3), impact("b", 1), impact("c", 2), impact("d", 1)],
+            Vec::new(),
+        );
+        let ids: Vec<&str> = r.impacts.iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["b", "d", "c"]);
+    }
+
+    #[test]
+    fn transient_reasons() {
+        assert!(is_expected_transient("INDEX_CREATED"));
+        assert!(is_expected_transient("REPLICA_ADDED"));
+        assert!(!is_expected_transient("CLUSTER_RECOVERED"));
+        assert!(!is_expected_transient("NODE_LEFT"));
+    }
+}

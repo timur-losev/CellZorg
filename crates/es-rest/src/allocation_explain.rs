@@ -1191,6 +1191,65 @@ pub fn allocation_explain(node: &Node, req: &RestRequest) -> Result<Response, Es
     Ok(Response::json(200, b.into_string()))
 }
 
+// ------------------------------------------------------------ the health report
+
+/// The routing table as the health report's shards availability indicator
+/// walks it: AllocationService.explainShardAllocation in DebugMode.ON for
+/// the unassigned replica copies it diagnoses.
+pub(crate) struct HealthRouting<'a>(Routing<'a>);
+
+/// An index of the routing table, as the health report reads it.
+pub(crate) struct HealthIndex<'a> {
+    pub name: &'a str,
+    /// the number of shards (each has its primary started here)
+    pub shards: u32,
+    /// the unassigned replica copies of every shard
+    pub unassigned: &'a [UnassignedReplica],
+}
+
+impl<'a> HealthRouting<'a> {
+    pub(crate) fn new(node: &'a Node) -> Result<HealthRouting<'a>, EsException> {
+        let svc = node.indices_service()?;
+        Ok(HealthRouting(Routing {
+            local: &node.local,
+            indices: routing_indices(svc)?,
+            enable: svc.cluster_settings().allocation_enable(),
+            watermarks: node.settings.disk_watermarks,
+            info: cluster_info(svc, &node.local.id)?,
+            include_yes: true,
+        }))
+    }
+
+    /// The routing table's indices, in its iteration order.
+    pub(crate) fn indices(&self) -> impl Iterator<Item = HealthIndex<'_>> {
+        self.0.indices.iter().map(|i| HealthIndex {
+            name: &i.name,
+            shards: i.primaries.len() as u32,
+            unassigned: &i.unassigned,
+        })
+    }
+
+    /// An unassigned replica copy (of the `index`-th index's `shard`, its
+    /// `copy`-th) as explainAllocationsAndDiagnoseDeciders reads its
+    /// allocate decision: when the decision is taken and NO, every node
+    /// decision's deciders as (label, Decision.Type name); else None.
+    pub(crate) fn replica_no_decisions(
+        &self,
+        index: usize,
+        shard: u32,
+        copy: usize,
+    ) -> Result<Option<Vec<Vec<(&'static str, &'static str)>>>, EsException> {
+        let index = &self.0.indices[index];
+        let c = Copy { index, shard, unassigned: Some(&index.unassigned[copy]) };
+        Ok(match self.0.explain_unassigned(&c)? {
+            ShardDecision::Allocate { can_allocate: AllocationDecision::No, nodes, .. } => Some(
+                nodes.iter().map(|(_, _, m)| m.0.iter().map(|d| (d.label, d.ty.name())).collect()).collect(),
+            ),
+            _ => None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,1086 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-hr1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hr2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hr3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/master_is_stable",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/master_is_stable?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/repository_integrity",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/repository_integrity?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_capacity",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_capacity?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/file_settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/file_settings?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/data_stream_lifecycle",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/data_stream_lifecycle?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/nope",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/nope?size=-1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?size=-1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?size=abc",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?verbose=abc",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?size=0",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?size=2147483648",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?feature=disk",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk/x",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_capacity",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "delay": 27
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability?size=1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability?size=0",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr1/_settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "index.number_of_replicas": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "delay": 27
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "none"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\"",
+   "\"diagnosis\":\\[\\{.*?\"affected_resources\":\\{\"indices\":\\[[^\\]]*\\]\\}\\},\\{.*?\"affected_resources\":\\{\"indices\":\\[[^\\]]*\\]\\}\\}\\]"
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\"",
+   "\"diagnosis\":\\[\\{.*?\"affected_resources\":\\{\"indices\":\\[[^\\]]*\\]\\}\\},\\{.*?\"affected_resources\":\\{\"indices\":\\[[^\\]]*\\]\\}\\}\\]"
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": null
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hr3/_close",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/shards_availability",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr1/_settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "index.blocks.read_only_allow_delete": true
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr2/_settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "index.blocks.read_only_allow_delete": true
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk?size=1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk?size=0",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr1/_settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hr2/_settings",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "body": {
+   "index.blocks.read_only_allow_delete": null
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/disk",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hr1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hr2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hr3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"name\":\"(yaml-node|spike-node)\"",
+   "\"cluster_name\":\"[^\"]*\"",
+   "\"file_settings\":\\{\"status\":\"green\",\"symptom\":\"(No file-based setting changes have occurred|File-based settings are inactive)\"\\}",
+   "\"data_stream_lifecycle\":\\{\"status\":\"green\",\"symptom\":\"(Data streams are executing their lifecycles without issues|No data stream lifecycle health data available yet. Health information will be reported after the first run.)\"(,\"details\":\\{[^{}]*\\})?\\}",
+   "\"id\":\"elasticsearch:health:shards_availability:diagnosis:(increase_tier_capacity_for_allocations|enable_data_tiers):tier:data_content\",\"cause\":\"[^\"]*\",\"action\":\"[^\"]*\",\"help_url\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\"(cluster_state_encryption|slm|ilm|dlm_frozen_transitions)\":\\{\"status\":\"[a-z]+\",\"symptom\":\"(?:[^\"\\\\]|\\\\.)*\"(,\"details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\})?\\}"
+  ]
+ }
+]

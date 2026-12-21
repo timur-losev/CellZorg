@@ -294,7 +294,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
     "cat.recovery", "indices.reload_search_analyzers", "msearch",
-    "open_point_in_time", "close_point_in_time", "cluster.allocation_explain",
+    "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -615,6 +615,12 @@ impl Node {
             ("GET", ["_cluster", "health"]) => ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r))),
             ("GET" | "POST", ["_cluster", "allocation", "explain"]) => {
                 ("cluster.allocation_explain", Box::new(|r| crate::allocation_explain::allocation_explain(self, r)))
+            }
+            // RestGetHealthAction
+            ("GET", ["_health_report"]) => ("health_report", Box::new(|r| crate::health_report::health_report(self, r))),
+            ("GET", ["_health_report", indicator]) => {
+                bind(r, &[("indicator", indicator)]);
+                ("health_report", Box::new(|r| crate::health_report::health_report(self, r)))
             }
             ("GET", ["_cluster", "pending_tasks"]) => {
                 ("cluster.pending_tasks", Box::new(|r| crate::cat_cluster::pending_tasks(self, r)))
