@@ -1,0 +1,5186 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ph1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ph2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ph3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ph1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+     "analyzer": {
+      "body": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase"
+       ]
+      },
+      "bigram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "bigram"
+       ]
+      },
+      "ngram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "ngram"
+       ]
+      },
+      "trigram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "trigram"
+       ]
+      },
+      "under": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "under"
+       ]
+      },
+      "reverse": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "reverse"
+       ]
+      },
+      "syn": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "syn"
+       ]
+      },
+      "pre_shingle": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "shingle"
+       ]
+      },
+      "drop": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "dropall"
+       ]
+      }
+     },
+     "filter": {
+      "bigram": {
+       "type": "shingle",
+       "output_unigrams": false,
+       "min_shingle_size": 2,
+       "max_shingle_size": 2
+      },
+      "ngram": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "min_shingle_size": 2,
+       "max_shingle_size": 2
+      },
+      "trigram": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "min_shingle_size": 2,
+       "max_shingle_size": 3
+      },
+      "under": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "token_separator": "_"
+      },
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "god, deity",
+        "king, ruler"
+       ]
+      },
+      "dropall": {
+       "type": "stop",
+       "stopwords": [
+        "xor",
+        "the",
+        "got",
+        "jewel",
+        "artur",
+        "rutra"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "body": {
+      "type": "text",
+      "analyzer": "body",
+      "fields": {
+       "bigram": {
+        "type": "text",
+        "analyzer": "bigram"
+       },
+       "ngram": {
+        "type": "text",
+        "analyzer": "ngram"
+       },
+       "trigram": {
+        "type": "text",
+        "analyzer": "trigram"
+       },
+       "under": {
+        "type": "text",
+        "analyzer": "under"
+       },
+       "reverse": {
+        "type": "text",
+        "analyzer": "reverse"
+       },
+       "kw": {
+        "type": "keyword"
+       }
+      }
+     },
+     "other": {
+      "type": "text"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ph2",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 0,
+    "analysis": {
+     "analyzer": {
+      "body": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase"
+       ]
+      },
+      "bigram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "bigram"
+       ]
+      },
+      "ngram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "ngram"
+       ]
+      },
+      "trigram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "trigram"
+       ]
+      },
+      "under": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "under"
+       ]
+      },
+      "reverse": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "reverse"
+       ]
+      },
+      "syn": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "syn"
+       ]
+      },
+      "pre_shingle": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "shingle"
+       ]
+      },
+      "drop": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "dropall"
+       ]
+      }
+     },
+     "filter": {
+      "bigram": {
+       "type": "shingle",
+       "output_unigrams": false,
+       "min_shingle_size": 2,
+       "max_shingle_size": 2
+      },
+      "ngram": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "min_shingle_size": 2,
+       "max_shingle_size": 2
+      },
+      "trigram": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "min_shingle_size": 2,
+       "max_shingle_size": 3
+      },
+      "under": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "token_separator": "_"
+      },
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "god, deity",
+        "king, ruler"
+       ]
+      },
+      "dropall": {
+       "type": "stop",
+       "stopwords": [
+        "xor",
+        "the",
+        "got",
+        "jewel",
+        "artur",
+        "rutra"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "body": {
+      "type": "text",
+      "analyzer": "body",
+      "fields": {
+       "bigram": {
+        "type": "text",
+        "analyzer": "bigram"
+       },
+       "ngram": {
+        "type": "text",
+        "analyzer": "ngram"
+       },
+       "trigram": {
+        "type": "text",
+        "analyzer": "trigram"
+       },
+       "under": {
+        "type": "text",
+        "analyzer": "under"
+       },
+       "reverse": {
+        "type": "text",
+        "analyzer": "reverse"
+       },
+       "kw": {
+        "type": "keyword"
+       }
+      }
+     },
+     "other": {
+      "type": "text"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ph3",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+     "analyzer": {
+      "body": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase"
+       ]
+      },
+      "bigram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "bigram"
+       ]
+      },
+      "ngram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "ngram"
+       ]
+      },
+      "trigram": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "trigram"
+       ]
+      },
+      "under": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "under"
+       ]
+      },
+      "reverse": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "reverse"
+       ]
+      },
+      "syn": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "syn"
+       ]
+      },
+      "pre_shingle": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "shingle"
+       ]
+      },
+      "drop": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "dropall"
+       ]
+      }
+     },
+     "filter": {
+      "bigram": {
+       "type": "shingle",
+       "output_unigrams": false,
+       "min_shingle_size": 2,
+       "max_shingle_size": 2
+      },
+      "ngram": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "min_shingle_size": 2,
+       "max_shingle_size": 2
+      },
+      "trigram": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "min_shingle_size": 2,
+       "max_shingle_size": 3
+      },
+      "under": {
+       "type": "shingle",
+       "output_unigrams": true,
+       "token_separator": "_"
+      },
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "god, deity",
+        "king, ruler"
+       ]
+      },
+      "dropall": {
+       "type": "stop",
+       "stopwords": [
+        "xor",
+        "the",
+        "got",
+        "jewel",
+        "artur",
+        "rutra"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "body": {
+      "type": "text",
+      "analyzer": "body",
+      "fields": {
+       "bigram": {
+        "type": "text",
+        "analyzer": "bigram"
+       },
+       "ngram": {
+        "type": "text",
+        "analyzer": "ngram"
+       },
+       "trigram": {
+        "type": "text",
+        "analyzer": "trigram"
+       },
+       "under": {
+        "type": "text",
+        "analyzer": "under"
+       },
+       "reverse": {
+        "type": "text",
+        "analyzer": "reverse"
+       },
+       "kw": {
+        "type": "keyword"
+       }
+      }
+     },
+     "other": {
+      "type": "text"
+     },
+     "n": {
+      "type": "long"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_bulk?refresh=true",
+  "raw": "{\"index\": {}}\n{\"body\": \"Xorr the God-Jewel\", \"n\": 0}\n{\"index\": {}}\n{\"body\": \"Xorn\", \"n\": 1}\n{\"index\": {}}\n{\"body\": \"Arthur, King of the Britons\", \"n\": 2}\n{\"index\": {}}\n{\"body\": \"Sir Lancelot the Brave\", \"n\": 3}\n{\"index\": {}}\n{\"body\": \"Patsy, Arthur's Servant\", \"n\": 4}\n{\"index\": {}}\n{\"body\": \"Sir Robin the Not-Quite-So-Brave-as-Sir-Lancelot\", \"n\": 5}\n{\"index\": {}}\n{\"body\": \"Sir Bedevere the Wise\", \"n\": 6}\n{\"index\": {}}\n{\"body\": \"Sir Galahad the Pure\", \"n\": 7}\n{\"index\": {}}\n{\"body\": \"Miss Islington, the Witch\", \"n\": 8}\n{\"index\": {}}\n{\"body\": \"Zoot\", \"n\": 9}\n{\"index\": {}}\n{\"body\": \"Leader of Robin's Minstrels\", \"n\": 10}\n{\"index\": {}}\n{\"body\": \"Old Crone\", \"n\": 11}\n{\"index\": {}}\n{\"body\": \"Frank, the Historian\", \"n\": 12}\n{\"index\": {}}\n{\"body\": \"Frank's Wife\", \"n\": 13}\n{\"index\": {}}\n{\"body\": \"Dr. Piglet\", \"n\": 14}\n{\"index\": {}}\n{\"body\": \"Dr. Winston\", \"n\": 15}\n{\"index\": {}}\n{\"body\": \"Sir Robin (Stand-in)\", \"n\": 16}\n{\"index\": {}}\n{\"body\": \"Knight Who Says Ni\", \"n\": 17}\n{\"index\": {}}\n{\"body\": \"Police sergeant who stops the film\", \"n\": 18}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_id\": \"0\", \"routing\": \"r0\"}}\n{\"body\": \"Xorr the God-Jewel\"}\n{\"index\": {\"_id\": \"1\", \"routing\": \"r1\"}}\n{\"body\": \"Xorn\"}\n{\"index\": {\"_id\": \"2\", \"routing\": \"r2\"}}\n{\"body\": \"Arthur, King of the Britons\"}\n{\"index\": {\"_id\": \"3\", \"routing\": \"r3\"}}\n{\"body\": \"Sir Lancelot the Brave\"}\n{\"index\": {\"_id\": \"4\", \"routing\": \"r0\"}}\n{\"body\": \"Patsy, Arthur's Servant\"}\n{\"index\": {\"_id\": \"5\", \"routing\": \"r1\"}}\n{\"body\": \"Sir Robin the Not-Quite-So-Brave-as-Sir-Lancelot\"}\n{\"index\": {\"_id\": \"6\", \"routing\": \"r2\"}}\n{\"body\": \"Sir Bedevere the Wise\"}\n{\"index\": {\"_id\": \"7\", \"routing\": \"r3\"}}\n{\"body\": \"Sir Galahad the Pure\"}\n{\"index\": {\"_id\": \"8\", \"routing\": \"r0\"}}\n{\"body\": \"Miss Islington, the Witch\"}\n{\"index\": {\"_id\": \"9\", \"routing\": \"r1\"}}\n{\"body\": \"Zoot\"}\n{\"index\": {\"_id\": \"10\", \"routing\": \"r2\"}}\n{\"body\": \"Leader of Robin's Minstrels\"}\n{\"index\": {\"_id\": \"11\", \"routing\": \"r3\"}}\n{\"body\": \"Old Crone\"}\n{\"index\": {\"_id\": \"12\", \"routing\": \"r0\"}}\n{\"body\": \"Frank, the Historian\"}\n{\"index\": {\"_id\": \"13\", \"routing\": \"r1\"}}\n{\"body\": \"Frank's Wife\"}\n{\"index\": {\"_id\": \"14\", \"routing\": \"r2\"}}\n{\"body\": \"Dr. Piglet\"}\n{\"index\": {\"_id\": \"15\", \"routing\": \"r3\"}}\n{\"body\": \"Dr. Winston\"}\n{\"index\": {\"_id\": \"16\", \"routing\": \"r0\"}}\n{\"body\": \"Sir Robin (Stand-in)\"}\n{\"index\": {\"_id\": \"17\", \"routing\": \"r1\"}}\n{\"body\": \"Knight Who Says Ni\"}\n{\"index\": {\"_id\": \"18\", \"routing\": \"r2\"}}\n{\"body\": \"Police sergeant who stops the film\"}\n{\"index\": {\"_id\": \"19\", \"routing\": \"r3\"}}\n{\"body\": \"the god jewel of xorr\"}\n{\"index\": {\"_id\": \"20\", \"routing\": \"r0\"}}\n{\"body\": \"king arthur rides\"}\n{\"index\": {\"_id\": \"21\", \"routing\": \"r1\"}}\n{\"body\": \"brave sir robin ran away\"}\n{\"index\": {\"_id\": \"22\", \"routing\": \"r2\"}}\n{\"body\": \"the knights who say ni\"}\n{\"index\": {\"_id\": \"23\", \"routing\": \"r3\"}}\n{\"body\": \"the holy grail\"}\n{\"index\": {\"_id\": \"24\", \"routing\": \"r0\"}}\n{\"body\": \"a shrubbery for the knights\"}\n{\"index\": {\"_id\": \"25\", \"routing\": \"r1\"}}\n{\"body\": \"the black knight always triumphs\"}\n{\"index\": {\"_id\": \"26\", \"routing\": \"r2\"}}\n{\"body\": \"bridge of death\"}\n{\"index\": {\"_id\": \"27\", \"routing\": \"r3\"}}\n{\"body\": \"the castle anthrax\"}\n{\"index\": {\"_id\": \"28\", \"routing\": \"r0\"}}\n{\"body\": \"the french castle\"}\n{\"index\": {\"_id\": \"29\", \"routing\": \"r1\"}}\n{\"body\": \"arthur king of the britons\"}\n{\"index\": {\"_id\": \"30\", \"routing\": \"r2\"}}\n{\"body\": \"sir lancelot the brave\"}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "force_unigrams": true,
+      "max_errors": 0.5,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body",
+      "analyzer": "body",
+      "force_unigrams": true,
+      "max_errors": 0.5,
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.bigram"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.bigram",
+      "analyzer": "bigram"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.bigram",
+      "force_unigrams": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.bigram",
+      "analyzer": "bigram",
+      "force_unigrams": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "Artur, Ging of the Britons",
+     "phrase": {
+      "field": "body.ngram",
+      "force_unigrams": true,
+      "max_errors": 0.5,
+      "direct_generator": [
+       {
+        "field": "body.reverse",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "pre_filter": "reverse",
+        "post_filter": "reverse"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "Artur, Ging of the Britons",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "sir robbin the brav",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "frank the histerian",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "knight who sais ni",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "zoot",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xorr",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "the",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "!!! ???",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "sir lancelot the brave",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britons",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britons",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "brave sir robbin ran awey",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "brave sir robbin ran awey",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "the holy grial",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "the holy grial",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britons",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britons",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "brave sir robbin ran awey",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "brave sir robbin ran awey",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "the holy grial",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "the holy grial",
+     "phrase": {
+      "field": "body",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel of artur",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 0.1,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel of artur",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 0.5,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel of artur",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 1,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel of artur",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel of artur",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 3.7,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel of artur",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 10,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "confidence": 0,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "confidence": 0.5,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "confidence": 1,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "confidence": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.trigram",
+      "gram_size": 1,
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.trigram",
+      "gram_size": 2,
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.trigram",
+      "gram_size": 3,
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.trigram",
+      "gram_size": 4,
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.trigram",
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "real_word_error_likelihood": 0.5,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "real_word_error_likelihood": 0.95,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "real_word_error_likelihood": 0.99,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "real_word_error_likelihood": 1,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "real_word_error_likelihood": 5,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 2,
+      "shard_size": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 2,
+      "shard_size": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 3,
+      "shard_size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 3,
+      "shard_size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 10,
+      "shard_size": 50
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ],
+      "size": 10,
+      "shard_size": 50
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "highlight": {
+       "pre_tag": "<em>",
+       "post_tag": "</em>"
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "highlight": {
+       "pre_tag": "[",
+       "post_tag": "]"
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "highlight": {},
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "highlight": {
+       "pre_tag": null,
+       "post_tag": null
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 1,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 3,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 4,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 5,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 1000,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got jewel",
+     "phrase": {
+      "field": "body.under",
+      "separator": "_",
+      "direct_generator": [
+       {
+        "field": "body.under",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got jewel",
+     "phrase": {
+      "field": "body.under",
+      "direct_generator": [
+       {
+        "field": "body.under",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "separator": "",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {}
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "laplace": {}
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {}
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": 0.1
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "laplace": {
+        "alpha": 0.1
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": 0.1
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": "0.9"
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "laplace": {
+        "alpha": "0.9"
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": "0.9"
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "stupid_backoff": {}
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "stupid_backoff": {}
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "stupid_backoff": {}
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "stupid_backoff": {
+        "discount": 0.9
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "stupid_backoff": {
+        "discount": 0.9
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "stupid_backoff": {
+        "discount": 0.9
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.5,
+        "bigram_lambda": 0.3,
+        "unigram_lambda": 0.2
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.5,
+        "bigram_lambda": 0.3,
+        "unigram_lambda": 0.2
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.5,
+        "bigram_lambda": 0.3,
+        "unigram_lambda": 0.2
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.0,
+        "bigram_lambda": 1,
+        "unigram_lambda": 0
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.0,
+        "bigram_lambda": 1,
+        "unigram_lambda": 0
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.0,
+        "bigram_lambda": 1,
+        "unigram_lambda": 0
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {},
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {},
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {},
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": 0.2,
+        "x": 1
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "laplace": {
+        "alpha": 0.2,
+        "x": 1
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": 0.2,
+        "x": 1
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": [
+         0.3,
+         0.4
+        ]
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "laplace": {
+        "alpha": [
+         0.3,
+         0.4
+        ]
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": {
+        "alpha": [
+         0.3,
+         0.4
+        ]
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "stupid_backoff": {
+        "discount": null
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "smoothing": {
+       "stupid_backoff": {
+        "discount": null
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.trigram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur king of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "stupid_backoff": {
+        "discount": null
+       }
+      },
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "missing"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "popular"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "POPULAR"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "sort": "frequency"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "string_distance": "levenshtein"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "string_distance": "jaro_winkler"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "string_distance": "NGRAM"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "string_distance": "damerau_levenshtein"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "max_edits": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "prefix_length": 0
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "prefix_length": 3
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 4,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "min_doc_freq": 2
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "min_doc_freq": 0.1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "max_term_freq": 0.5
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "max_term_freq": 3
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "accuracy": 0.9
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "accuracy": 0
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "max_inspections": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "size": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "size": 20
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "nope",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "other",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.kw",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "pre_filter": "reverse"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "post_filter": "reverse"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "pre_filter": "drop"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "post_filter": "drop"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 2,
+      "direct_generator": [
+       {
+        "field": "body.reverse",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "pre_filter": "reverse",
+        "post_filter": "reverse",
+        "size": "3"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       },
+       {
+        "field": "body.reverse",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "pre_filter": "reverse",
+        "post_filter": "reverse"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging of the britins",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "nope",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       },
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "nope",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": []
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "other"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "Arthur, King of the Britons",
+     "phrase": {
+      "field": "body.kw"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "Xorn",
+     "phrase": {
+      "field": "body.kw",
+      "direct_generator": [
+       {
+        "field": "body.kw",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "12",
+     "phrase": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "the god jewel of the king",
+     "phrase": {
+      "field": "body",
+      "analyzer": "syn",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "analyzer": "pre_shingle",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "analyzer": "pre_shingle"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "analyzer": "drop"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.bigram",
+      "analyzer": "bigram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor",
+     "phrase": {
+      "field": "body.bigram",
+      "analyzer": "bigram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.bigram",
+      "analyzer": "bigram",
+      "force_unigrams": false,
+      "direct_generator": [
+       {
+        "field": "body",
+        "min_word_length": 1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.trigram",
+      "analyzer": "ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "unic\u00f6de w\u00f6rd na\u00efve caf\u00e9 xorr",
+     "phrase": {
+      "field": "body"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "text": "xor the got-jewel",
+    "a": {
+     "phrase": {
+      "field": "body.ngram"
+     }
+    },
+    "b": {
+     "phrase": {
+      "field": "body",
+      "size": 1
+     }
+    },
+    "c": {
+     "text": "zot",
+     "phrase": {
+      "field": "body"
+     }
+    },
+    "d": {
+     "term": {
+      "field": "body"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search?typed_keys=true",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph3/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1,zz-ph3/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "prefix": "xor the got-jewel",
+     "phrase": {
+      "field": "body"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "phrase": {
+      "field": "body"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "confidence": -0.1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "real_word_error_likelihood": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "gram_size": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "token_limit": 1001
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "size": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "bogus": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "bogus": [
+       1
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "bogus": {
+       "a": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "bogus": null
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "highlight": {
+       "pre_tag": "a"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "highlight": {
+       "x": "a"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "x": {}
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "laplace": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": 0.5
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": -0.5,
+        "bigram_lambda": 1.5
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "x": 1
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": [
+         1
+        ]
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "smoothing": {
+       "linear": {
+        "trigram_lambda": null
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": {
+       "field": "body"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       1
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       1,
+       2
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body"
+       },
+       1
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {}
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "size": 0
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "size": 0,
+        "field": "body"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "size": 0
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "max_edits": 3,
+        "size": -1,
+        "field": "body"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "max_edits": 0
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "bogus": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "siz": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "size": "x"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "size": true
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "accuracy": [
+         1
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body",
+        "sort": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": ""
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "max_errors": "abc"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "force_unigrams": "yes"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "gram_size": "2"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "max_errors": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "never"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "sort": "random"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "string_distance": "hamming"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "pre_filter": "nope"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "post_filter": "nope"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "max_term_freq": 1.5
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": 1,
+        "suggest_mode": "always",
+        "min_doc_freq": 2.5
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "artur ging",
+     "phrase": {
+      "field": "body.ngram",
+      "direct_generator": [
+       {
+        "field": "body.ngram",
+        "min_word_length": -1,
+        "suggest_mode": "always"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "nope"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "analyzer": "nope"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "x",
+     "phrase": {
+      "field": "body.ngram",
+      "shard_size": 0
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ph1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "test": {
+     "text": "xor the got-jewel",
+     "phrase": {
+      "field": "body.ngram",
+      "collate": {
+       "query": {
+        "source": {
+         "match": {
+          "body": "{{suggestion}}"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ph1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ph2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ph3",
+  "compare": false
+ }
+]

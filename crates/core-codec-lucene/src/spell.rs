@@ -345,6 +345,11 @@ impl DirectSpellChecker {
         self.accuracy = accuracy;
     }
 
+    /// getThresholdFrequency
+    pub fn threshold_frequency(&self) -> f32 {
+        self.threshold_frequency
+    }
+
     pub fn set_threshold_frequency(&mut self, threshold_frequency: f32) -> Result<(), SpellError> {
         if threshold_frequency >= 1.0 && threshold_frequency != (threshold_frequency as i32) as f32 {
             return Err(SpellError::iae("Fractional absolute document frequencies are not allowed"));
@@ -391,7 +396,8 @@ impl DirectSpellChecker {
         Ok(self.suggest_similar_in(&terms, text, num_sug, mode)?)
     }
 
-    fn suggest_similar_in(&self, terms: &FieldTerms, text: &str, num_sug: i32, mode: SuggestMode) -> Result<Vec<SuggestWord>, SpellError> {
+    /// suggest_similar over the field's terms already gathered.
+    pub fn suggest_similar_in(&self, terms: &FieldTerms, text: &str, num_sug: i32, mode: SuggestMode) -> Result<Vec<SuggestWord>, SpellError> {
         let text_length = text.chars().count() as i64;
         if text_length < self.min_query_length as i64 || text_length > self.max_query_length as i64 {
             return Ok(Vec::new());
@@ -483,7 +489,7 @@ impl DirectSpellChecker {
             if candidate.as_slice() == query_term {
                 continue;
             }
-            let df = *df;
+            let df = df.0;
             if df <= docfreq {
                 continue;
             }
@@ -562,32 +568,74 @@ fn least(queue: &[ScoreTerm]) -> Option<usize> {
 /// with its docFreq summed over the leaves (deleted documents counted), and
 /// the reader's maxDoc.
 pub struct FieldTerms {
-    terms: std::collections::BTreeMap<Vec<u8>, i32>,
+    /// each term's docFreq and totalTermFreq, summed over the leaves
+    terms: std::collections::BTreeMap<Vec<u8>, (i32, i64)>,
     /// a leaf has the field (MultiTerms.getTerms is not null)
     exists: bool,
     max_doc: i32,
+    /// Terms.getSumTotalTermFreq (MultiTerms sums the leaves')
+    sum_total_term_freq: i64,
+    /// Terms.size(): the leaf's number of terms when the reader has one
+    /// leaf (getTerms returns its Terms), else -1 (MultiTerms)
+    size: i64,
 }
 
 impl FieldTerms {
+    /// MultiTerms.getTerms(reader, field)
     pub fn of(reader: &mut IndexReader, field: &str) -> Result<Self, BoxErr> {
         let mut terms = std::collections::BTreeMap::new();
         let mut exists = false;
         let mut max_doc = 0i32;
+        let mut sum_total_term_freq = 0i64;
+        let mut size = -1i64;
+        let single = reader.leaves.len() == 1;
         for leaf in reader.leaves.iter_mut() {
             max_doc += leaf.seg.max_doc;
             if let Some(data) = leaf.seg.field_data(field)? {
                 exists = true;
+                sum_total_term_freq += data.sum_total_term_freq as i64;
+                if single {
+                    size = data.terms.len() as i64;
+                }
                 for (term, state) in &data.terms {
-                    *terms.entry(term.clone()).or_insert(0) += state.doc_freq;
+                    let e = terms.entry(term.clone()).or_insert((0, 0));
+                    e.0 += state.doc_freq;
+                    e.1 += state.total_term_freq;
                 }
             }
         }
-        Ok(FieldTerms { terms, exists, max_doc })
+        Ok(FieldTerms { terms, exists, max_doc, sum_total_term_freq, size })
+    }
+
+    /// MultiTerms.getTerms is not null: a leaf has the field
+    pub fn exists(&self) -> bool {
+        self.exists
+    }
+
+    /// IndexReader.maxDoc
+    pub fn max_doc(&self) -> i32 {
+        self.max_doc
+    }
+
+    /// Terms.getSumTotalTermFreq
+    pub fn sum_total_term_freq(&self) -> i64 {
+        self.sum_total_term_freq
+    }
+
+    /// Terms.size()
+    pub fn size(&self) -> i64 {
+        self.size
     }
 
     /// IndexReader.docFreq
-    fn doc_freq(&self, term: &[u8]) -> i32 {
-        self.terms.get(term).copied().unwrap_or(0)
+    pub fn doc_freq(&self, term: &[u8]) -> i32 {
+        self.terms.get(term).map_or(0, |s| s.0)
+    }
+
+    /// TermsEnum.seekExact, then docFreq and totalTermFreq: None when the
+    /// term is not in the field
+    pub fn stats(&self, term: &[u8]) -> Option<(i32, i64)> {
+        self.terms.get(term).copied()
     }
 }
 
@@ -679,7 +727,13 @@ mod tests {
     use super::*;
 
     fn terms(list: &[(&str, i32)], max_doc: i32) -> FieldTerms {
-        FieldTerms { terms: list.iter().map(|(t, f)| (t.as_bytes().to_vec(), *f)).collect(), exists: true, max_doc }
+        FieldTerms {
+            terms: list.iter().map(|(t, f)| (t.as_bytes().to_vec(), (*f, i64::from(*f)))).collect(),
+            exists: true,
+            max_doc,
+            sum_total_term_freq: list.iter().map(|(_, f)| i64::from(*f)).sum(),
+            size: list.len() as i64,
+        }
     }
 
     #[test]

@@ -107,6 +107,7 @@ pub(crate) struct Suggestion {
 enum Suggester {
     Completion(CompletionSpec),
     Term(crate::term_suggest::TermSpec),
+    Phrase(crate::phrase_suggest::PhraseSpec),
 }
 
 impl Suggester {
@@ -115,6 +116,7 @@ impl Suggester {
         match self {
             Suggester::Completion(c) => (&c.field, c.analyzer.as_deref(), c.size, c.shard_size),
             Suggester::Term(t) => (&t.field, t.analyzer.as_deref(), t.size, t.shard_size),
+            Suggester::Phrase(p) => (&p.field, p.analyzer.as_deref(), p.size, p.shard_size),
         }
     }
 }
@@ -174,9 +176,7 @@ fn parse_suggestion(node: &JNode) -> Result<Suggestion, EsException> {
                 suggester = Some(match name.as_str() {
                     "completion" => Suggester::Completion(parse_completion(v)?),
                     "term" => Suggester::Term(crate::term_suggest::parse(v)?),
-                    "phrase" => {
-                        return Err(EsException::not_supported(format!("the [{name}] suggester is not supported yet")))
-                    }
+                    "phrase" => Suggester::Phrase(crate::phrase_suggest::parse(v)?),
                     // NamedXContentRegistry.parseNamedObject, where the
                     // parser stands: the object's start
                     _ => {
@@ -428,6 +428,7 @@ struct Context {
 enum Built {
     Completion(Context),
     Term(crate::term_suggest::TermContext),
+    Phrase(crate::phrase_suggest::PhraseContext),
 }
 
 /// SuggestBuilder.build on a shard: each suggestion's context, in the
@@ -475,10 +476,33 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
                 let analyzer = match named_analyzer {
                     Some(Ok(a)) => a.analyzer.clone(),
                     Some(Err(e)) => return Err(EsException::not_supported(e.to_string())),
-                    None => term_search_analyzer(types, &field_name)?,
+                    None => search_analyzer(types, &field_name, "term")?,
                 };
                 let text = text.or_else(|| section.global_text.clone()).ok_or_else(missing_text)?;
                 out.push(Built::Term(crate::term_suggest::build(name, spec, field_name, analyzer, text, size as usize, shard_size)));
+                continue;
+            }
+            Suggester::Phrase(spec) => {
+                // the analyzer named, else the field's search analyzer, and
+                // the first shingle filter factory among its filters
+                let (analyzer, named) = match named_analyzer {
+                    Some(Ok(a)) => (a.analyzer.clone(), Some(a)),
+                    Some(Err(e)) => return Err(EsException::not_supported(e.to_string())),
+                    None => (search_analyzer(types, &field_name, "phrase")?, search_named(types, &field_name)),
+                };
+                let shingle = named.as_ref().and_then(|a| a.components.as_ref()).and_then(|c| c.shingle);
+                let mut ctx = crate::phrase_suggest::build(
+                    name,
+                    spec,
+                    field_name,
+                    analyzer,
+                    shingle,
+                    &map.analyzers,
+                    size as usize,
+                    shard_size,
+                )?;
+                ctx.set_text(text.or_else(|| section.global_text.clone()).ok_or_else(missing_text)?);
+                out.push(Built::Phrase(ctx));
                 continue;
             }
         };
@@ -533,13 +557,15 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
     Ok(out)
 }
 
-/// TextSearchInfo.searchAnalyzer of the field a term suggestion reads: a
-/// text field's search analyzer, a keyword field's (its normalizer, or
-/// the keyword analyzer), Lucene.KEYWORD_ANALYZER for the numeric, date,
-/// boolean and ip types (SIMPLE_MATCH_ONLY / SIMPLE_MATCH_WITHOUT_TERMS).
-fn term_search_analyzer(types: &dsl::FieldTypes, field: &str) -> Result<core_analysis_lucene::Analyzer, EsException> {
+/// TextSearchInfo.searchAnalyzer of the field a term or phrase suggestion
+/// reads: a text field's search analyzer, a keyword field's (its
+/// normalizer, or the keyword analyzer), Lucene.KEYWORD_ANALYZER for the
+/// numeric, date, boolean and ip types (SIMPLE_MATCH_ONLY /
+/// SIMPLE_MATCH_WITHOUT_TERMS).
+fn search_analyzer(types: &dsl::FieldTypes, field: &str, kind: &str) -> Result<core_analysis_lucene::Analyzer, EsException> {
     use core_analysis_lucene::Analyzer;
-    let unsupported = |ty: &str| EsException::not_supported(format!("term suggestions on a field of type [{ty}] are not supported yet"));
+    let unsupported =
+        |ty: &str| EsException::not_supported(format!("{kind} suggestions on a field of type [{ty}] are not supported yet"));
     let Some(f) = types.mapped(field) else {
         return Err(unsupported("flattened key"));
     };
@@ -550,6 +576,17 @@ fn term_search_analyzer(types: &dsl::FieldTypes, field: &str) -> Result<core_ana
         | "date_nanos" | "boolean" | "ip" => Ok(Analyzer::Keyword),
         "" => Err(unsupported("unknown")),
         other => Err(unsupported(other)),
+    }
+}
+
+/// The named analyzer behind a field's search analyzer, when it has one
+/// (a text field's, a keyword field's normalizer)
+fn search_named(types: &dsl::FieldTypes, field: &str) -> Option<std::sync::Arc<es_data::analysis::NamedAnalyzer>> {
+    let f = types.mapped(field)?;
+    match f.type_name {
+        "text" => f.search_named.clone(),
+        "keyword" => f.keyword_search.clone(),
+        _ => None,
     }
 }
 
@@ -843,6 +880,7 @@ fn named_contexts(names: &[String], raw: &[String]) -> Vec<(String, Vec<String>)
 pub(crate) enum ShardSuggestion {
     Completion(CompletionShard),
     Term(crate::term_suggest::TermSuggestion),
+    Phrase(crate::phrase_suggest::PhraseSuggestion),
 }
 
 impl ShardSuggestion {
@@ -850,6 +888,7 @@ impl ShardSuggestion {
         match self {
             ShardSuggestion::Completion(c) => &c.name,
             ShardSuggestion::Term(t) => &t.name,
+            ShardSuggestion::Phrase(p) => &p.name,
         }
     }
 }
@@ -969,6 +1008,10 @@ impl ShardSuggest {
                     out.push(ShardSuggestion::Term(term.execute(reader)?));
                     continue;
                 }
+                Built::Phrase(phrase) => {
+                    out.push(ShardSuggestion::Phrase(phrase.execute(reader)?));
+                    continue;
+                }
             };
             let mut suggestion = CompletionShard {
                 name: ctx.name.clone(),
@@ -1063,6 +1106,7 @@ pub(crate) struct ReducedOption {
 pub(crate) enum Reduced {
     Completion(ReducedCompletion),
     Term(crate::term_suggest::TermSuggestion),
+    Phrase(crate::phrase_suggest::PhraseSuggestion),
 }
 
 impl Reduced {
@@ -1070,6 +1114,7 @@ impl Reduced {
         match self {
             Reduced::Completion(c) => &c.name,
             Reduced::Term(t) => &t.name,
+            Reduced::Phrase(p) => &p.name,
         }
     }
 
@@ -1078,7 +1123,7 @@ impl Reduced {
     pub(crate) fn hit_options(&self) -> &[ReducedOption] {
         match self {
             Reduced::Completion(c) => &c.options,
-            Reduced::Term(_) => &[],
+            Reduced::Term(_) | Reduced::Phrase(_) => &[],
         }
     }
 }
@@ -1118,17 +1163,28 @@ pub(crate) fn reduce(per_shard: Vec<Vec<ShardSuggestion>>) -> Result<Vec<Reduced
                     .into_iter()
                     .map(|(_, s)| match s {
                         ShardSuggestion::Term(t) => t,
-                        ShardSuggestion::Completion(_) => unreachable!("one suggester per name"),
+                        _ => unreachable!("one suggester per name"),
                     })
                     .collect();
                 out.push(Reduced::Term(crate::term_suggest::reduce(terms)?));
+                continue;
+            }
+            ShardSuggestion::Phrase(_) => {
+                let phrases = list
+                    .into_iter()
+                    .map(|(_, s)| match s {
+                        ShardSuggestion::Phrase(p) => p,
+                        _ => unreachable!("one suggester per name"),
+                    })
+                    .collect();
+                out.push(Reduced::Phrase(crate::phrase_suggest::reduce(phrases)?));
                 continue;
             }
             ShardSuggestion::Completion(_) => list
                 .into_iter()
                 .map(|(shard, s)| match s {
                     ShardSuggestion::Completion(c) => (shard, c),
-                    ShardSuggestion::Term(_) => unreachable!("one suggester per name"),
+                    _ => unreachable!("one suggester per name"),
                 })
                 .collect(),
         };
@@ -1205,6 +1261,12 @@ pub(crate) fn render(reduced: &[Reduced], hits: &[String], typed_keys: bool) -> 
             Reduced::Term(t) => {
                 let key = if typed_keys { format!("{}#{}", crate::term_suggest::SUGGESTION_NAME, t.name) } else { t.name.clone() };
                 out.push_str(&crate::term_suggest::render(t, &key));
+                continue;
+            }
+            // `phrase#name` with typed_keys
+            Reduced::Phrase(p) => {
+                let key = if typed_keys { format!("{}#{}", crate::phrase_suggest::SUGGESTION_NAME, p.name) } else { p.name.clone() };
+                out.push_str(&crate::phrase_suggest::render(p, &key));
                 continue;
             }
         };

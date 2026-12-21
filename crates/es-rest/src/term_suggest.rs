@@ -48,7 +48,7 @@ fn parsing(v: &JNode, reason: String) -> EsException {
 
 /// XContentParser.floatValue (coercing): Float.parseFloat of a number's or
 /// a string's text
-fn float_value(v: &JNode) -> Result<f32, EsException> {
+pub(crate) fn float_value(v: &JNode) -> Result<f32, EsException> {
     match &v.val {
         JVal::Num { raw, .. } => es_data::document::java_parse_float(raw).map_err(Into::into),
         JVal::Str(s) => es_data::document::java_parse_float(s).map_err(Into::into),
@@ -58,7 +58,7 @@ fn float_value(v: &JNode) -> Result<f32, EsException> {
 }
 
 /// Enum.valueOf on the upper-cased text (SuggestMode.resolve, SortBy.resolve)
-fn value_of<T: Copy>(class: &str, text: &str, constants: &[(&str, T)]) -> Result<T, EsException> {
+pub(crate) fn value_of<T: Copy>(class: &str, text: &str, constants: &[(&str, T)]) -> Result<T, EsException> {
     let upper = text.to_uppercase();
     constants
         .iter()
@@ -314,7 +314,7 @@ fn option_compare(sort: Comparator, a: &TermOption, b: &TermOption) -> std::cmp:
 }
 
 /// Float.compare: by value, -0.0 before 0.0, NaN last
-fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
+pub(crate) fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
     match a.partial_cmp(&b) {
         Some(std::cmp::Ordering::Equal) | None => {
             let bits = |f: f32| if f.is_nan() { 0x7fc0_0000i32 } else { f.to_bits() as i32 };

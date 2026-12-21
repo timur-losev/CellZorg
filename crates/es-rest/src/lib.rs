@@ -73,6 +73,7 @@ pub mod nodes_info;
 pub mod nodes_stats;
 pub mod number_query;
 pub mod path_trie;
+mod phrase_suggest;
 pub mod pit;
 pub mod put_mapping;
 pub mod put_settings;
