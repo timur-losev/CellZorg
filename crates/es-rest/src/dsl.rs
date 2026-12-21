@@ -1834,6 +1834,21 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             }
             None => Err(unsupported("the [knn] query is not supported yet")),
         },
+        // DenseVectorQueryBuilder: numbered with the knn queries, whose
+        // shard-level search it shares
+        "dense_vector" => match &mut cx.knn {
+            Some(_) if !body.is_object() => {
+                Err(err("parsing_exception", "[dense_vector] query malformed, no start_object after query name"))
+            }
+            Some(count) => {
+                *count += 1;
+                let q = Query::Rewrite(*count - 1);
+                cx.knn_scopes.push(cx.nested_scope.clone());
+                let name = body.get("_name").and_then(Value::as_str).map(str::to_string);
+                named(cx, "dense_vector", name, q)
+            }
+            None => Err(unsupported("the [dense_vector] query is not supported yet")),
+        },
         "intervals" => {
             let (q, name) = crate::intervals_query::parse(body, types)?;
             named(cx, "intervals", name, q)

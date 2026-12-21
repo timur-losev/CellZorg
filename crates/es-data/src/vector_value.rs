@@ -991,6 +991,24 @@ fn floats_as_bytes(v: &[f32]) -> Result<Vec<u8>, String> {
 /// is not unit length is normalized (normalizeQueryVector). Err is the
 /// IllegalArgumentException message. bfloat16 fields are not served.
 pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInput) -> Result<ResolvedQueryVector, String> {
+    let normalized = is_normalized(dv.similarity);
+    resolve_query_vector_for(dv, dims, input, dv.similarity, false, normalized).map(|(v, _)| v)
+}
+
+/// resolve_query_vector for an effective similarity (Element.resolveAndValidate):
+/// the magnitude checks follow `similarity`; a float query is normalized
+/// only for a `normalized` field's own similarity (not `overridden`). The
+/// flag returned is ResolvedVector.Floats.denormalize: a similarity other
+/// than cosine overriding a normalized field's, which scores against the
+/// vectors as given.
+pub fn resolve_query_vector_for(
+    dv: &DenseVector,
+    dims: i32,
+    input: &QueryVectorInput,
+    similarity: Option<VectorSimilarity>,
+    overridden: bool,
+    normalized: bool,
+) -> Result<(ResolvedQueryVector, bool), String> {
     enum Data {
         Floats(Vec<f32>),
         Bytes(Vec<u8>),
@@ -1002,7 +1020,6 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
             Decoded::Floats(f) => Data::Floats(f),
         },
     };
-    let similarity = dv.similarity;
     match dv.element_type {
         // a bfloat16 field's query stays a float vector (BFloat16Element
         // is a FloatElement)
@@ -1016,14 +1033,15 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
             if matches!(similarity, Some(VectorSimilarity::DotProduct | VectorSimilarity::Cosine)) {
                 let squared = squared_magnitude(&v);
                 check_float_magnitude(element, &v, squared, similarity)?;
-                if is_normalized(similarity) && !is_unit_vector(element, squared) {
+                if !overridden && normalized && !is_unit_vector(element, squared) {
                     let length = (squared as f64).sqrt() as f32;
                     for x in &mut v {
                         *x /= length;
                     }
                 }
             }
-            Ok(ResolvedQueryVector::Floats(v))
+            let denormalize = overridden && normalized && similarity != Some(VectorSimilarity::Cosine);
+            Ok((ResolvedQueryVector::Floats(v), denormalize))
         }
         ElementType::Byte | ElementType::Bit => {
             let element = dv.element_type;
@@ -1036,7 +1054,7 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
                 let squared = b.iter().map(|&x| (x as i8 as i32) * (x as i8 as i32)).sum::<i32>() as f32;
                 check_byte_magnitude(&b, squared, similarity)?;
             }
-            Ok(ResolvedQueryVector::Bytes(b))
+            Ok((ResolvedQueryVector::Bytes(b), false))
         }
     }
 }

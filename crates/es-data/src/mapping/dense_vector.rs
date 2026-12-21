@@ -81,7 +81,8 @@ impl ElementType {
         [ElementType::Byte, ElementType::Float, ElementType::Bfloat16, ElementType::Bit].into_iter().find(|e| e.name() == s)
     }
 
-    fn default_similarity(self) -> VectorSimilarity {
+    /// ElementType.defaultSimilarity
+    pub fn default_similarity(self) -> VectorSimilarity {
         if self == ElementType::Bit {
             VectorSimilarity::L2Norm
         } else {

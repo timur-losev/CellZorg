@@ -94,13 +94,17 @@ use core_codec_lucene::knn::{
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query};
 use core_codec_lucene::vectors::knn_field_format;
-use es_codec::flat_vectors::{search_vectors, SearchVectors, FLAT_FORMAT_NAME};
+use es_codec::flat_vectors::{raw_search_vectors, search_vectors, SearchVectors, FLAT_FORMAT_NAME};
 use es_codec::knn_scorer::{similarity_threshold, QuantizedScorer, QueryVector, VectorScorer};
 use es_codec::quantized_vectors::SQ_FORMAT_NAME;
 use es_data::json::{JVal, Node as JNode};
-use es_data::mapping::dense_vector::{ElementType, IndexType};
+use core_codec_lucene::vector_util::{self, Reduction};
+use core_codec_lucene::vectors::FlatVectors;
+use es_data::mapping::dense_vector::{ElementType, IndexType, VectorSimilarity};
 use es_data::mapping::{LeafKind, Mapping};
-use es_data::vector_value::{resolve_query_vector, QueryVectorInput, ResolvedQueryVector};
+use es_data::vector_value::{
+    resolve_query_vector, resolve_query_vector_for, QueryVectorInput, ResolvedQueryVector, COSINE_MAGNITUDE_FIELD_SUFFIX,
+};
 use es_index::errors::EsException;
 use serde_json::Value;
 
@@ -186,6 +190,16 @@ pub(crate) struct KnnRequest {
     pub nested_scope: Vec<String>,
     /// a section entry's inner_hits (KnnSearchBuilder.innerHit)
     pub inner_hit: Option<crate::inner_hits::InnerHitOptions>,
+    /// a dense_vector query's options (DenseVectorQueryBuilder); None for
+    /// a knn query or section entry
+    pub dense_vector: Option<DenseVectorOptions>,
+}
+
+/// DenseVectorQueryBuilder's similarity_function and quantized.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DenseVectorOptions {
+    pub similarity_function: Option<VectorSimilarity>,
+    pub quantized: bool,
 }
 
 /// A knn section entry with its k and num_candidates resolved
@@ -297,6 +311,7 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
         unsupported: None,
         nested_scope: Vec::new(),
         inner_hit: None,
+        dense_vector: None,
     };
     let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
     for (name, v) in fields {
@@ -469,6 +484,128 @@ pub(crate) fn parse_query(node: &JNode) -> Result<KnnRequest, EsException> {
     Ok(request)
 }
 
+/// The fields DenseVectorQueryBuilder.PARSER declares (then
+/// declareStandardFields).
+const DENSE_VECTOR_FIELDS: &[&str] =
+    &["field", "query_vector", "query_vector_builder", "similarity_function", "quantized", "boost", "_name"];
+
+/// DenseVectorQueryBuilder.PARSER inside a query, its failures reduced as
+/// parse_nested_query reduces a knn query's.
+pub(crate) fn parse_nested_dense_vector(node: &JNode) -> Result<KnnRequest, EsException> {
+    parse_dense_vector_query(node).map_err(|mut e| {
+        while let Some(cause) = e.caused_by.take() {
+            e = *cause;
+        }
+        e.parse_location = None;
+        e
+    })
+}
+
+/// DenseVectorQueryBuilder.PARSER, a ConstructingObjectParser: the
+/// fields, `field` required, then the builder (the similarity function
+/// by its enum name, case ignored) and the constructor's checks, a
+/// failure there wrapped as the parser wraps it.
+pub(crate) fn parse_dense_vector_query(node: &JNode) -> Result<KnnRequest, EsException> {
+    const NAME: &str = "dense_vector";
+    let mut r = KnnRequest {
+        field: None,
+        vector: None,
+        k: None,
+        num_candidates: None,
+        visit_percentage: None,
+        similarity: None,
+        filters: Vec::new(),
+        boost: 1.0,
+        name: None,
+        unsupported: None,
+        nested_scope: Vec::new(),
+        inner_hit: None,
+        dense_vector: None,
+    };
+    let mut similarity_function: Option<String> = None;
+    let mut quantized: Option<bool> = None;
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    for (name, v) in fields {
+        let Some(&declared) = DENSE_VECTOR_FIELDS.iter().find(|d| **d == name) else {
+            return Err(xcp(v.key.unwrap_or(at(v)), unknown_field(NAME, name, DENSE_VECTOR_FIELDS)));
+        };
+        let supported = match declared {
+            "field" | "_name" | "similarity_function" => matches!(v.val, JVal::Str(_)),
+            "quantized" => matches!(v.val, JVal::Bool(_) | JVal::Str(_)),
+            "boost" => matches!(v.val, JVal::Num { .. } | JVal::Str(_)),
+            other => supports(other, &v.val),
+        };
+        if !supported {
+            return Err(xcp(at(v), format!("[{NAME}] {name} doesn't support values of type: {}", v.val.token_name())));
+        }
+        let parsed = (|| -> Result<(), Fail> {
+            let text = || match &v.val {
+                JVal::Str(s) => s.clone(),
+                _ => unreachable!("checked"),
+            };
+            match declared {
+                "field" => r.field = Some(text()),
+                "_name" => r.name = Some(text()),
+                "similarity_function" => similarity_function = Some(text()),
+                "query_vector" => r.vector = Some(vector_value(v)?),
+                "quantized" => quantized = Some(crate::documents::bool_value(&v.val).map_err(|e| fail(v, e))?),
+                "boost" => r.boost = float_value(v)?,
+                _ => {
+                    r.unsupported.get_or_insert("query_vector_builder");
+                }
+            }
+            Ok(())
+        })();
+        if let Err(Fail { loc, e }) = parsed {
+            return Err(xcp(loc, format!("[{NAME}] failed to parse field [{name}]")).with_cause(e));
+        }
+    }
+    if r.field.is_none() {
+        return Err(EsException::illegal_argument("Required [field]"));
+    }
+    let builder = r.unsupported.is_some();
+    let build = || -> Result<Option<VectorSimilarity>, EsException> {
+        // parseSimilarityFunction: VectorSimilarity.valueOf of the upper-cased name
+        let function = match &similarity_function {
+            None => None,
+            Some(s) => Some(
+                [VectorSimilarity::L2Norm, VectorSimilarity::Cosine, VectorSimilarity::DotProduct, VectorSimilarity::MaxInnerProduct]
+                    .into_iter()
+                    .find(|f| f.name().to_ascii_uppercase() == s.to_uppercase())
+                    .ok_or_else(|| EsException::illegal_argument(format!("Unknown [similarity_function] value [{s}]")))?,
+            ),
+        };
+        match (r.vector.is_some(), builder) {
+            (false, false) => {
+                return Err(EsException::illegal_argument(format!(
+                    "[{NAME}] requires either [query_vector] or [query_vector_builder]"
+                )))
+            }
+            (true, true) => {
+                return Err(EsException::illegal_argument(format!(
+                    "[{NAME}] only one of [query_vector] and [query_vector_builder] may be provided"
+                )))
+            }
+            _ => {}
+        }
+        if quantized == Some(true) && function.is_some() {
+            return Err(EsException::illegal_argument(format!(
+                "[{NAME}] [similarity_function] cannot be used when [quantized] is true"
+            )));
+        }
+        Ok(function)
+    };
+    let function = build().map_err(|e| {
+        EsException::java("x_content_parse_exception", format!("Failed to build [{NAME}] after last required field arrived"))
+            .with_cause(e)
+    })?;
+    if builder {
+        return Err(EsException::not_supported("parameter [query_vector_builder] of a dense_vector query is not supported yet"));
+    }
+    r.dense_vector = Some(DenseVectorOptions { similarity_function: function, quantized: quantized == Some(true) });
+    Ok(r)
+}
+
 /// KnnRetrieverBuilder.PARSER over the retriever's object, then its
 /// constructor's checks (a failure there wrapped as the
 /// ConstructingObjectParser wraps it). A parameter not served is refused
@@ -538,6 +675,38 @@ pub(crate) struct FieldPlan {
     parents: Option<Query>,
     /// the vector's nested path (DfsKnnResults.nestedPath)
     nested_path: Option<String>,
+    /// how each vector is scored
+    scoring: Scoring,
+    /// a dense_vector query's plan (its refusals name it)
+    dense_vector: bool,
+}
+
+/// How a plan scores the vectors (DenseVectorQuery's scorers).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scoring {
+    /// the search's own scorer: the codec's (codecScored, and the knn
+    /// queries)
+    Codec,
+    /// FloatVectorValues.rescorer: the codec's raw-vector scorer, over the
+    /// raw vectors of a scalar-quantized field too (rawScored with the
+    /// field's own function)
+    Rescore,
+    /// RawVectorScorer: VectorSimilarityFunction.compare of the query and
+    /// each raw vector (an overridden function), the vectors of a
+    /// normalized cosine field scaled back by their magnitude when
+    /// `denormalize` (DenormalizedCosineFloatVectorValues)
+    Compare { function: u8, denormalize: bool },
+    /// DocValuesFloats / DocValuesBytes: the vectors of an unindexed field,
+    /// from its binary doc values
+    DocValues { function: u8, element: ElementType },
+}
+
+impl Scoring {
+    /// The vectors' scores do not depend on how the search batches them
+    /// (VectorScorer.bulk's default scores one at a time).
+    fn one_at_a_time(self) -> bool {
+        matches!(self, Scoring::Compare { .. } | Scoring::DocValues { .. })
+    }
 }
 
 /// The nested path of a plan's vector, None outside nested objects.
@@ -565,6 +734,9 @@ pub(crate) fn translate(
     index_uuid: &str,
     exact: bool,
 ) -> Result<KnnPlan, EsException> {
+    if let Some(options) = request.dense_vector {
+        return translate_dense_vector(request, options, mapping, index, index_uuid);
+    }
     // SearchExecutionContext.toQuery: a failure building the query
     let shard_failure = |e: EsException| {
         EsException::new("query_shard_exception", format!("failed to create query: {}", e.reason), 400)
@@ -688,7 +860,211 @@ pub(crate) fn translate(
         num_candidates: num_candidates.max(0) as usize,
         parents,
         nested_path: vector_path,
+        scoring: Scoring::Codec,
+        dense_vector: false,
     }))
+}
+
+/// DenseVectorQueryBuilder.doToQuery, then DenseVectorFieldType.createExactKnnQuery:
+/// every vector of the field scored, by the codec's scorer (quantized), the
+/// raw vectors' (the field's own function), Lucene's comparison (another
+/// function), or from the doc values of an unindexed field.
+fn translate_dense_vector(
+    request: &KnnRequest,
+    options: DenseVectorOptions,
+    mapping: Option<&Mapping>,
+    index: &str,
+    index_uuid: &str,
+) -> Result<KnnPlan, EsException> {
+    let shard_failure = |e: EsException| {
+        EsException::new("query_shard_exception", format!("failed to create query: {}", e.reason), 400)
+            .with_index(index, index_uuid)
+            .with_cause(e)
+    };
+    let Some(mapping) = mapping else {
+        return Err(EsException::not_supported(format!(
+            "a dense_vector query on read-only index [{index}] is not supported yet"
+        )));
+    };
+    let field = request.field.clone().expect("checked by the parser");
+    // an unmapped field matches no documents on this shard
+    let Some(mapped) = mapping.lookup(&field) else {
+        return Ok(KnnPlan::NoDocs);
+    };
+    let LeafKind::DenseVector(dv) = &mapped.kind else {
+        return Err(shard_failure(EsException::illegal_argument("[dense_vector] queries are only supported on [dense_vector] fields")));
+    };
+    // MatchNoDocsQuery: no data has been indexed for the field
+    let Some(dims) = dv.dims else {
+        return Ok(KnnPlan::NoDocs);
+    };
+    let element = dv.element_type;
+    let overridden = options.similarity_function;
+    if element == ElementType::Bit && overridden.is_some_and(|s| s != VectorSimilarity::L2Norm) {
+        return Err(shard_failure(EsException::illegal_argument("[l2_norm] is the only supported similarity for bit vectors")));
+    }
+    let effective = overridden.or(dv.similarity).unwrap_or(element.default_similarity());
+    // VectorSimilarity.defaultVectorSimilarityFunction
+    let default_function = match effective {
+        VectorSimilarity::L2Norm => vector_util::EUCLIDEAN,
+        VectorSimilarity::Cosine => vector_util::COSINE,
+        VectorSimilarity::DotProduct => vector_util::DOT_PRODUCT,
+        VectorSimilarity::MaxInnerProduct => vector_util::MAXIMUM_INNER_PRODUCT,
+    };
+    let vector = request.vector.as_ref().expect("checked by the parser");
+    let normalized = mapped.index && es_data::vector_value::is_normalized(dv.similarity);
+    let (resolved, denormalize) =
+        resolve_query_vector_for(dv, dims, vector, Some(effective), overridden.is_some(), normalized)
+            .map_err(|e| shard_failure(EsException::illegal_argument(e)))?;
+    let query = match resolved {
+        ResolvedQueryVector::Floats(v) => QueryVector::Float(v),
+        ResolvedQueryVector::Bytes(b) => QueryVector::Byte(b.into_iter().map(|x| x as i8).collect()),
+    };
+    let scoring = if !mapped.index {
+        Scoring::DocValues { function: default_function, element }
+    } else {
+        // the field's index types this node searches
+        match dv.index_options.as_ref().map(|io| io.ty) {
+            Some(IndexType::Flat | IndexType::Hnsw | IndexType::Int8Flat | IndexType::Int4Flat)
+            | Some(IndexType::Int8Hnsw | IndexType::Int4Hnsw) => {}
+            None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => {}
+            other => {
+                let what = other.map_or("the default vectors format".to_string(), |t| format!("the [{}] index type", t.name()));
+                return Err(EsException::not_supported(format!(
+                    "a dense_vector query on dense_vector field [{field}] with {what} is not supported yet"
+                )));
+            }
+        }
+        let function = match overridden {
+            Some(_) => default_function,
+            None => es_data::vector_value::similarity_function(effective, element),
+        };
+        let field_function = dv.similarity.map(|s| es_data::vector_value::similarity_function(s, element));
+        if element == ElementType::Bit || options.quantized {
+            Scoring::Codec
+        } else if denormalize || field_function != Some(function) {
+            Scoring::Compare { function, denormalize }
+        } else {
+            Scoring::Rescore
+        }
+    };
+    Ok(KnnPlan::Field(FieldPlan {
+        field,
+        hnsw: false,
+        query,
+        filter: None,
+        min_score: None,
+        k: 0,
+        num_candidates: 0,
+        parents: None,
+        nested_path: None,
+        scoring,
+        dense_vector: true,
+    }))
+}
+
+/// A leaf's vectors scored by VectorSimilarityFunction.compare (DenseVectorQuery's
+/// RawVectorScorer), one at a time.
+struct CompareScorer<'a> {
+    vectors: &'a FlatVectors,
+    query: QueryVector,
+    function: u8,
+    /// each ordinal's magnitude, for a denormalized cosine field
+    magnitudes: Option<Vec<f32>>,
+}
+
+impl OrdScorer for CompareScorer<'_> {
+    fn max_ord(&self) -> usize {
+        self.vectors.docs.len()
+    }
+
+    fn ord_to_doc(&self, ord: usize) -> i32 {
+        self.vectors.docs[ord]
+    }
+
+    fn score(&self, ord: usize) -> f32 {
+        let n = self.vectors.vector_bytes();
+        let raw = &self.vectors.data[ord * n..(ord + 1) * n];
+        match &self.query {
+            QueryVector::Float(q) => {
+                let mut v: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                if let Some(m) = self.magnitudes.as_ref().map(|m| m[ord]) {
+                    for x in &mut v {
+                        *x *= m;
+                    }
+                }
+                vector_util::compare_floats(self.function, q, &v, Reduction::Compiled)
+            }
+            QueryVector::Byte(q) => {
+                let v: Vec<i8> = raw.iter().map(|&b| b as i8).collect();
+                vector_util::compare_bytes(self.function, q, &v)
+            }
+        }
+    }
+
+    fn bulk_score(&self, ords: &[usize]) -> Vec<f32> {
+        ords.iter().map(|&ord| self.score(ord)).collect()
+    }
+}
+
+/// DocValuesFloatVectorScorer / DocValuesByteVectorScorer.score of one
+/// document's binary doc value: the vector (little-endian floats, or
+/// bfloat16 halves widened, or bytes), then for a float cosine the dot
+/// product over both magnitudes (the stored one after the vector), else
+/// VectorSimilarityFunction.compare; bit vectors by Hamming similarity.
+fn doc_value_score(value: &[u8], query: &QueryVector, function: u8, element: ElementType, query_magnitude: f32) -> f32 {
+    match query {
+        QueryVector::Float(q) => {
+            let dims = q.len();
+            let decoded: Vec<f32> = match element {
+                ElementType::Bfloat16 => value[..dims * 2]
+                    .chunks_exact(2)
+                    .map(|c| f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16))
+                    .collect(),
+                _ => value[..dims * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+            };
+            if query_magnitude > 0.0 {
+                let at = value.len() - 4;
+                let stored = f32::from_le_bytes([value[at], value[at + 1], value[at + 2], value[at + 3]]);
+                let raw = vector_util::dot_product_with(q, &decoded, Reduction::Compiled) / (query_magnitude * stored);
+                return vector_util::normalize_to_unit_interval(raw);
+            }
+            vector_util::compare_floats(function, q, &decoded, Reduction::Compiled)
+        }
+        QueryVector::Byte(q) => {
+            let decoded: Vec<i8> = value[..q.len()].iter().map(|&b| b as i8).collect();
+            if element == ElementType::Bit {
+                // ESVectorUtil.hammingScore
+                let bits = (q.len() * 8) as i32;
+                let xor: i32 = q.iter().zip(&decoded).map(|(a, b)| (a ^ b).count_ones() as i32).sum();
+                return (bits - xor) as f32 / bits as f32;
+            }
+            vector_util::compare_bytes(function, q, &decoded)
+        }
+    }
+}
+
+/// A dense_vector query over an unindexed field: each live document with
+/// a doc value scored on its own.
+fn doc_value_matches(plan: &FieldPlan, reader: &IndexReader, function: u8, element: ElementType) -> Result<Vec<LeafHit>, EsException> {
+    let query_magnitude = match &plan.query {
+        QueryVector::Float(q) if function == vector_util::COSINE && element == ElementType::Float => {
+            (vector_util::dot_product_with(q, q, Reduction::Compiled) as f64).sqrt() as f32
+        }
+        _ => 0.0,
+    };
+    let mut hits = Vec::new();
+    for (li, leaf) in reader.leaves.iter().enumerate() {
+        let Some(values) = leaf.seg.binary_dv_by_doc(&plan.field).map_err(read_error)? else { continue };
+        let live = leaf.live.as_deref();
+        for (doc, value) in values.iter().enumerate() {
+            let Some(value) = value else { continue };
+            if live.is_none_or(|bits| bits[doc]) {
+                hits.push((li, doc as i32, doc_value_score(value, &plan.query, function, element, query_magnitude)));
+            }
+        }
+    }
+    Ok(hits)
 }
 
 /// The first best of the scored documents (in document order) of each
@@ -735,7 +1111,11 @@ fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Res
             plan.field
         )));
     }
-    match search_vectors(&leaf.seg, info).map_err(read_error)? {
+    let read = match plan.scoring {
+        Scoring::Rescore | Scoring::Compare { .. } => raw_search_vectors(&leaf.seg, info),
+        _ => search_vectors(&leaf.seg, info),
+    };
+    match read.map_err(read_error)? {
         SearchVectors::NotSupported(what) => {
             Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")))
         }
@@ -745,7 +1125,38 @@ fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Res
 }
 
 /// The scorer of a leaf's vectors and the documents of their ordinals.
-fn leaf_scorer<'a>(plan: &FieldPlan, search: &'a SearchVectors) -> Result<(Box<dyn OrdScorer + 'a>, &'a [i32]), EsException> {
+fn leaf_scorer<'a>(
+    plan: &FieldPlan,
+    search: &'a SearchVectors,
+    leaf: Option<&core_codec_lucene::reader::Leaf>,
+) -> Result<(Box<dyn OrdScorer + 'a>, &'a [i32]), EsException> {
+    if let (Scoring::Compare { function, denormalize }, SearchVectors::Raw { vectors, .. }) = (plan.scoring, search) {
+        // DenormalizedCosineFloatVectorValues: the magnitude doc value
+        // (float bits), 1 where a document has none
+        let magnitudes = match denormalize {
+            false => None,
+            true => {
+                let name = format!("{}{COSINE_MAGNITUDE_FIELD_SUFFIX}", plan.field);
+                let leaf = leaf.expect("a flat search passes its leaf");
+                let by_doc = leaf.seg.numeric_dv_by_doc(&name).map_err(read_error)?;
+                Some(
+                    vectors
+                        .docs
+                        .iter()
+                        .map(|&doc| {
+                            by_doc
+                                .as_ref()
+                                .and_then(|v| v.get(doc as usize))
+                                .and_then(|vals| vals.first())
+                                .map_or(1.0, |&bits| f32::from_bits(bits as u32))
+                        })
+                        .collect(),
+                )
+            }
+        };
+        let scorer = CompareScorer { vectors, query: plan.query.clone(), function, magnitudes };
+        return Ok((Box::new(scorer), &vectors.docs));
+    }
     Ok(match search {
         SearchVectors::Raw { raw_format, vectors } => {
             (Box::new(VectorScorer::new(vectors, raw_format, plan.query.clone()).map_err(read_error)?), &vectors.docs)
@@ -771,6 +1182,9 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
             .filter(|&(_, _, score)| plan.min_score.is_none_or(|m| score >= m))
             .collect());
     }
+    if let Scoring::DocValues { function, element } = plan.scoring {
+        return doc_value_matches(plan, reader, function, element);
+    }
     let filtered = match &plan.filter {
         Some(f) => Some(matching_docs_with_deleted(reader, f).map_err(read_error)?),
         None => None,
@@ -784,7 +1198,7 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
     let mut flat_hits: Vec<LeafHit> = Vec::new();
     for (li, leaf) in reader.leaves.iter().enumerate() {
         let Some(search) = leaf_vectors(plan, leaf)? else { continue };
-        let (scorer, vector_docs) = leaf_scorer(plan, &search)?;
+        let (scorer, vector_docs) = leaf_scorer(plan, &search, Some(leaf))?;
         let live = leaf.live.as_deref();
         let is_live = |doc: i32| live.is_none_or(|bits| bits[doc as usize]);
         // the vectors' documents that pass the filter (deleted ones
@@ -891,7 +1305,7 @@ fn search_leaf(
     accept: &dyn Fn(i32) -> bool,
     mode: LeafSearch,
 ) -> Result<Vec<(i32, f32)>, EsException> {
-    let (scorer, vector_docs) = leaf_scorer(plan, search)?;
+    let (scorer, vector_docs) = leaf_scorer(plan, search, None)?;
     let accepted = |ord: usize| accept(vector_docs[ord]);
     let by_score = |a: &(i32, f32), b: &(i32, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
     // exactSearch scores the field's own vector values
@@ -1170,14 +1584,41 @@ pub(crate) fn doc_scores(reader: &IndexReader, hits: &[LeafHit], boost: f32) -> 
     Query::boosted(Query::DocScores(Arc::new(by_segment)), boost)
 }
 
+/// Where an exactly scored knn or dense_vector query sits in what the
+/// shard runs, which decides how Lucene scores its vectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KnnContext {
+    /// the whole query: DenseVectorBulkScorer, in batches
+    TopLevel,
+    /// under a scorer that asks each clause for one document's score at a
+    /// time (ConjunctionScorer under DefaultBulkScorer or
+    /// ConjunctionBulkScorer, ReqOptSumScorer, DisjunctionMaxScorer, and
+    /// anything below a Scorer rather than a BulkScorer)
+    OneAtATime,
+    /// a clause of a conjunction of scoring clauses
+    /// (BlockMaxConjunctionBulkScorer): one document at a time until
+    /// dynamic pruning starts, which the top hits collector allows past
+    /// 10,000 hits; refused on shards holding more documents
+    UntilPruning,
+    /// a filter, must_not or constant_score clause: matched, not scored
+    Unscored,
+    /// a disjunction, an exclusion window or another scorer whose
+    /// batching is not modelled
+    Unknown,
+}
+
 /// The knn query as one shard runs it: its matches scored times `boost`.
-/// A flat field's query under another query is refused (its scores would
-/// come from the per-document path of a Lucene scorer not ported).
-pub(crate) fn shard_query(plan: &KnnPlan, reader: &mut IndexReader, boost: f32, top_level: bool) -> Result<Query, EsException> {
+/// A flat field's query where its scores would come from a batching of a
+/// Lucene scorer not ported is refused.
+pub(crate) fn shard_query(plan: &KnnPlan, reader: &mut IndexReader, boost: f32, context: KnnContext) -> Result<Query, EsException> {
     let KnnPlan::Field(plan) = plan else { return Ok(Query::MatchNone) };
-    if !plan.hnsw && !top_level && plan.parents.is_none() {
+    let top_level = context == KnnContext::TopLevel;
+    // TopScoreDocCollector's totalHitsThreshold: no pruning below it
+    let pruning = context == KnnContext::UntilPruning && reader.leaves.iter().map(|l| l.seg.max_doc as u64).sum::<u64>() > 10_000;
+    if !plan.hnsw && (context == KnnContext::Unknown || pruning) && plan.parents.is_none() && !plan.scoring.one_at_a_time() {
+        let what = if plan.dense_vector { "a dense_vector query on field" } else { "a knn query on flat-indexed field" };
         return Err(EsException::not_supported(format!(
-            "a knn query on flat-indexed field [{}] combined with other queries or alias filters is not supported yet",
+            "{what} [{}] combined with other queries or alias filters is not supported yet",
             plan.field
         )));
     }

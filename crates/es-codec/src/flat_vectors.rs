@@ -163,6 +163,18 @@ pub enum SearchVectors {
 /// ES94HnswScalarQuantizedVectorsFormat, through Lucene's
 /// Lucene104ScalarQuantizedVectorsReader).
 pub fn search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVectors, BoxErr> {
+    field_search_vectors(seg, info, false)
+}
+
+/// The raw vectors of a field (FloatVectorValues.rescorer and
+/// getFloatVectorValues' vectorValue): those of search_vectors for the raw
+/// formats, the generic flat files under a scalar-quantized format's
+/// quantized ones.
+pub fn raw_search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVectors, BoxErr> {
+    field_search_vectors(seg, info, true)
+}
+
+fn field_search_vectors(seg: &SegmentHandle, info: &FieldInfo, raw_only: bool) -> Result<SearchVectors, BoxErr> {
     let Some((format, suffix)) = knn_field_format(info) else {
         return Ok(SearchVectors::NotSupported(format!("field [{}] of segment [{}] indexes no vectors", info.name, seg.seg_name)));
     };
@@ -178,7 +190,7 @@ pub fn search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVec
             return Ok(SearchVectors::NotSupported(format!("a segment holding an HNSW graph for field [{}]", info.name)));
         }
     }
-    if quantized {
+    if quantized && !raw_only {
         let mut fields =
             read_scalar_quantized(&get(scalar_quantized::META_EXTENSION)?, &get(scalar_quantized::VECTOR_DATA_EXTENSION)?, &seg.seg_id, &suffix)?;
         let vectors = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;

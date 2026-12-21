@@ -90,7 +90,7 @@ use crate::fetch_fields::{FieldAndFormat, FieldFetcher, HitData};
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{java_float, string};
-use crate::knn::{KnnPlan, KnnRequest, KnnSearch, LeafHit};
+use crate::knn::{KnnContext, KnnPlan, KnnRequest, KnnSearch, LeafHit};
 use crate::query_phase::{Limits, Shape};
 use crate::resolver::{concrete_index_names, filtering_aliases, resolve_expressions, resolve_search_routing, Project};
 use crate::rest::RestRequest;
@@ -706,13 +706,25 @@ impl Translated {
         match &self.main {
             MainPlan::None => {}
             MainPlan::Query(q, nested) => {
-                for (plan, boost) in nested {
-                    inner.push(crate::knn::shard_query(plan, reader, *boost, false)?);
+                // the query is a clause of what the shard runs only when
+                // filtered (a conjunction) or beside knn hits (a
+                // disjunction)
+                let root = match (top_level, self.knn.is_empty()) {
+                    (_, false) => KnnContext::Unknown,
+                    (true, true) => KnnContext::TopLevel,
+                    (false, true) => KnnContext::OneAtATime,
+                };
+                let mut contexts = vec![KnnContext::Unknown; nested.len()];
+                knn_contexts(q, root, &mut contexts);
+                for ((plan, boost), context) in nested.iter().zip(contexts) {
+                    inner.push(crate::knn::shard_query(plan, reader, *boost, context)?);
                 }
                 clauses.push(substitute_knn(q, &inner));
             }
             MainPlan::Knn(plan, boost) => {
-                inner.push(crate::knn::shard_query(plan, reader, *boost, top_level)?);
+                let context = if top_level { KnnContext::TopLevel } else { KnnContext::OneAtATime };
+                let context = if self.knn.is_empty() { context } else { KnnContext::Unknown };
+                inner.push(crate::knn::shard_query(plan, reader, *boost, context)?);
                 clauses.push(inner[0].clone());
             }
         }
@@ -814,6 +826,71 @@ fn knn_numbers(q: &Query, out: &mut Vec<usize>) {
 
 /// A query with its knn queries (Query::Rewrite(i)) replaced by what they
 /// rewrite to on the shard.
+/// How each knn query of `q` (Query::Rewrite) is scored, `q` sitting in
+/// `context` (TopLevel: its BulkScorer runs the search). Filter and
+/// must_not clauses and constant_score are not scored. Below a Scorer
+/// (OneAtATime) every clause is scored document by document. A bool's
+/// BulkScorer (BooleanScorerSupplier.bulkScorer): one must clause alone
+/// is that clause (BooleanQuery.rewrite); must clauses beside should
+/// clauses get none (DefaultBulkScorer over ReqOptSumScorer); one scoring
+/// must clause beside filters is a ConjunctionScorer; several scoring
+/// ones are BlockMaxConjunctionBulkScorer (UntilPruning); one must clause
+/// beside must_not clauses alone is ReqExclBulkScorer over the clause's
+/// own BulkScorer, cut at the excluded documents, and should clauses
+/// alone are BooleanScorer or MaxScoreBulkScorer: both batch the clauses'
+/// scores in ways not modelled (Unknown), as DisjunctionMaxBulkScorer
+/// does for a dis_max without tie breaker.
+fn knn_contexts(q: &Query, context: KnnContext, out: &mut [KnnContext]) {
+    use KnnContext::*;
+    let unscored = |clauses: &[Query], out: &mut [KnnContext]| clauses.iter().for_each(|c| knn_contexts(c, Unscored, out));
+    match q {
+        Query::Rewrite(i) => out[*i] = context,
+        Query::Bool { must, should, must_not, filter, .. } => {
+            unscored(filter, out);
+            unscored(must_not, out);
+            let scoring = match context {
+                Unscored | OneAtATime | Unknown => context,
+                UntilPruning => OneAtATime,
+                TopLevel => {
+                    if !must.is_empty() && !should.is_empty() {
+                        OneAtATime
+                    } else if must.len() == 1 && should.is_empty() && filter.is_empty() {
+                        if must_not.is_empty() {
+                            TopLevel
+                        } else {
+                            Unknown
+                        }
+                    } else if must.len() == 1 && should.is_empty() {
+                        OneAtATime
+                    } else if must.len() > 1 && should.is_empty() {
+                        UntilPruning
+                    } else {
+                        Unknown
+                    }
+                }
+            };
+            for c in must.iter().chain(should) {
+                knn_contexts(c, scoring, out);
+            }
+        }
+        Query::ConstantScore(inner) => knn_contexts(inner, Unscored, out),
+        Query::Boost { query, .. } => knn_contexts(query, context, out),
+        Query::DisMax { disjuncts, tie_breaker } => {
+            let c = match context {
+                TopLevel if *tie_breaker == 0.0 => Unknown,
+                TopLevel | UntilPruning => OneAtATime,
+                other => other,
+            };
+            disjuncts.iter().for_each(|d| knn_contexts(d, c, out));
+        }
+        Query::ToParentBlockJoin { child, .. } => {
+            let c = if context == Unscored { context } else { Unknown };
+            knn_contexts(child, c, out);
+        }
+        _ => {}
+    }
+}
+
 fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
     let all = |clauses: &[Query]| clauses.iter().map(|c| substitute_knn(c, inner)).collect::<Vec<_>>();
     match q {
@@ -2699,8 +2776,13 @@ fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsExce
             let mut bodies = Vec::with_capacity(parsed.knn_count);
             nested_knn_bodies(node, &mut bodies);
             assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
-            let mut nested: Vec<KnnRequest> =
-                bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
+            let mut nested: Vec<KnnRequest> = bodies
+                .into_iter()
+                .map(|(name, body)| match name {
+                    "dense_vector" => crate::knn::parse_nested_dense_vector(body),
+                    _ => crate::knn::parse_nested_query(body),
+                })
+                .collect::<Result<_, _>>()?;
             for (request, scope) in nested.iter_mut().zip(parsed.knn_scopes) {
                 request.nested_scope = scope;
             }
@@ -2798,7 +2880,7 @@ fn knn_query(node: &JNode) -> Option<&JNode> {
 /// in document order, a nested query's query, a constant_score's filter,
 /// a dis_max's queries; a repeated key where serde_json keeps it (its
 /// first position, its last value).
-fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<&'a JNode>) {
+fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<(&'a str, &'a JNode)>) {
     let JVal::Obj(fields) = &node.val else { return };
     let [(name, body)] = fields.as_slice() else { return };
     let JVal::Obj(members) = &body.val else { return };
@@ -2809,13 +2891,13 @@ fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<&'a JNode>) {
         }
     }
     let last = |key: &str| members.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v);
-    let queries = |v: &'a JNode, out: &mut Vec<&'a JNode>| match &v.val {
+    let queries = |v: &'a JNode, out: &mut Vec<(&'a str, &'a JNode)>| match &v.val {
         JVal::Arr(items) => items.iter().for_each(|q| nested_knn_bodies(q, out)),
         JVal::Obj(_) => nested_knn_bodies(v, out),
         _ => {}
     };
     match name.as_str() {
-        "knn" => out.push(body),
+        "knn" | "dense_vector" => out.push((name.as_str(), body)),
         "bool" | "dis_max" => {
             let containers: &[&str] =
                 if name == "bool" { &["must", "should", "must_not", "filter"] } else { &["queries"] };
