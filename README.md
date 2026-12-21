@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 9318736 (YAML run 106), with point in time (`_pit`: open, search, close) and the `index.search.idle.after` setting.*
-
-*Since then: context mappings of completion fields (category and geo contexts, in documents and in suggestions).*
+*Last updated 2026-12-21, at commit 7eda7a7 (YAML run 107), with context mappings of completion fields (category and geo contexts, in documents and in suggestions).*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,680 of 2,595 (64.7%)**, run on 9e25714 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,686 of 2,595 (65.0%)**, run on fc58f14 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 198,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -124,6 +122,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | include/exclude, boolean terms | 1667 (64.2%) |
 | 2026-12-21 | multi-search | 1674 (64.5%) |
 | 2026-12-21 | point in time | 1680 (64.7%) |
+| 2026-12-21 | completion context mappings | 1686 (65.0%) |
 
 ## Milestones
 
