@@ -10,7 +10,13 @@
 //   search/dfs/DfsPhase.java (executeKnnVectorQuery, singleKnnSearch)
 //   search/internal/{ContextIndexSearcher (searchLeaf),CancellableBulkScorer}.java
 //   index/mapper/vectors/DenseVectorFieldMapper.java (createKnnQuery, createKnn{Float,Byte,Bit}Query,
-//     effectiveOversample, needsRescore, isFlat)
+//     effectiveOversample, needsRescore, isFlat, createIndexedExactKnnQuery, createExactKnnQuery)
+//   search/vectors/{DiversifyingParentBlockQuery,DiversifyingNearestChildrenKnnCollector,
+//     ESDiversifyingChildrenFloatKnnVectorQuery,ESDiversifyingChildrenByteKnnVectorQuery,
+//     ExactKnnQueryBuilder,NestedLevelJoinQueryBuilder,RootScopedQueryBuilder}.java
+//   search/vectors/{PostFilterKnnQuery,PostFilterableKnnQuery,KnnQueryUtils,ESKnnFloatVectorQuery,
+//     ESKnnByteVectorQuery}.java
+//   index/query/support/NestedScope.java (parentLevel, nearestAncestorOf)
 //   common/lucene/search/function/MinScoreScorer.java
 //
 // k-nearest-neighbour search: the `knn` section of a search (one object or
@@ -39,26 +45,54 @@
 // exact (core_codec_lucene::knn). A similarity threshold keeps the
 // documents whose score reaches the threshold's score.
 //
+// A filtered search on an hnsw field runs as PostFilterKnnQuery: when the
+// filter's estimated share of the vectors (ScorerSupplier.cost) reaches
+// 0.7, the query without the filter for a larger k, its candidates
+// filtered, one retry round excluding the documents seen, and the filtered
+// query when they fall short; else the filtered query, each leaf searched
+// exactly when it accepts no more documents than its share of k
+// (AbstractKnnVectorQuery.getLeafResults).
+//
 // A segment is scored on the vectors of the format it was written with:
 // the raw vectors of the flat and hnsw formats, the quantized vectors of
 // the int8 and int4 ones (es_codec::knn_scorer::QuantizedScorer).
+//
+// A vector inside nested objects is searched among the nested documents
+// and diversified by a parent level: the root documents, or the nearest
+// ancestor nested object of the nested query the knn query sits in. Each
+// parent's block keeps its first best vector (a flat field: every vector
+// scored on its own, DiversifyingParentBlockQuery; an hnsw field: the
+// exhaustive scores of a segment, then the best num_candidates parents,
+// DiversifyingNearestChildrenKnnCollector). Each filter is evaluated at
+// the level of the fields it reads and joined down to the vector's
+// documents (NestedHelper.joinToNestedLevel); the aliases' filter is
+// joined down from the root. A knn section entry on such a vector joins
+// its hits to their root documents (a nested query with score mode max,
+// carrying the entry's inner_hits). Inner hits score a knn query exactly:
+// every vector of the parent that passes the filters, each on its own
+// (ExactKnnQueryBuilder), with the similarity threshold and without boost.
 //
 // Not served, each an explicit error: the bbq index types and bfloat16
 // vectors (they score other vectors), rescoring quantized vectors (a
 // mapping's rescore_vector oversample), segments holding an HNSW graph, an
 // approximate search over a segment written with a flat index type, a
-// filter on an hnsw field (Elasticsearch post-filters it with a
-// selectivity heuristic), query_vector_builder, rescore_vector,
-// inner_hits, a flat knn query under another query, and read-only indices
-// (no mapping).
+// filtered search on an hnsw field whose filter holds a query of a kind
+// whose cost estimate is not modelled (the post-filter's selectivity
+// rests on it: terms, exists, boolean and nested queries are) or that
+// needs the exact search of a quantized field's raw vectors,
+// query_vector_builder, rescore_vector, a flat knn
+// query on a vector outside nested objects under another query, and
+// read-only indices (no mapping).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use core_codec_lucene::java_math::{min_f32, round_f32};
-use core_codec_lucene::knn::{exhaustive_top_k, merge_top_docs, next_bulk_batch, OrdScorer};
+use core_codec_lucene::knn::{
+    exhaustive_scores, exhaustive_top_k, knn_leaf_results, merge_top_docs, next_bulk_batch, LeafSearch, OrdScorer,
+};
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{matching_docs_with_deleted, Query};
+use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query};
 use core_codec_lucene::vectors::knn_field_format;
 use es_codec::flat_vectors::{search_vectors, SearchVectors, FLAT_FORMAT_NAME};
 use es_codec::knn_scorer::{similarity_threshold, QuantizedScorer, QueryVector, VectorScorer};
@@ -72,6 +106,7 @@ use serde_json::Value;
 
 use crate::aliases::{unknown_field, xcp};
 use crate::dsl;
+use crate::nested_helper::{filtered, join_to_nested_level, nested_type_filter, non_nested_filter};
 
 /// KnnSearchBuilder.NUM_CANDS_LIMIT
 const NUM_CANDS_LIMIT: i32 = 10_000;
@@ -146,6 +181,11 @@ pub(crate) struct KnnRequest {
     pub name: Option<String>,
     /// a declared parameter not served (the first one given)
     unsupported: Option<&'static str>,
+    /// the paths of the nested queries the knn query sits in, innermost
+    /// last (NestedScope); empty for a section entry
+    pub nested_scope: Vec<String>,
+    /// a section entry's inner_hits (KnnSearchBuilder.innerHit)
+    pub inner_hit: Option<crate::inner_hits::InnerHitOptions>,
 }
 
 /// A knn section entry with its k and num_candidates resolved
@@ -255,6 +295,8 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
         boost: 1.0,
         name: None,
         unsupported: None,
+        nested_scope: Vec::new(),
+        inner_hit: None,
     };
     let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
     for (name, v) in fields {
@@ -286,6 +328,12 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
                     r.name = Some(s.clone());
                 }
                 "filter" => r.filters.extend(filter_values(v)?),
+                // InnerHitBuilder.fromXContent
+                "inner_hits" => {
+                    let options = dsl::parse_inner_hit_builder(&crate::admin::to_value(v))
+                        .map_err(|e| fail(v, crate::action::dsl_exception(e)))?;
+                    r.inner_hit = Some(options);
+                }
                 other => {
                     r.unsupported.get_or_insert(other);
                 }
@@ -485,11 +533,27 @@ pub(crate) struct FieldPlan {
     min_score: Option<f32>,
     k: usize,
     num_candidates: usize,
+    /// a vector inside nested objects: the documents of the parent level,
+    /// whose blocks diversify the hits (one vector each)
+    parents: Option<Query>,
+    /// the vector's nested path (DfsKnnResults.nestedPath)
+    nested_path: Option<String>,
+}
+
+/// The nested path of a plan's vector, None outside nested objects.
+pub(crate) fn nested_path(plan: &KnnPlan) -> Option<&str> {
+    match plan {
+        KnnPlan::Field(f) => f.nested_path.as_deref(),
+        KnnPlan::NoDocs => None,
+    }
 }
 
 /// KnnVectorQueryBuilder.doToQuery, then DenseVectorFieldType.createKnnQuery,
 /// against one index's mapping: `alias_filter` is the filter of the aliases
-/// the index was reached through, added to the knn filters.
+/// the index was reached through, added to the knn filters. `exact`: the
+/// query as inner hits rewrite it (ExactKnnQueryBuilder with the filters
+/// joined to the vector's level): every vector scored, no alias filter.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn translate(
     request: &KnnRequest,
     k: i32,
@@ -499,6 +563,7 @@ pub(crate) fn translate(
     alias_filter: Option<&Query>,
     index: &str,
     index_uuid: &str,
+    exact: bool,
 ) -> Result<KnnPlan, EsException> {
     // SearchExecutionContext.toQuery: a failure building the query
     let shard_failure = |e: EsException| {
@@ -516,20 +581,52 @@ pub(crate) fn translate(
     let LeafKind::DenseVector(dv) = &mapped.kind else {
         return Err(shard_failure(EsException::illegal_argument("[knn] queries are only supported on [dense_vector] fields")));
     };
-    // DenseVectorFieldType.createKnnQuery joins the vectors of nested
-    // documents to their parents (DiversifyingChildren queries)
-    if let Some(parent) = mapping.nested_parent(&field) {
-        return Err(EsException::not_supported(format!(
-            "a knn search on dense_vector field [{field}] inside the nested object [{parent}] is not supported yet"
-        )));
-    }
-    let mut filters = Vec::with_capacity(request.filters.len() + 1);
+    // doFiltersToQuery: the filters, built in the knn query's nested scope
+    let mut initial = Vec::with_capacity(request.filters.len() + 1);
     for f in &request.filters {
-        filters.push(dsl::parse_query(f, types).map_err(crate::action::dsl_exception)?);
+        initial.push(dsl::parse_query_scoped(f, types, &request.nested_scope).map_err(crate::action::dsl_exception)?);
     }
-    if let Some(f) = alias_filter {
-        filters.push(f.clone());
-    }
+    let alias_filter = if exact { None } else { alias_filter };
+    let vector_path = mapping.nested_parent(&field).map(str::to_string);
+    let (filters, parents) = match &vector_path {
+        None => {
+            initial.extend(alias_filter.cloned());
+            (initial, None)
+        }
+        Some(path) => {
+            // NestedScope.parentLevel: the nearest ancestor of the nested
+            // level the query sits in, or the root
+            let scope = &request.nested_scope;
+            let parent_level = scope
+                .last()
+                .and_then(|current| scope.iter().rev().find(|l| current.starts_with(&format!("{l}."))))
+                .map(String::as_str);
+            let parent_filter = match parent_level {
+                None => non_nested_filter(),
+                Some(level) => nested_type_filter(level),
+            };
+            let mut adjusted = Vec::with_capacity(initial.len() + 1);
+            for f in initial {
+                adjusted.push(join_to_nested_level(f, path, parent_level, types).map_err(|()| {
+                    EsException::not_supported(format!(
+                        "a knn filter on dense_vector field [{field}] inside nested objects holding a query rewritten against \
+                         the index (query_string, multi_match, combined_fields and the like) is not supported yet"
+                    ))
+                })?);
+            }
+            if let Some(a) = alias_filter {
+                // alias filters match root documents: joined from the root
+                let non_nested = non_nested_filter();
+                adjusted.push(Query::ToChildBlockJoin {
+                    parent: Box::new(filtered(a.clone(), non_nested.clone())),
+                    parents: Box::new(non_nested),
+                });
+            }
+            (adjusted, (!exact).then_some(parent_filter))
+        }
+    };
+    // buildFilterQuery: a match-all filter selects nothing out
+    let filters: Vec<Query> = filters.into_iter().filter(|f| !matches!(f, Query::MatchAll)).collect();
     if !mapped.index {
         return Err(shard_failure(EsException::illegal_argument(format!(
             "to perform knn search on field [{field}], its mapping must have [index] set to [true]"
@@ -572,12 +669,9 @@ pub(crate) fn translate(
         0 => None,
         _ => Some(Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: filters, minimum_should_match: 0 }),
     };
-    if hnsw && filter.is_some() {
-        let ty = dv.index_options.as_ref().map_or("hnsw", |io| io.ty.name());
-        return Err(EsException::not_supported(format!(
-            "a filtered knn search on dense_vector field [{field}] with the [{ty}] index type is not supported yet"
-        )));
-    }
+    // the exact query scores every vector with the search's scorer
+    // (codecScored)
+    let hnsw = hnsw && !exact;
     if hnsw && num_candidates < 1 {
         // AbstractKnnVectorQuery's constructor (Lucene's k is num_candidates)
         return Err(shard_failure(EsException::illegal_argument(format!("k must be at least 1, got: {num_candidates}"))));
@@ -592,7 +686,34 @@ pub(crate) fn translate(
         min_score,
         k: k.max(0) as usize,
         num_candidates: num_candidates.max(0) as usize,
+        parents,
+        nested_path: vector_path,
     }))
+}
+
+/// The first best of the scored documents (in document order) of each
+/// parent's block: the documents up to the next document of `parents` (a
+/// parent's own, ascending), a later one replacing the best only with a
+/// greater score.
+fn first_best_per_parent(scored: &[(i32, f32)], parents: &[i32]) -> Vec<(i32, f32)> {
+    let mut out: Vec<(i32, f32)> = Vec::new();
+    let mut block_parent = None;
+    for &(doc, score) in scored {
+        // BitSet.nextSetBit, NO_MORE_DOCS past the last
+        let parent = parents.get(parents.partition_point(|&p| p < doc)).copied().unwrap_or(i32::MAX);
+        match out.last_mut() {
+            Some(best) if block_parent == Some(parent) => {
+                if score > best.1 {
+                    *best = (doc, score);
+                }
+            }
+            _ => {
+                out.push((doc, score));
+                block_parent = Some(parent);
+            }
+        }
+    }
+    out
 }
 
 /// (leaf, local doc, score)
@@ -602,54 +723,70 @@ fn read_error(e: impl std::fmt::Display) -> EsException {
     EsException::internal(e.to_string())
 }
 
+/// The segment's vectors of the field as the search scores them: the raw
+/// formats score the raw vectors, the scalar-quantized ones the quantized.
+/// None: the leaf holds no vectors of the field.
+fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Result<Option<SearchVectors>, EsException> {
+    let Some(info) = leaf.seg.field(&plan.field) else { return Ok(None) };
+    let Some((format, _)) = knn_field_format(info) else { return Ok(None) };
+    if plan.hnsw && (format == FLAT_FORMAT_NAME || format == SQ_FORMAT_NAME) {
+        return Err(EsException::not_supported(format!(
+            "an approximate knn search of field [{}] over a segment written with a flat index type is not supported yet",
+            plan.field
+        )));
+    }
+    match search_vectors(&leaf.seg, info).map_err(read_error)? {
+        SearchVectors::NotSupported(what) => {
+            Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")))
+        }
+        SearchVectors::Quantized { vectors, .. } if vectors.docs.is_empty() => Ok(None),
+        search => Ok(Some(search)),
+    }
+}
+
+/// The scorer of a leaf's vectors and the documents of their ordinals.
+fn leaf_scorer<'a>(plan: &FieldPlan, search: &'a SearchVectors) -> Result<(Box<dyn OrdScorer + 'a>, &'a [i32]), EsException> {
+    Ok(match search {
+        SearchVectors::Raw { raw_format, vectors } => {
+            (Box::new(VectorScorer::new(vectors, raw_format, plan.query.clone()).map_err(read_error)?), &vectors.docs)
+        }
+        SearchVectors::Quantized { encoding, vectors } => {
+            let QueryVector::Float(query) = &plan.query else {
+                return Err(EsException::internal(format!("field [{}] holds quantized vectors of a byte field", plan.field)));
+            };
+            (Box::new(QuantizedScorer::new(vectors, *encoding, query).map_err(read_error)?), &vectors.docs)
+        }
+        SearchVectors::NotSupported(_) => unreachable!("refused by leaf_vectors"),
+    })
+}
+
 /// The documents of one shard the plan's query matches, with its scores
 /// (boost 1): every accepted vector of a flat field, the best k of an
 /// hnsw field; then the similarity threshold. `top_level`: the query is
 /// the whole of what the shard searches (the bulk scoring path).
 fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) -> Result<Vec<LeafHit>, EsException> {
+    if plan.hnsw {
+        return Ok(hnsw_matches(plan, reader)?
+            .into_iter()
+            .filter(|&(_, _, score)| plan.min_score.is_none_or(|m| score >= m))
+            .collect());
+    }
     let filtered = match &plan.filter {
         Some(f) => Some(matching_docs_with_deleted(reader, f).map_err(read_error)?),
         None => None,
     };
+    // the parent level's bit set (BitSetProducer: deleted documents
+    // included)
+    let parent_bits = match &plan.parents {
+        Some(p) => Some(matching_docs_with_deleted(reader, p).map_err(read_error)?),
+        None => None,
+    };
     let mut flat_hits: Vec<LeafHit> = Vec::new();
-    let mut hnsw_lists: Vec<Vec<(i32, f32)>> = Vec::new();
-    let mut hnsw_leaves: Vec<usize> = Vec::new();
     for (li, leaf) in reader.leaves.iter().enumerate() {
-        let Some(info) = leaf.seg.field(&plan.field) else { continue };
-        let Some((format, _)) = knn_field_format(info) else { continue };
-        if plan.hnsw && (format == FLAT_FORMAT_NAME || format == SQ_FORMAT_NAME) {
-            return Err(EsException::not_supported(format!(
-                "an approximate knn search of field [{}] over a segment written with a flat index type is not supported yet",
-                plan.field
-            )));
-        }
-        let search = search_vectors(&leaf.seg, info).map_err(read_error)?;
-        // the segment's scorer and its ordinals' documents: the raw formats
-        // score the raw vectors, the scalar-quantized ones the quantized
-        let (scorer, vector_docs): (Box<dyn OrdScorer + '_>, &[i32]) = match &search {
-            SearchVectors::Raw { raw_format, vectors } => {
-                (Box::new(VectorScorer::new(vectors, raw_format, plan.query.clone()).map_err(read_error)?), &vectors.docs)
-            }
-            SearchVectors::Quantized { vectors, .. } if vectors.docs.is_empty() => continue,
-            SearchVectors::Quantized { encoding, vectors } => {
-                let QueryVector::Float(query) = &plan.query else {
-                    return Err(EsException::internal(format!("field [{}] holds quantized vectors of a byte field", plan.field)));
-                };
-                (Box::new(QuantizedScorer::new(vectors, *encoding, query).map_err(read_error)?), &vectors.docs)
-            }
-            SearchVectors::NotSupported(what) => {
-                return Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")));
-            }
-        };
+        let Some(search) = leaf_vectors(plan, leaf)? else { continue };
+        let (scorer, vector_docs) = leaf_scorer(plan, &search)?;
         let live = leaf.live.as_deref();
         let is_live = |doc: i32| live.is_none_or(|bits| bits[doc as usize]);
-        if plan.hnsw {
-            // Lucene99HnswVectorsReader.search: the live documents' ordinals
-            let accepted = |ord: usize| is_live(vector_docs[ord]);
-            hnsw_lists.push(exhaustive_top_k(&*scorer, &accepted, plan.num_candidates));
-            hnsw_leaves.push(li);
-            continue;
-        }
         // the vectors' documents that pass the filter (deleted ones
         // included: the iterators do not know of deletions)
         let docs: Vec<(i32, usize)> = match &filtered {
@@ -666,6 +803,19 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
             }
             None => vector_docs.iter().enumerate().map(|(ord, &doc)| (doc, ord)).collect(),
         };
+        if let Some(bits) = &parent_bits {
+            // DiversifyingParentBlockQuery over DenseVectorQuery: each
+            // vector scored on its own, the first best of each parent's
+            // block; then the deleted documents left out (the collector's)
+            // and the similarity threshold
+            let scored: Vec<(i32, f32)> = docs.iter().map(|&(doc, ord)| (doc, scorer.score(ord))).collect();
+            for (doc, score) in first_best_per_parent(&scored, &bits[li]) {
+                if is_live(doc) && plan.min_score.is_none_or(|m| score >= m) {
+                    flat_hits.push((li, doc, score));
+                }
+            }
+            continue;
+        }
         let num_docs = live.map_or(leaf.seg.max_doc as usize, |bits| bits.iter().filter(|b| **b).count());
         let bulk = top_level && plan.min_score.is_none() && num_docs >= (leaf.seg.max_doc >> 7) as usize;
         if bulk {
@@ -701,16 +851,289 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
             }
         }
     }
-    if !plan.hnsw {
-        return Ok(flat_hits);
+    Ok(flat_hits)
+}
+
+/// PostFilterKnnQuery.DEFAULT_POST_FILTERING_THRESHOLD (the default of
+/// index.dense_vector.post_filter_selectivity_threshold, a setting this
+/// node does not take)
+const POST_FILTERING_THRESHOLD: f32 = 0.7;
+/// PostFilterableKnnQuery.POST_FILTER_OVERSAMPLE_FLOOR
+const POST_FILTER_OVERSAMPLE_FLOOR: f32 = 1.2;
+/// PostFilterKnnQuery.EARLY_EXIT_MIN_K
+const EARLY_EXIT_MIN_K: usize = 5;
+
+/// PostFilterableKnnQuery.POST_FILTER_OVERSAMPLE_Z_SCORE
+const POST_FILTER_OVERSAMPLE_Z_SCORE: f32 = 2.5;
+
+/// PostFilterableKnnQuery.zMargin
+fn z_margin(k: usize, selectivity: f32) -> f64 {
+    POST_FILTER_OVERSAMPLE_Z_SCORE as f64 * ((k as f32 * (1.0 - selectivity) / selectivity) as f64).sqrt()
+}
+
+/// PostFilterableKnnQuery.computeScaledK: enough candidates that k still
+/// survive the filter with high probability, at least 1.2 k, at most
+/// 10000.
+fn compute_scaled_k(k: usize, selectivity: f32) -> usize {
+    let margin = z_margin(k, selectivity);
+    let floor = ((k as f32 * POST_FILTER_OVERSAMPLE_FLOOR) as f64).ceil().min(NUM_CANDS_LIMIT as f64);
+    ((k as f64 + margin) / selectivity as f64).ceil().clamp(floor, NUM_CANDS_LIMIT as f64) as usize
+}
+
+/// One leaf's search as ESKnn*VectorQuery or ESDiversifyingChildren*Query
+/// runs it over a segment without a graph (LeafSearch: the exhaustive
+/// approximate search or exactSearch), the accepted documents being
+/// `accept`'s.
+fn search_leaf(
+    plan: &FieldPlan,
+    search: &SearchVectors,
+    parents: Option<&[i32]>,
+    accept: &dyn Fn(i32) -> bool,
+    mode: LeafSearch,
+) -> Result<Vec<(i32, f32)>, EsException> {
+    let (scorer, vector_docs) = leaf_scorer(plan, search)?;
+    let accepted = |ord: usize| accept(vector_docs[ord]);
+    let by_score = |a: &(i32, f32), b: &(i32, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
+    // exactSearch scores the field's own vector values
+    // (FloatVectorValues.scorer): the raw vectors, also of a quantized field
+    if matches!(mode, LeafSearch::Exact(_)) && matches!(search, SearchVectors::Quantized { .. }) {
+        return Err(EsException::not_supported(format!(
+            "an exact knn search of the raw vectors of quantized field [{}] is not supported yet",
+            plan.field
+        )));
     }
-    // ESKnnFloatVectorQuery.mergeLeafResults: the best k of the leaves
-    let merged = merge_top_docs(&hnsw_lists, plan.k);
-    Ok(merged
-        .into_iter()
-        .map(|(i, doc, score)| (hnsw_leaves[i], doc, score))
-        .filter(|&(_, _, score)| plan.min_score.is_none_or(|m| score >= m))
-        .collect())
+    Ok(match (mode, parents) {
+        // TopKnnCollector over the accepted vectors; exactSearch scores
+        // them in the same batches and keeps the same best k
+        (LeafSearch::Approximate(k) | LeafSearch::Exact(k), None) => exhaustive_top_k(&*scorer, &accepted, k),
+        // DiversifyingNearestChildrenKnnCollector: each parent's first
+        // best vector, the best k parents
+        (LeafSearch::Approximate(k), Some(bits)) => {
+            let mut best = first_best_per_parent(&exhaustive_scores(&*scorer, &accepted), bits);
+            best.sort_by(by_score);
+            best.truncate(k);
+            best
+        }
+        // DiversifyingChildren*KnnVectorQuery.exactSearch: the vectors'
+        // own scorer (FloatVectorValues.scorer: the raw vectors), each
+        // vector on its own, each parent's first best, the best k
+        (LeafSearch::Exact(k), Some(bits)) => {
+            let scored: Vec<(i32, f32)> = (0..vector_docs.len())
+                .filter(|&ord| accepted(ord))
+                .map(|ord| (vector_docs[ord], scorer.score(ord)))
+                .collect();
+            let mut best = first_best_per_parent(&scored, bits);
+            best.sort_by(by_score);
+            best.truncate(k);
+            best
+        }
+    })
+}
+
+/// A kNN search over the shard's leaves (AbstractKnnVectorQuery.rewrite):
+/// Lucene's k `k`, mergeLeafResults keeping `merge_k`; the accepted
+/// documents the live ones that `filter` (per leaf, deleted documents
+/// included, ascending) holds when given. Each leaf's results, best first.
+fn knn_leaves(
+    plan: &FieldPlan,
+    reader: &IndexReader,
+    vectors: &[Option<SearchVectors>],
+    parents: Option<&[Vec<i32>]>,
+    filter: Option<&[Vec<i32>]>,
+    k: usize,
+    merge_k: usize,
+) -> Result<Vec<Vec<(i32, f32)>>, EsException> {
+    let live = |li: usize, doc: i32| reader.leaves[li].live.as_deref().is_none_or(|bits| bits[doc as usize]);
+    let accept = |li: usize, doc: i32| live(li, doc) && filter.is_none_or(|f| f[li].binary_search(&doc).is_ok());
+    let max_docs: Vec<i32> = reader.leaves.iter().map(|l| l.seg.max_doc).collect();
+    // AcceptDocs.cost: the filter's live documents (the filter holds the
+    // field's documents only)
+    let costs: Option<Vec<usize>> =
+        filter.map(|f| f.iter().enumerate().map(|(li, docs)| docs.iter().filter(|&&d| live(li, d)).count()).collect());
+    let mut failure = None;
+    let per_leaf = knn_leaf_results(&max_docs, costs.as_deref(), k, merge_k, &mut |li, mode| {
+        let Some(search) = &vectors[li] else { return Vec::new() };
+        match search_leaf(plan, search, parents.map(|p| p[li].as_slice()), &|doc| accept(li, doc), mode) {
+            Ok(r) => r,
+            Err(e) => {
+                failure.get_or_insert(e);
+                Vec::new()
+            }
+        }
+    });
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(per_leaf),
+    }
+}
+
+/// KnnQueryUtils.dedupAndSelectTopK: the best of each document, the best
+/// k of them by score, then document (ScoreDoc.COMPARATOR).
+fn dedup_and_select_top_k(docs: &[LeafHit], k: usize, reader: &IndexReader) -> Vec<LeafHit> {
+    let mut best: BTreeMap<(usize, i32), f32> = BTreeMap::new();
+    for &(li, doc, score) in docs {
+        let e = best.entry((li, doc)).or_insert(score);
+        if score > *e {
+            *e = score;
+        }
+    }
+    let mut out: Vec<LeafHit> = best.into_iter().map(|((li, doc), score)| (li, doc, score)).collect();
+    out.sort_by(by_score_then_doc(reader));
+    out.truncate(k);
+    out
+}
+
+/// An hnsw field's search on one shard: ESKnn*VectorQuery, or
+/// ESDiversifyingChildren*KnnVectorQuery for a vector inside nested
+/// objects; with a filter, PostFilterKnnQuery around it. The best k, by
+/// score.
+fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHit>, EsException> {
+    let parent_bits = match &plan.parents {
+        Some(p) => Some(matching_docs_with_deleted(reader, p).map_err(read_error)?),
+        None => None,
+    };
+    // the filter with the field's documents (KnnQueryUtils.createFilterWeight
+    // and AbstractKnnVectorQuery.rewrite)
+    let filter_weight = plan.filter.as_ref().map(|f| Query::Bool {
+        must: Vec::new(),
+        should: Vec::new(),
+        must_not: Vec::new(),
+        filter: vec![f.clone(), Query::FieldExists { field: plan.field.clone() }],
+        minimum_should_match: 0,
+    });
+    let (filter_docs, filter_costs) = match &filter_weight {
+        Some(fw) => {
+            let costs = match scorer_costs(reader, fw).map_err(read_error)? {
+                Ok(costs) => costs,
+                Err(kind) => {
+                    return Err(EsException::not_supported(format!(
+                        "a filtered knn search on dense_vector field [{}] with the [hnsw] index type and a {kind} query in its filter is not supported yet",
+                        plan.field
+                    )))
+                }
+            };
+            (Some(matching_docs_with_deleted(reader, fw).map_err(read_error)?), costs)
+        }
+        None => (None, Vec::new()),
+    };
+    let reader = &*reader;
+    let mut vectors = Vec::with_capacity(reader.leaves.len());
+    for leaf in &reader.leaves {
+        vectors.push(leaf_vectors(plan, leaf)?);
+    }
+    let parents = parent_bits.as_deref();
+    let merged = |per_leaf: &[Vec<(i32, f32)>], k: usize| -> Vec<LeafHit> { merge_top_docs(per_leaf, k) };
+    let Some(filter_docs) = filter_docs else {
+        let per_leaf = knn_leaves(plan, reader, &vectors, parents, None, plan.num_candidates, plan.k)?;
+        return Ok(merged(&per_leaf, plan.k));
+    };
+    // the query with the filter as Lucene runs it (the inner query of
+    // PostFilterKnnQuery, and its fallback)
+    let prefiltered = || -> Result<Vec<LeafHit>, EsException> {
+        let per_leaf = knn_leaves(plan, reader, &vectors, parents, Some(&filter_docs), plan.num_candidates, plan.k)?;
+        Ok(merged(&per_leaf, plan.k))
+    };
+    // PostFilterKnnQuery.maybeCreatePostFilterQuery: the filter's estimated
+    // share of the vectors (KnnQueryUtils.computeSelectivity)
+    let total_vectors: usize = vectors.iter().flatten().map(|v| match v {
+        SearchVectors::Raw { vectors, .. } => vectors.docs.len(),
+        SearchVectors::Quantized { vectors, .. } => vectors.docs.len(),
+        SearchVectors::NotSupported(_) => 0,
+    }).sum();
+    let filter_cost: u64 = filter_costs.iter().sum();
+    let selectivity = if total_vectors > 0 { (filter_cost as f32 / total_vectors as f32).min(1.0) } else { 0.0 };
+    if selectivity < POST_FILTERING_THRESHOLD {
+        return prefiltered();
+    }
+    let k = plan.k;
+    let expected = k;
+    // createPostFilterDelegate: the query without the filter, for a scaled k
+    let scaled_k = compute_scaled_k(k, selectivity);
+    let scaled_num_cands = plan.num_candidates.clamp(scaled_k, NUM_CANDS_LIMIT as usize);
+    let delegate = knn_leaves(plan, reader, &vectors, parents, None, scaled_num_cands, scaled_k)?;
+    if merged(&delegate, scaled_k).is_empty() {
+        return prefiltered();
+    }
+    // applyFilter: each leaf's candidates that pass the filter, and those
+    // that do not
+    let passes = |li: usize, doc: i32| filter_docs[li].binary_search(&doc).is_ok();
+    let split = |per_leaf: &[Vec<(i32, f32)>]| -> (Vec<LeafHit>, Vec<Vec<i32>>) {
+        let mut matching = Vec::new();
+        let mut filtered_out = vec![Vec::new(); per_leaf.len()];
+        for (li, candidates) in per_leaf.iter().enumerate() {
+            let mut sorted = candidates.clone();
+            sorted.sort_by_key(|&(doc, _)| doc);
+            for (doc, score) in sorted {
+                if passes(li, doc) {
+                    matching.push((li, doc, score));
+                } else {
+                    filtered_out[li].push(doc);
+                }
+            }
+        }
+        (matching, filtered_out)
+    };
+    let (matching, filtered_out) = split(&delegate);
+    let mut score_docs = dedup_and_select_top_k(&matching, expected, reader);
+    // shouldExitEarly: fewer than half the matches the selectivity
+    // predicts (k of 5 or more)
+    let exit_early = k >= EARLY_EXIT_MIN_K && (score_docs.len() as f64) < k as f64 * selectivity as f64 * 0.5;
+    if score_docs.is_empty() || exit_early {
+        return prefiltered();
+    }
+    if score_docs.len() < expected {
+        // the retry round: the documents already seen excluded (for a
+        // nested vector, the whole block of each parent matched), for the
+        // remaining matches
+        let mut excluded: Vec<Vec<i32>> = filtered_out;
+        for &(li, doc, _) in &matching {
+            match parents {
+                Some(bits) => {
+                    // KnnQueryUtils.expandToParentBlocks
+                    let leaf_bits = &bits[li];
+                    let at = leaf_bits.partition_point(|&p| p < doc);
+                    if let Some(&parent) = leaf_bits.get(at) {
+                        let start = if at == 0 { 0 } else { leaf_bits[at - 1] + 1 };
+                        excluded[li].extend(start..=parent);
+                    }
+                }
+                None => excluded[li].push(doc),
+            }
+        }
+        for docs in &mut excluded {
+            docs.sort_unstable();
+            docs.dedup();
+        }
+        let retry_k = compute_scaled_k(expected - score_docs.len(), selectivity);
+        // ExcludeDocsQuery as the retry's filter, with the field's
+        // documents (none excluded: no filter)
+        let any_excluded = excluded.iter().any(|d| !d.is_empty());
+        let retry_filter: Option<Vec<Vec<i32>>> = any_excluded.then(|| {
+            vectors
+                .iter()
+                .enumerate()
+                .map(|(li, v)| {
+                    let docs: &[i32] = match v {
+                        Some(SearchVectors::Raw { vectors, .. }) => &vectors.docs,
+                        Some(SearchVectors::Quantized { vectors, .. }) => &vectors.docs,
+                        _ => &[],
+                    };
+                    docs.iter().copied().filter(|d| excluded[li].binary_search(d).is_err()).collect()
+                })
+                .collect()
+        });
+        let retry = knn_leaves(plan, reader, &vectors, parents, retry_filter.as_deref(), scaled_num_cands, retry_k)?;
+        if !merged(&retry, retry_k).is_empty() {
+            let (passing, _) = split(&retry);
+            let mut all = score_docs.clone();
+            all.extend(passing);
+            score_docs = dedup_and_select_top_k(&all, expected, reader);
+        }
+    }
+    if score_docs.len() < expected {
+        return prefiltered();
+    }
+    Ok(score_docs)
 }
 
 /// The global order of a shard's hits (TopScoreDocCollector): score
@@ -752,13 +1175,22 @@ pub(crate) fn doc_scores(reader: &IndexReader, hits: &[LeafHit], boost: f32) -> 
 /// come from the per-document path of a Lucene scorer not ported).
 pub(crate) fn shard_query(plan: &KnnPlan, reader: &mut IndexReader, boost: f32, top_level: bool) -> Result<Query, EsException> {
     let KnnPlan::Field(plan) = plan else { return Ok(Query::MatchNone) };
-    if !plan.hnsw && !top_level {
+    if !plan.hnsw && !top_level && plan.parents.is_none() {
         return Err(EsException::not_supported(format!(
             "a knn query on flat-indexed field [{}] combined with other queries or alias filters is not supported yet",
             plan.field
         )));
     }
     let hits = shard_matches(plan, reader, top_level)?;
+    Ok(doc_scores(reader, &hits, boost))
+}
+
+/// The exact knn query of inner hits (a plan built with `exact`) on one
+/// shard: every vector that passes the filters, scored on its own, times
+/// the boost the rewrite carries over (AbstractQueryBuilder.rewrite).
+pub(crate) fn exact_shard_query(plan: &KnnPlan, reader: &mut IndexReader, boost: f32) -> Result<Query, EsException> {
+    let KnnPlan::Field(plan) = plan else { return Ok(Query::MatchNone) };
+    let hits = shard_matches(plan, reader, false)?;
     Ok(doc_scores(reader, &hits, boost))
 }
 
@@ -795,6 +1227,14 @@ mod tests {
         assert_eq!(s.unwrap_err(), "x_content_parse_exception: [1:18] [knn] k doesn't support values of type: VALUE_BOOLEAN");
         let s = section(r#"{"field":"v","query_vector":[1,{}]}"#, -1);
         assert_eq!(s.unwrap_err(), "x_content_parse_exception: [1:32] [knn] failed to parse field [query_vector]");
+    }
+
+    #[test]
+    fn first_best_child_of_each_parent() {
+        // blocks: children 0, 1 of parent 2; 3, 4 of parent 5; 6 of none
+        let scored = [(0, 0.5), (1, 0.5), (3, 0.2), (4, 0.7), (6, 0.1)];
+        assert_eq!(first_best_per_parent(&scored, &[2, 5]), vec![(0, 0.5), (4, 0.7), (6, 0.1)]);
+        assert_eq!(first_best_per_parent(&[], &[2]), vec![]);
     }
 
     #[test]

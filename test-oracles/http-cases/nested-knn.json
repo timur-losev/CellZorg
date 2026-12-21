@@ -1,0 +1,1692 @@
+[
+ {
+  "method": "DELETE",
+  "path": "zz-nested-knn",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-knn",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "genre": {
+      "type": "keyword"
+     },
+     "pages": {
+      "type": "long"
+     },
+     "tags": {
+      "type": "flattened"
+     },
+     "authors": {
+      "type": "nested",
+      "properties": {
+       "name": {
+        "type": "keyword"
+       }
+      }
+     },
+     "chapters": {
+      "type": "nested",
+      "properties": {
+       "cid": {
+        "type": "keyword"
+       },
+       "language": {
+        "type": "keyword"
+       },
+       "meta": {
+        "type": "flattened"
+       },
+       "vector": {
+        "type": "dense_vector",
+        "dims": 2,
+        "similarity": "l2_norm",
+        "index_options": {
+         "type": "flat"
+        }
+       },
+       "h": {
+        "type": "dense_vector",
+        "dims": 3,
+        "similarity": "cosine",
+        "index_options": {
+         "type": "hnsw"
+        }
+       },
+       "b": {
+        "type": "dense_vector",
+        "dims": 2,
+        "element_type": "byte",
+        "similarity": "dot_product"
+       },
+       "paragraphs": {
+        "type": "nested",
+        "properties": {
+         "pid": {
+          "type": "keyword"
+         },
+         "text": {
+          "type": "keyword"
+         },
+         "score": {
+          "type": "float"
+         },
+         "vector": {
+          "type": "dense_vector",
+          "dims": 2,
+          "similarity": "l2_norm",
+          "index_options": {
+           "type": "flat"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-knn/_doc/1",
+  "body": {
+   "genre": "nature",
+   "pages": 100,
+   "tags": {
+    "color": "green"
+   },
+   "authors": [
+    {
+     "name": "ann"
+    }
+   ],
+   "chapters": [
+    {
+     "cid": "c1",
+     "language": "fr",
+     "meta": {
+      "level": "easy"
+     },
+     "vector": [
+      1,
+      0
+     ],
+     "h": [
+      0.1,
+      0.9,
+      0.3
+     ],
+     "b": [
+      1,
+      2
+     ],
+     "paragraphs": [
+      {
+       "pid": "p1",
+       "text": "alpha",
+       "score": 1.0,
+       "vector": [
+        1,
+        0
+       ]
+      },
+      {
+       "pid": "p2",
+       "text": "beta",
+       "score": 2.0,
+       "vector": [
+        1,
+        1
+       ]
+      }
+     ]
+    },
+    {
+     "cid": "c2",
+     "language": "en",
+     "meta": {
+      "level": "hard"
+     },
+     "vector": [
+      2,
+      0
+     ],
+     "h": [
+      0.5,
+      -0.2,
+      0.7
+     ],
+     "b": [
+      3,
+      -1
+     ],
+     "paragraphs": [
+      {
+       "pid": "p3",
+       "text": "gamma",
+       "score": 3.0,
+       "vector": [
+        2,
+        0
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-knn/_doc/2",
+  "body": {
+   "genre": "novel",
+   "pages": 300,
+   "tags": {
+    "color": "red"
+   },
+   "authors": [
+    {
+     "name": "bob"
+    }
+   ],
+   "chapters": [
+    {
+     "cid": "c3",
+     "language": "fr",
+     "meta": {
+      "level": "easy"
+     },
+     "vector": [
+      3,
+      0
+     ],
+     "h": [
+      0.9,
+      0.1,
+      0.0
+     ],
+     "b": [
+      -2,
+      4
+     ],
+     "paragraphs": [
+      {
+       "pid": "p4",
+       "text": "alpha",
+       "score": 4.0,
+       "vector": [
+        2,
+        1
+       ]
+      }
+     ]
+    },
+    {
+     "cid": "c4",
+     "language": "de",
+     "meta": {
+      "level": "hard"
+     },
+     "vector": [
+      4,
+      0
+     ],
+     "h": [
+      0.3,
+      0.3,
+      0.3
+     ],
+     "b": [
+      5,
+      5
+     ],
+     "paragraphs": [
+      {
+       "pid": "p5",
+       "text": "beta",
+       "score": 5.0,
+       "vector": [
+        2,
+        2
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-knn/_doc/3",
+  "body": {
+   "genre": "nature",
+   "pages": 50,
+   "tags": {
+    "color": "green"
+   },
+   "authors": [
+    {
+     "name": "ann"
+    },
+    {
+     "name": "bob"
+    }
+   ],
+   "chapters": [
+    {
+     "cid": "c5",
+     "language": "en",
+     "meta": {
+      "level": "easy"
+     },
+     "vector": [
+      5,
+      0
+     ],
+     "h": [
+      0.2,
+      0.8,
+      -0.4
+     ],
+     "b": [
+      0,
+      1
+     ],
+     "paragraphs": [
+      {
+       "pid": "p6",
+       "text": "alpha",
+       "score": 6.0,
+       "vector": [
+        3,
+        0
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-knn/_doc/4",
+  "body": {
+   "genre": "poetry",
+   "pages": 20,
+   "chapters": [
+    {
+     "cid": "c6",
+     "language": "en",
+     "meta": {
+      "level": "easy"
+     },
+     "vector": [
+      1,
+      1
+     ],
+     "h": [
+      0.1,
+      0.9,
+      0.3
+     ],
+     "b": [
+      1,
+      2
+     ],
+     "paragraphs": []
+    },
+    {
+     "cid": "c7",
+     "language": "fr",
+     "meta": {
+      "level": "hard"
+     },
+     "vector": [
+      1,
+      1
+     ],
+     "h": [
+      0.1,
+      0.9,
+      0.3
+     ],
+     "b": [
+      1,
+      2
+     ],
+     "paragraphs": []
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-knn/_doc/5",
+  "body": {
+   "genre": "empty",
+   "pages": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "inner_hits": {
+     "size": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     3,
+     0
+    ],
+    "k": 10,
+    "similarity": 1.5,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "boost": 2.5,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "_name": "kn",
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.h",
+    "query_vector": [
+     0.2,
+     0.7,
+     0.1
+    ],
+    "k": 10,
+    "num_candidates": 10,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.h",
+    "query_vector": [
+     0.2,
+     0.7,
+     0.1
+    ],
+    "k": 2,
+    "num_candidates": 2
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.b",
+    "query_vector": [
+     1,
+     1
+    ],
+    "k": 10,
+    "num_candidates": 10,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": [
+    {
+     "field": "chapters.vector",
+     "query_vector": [
+      0,
+      0
+     ],
+     "k": 10,
+     "inner_hits": {
+      "name": "a"
+     }
+    },
+    {
+     "field": "chapters.paragraphs.vector",
+     "query_vector": [
+      1,
+      1
+     ],
+     "k": 10,
+     "inner_hits": {
+      "name": "b"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   },
+   "query": {
+    "term": {
+     "genre": "novel"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search?rest_total_hits_as_int=true",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "inner_hits": {
+     "from": 1,
+     "size": 1
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "term": {
+      "chapters.paragraphs.text": "alpha"
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "range": {
+      "chapters.paragraphs.score": {
+       "gte": 4
+      }
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "bool": {
+      "must_not": {
+       "term": {
+        "chapters.paragraphs.text": "alpha"
+       }
+      }
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "term": {
+      "pages": 100
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "term": {
+      "tags.color": "green"
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "nested": {
+      "path": "authors",
+      "query": {
+       "term": {
+        "authors.name": "bob"
+       }
+      }
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "term": {
+      "chapters.meta.level": "hard"
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "term": {
+      "chapters.language": "en"
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "bool": {
+      "should": [
+       {
+        "term": {
+         "genre": "novel"
+        }
+       },
+       {
+        "term": {
+         "chapters.paragraphs.text": "gamma"
+        }
+       }
+      ]
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "bool": {
+      "filter": {
+       "term": {
+        "chapters.language": "en"
+       }
+      },
+      "must_not": {
+       "term": {
+        "genre": "nature"
+       }
+      }
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "dis_max": {
+      "queries": [
+       {
+        "term": {
+         "pages": 300
+        }
+       },
+       {
+        "term": {
+         "chapters.paragraphs.text": "alpha"
+        }
+       }
+      ]
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "exists": {
+      "field": "chapters.paragraphs.score"
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "match_all": {}
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.paragraphs.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "term": {
+      "unmapped": "x"
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": {
+     "nested": {
+      "path": "chapters.paragraphs",
+      "query": {
+       "term": {
+        "chapters.paragraphs.text": "beta"
+       }
+      }
+     }
+    },
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "knn": {
+    "field": "chapters.vector",
+    "query_vector": [
+     0,
+     0
+    ],
+    "k": 10,
+    "filter": [
+     {
+      "term": {
+       "genre": "nature"
+      }
+     },
+     {
+      "term": {
+       "chapters.language": "en"
+      }
+     }
+    ],
+    "inner_hits": {
+     "name": "inner",
+     "size": 10,
+     "_source": false,
+     "fields": [
+      "chapters.cid",
+      "chapters.paragraphs.pid"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.vector",
+       "query_vector": [
+        0,
+        0
+       ],
+       "k": 10
+      }
+     },
+     "inner_hits": {
+      "name": "inner",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid",
+       "chapters.paragraphs.pid"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.vector",
+       "query_vector": [
+        0,
+        0
+       ],
+       "k": 2,
+       "num_candidates": 5
+      }
+     },
+     "inner_hits": {
+      "name": "inner",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid",
+       "chapters.paragraphs.pid"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.vector",
+       "query_vector": [
+        0,
+        0
+       ],
+       "k": 10,
+       "similarity": 2.5
+      }
+     },
+     "inner_hits": {
+      "name": "inner",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid",
+       "chapters.paragraphs.pid"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.vector",
+       "query_vector": [
+        0,
+        0
+       ],
+       "k": 10,
+       "boost": 3
+      }
+     },
+     "inner_hits": {
+      "name": "inner",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid",
+       "chapters.paragraphs.pid"
+      ]
+     },
+     "score_mode": "sum"
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.h",
+       "query_vector": [
+        0.2,
+        0.7,
+        0.1
+       ],
+       "num_candidates": 3
+      }
+     },
+     "inner_hits": {
+      "name": "inner",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid",
+       "chapters.paragraphs.pid"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search?size=2",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.h",
+       "query_vector": [
+        0.2,
+        0.7,
+        0.1
+       ],
+       "k": 10
+      }
+     },
+     "inner_hits": {
+      "size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "nested": {
+       "path": "chapters.paragraphs",
+       "query": {
+        "knn": {
+         "field": "chapters.paragraphs.vector",
+         "query_vector": [
+          0,
+          0
+         ],
+         "k": 10
+        }
+       },
+       "inner_hits": {
+        "name": "ps",
+        "size": 10,
+        "_source": false,
+        "fields": [
+         "chapters.paragraphs.pid"
+        ]
+       }
+      }
+     },
+     "inner_hits": {
+      "name": "cs",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "nested": {
+       "path": "chapters.paragraphs",
+       "query": {
+        "knn": {
+         "field": "chapters.paragraphs.vector",
+         "query_vector": [
+          0,
+          0
+         ],
+         "k": 10,
+         "filter": {
+          "term": {
+           "chapters.language": "fr"
+          }
+         }
+        }
+       },
+       "inner_hits": {
+        "name": "ps",
+        "_source": false
+       }
+      }
+     },
+     "inner_hits": {
+      "name": "cs",
+      "_source": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "nested": {
+       "path": "chapters.paragraphs",
+       "query": {
+        "knn": {
+         "field": "chapters.paragraphs.vector",
+         "query_vector": [
+          0,
+          0
+         ],
+         "k": 10,
+         "filter": {
+          "nested": {
+           "path": "authors",
+           "query": {
+            "term": {
+             "authors.name": "bob"
+            }
+           }
+          }
+         }
+        }
+       },
+       "inner_hits": {
+        "name": "ps",
+        "_source": false
+       }
+      }
+     },
+     "inner_hits": {
+      "name": "cs",
+      "_source": false
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.vector",
+       "query_vector": [
+        0,
+        0
+       ],
+       "k": 10,
+       "filter": {
+        "nested": {
+         "path": "chapters.paragraphs",
+         "query": {
+          "term": {
+           "chapters.paragraphs.text": "beta"
+          }
+         }
+        }
+       }
+      }
+     },
+     "inner_hits": {
+      "name": "inner",
+      "size": 10,
+      "_source": false,
+      "fields": [
+       "chapters.cid",
+       "chapters.paragraphs.pid"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "must": [
+      {
+       "term": {
+        "genre": "nature"
+       }
+      },
+      {
+       "nested": {
+        "path": "chapters",
+        "query": {
+         "knn": {
+          "field": "chapters.vector",
+          "query_vector": [
+           0,
+           0
+          ],
+          "k": 10
+         }
+        },
+        "inner_hits": {
+         "name": "inner",
+         "size": 10,
+         "_source": false,
+         "fields": [
+          "chapters.cid",
+          "chapters.paragraphs.pid"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "nested": {
+        "path": "chapters",
+        "query": {
+         "knn": {
+          "field": "chapters.vector",
+          "query_vector": [
+           0,
+           0
+          ],
+          "k": 10,
+          "_name": "kq"
+         }
+        },
+        "inner_hits": {
+         "name": "x"
+        }
+       }
+      },
+      {
+       "term": {
+        "genre": "poetry"
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_search",
+  "body": {
+   "_source": false,
+   "query": {
+    "knn": {
+     "field": "chapters.vector",
+     "query_vector": [
+      0,
+      0
+     ],
+     "k": 10
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-knn/_count",
+  "body": {
+   "query": {
+    "nested": {
+     "path": "chapters",
+     "query": {
+      "knn": {
+       "field": "chapters.vector",
+       "query_vector": [
+        0,
+        0
+       ],
+       "k": 2
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-nested-knn",
+  "compare": false
+ }
+]

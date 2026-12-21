@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/search/NestedHelper.java
-//     (mightMatchNestedDocs, mightMatchNonNestedDocs)
+//     (mightMatchNestedDocs, mightMatchNonNestedDocs, joinToNestedLevel,
+//     nestedLevels, joinDownFrom)
 //   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java (newNonNestedFilter, filtered)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (filter)
 //   server/src/main/java/org/elasticsearch/search/DefaultSearchContext.java (buildFilteredQuery)
@@ -24,6 +25,15 @@
 // PointSet (PointInSetQuery: not looked into), ConstantScore, Bool,
 // ToParentBlockJoin (ESToParentBlockJoinQuery: its path, the nested object
 // it joins to, is absent exactly when its parents are the root documents).
+//
+// A knn search on a vector inside nested objects evaluates each of its
+// filters at the level of the fields the filter reads and joins it down to
+// the vector's documents (joinToNestedLevel): a filter on the vector's own
+// level as it is, one on an ancestor level (the root included) through a
+// ToChildBlockJoinQuery from that level, one mixing levels clause by
+// clause, and any other one from the level the search diversifies by.
+
+use std::collections::BTreeSet;
 
 use core_codec_lucene::search::Query;
 
@@ -143,6 +153,186 @@ fn field_might_match_non_nested_docs(field: &str, nested_path: &str, types: &Fie
     true
 }
 
+/// The path ESToParentBlockJoinQuery records: the level its parents are
+/// documents of (the nested query's nearest ancestor, None: the root).
+fn block_join_level(parents: &Query) -> Option<String> {
+    match parents {
+        Query::Term { field, term } if field == NESTED_PATH => Some(String::from_utf8_lossy(term).into_owned()),
+        _ => None,
+    }
+}
+
+/// The fields a query reads, as QueryVisitor.acceptField meets them.
+fn query_fields(q: &Query, out: &mut Vec<String>) {
+    match q {
+        Query::Term { field, .. }
+        | Query::TermWithStates { field, .. }
+        | Query::LongRange { field, .. }
+        | Query::IntRange { field, .. }
+        | Query::PointRange { field, .. }
+        | Query::RangeField { field, .. }
+        | Query::PointSet { field, .. }
+        | Query::Phrase { field, .. }
+        | Query::Synonym { field, .. }
+        | Query::MultiPhrase { field, .. }
+        | Query::TermSet { field, .. }
+        | Query::FieldExists { field }
+        | Query::Automaton { field, .. }
+        | Query::DocValues { field, .. }
+        | Query::SortedNumericRange { field, .. }
+        | Query::Intervals { field, .. }
+        | Query::MultiTerm { field, .. } => out.push(field.clone()),
+        Query::CombinedField { fields, .. } => out.extend(fields.iter().map(|(f, _)| f.clone())),
+        Query::Span { query } => out.extend(query.field().map(str::to_string)),
+        Query::Bool { must, should, must_not, filter, .. } => {
+            for c in must.iter().chain(should).chain(must_not).chain(filter) {
+                query_fields(c, out);
+            }
+        }
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => query_fields(inner, out),
+        Query::DisMax { disjuncts, .. } => disjuncts.iter().for_each(|d| query_fields(d, out)),
+        Query::ToParentBlockJoin { child, .. } => query_fields(child, out),
+        // ToChildBlockJoinQuery, KnnScoreDocQuery and the match-all and
+        // match-none queries visit as leaves without a field; a query the
+        // search rewrites first is not looked into
+        Query::ToChildBlockJoin { .. }
+        | Query::DocScores(_)
+        | Query::MatchAll
+        | Query::MatchNone
+        | Query::Rewrite(_)
+        | Query::Custom(_) => {}
+    }
+}
+
+/// NestedHelper.nestedLevels: the nested levels of the fields a query
+/// reads (None: the root), a nested query's block join counting as the
+/// level it joins to without its inner query. Metadata and unmapped fields
+/// have no level, nor fields also indexed at an ancestor level (under a
+/// nested object included in its parent or the root). A query the search
+/// rewrites against the index first (query_string, multi_match,
+/// combined_fields, ...) cannot be looked into here: Err.
+fn nested_levels(q: &Query, types: &FieldTypes, levels: &mut BTreeSet<Option<String>>) -> Result<(), ()> {
+    let add_field = |field: &str, levels: &mut BTreeSet<Option<String>>| {
+        if field.starts_with('_') || !types.is_field_mapped(field) {
+            return;
+        }
+        let level = types.nested_parent(field);
+        let mut path = level;
+        while let Some(p) = path {
+            if types.nested(p).is_some_and(|n| n.include_in_parent || n.include_in_root) {
+                return;
+            }
+            path = types.nested_parent(p);
+        }
+        levels.insert(level.map(str::to_string));
+    };
+    match q {
+        // TermQuery.visit: the field, then its terms (an exists query on a
+        // field without doc values or norms is a term of _field_names)
+        Query::Term { field, term } | Query::TermWithStates { field, term, .. } => {
+            add_field(field, levels);
+            if field == "_field_names" {
+                add_field(&String::from_utf8_lossy(term), levels);
+            }
+        }
+        Query::Bool { must, should, must_not, filter, .. } => {
+            for c in must.iter().chain(should).chain(must_not).chain(filter) {
+                nested_levels(c, types, levels)?;
+            }
+        }
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => nested_levels(inner, types, levels)?,
+        Query::DisMax { disjuncts, .. } => {
+            for d in disjuncts {
+                nested_levels(d, types, levels)?;
+            }
+        }
+        Query::ToParentBlockJoin { parents, .. } => {
+            levels.insert(block_join_level(parents));
+        }
+        Query::Custom(_) | Query::Rewrite(_) => return Err(()),
+        other => {
+            let mut fields = Vec::new();
+            query_fields(other, &mut fields);
+            for f in &fields {
+                add_field(f, levels);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// NestedHelper.joinDownFrom: the filter's documents at `level` (None:
+/// the root), joined down to their nested documents.
+fn join_down_from(filter: Query, level: Option<&str>) -> Query {
+    let level_filter = match level {
+        None => non_nested_filter(),
+        Some(path) => nested_type_filter(path),
+    };
+    Query::ToChildBlockJoin { parent: Box::new(filtered(filter, level_filter.clone())), parents: Box::new(level_filter) }
+}
+
+/// NestedHelper.joinToNestedLevel: a filter of a knn search on a vector at
+/// `nested_path`, made to select the vector's documents; a filter of no
+/// known level is joined down from `unknown_level_parent` (None: the root).
+/// Err: the filter holds a query whose fields are known only once it is
+/// rewritten against the index.
+pub fn join_to_nested_level(
+    filter: Query,
+    nested_path: &str,
+    unknown_level_parent: Option<&str>,
+    types: &FieldTypes,
+) -> Result<Query, ()> {
+    let mut levels = BTreeSet::new();
+    nested_levels(&filter, types, &mut levels)?;
+    if levels.len() == 1 {
+        // a single level: the documents to select, or an ancestor to join
+        // down from
+        let level = levels.into_iter().next().expect("one level");
+        if level.as_deref() == Some(nested_path) {
+            return Ok(filter);
+        }
+        let is_ancestor = level.as_ref().is_none_or(|l| nested_path.starts_with(&format!("{l}.")));
+        if is_ancestor {
+            return Ok(join_down_from(filter, level.as_deref()));
+        }
+    } else if levels.len() > 1 {
+        // several levels: each clause on its own
+        let join = |q: Query| join_to_nested_level(q, nested_path, unknown_level_parent, types);
+        match filter {
+            Query::Bool { must, should, must_not, filter, minimum_should_match } => {
+                let all = |clauses: Vec<Query>| clauses.into_iter().map(join).collect::<Result<Vec<_>, ()>>();
+                return Ok(Query::Bool {
+                    must: all(must)?,
+                    should: all(should)?,
+                    must_not: all(must_not)?,
+                    filter: all(filter)?,
+                    minimum_should_match,
+                });
+            }
+            Query::DisMax { disjuncts, tie_breaker } => {
+                let disjuncts = disjuncts.into_iter().map(join).collect::<Result<_, ()>>()?;
+                return Ok(Query::DisMax { disjuncts, tie_breaker });
+            }
+            Query::ConstantScore(inner) => return Ok(Query::ConstantScore(Box::new(join(*inner)?))),
+            Query::Boost { query, boost } => return Ok(Query::Boost { query: Box::new(join(*query)?), boost }),
+            other => {
+                return Ok(if might_match_non_nested_docs(&other, nested_path, types) {
+                    join_down_from(other, unknown_level_parent)
+                } else {
+                    other
+                });
+            }
+        }
+    }
+    // an unknown level, a level below or beside the vector's, or several
+    // levels in a query that cannot be split
+    Ok(if might_match_non_nested_docs(&filter, nested_path, types) {
+        join_down_from(filter, unknown_level_parent)
+    } else {
+        filter
+    })
+}
+
 /// DefaultSearchContext.buildFilteredQuery: the query with, as FILTER
 /// clauses, the non-nested filter (when the index has nested objects and
 /// both the query and the alias filter might match nested documents) and
@@ -199,5 +389,54 @@ mod tests {
             build_filtered_query(Query::MatchAll, None, &types),
             Query::Bool { must: vec![Query::MatchAll], should: vec![], must_not: vec![], filter: vec![non_nested_filter()], minimum_should_match: 0 }
         );
+    }
+
+    #[test]
+    fn knn_filters_join_to_the_vector_level() {
+        let m = kinds_from_mapping(&json!({"_doc": {"properties": {
+            "k": {"type": "keyword"},
+            "c": {"type": "nested", "properties": {
+                "k": {"type": "keyword"},
+                "p": {"type": "nested", "properties": {"k": {"type": "keyword"}}}
+            }}
+        }}}));
+        let types = FieldTypes::Mapping(&m);
+        let term = |f: &str| Query::Term { field: f.into(), term: b"x".to_vec() };
+        let down = |q: Query, level: Option<&str>| {
+            let level_filter = level.map_or_else(non_nested_filter, nested_type_filter);
+            Query::ToChildBlockJoin { parent: Box::new(filtered(q, level_filter.clone())), parents: Box::new(level_filter) }
+        };
+        let join = |q: Query| join_to_nested_level(q, "c.p", Some("c"), &types).unwrap();
+        // the vector's own level
+        assert_eq!(join(term("c.p.k")), term("c.p.k"));
+        // ancestors: the root and the chapter level
+        assert_eq!(join(term("k")), down(term("k"), None));
+        assert_eq!(join(term("c.k")), down(term("c.k"), Some("c")));
+        // no level (unmapped): joined from the parent level, the query
+        // might match other documents
+        assert_eq!(join(Query::MatchAll), down(Query::MatchAll, Some("c")));
+        // several levels: clause by clause
+        let mixed = Query::Bool {
+            must: vec![],
+            should: vec![term("k"), term("c.p.k")],
+            must_not: vec![],
+            filter: vec![],
+            minimum_should_match: 0,
+        };
+        let joined = Query::Bool {
+            must: vec![],
+            should: vec![down(term("k"), None), term("c.p.k")],
+            must_not: vec![],
+            filter: vec![],
+            minimum_should_match: 0,
+        };
+        assert_eq!(join(mixed), joined);
+        // a nested query counts as the level it joins to
+        let nested = Query::ToParentBlockJoin {
+            child: Box::new(term("c.p.k")),
+            parents: Box::new(nested_type_filter("c")),
+            score_mode: core_codec_lucene::search::ScoreMode::Max,
+        };
+        assert_eq!(join(nested.clone()), down(nested, Some("c")));
     }
 }

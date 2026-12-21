@@ -436,7 +436,7 @@ impl FieldTypes<'_> {
 
     /// SearchExecutionContext.isFieldMapped
     pub fn is_field_mapped(&self, field: &str) -> bool {
-        self.mapped(field).is_some()
+        self.mapped(field).is_some() || self.flattened_key(field).is_some()
     }
 
     /// NestedLookup != NestedLookup.EMPTY
@@ -1059,7 +1059,22 @@ pub(crate) fn named(cx: &mut Cx, qname: &str, name: Option<String>, q: Query) ->
 }
 
 pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0, inner_hits: Vec::new() })
+    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new() })
+}
+
+/// A query built in a nested scope (the paths of the nested queries around
+/// it, innermost last), as a knn query's filters are built.
+pub fn parse_query_scoped(v: &Value, types: &FieldTypes, scope: &[String]) -> Result<Query, DslError> {
+    let mut cx = Cx {
+        knn: None,
+        nested_scope: scope.to_vec(),
+        named: None,
+        depth: 0,
+        clauses: 0,
+        inner_hits: Vec::new(),
+        knn_scopes: Vec::new(),
+    };
+    parse_query_in(v, types, &mut cx)
 }
 
 /// An alias filter. Its names are accepted and dropped:
@@ -1070,7 +1085,7 @@ pub fn parse_alias_filter(v: &Value, types: &FieldTypes) -> Result<Query, DslErr
     parse_query_in(
         v,
         types,
-        &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new() },
+        &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new() },
     )
 }
 
@@ -1091,6 +1106,9 @@ pub(crate) struct Cx {
     /// on (bool, constant_score, dis_max, and a nested query with inner
     /// hits of its own, whose children they become)
     inner_hits: Vec<crate::inner_hits::InnerHitDef>,
+    /// the nested scope of each knn query met (NestedScope when
+    /// KnnVectorQueryBuilder.doToQuery runs), in the order counted
+    knn_scopes: Vec<Vec<String>>,
 }
 
 /// indices.query.bool.max_nested_depth's default (SearchModule): a node
@@ -1217,6 +1235,9 @@ pub struct SearchQuery {
     pub named: Vec<(String, Query)>,
     /// the inner hits definitions extractInnerHits reaches
     pub inner_hits: Vec<crate::inner_hits::InnerHitDef>,
+    /// each knn query's nested scope: the paths of the nested queries it
+    /// sits in, innermost last
+    pub knn_scopes: Vec<Vec<String>>,
 }
 
 /// A search's query, whose knn queries the caller builds against each
@@ -1226,13 +1247,14 @@ pub struct SearchQuery {
 /// name are refused.
 pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<SearchQuery, DslError> {
     let mut cx =
-        Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new() };
+        Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new() };
     let query = parse_query_in(v, types, &mut cx)?;
     Ok(SearchQuery {
         query,
         knn_count: cx.knn.expect("counting"),
         named: cx.named.expect("collecting"),
         inner_hits: cx.inner_hits,
+        knn_scopes: cx.knn_scopes,
     })
 }
 
@@ -1804,6 +1826,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             Some(count) => {
                 *count += 1;
                 let q = Query::Rewrite(*count - 1);
+                cx.knn_scopes.push(cx.nested_scope.clone());
                 // KnnVectorQueryBuilder's name (a string; any other value
                 // fails its parse, which the caller runs)
                 let name = body.get("_name").and_then(Value::as_str).map(str::to_string);
@@ -1837,7 +1860,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
 /// InnerHitBuilder.fromXContent (its ObjectParser): the fields this node
 /// serves read here, the fetch options kept for the search to parse
 /// (their parsers read located nodes), the others refused.
-fn parse_inner_hit_builder(v: &Value) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
+pub(crate) fn parse_inner_hit_builder(v: &Value) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
     const SERVED: &[&str] = &[
         "name", "ignore_unmapped", "from", "size", "explain", "version", "seq_no_primary_term", "track_scores",
         "stored_fields", "docvalue_fields", "fields", "_source",

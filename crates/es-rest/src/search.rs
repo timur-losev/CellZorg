@@ -453,9 +453,6 @@ impl Target<'_> {
         if o.seq_no_primary_term {
             return refuse("seq_no_primary_term");
         }
-        if holds_knn(&def.query) {
-            return Err(EsException::not_supported("the inner hits of a nested query holding a knn query are not supported yet"));
-        }
         let node = |v: &Value| -> Result<JNode, EsException> {
             let bytes = serde_json::to_vec(v).map_err(internal)?;
             body_node(&bytes).map_err(dsl_exception)
@@ -613,6 +610,13 @@ struct Translated {
     inner_hits: Vec<InnerHitPlan>,
     /// NestedLookup.getNestedParent of each nested path of the mapping
     nested_parents: HashMap<String, Option<String>>,
+    /// the knn queries as the inner hits rewrite them (exact), with their
+    /// boost, by the number their Query::Rewrite carries (the query's,
+    /// then the knn section's); built with inner hits only
+    knn_exact: Vec<(KnnPlan, f32)>,
+    /// the number of knn queries in the query (the section's entries
+    /// number on from it)
+    knn_in_query: usize,
 }
 
 /// One inner hits definition as an index runs it
@@ -718,7 +722,18 @@ impl Translated {
             .enumerate()
             .map(|(i, (_, _, boost))| crate::knn::doc_scores(reader, &knn_hits[i][shard], *boost))
             .collect();
-        clauses.extend(section.iter().cloned());
+        // SearchDfsQueryThenFetchAsyncAction: an entry on a vector inside
+        // nested objects as a nested query of score mode max (its child
+        // filtered by the path: mightMatchNonNestedDocs of a
+        // KnnScoreDocQuery); its name stays on the knn query
+        clauses.extend(section.iter().enumerate().map(|(i, q)| match crate::knn::nested_path(&self.knn[i].0) {
+            Some(path) => Query::ToParentBlockJoin {
+                child: Box::new(crate::nested_helper::filtered(q.clone(), crate::nested_helper::nested_type_filter(path))),
+                parents: Box::new(crate::nested_helper::non_nested_filter()),
+                score_mode: core_codec_lucene::search::ScoreMode::Max,
+            },
+            None => q.clone(),
+        }));
         let combined = match clauses.len() {
             0 => Query::MatchAll,
             1 => clauses.pop().expect("one"),
@@ -780,6 +795,20 @@ fn holds_knn(q: &Query) -> bool {
         Query::DisMax { disjuncts, .. } => disjuncts.iter().any(holds_knn),
         Query::ToParentBlockJoin { child, .. } => holds_knn(child),
         _ => false,
+    }
+}
+
+/// The numbers of the knn queries (Query::Rewrite(i)) a query holds.
+fn knn_numbers(q: &Query, out: &mut Vec<usize>) {
+    match q {
+        Query::Rewrite(i) => out.push(*i),
+        Query::Bool { must, should, must_not, filter, .. } => {
+            must.iter().chain(should).chain(must_not).chain(filter).for_each(|c| knn_numbers(c, out))
+        }
+        Query::ConstantScore(q) | Query::Boost { query: q, .. } => knn_numbers(q, out),
+        Query::DisMax { disjuncts, .. } => disjuncts.iter().for_each(|c| knn_numbers(c, out)),
+        Query::ToParentBlockJoin { child, .. } => knn_numbers(child, out),
+        _ => {}
     }
 }
 
@@ -913,7 +942,7 @@ impl ShardRequest {
         let (mapping, uuid) = (target.mapping(), target.uuid());
         let plan = |request: &KnnRequest, k: i32, num_candidates: i32| {
             let filter = alias_filter.as_ref();
-            crate::knn::translate(request, k, num_candidates, mapping.as_deref(), &types, filter, &target.name, &uuid)
+            crate::knn::translate(request, k, num_candidates, mapping.as_deref(), &types, filter, &target.name, &uuid, false)
         };
         let knn_query = |request: &KnnRequest| -> Result<(KnnPlan, f32), EsException> {
             let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
@@ -979,13 +1008,37 @@ impl ShardRequest {
         // query, then built
         let mut inner_hits = Vec::new();
         let mut nested_parents = HashMap::new();
-        if let (MainQuery::Dsl(_, _, _, defs), true) = (&parsed.main, parsed.has_query && self.is_search) {
-            if let Some(name) = crate::inner_hits::duplicate_name(defs) {
+        let mut knn_exact = Vec::new();
+        // the knn queries of the query, then the section's entries, as the
+        // inner hits' queries number them (Query::Rewrite)
+        let query_knn: Vec<&KnnRequest> = match &parsed.main {
+            MainQuery::Dsl(_, nested, _, _) => nested.iter().collect(),
+            MainQuery::Knn(request) => vec![request],
+        };
+        let mut defs: Vec<crate::inner_hits::InnerHitDef> = match (&parsed.main, parsed.has_query) {
+            (MainQuery::Dsl(_, _, _, defs), true) => defs.clone(),
+            _ => Vec::new(),
+        };
+        // SearchDfsQueryThenFetchAsyncAction: an entry on a vector inside
+        // nested objects becomes a nested query carrying its inner_hits
+        for (j, (search, (plan, _, _))) in parsed.knn.iter().zip(&knn).enumerate() {
+            if let (Some(options), Some(path)) = (&search.request.inner_hit, crate::knn::nested_path(plan)) {
+                defs.push(crate::inner_hits::InnerHitDef {
+                    name: options.name.clone().unwrap_or_else(|| path.to_string()),
+                    path: path.to_string(),
+                    query: Query::Rewrite(query_knn.len() + j),
+                    options: options.clone(),
+                    children: Vec::new(),
+                });
+            }
+        }
+        if !defs.is_empty() && self.is_search {
+            if let Some(name) = crate::inner_hits::duplicate_name(&defs) {
                 return Err(EsException::illegal_argument(format!("[inner_hits] already contains an entry for key [{name}]")));
             }
             let max_window = target.setting_limit("index.max_inner_result_window");
             let mut next_id = 0;
-            for def in defs {
+            for def in &defs {
                 inner_hits.push(target.inner_hit_plan(def, max_window, &kinds, &mut next_id)?);
             }
             if let Some(mapping) = mapping.as_deref() {
@@ -993,6 +1046,13 @@ impl ShardRequest {
                     let parent = mapping.nested_parent(&path).map(str::to_string);
                     nested_parents.insert(path, parent);
                 }
+            }
+            // InnerHitsRewriteContext: each knn query scored exactly
+            let section = parsed.knn.iter().map(|search| &search.request);
+            for request in query_knn.iter().copied().chain(section) {
+                let (m, name) = (mapping.as_deref(), &target.name);
+                let plan = crate::knn::translate(request, 0, 0, m, &types, None, name, &uuid, true)?;
+                knn_exact.push((plan, request.boost));
             }
         }
         Ok(Translated {
@@ -1010,6 +1070,8 @@ impl ShardRequest {
             highlight,
             inner_hits,
             nested_parents,
+            knn_in_query: query_knn.len(),
+            knn_exact,
         })
     }
 
@@ -1575,6 +1637,9 @@ impl Node {
                 let result = &mut results[i];
                 let inner = InnerHitsCx {
                     plans: &translated.inner_hits,
+                    knn_exact: &translated.knn_exact,
+                    knn_in_query: translated.knn_in_query,
+                    named_defs: &translated.named,
                     nested_parents: &translated.nested_parents,
                     named: &result.named,
                     named_scores: named_queries_score,
@@ -2101,6 +2166,11 @@ fn fetch_hit(
 /// the response's options.
 struct InnerHitsCx<'a> {
     plans: &'a [InnerHitPlan],
+    knn_exact: &'a [(KnnPlan, f32)],
+    knn_in_query: usize,
+    /// the named queries as the query registered them (knn queries
+    /// unresolved)
+    named_defs: &'a [(String, Named)],
     nested_parents: &'a HashMap<String, Option<String>>,
     named: &'a [(String, Vec<std::collections::BTreeMap<i32, f32>>)],
     named_scores: bool,
@@ -2116,6 +2186,9 @@ struct InnerHitsState {
     scores: HashMap<(usize, usize), Vec<std::collections::BTreeMap<i32, f32>>>,
     nested: HashMap<(usize, usize), Option<es_data::vector_value::NestedDocs>>,
     leaves: HashMap<(usize, usize, usize), LeafFetch>,
+    /// the named queries of the inner hits per shard, where a knn query
+    /// is the exact query the inner hits rewrite it to
+    named: HashMap<usize, Vec<(String, Vec<std::collections::BTreeMap<i32, f32>>)>>,
 }
 
 /// The hit whose inner hits are rendered: its segment and document there,
@@ -2162,7 +2235,20 @@ fn render_inner_hits(
             out.push(',');
         }
         if !state.scores.contains_key(&(shard, plan.id)) {
-            let scores = scores_by_leaf(reader, &plan.query, ES_DEFAULT_SIMILARITY).map_err(search_failure(&plan.query))?;
+            // the knn queries it holds, each the exact query on the shard
+            let query = if holds_knn(&plan.query) {
+                let mut used = Vec::new();
+                knn_numbers(&plan.query, &mut used);
+                let mut exact = vec![Query::MatchNone; cx.knn_exact.len()];
+                for i in used {
+                    let (exact_plan, boost) = &cx.knn_exact[i];
+                    exact[i] = crate::knn::exact_shard_query(exact_plan, reader, *boost)?;
+                }
+                substitute_knn(&plan.query, &exact)
+            } else {
+                plan.query.clone()
+            };
+            let scores = scores_by_leaf(reader, &query, ES_DEFAULT_SIMILARITY).map_err(search_failure(&query))?;
             state.scores.insert((shard, plan.id), scores);
         }
         if !state.nested.contains_key(&(shard, parent.leaf)) {
@@ -2284,7 +2370,46 @@ fn fetch_nested_hit(
         crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, cx.serialized), &mut one);
     }
     let global = reader.leaves[leaf_idx].doc_base + doc as i32;
-    if let Some(matched) = matched_queries_in(cx.named, &reader.leaves, global, cx.named_scores) {
+    // InnerHitSubContext: the named queries of the inner hits' query, a
+    // knn query among them rewritten to its exact query (with the name
+    // and the boost it carries)
+    let with_knn = |n: &Named| match n {
+        Named::Query(q) => holds_knn(q),
+        Named::Section(_) => true,
+    };
+    let named: &[(String, Vec<std::collections::BTreeMap<i32, f32>>)] = if cx.named_defs.iter().any(|(_, n)| with_knn(n)) {
+        if !state.named.contains_key(&shard) {
+            let mut scores = Vec::with_capacity(cx.named_defs.len());
+            for (i, (name, def)) in cx.named_defs.iter().enumerate() {
+                let exact = |i: usize, reader: &mut IndexReader| {
+                    let (exact_plan, boost) = &cx.knn_exact[i];
+                    crate::knn::exact_shard_query(exact_plan, reader, *boost)
+                };
+                let q = match def {
+                    Named::Query(q) if holds_knn(q) => {
+                        let mut used = Vec::new();
+                        knn_numbers(q, &mut used);
+                        let mut inner = vec![Query::MatchNone; cx.knn_exact.len()];
+                        for k in used {
+                            inner[k] = exact(k, reader)?;
+                        }
+                        substitute_knn(q, &inner)
+                    }
+                    Named::Section(j) => exact(cx.knn_in_query + j, reader)?,
+                    Named::Query(_) => {
+                        scores.push(cx.named[i].clone());
+                        continue;
+                    }
+                };
+                scores.push((name.clone(), scores_by_leaf(reader, &q, ES_DEFAULT_SIMILARITY).map_err(search_failure(&q))?));
+            }
+            state.named.insert(shard, scores);
+        }
+        &state.named[&shard]
+    } else {
+        cx.named
+    };
+    if let Some(matched) = matched_queries_in(named, &reader.leaves, global, cx.named_scores) {
         one.push(',');
         one.push_str(&matched);
     }
@@ -2574,7 +2699,11 @@ fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsExce
             let mut bodies = Vec::with_capacity(parsed.knn_count);
             nested_knn_bodies(node, &mut bodies);
             assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
-            let nested = bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
+            let mut nested: Vec<KnnRequest> =
+                bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
+            for (request, scope) in nested.iter_mut().zip(parsed.knn_scopes) {
+                request.nested_scope = scope;
+            }
             MainQuery::Dsl(parsed.query, nested, parsed.named, parsed.inner_hits)
         }
     })
