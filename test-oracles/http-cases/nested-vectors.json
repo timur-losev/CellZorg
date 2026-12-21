@@ -1,0 +1,768 @@
+[
+ {
+  "method": "DELETE",
+  "path": "zz-nested-vec",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-vec",
+  "body": {
+   "mappings": {
+    "properties": {
+     "name": {
+      "type": "keyword"
+     },
+     "top": {
+      "type": "dense_vector",
+      "dims": 2,
+      "similarity": "l2_norm"
+     },
+     "nested": {
+      "type": "nested",
+      "properties": {
+       "pid": {
+        "type": "keyword"
+       },
+       "num": {
+        "type": "integer"
+       },
+       "vector": {
+        "type": "dense_vector",
+        "dims": 3,
+        "similarity": "l2_norm"
+       },
+       "bytes": {
+        "type": "dense_vector",
+        "dims": 2,
+        "element_type": "byte",
+        "similarity": "l2_norm"
+       },
+       "raw": {
+        "type": "dense_vector",
+        "dims": 2,
+        "index": false
+       },
+       "inner": {
+        "type": "nested",
+        "properties": {
+         "t": {
+          "type": "keyword"
+         },
+         "v": {
+          "type": "dense_vector",
+          "dims": 2,
+          "index": false
+         }
+        }
+       }
+      }
+     },
+     "obj": {
+      "properties": {
+       "n2": {
+        "type": "nested",
+        "properties": {
+         "k": {
+          "type": "keyword"
+         },
+         "w": {
+          "type": "dense_vector",
+          "dims": 2,
+          "similarity": "cosine"
+         }
+        }
+       }
+      }
+     },
+     "nested2": {
+      "type": "nested",
+      "properties": {
+       "key": {
+        "type": "keyword"
+       },
+       "value": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-vec/_doc/1",
+  "body": {
+   "name": "a",
+   "top": [
+    1,
+    2
+   ],
+   "nested": [
+    {
+     "pid": "0",
+     "num": 3,
+     "vector": [
+      1,
+      2,
+      3
+     ],
+     "inner": [
+      {
+       "t": "x",
+       "v": [
+        5,
+        6
+       ]
+      },
+      {
+       "t": "y"
+      },
+      {
+       "v": [
+        7,
+        8
+       ]
+      }
+     ]
+    },
+    {
+     "pid": "1",
+     "bytes": [
+      1,
+      -2
+     ]
+    },
+    {
+     "pid": "2",
+     "vector": [
+      4.5,
+      5,
+      6
+     ]
+    },
+    {
+     "pid": "3",
+     "raw": [
+      0.25,
+      0.5
+     ]
+    }
+   ],
+   "obj": {
+    "n2": [
+     {
+      "k": "v1",
+      "w": [
+       3,
+       4
+      ]
+     },
+     {
+      "k": "v2"
+     }
+    ]
+   },
+   "nested2": [
+    {
+     "key": "c",
+     "value": "d"
+    }
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-vec/_doc/2",
+  "body": {
+   "name": "b",
+   "nested": {
+    "pid": "9",
+    "vector": [
+     9,
+     8,
+     7
+    ]
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-vec/_doc/3",
+  "body": {
+   "name": "c",
+   "nested": [],
+   "obj": {
+    "n2": {
+     "k": "solo",
+     "w": [
+      0,
+      2
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-nested-vec/_doc/4",
+  "body": {
+   "vector_free": true,
+   "nested": [
+    {
+     "pid": "x"
+    },
+    {
+     "pid": "y",
+     "num": [
+      1,
+      2
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/2?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/3?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/4?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1"
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/2?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/2"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/3?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/3"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/4?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/4"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_source/1?_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_includes=nested.vector"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_includes=nested.*&_source_exclude_vectors=false"
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_excludes=nested.inner&_source_exclude_vectors=false"
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_mget",
+  "body": {
+   "docs": [
+    {
+     "_id": "1",
+     "_source": {
+      "exclude_vectors": false
+     }
+    },
+    {
+     "_id": "2"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": {
+    "exclude_vectors": false
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": [
+    "nested.vector",
+    "obj"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "*"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "*"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested.*"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested.*"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested.pid",
+    "name"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested.pid",
+    "name"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested.inner.t"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested.inner.t"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested.vector",
+    "nested.raw",
+    "nested.bytes"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested.vector",
+    "nested.raw",
+    "nested.bytes"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested.inner.*",
+    "obj.*"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested.inner.*",
+    "obj.*"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "obj.n2.k"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "obj.n2.k"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested2.*",
+    "nested.num"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested2.*",
+    "nested.num"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    {
+     "field": "nested.num"
+    },
+    "nested.pid"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    {
+     "field": "nested.num"
+    },
+    "nested.pid"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": false,
+   "fields": [
+    "nested.inner"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "fields": [
+    "nested.inner"
+   ]
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_update/1",
+  "body": {
+   "doc": {
+    "name": "a2"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_exclude_vectors=false"
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-nested-vec/_doc/1?_source_exclude_vectors=false"
+ },
+ {
+  "method": "POST",
+  "path": "zz-nested-vec/_search",
+  "body": {
+   "sort": [
+    "name"
+   ],
+   "_source": {
+    "exclude_vectors": false
+   },
+   "query": {
+    "nested": {
+     "path": "nested",
+     "query": {
+      "term": {
+       "nested.pid": "2"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-nested-vec",
+  "compare": false
+ }
+]

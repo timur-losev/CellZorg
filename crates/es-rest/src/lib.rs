@@ -50,6 +50,7 @@ pub mod get_field_mapping;
 pub mod get_index;
 pub use es_index::glob;
 pub mod health;
+pub mod inner_hits;
 pub(crate) mod highlight;
 pub(crate) mod jdk_break;
 pub mod http;

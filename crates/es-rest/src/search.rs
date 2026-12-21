@@ -420,6 +420,86 @@ impl Target<'_> {
         Ok(FetchPlan { loader, source_phase, fields, synthetic, doc_fields, no_metadata, synthetic_id })
     }
 
+    /// An index setting among the search limits (its default for an index
+    /// served from a directory).
+    fn setting_limit(&self, key: &str) -> i64 {
+        match &self.source {
+            Resolved::Managed(svc) => search_limit(&|k: &str| svc.setting_text(k), key),
+            Resolved::Static(_) => search_limit(&|_: &str| None, key),
+        }
+    }
+
+    /// InnerHitContextBuilder.build / setupInnerHitsContext for one
+    /// definition (and its children) on this index: the window checked,
+    /// its fetch options parsed and planned.
+    fn inner_hit_plan(
+        &self,
+        def: &crate::inner_hits::InnerHitDef,
+        max_window: i64,
+        kinds: &Kinds,
+        next_id: &mut usize,
+    ) -> Result<InnerHitPlan, EsException> {
+        crate::inner_hits::check_window(def, max_window)?;
+        let o = &def.options;
+        let refuse = |option: &str| {
+            Err(EsException::not_supported(format!("the [{option}] option of inner hits is not supported yet")))
+        };
+        if o.explain {
+            return refuse("explain");
+        }
+        if o.version {
+            return refuse("version");
+        }
+        if o.seq_no_primary_term {
+            return refuse("seq_no_primary_term");
+        }
+        if holds_knn(&def.query) {
+            return Err(EsException::not_supported("the inner hits of a nested query holding a knn query are not supported yet"));
+        }
+        let node = |v: &Value| -> Result<JNode, EsException> {
+            let bytes = serde_json::to_vec(v).map_err(internal)?;
+            body_node(&bytes).map_err(dsl_exception)
+        };
+        let source = match &o.source {
+            Some(v) => Some(FetchSourceContext::from_xcontent(&node(v)?)?),
+            None => None,
+        };
+        let fields = match &o.fields {
+            Some(v) => Some(crate::fetch_fields::parse_field_list("fields", &node(v)?)?),
+            None => None,
+        };
+        let stored_fields = match &o.stored_fields {
+            Some(v) => Some(StoredFieldsContext::from_xcontent(&node(v)?)?),
+            None => None,
+        };
+        let docvalue_fields = match &o.docvalue_fields {
+            Some(v) => Some(crate::fetch_fields::parse_field_list("docvalue_fields", &node(v)?)?),
+            None => None,
+        };
+        // FetchDocValuesContext: the doc-value fields resolved and counted
+        if let (Some(fields), Some(mapping)) = (&docvalue_fields, self.mapping()) {
+            let count = crate::fetch_doc_fields::resolve_doc_values(&mapping, fields).len();
+            crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
+        }
+        let fetch = self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref())?;
+        let id = *next_id;
+        *next_id += 1;
+        let mut children = Vec::with_capacity(def.children.len());
+        for c in &def.children {
+            children.push(self.inner_hit_plan(c, max_window, kinds, next_id)?);
+        }
+        Ok(InnerHitPlan {
+            name: def.name.clone(),
+            path: def.path.clone(),
+            query: def.query.clone(),
+            from: def.options.from as usize,
+            size: def.options.size as usize,
+            fetch,
+            children,
+            id,
+        })
+    }
+
     /// The field types the queries and aggregations over this index see.
 
     fn kinds(&self) -> Result<Kinds, EsException> {
@@ -529,6 +609,24 @@ struct Translated {
     limits: Limits,
     /// SearchHighlightContext (the highlight section built on the index)
     highlight: Option<crate::highlight::HighlightContext>,
+    /// the inner hits of the query's nested queries (InnerHitsContext)
+    inner_hits: Vec<InnerHitPlan>,
+    /// NestedLookup.getNestedParent of each nested path of the mapping
+    nested_parents: HashMap<String, Option<String>>,
+}
+
+/// One inner hits definition as an index runs it
+/// (NestedInnerHitSubContext).
+struct InnerHitPlan {
+    name: String,
+    path: String,
+    query: Query,
+    from: usize,
+    size: usize,
+    fetch: FetchPlan,
+    children: Vec<InnerHitPlan>,
+    /// the plan's number within the index's definitions
+    id: usize,
 }
 
 /// A named query: one built from the request's query (its knn queries
@@ -672,6 +770,19 @@ impl Translated {
     }
 }
 
+/// The query holds a knn query (Query::Rewrite(i)), where substitute_knn
+/// would replace one.
+fn holds_knn(q: &Query) -> bool {
+    match q {
+        Query::Rewrite(_) => true,
+        Query::Bool { must, should, must_not, filter, .. } => must.iter().chain(should).chain(must_not).chain(filter).any(holds_knn),
+        Query::ConstantScore(q) | Query::Boost { query: q, .. } => holds_knn(q),
+        Query::DisMax { disjuncts, .. } => disjuncts.iter().any(holds_knn),
+        Query::ToParentBlockJoin { child, .. } => holds_knn(child),
+        _ => false,
+    }
+}
+
 /// A query with its knn queries (Query::Rewrite(i)) replaced by what they
 /// rewrite to on the shard.
 fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
@@ -811,12 +922,12 @@ impl ShardRequest {
         let mut named: Vec<(String, Named)> = Vec::new();
         let main = match &parsed.main {
             // a bool of one knn clause, which Lucene rewrites to the clause
-            MainQuery::Dsl(Query::Rewrite(0), nested, names) if parsed.has_query && nested.len() == 1 => {
+            MainQuery::Dsl(Query::Rewrite(0), nested, names, _) if parsed.has_query && nested.len() == 1 => {
                 named.extend(names.iter().map(|(n, q)| (n.clone(), Named::Query(q.clone()))));
                 let (plan, boost) = knn_query(&nested[0])?;
                 MainPlan::Knn(plan, boost)
             }
-            MainQuery::Dsl(q, nested, names) if parsed.has_query => {
+            MainQuery::Dsl(q, nested, names, _) if parsed.has_query => {
                 named.extend(names.iter().map(|(n, q)| (n.clone(), Named::Query(q.clone()))));
                 MainPlan::Query(q.clone(), nested.iter().map(knn_query).collect::<Result<_, _>>()?)
             }
@@ -864,6 +975,26 @@ impl ShardRequest {
                  can be set by changing the [{INDEX_MAX_RESULT_WINDOW}] index level setting."
             )));
         }
+        // SearchService.parseSource: the inner hits extracted from the
+        // query, then built
+        let mut inner_hits = Vec::new();
+        let mut nested_parents = HashMap::new();
+        if let (MainQuery::Dsl(_, _, _, defs), true) = (&parsed.main, parsed.has_query && self.is_search) {
+            if let Some(name) = crate::inner_hits::duplicate_name(defs) {
+                return Err(EsException::illegal_argument(format!("[inner_hits] already contains an entry for key [{name}]")));
+            }
+            let max_window = target.setting_limit("index.max_inner_result_window");
+            let mut next_id = 0;
+            for def in defs {
+                inner_hits.push(target.inner_hit_plan(def, max_window, &kinds, &mut next_id)?);
+            }
+            if let Some(mapping) = mapping.as_deref() {
+                for path in mapping.nested_paths() {
+                    let parent = mapping.nested_parent(&path).map(str::to_string);
+                    nested_parents.insert(path, parent);
+                }
+            }
+        }
         Ok(Translated {
             main,
             alias_filter,
@@ -877,6 +1008,8 @@ impl ShardRequest {
             named,
             limits: parsed.limits,
             highlight,
+            inner_hits,
+            nested_parents,
         })
     }
 
@@ -1403,6 +1536,7 @@ impl Node {
             HashMap::new();
         let mut highlight_caches: HashMap<usize, core_codec_lucene::matches::SegmentDocsCache> = HashMap::new();
         let mut hit_json = Vec::new();
+        let mut inner_state = InnerHitsState::default();
         // a search of one shard fetches with its query (SearchService:
         // numberOfShards == 1, never with knn, which forces
         // DFS_QUERY_THEN_FETCH); otherwise the fetch phase runs on its own
@@ -1434,10 +1568,20 @@ impl Node {
                 },
             };
             let cache = highlight_caches.entry(i).or_default();
+            let translated = tr(t);
             let hit = plan.and_then(|plan| {
                 let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref(), serialized };
                 let highlight = highlight?.map(|(p, q)| (p, q, cache));
-                fetch_hit(&mut results[i].reader, &mut stored, i, doc, w.score, extra, index, plan, highlight)
+                let result = &mut results[i];
+                let inner = InnerHitsCx {
+                    plans: &translated.inner_hits,
+                    nested_parents: &translated.nested_parents,
+                    named: &result.named,
+                    named_scores: named_queries_score,
+                    total_as_int: total_hits_as_int,
+                    serialized,
+                };
+                fetch_hit(&mut result.reader, &mut stored, i, doc, w.score, extra, index, plan, highlight, (&inner, &mut inner_state))
             });
             let took = fetch_took[i].unwrap_or_default() + fetch_started.elapsed();
             if hit.is_err() {
@@ -1710,27 +1854,36 @@ struct HitExtras<'a> {
 /// under its name; their names, or an object of their scores with
 /// include_named_queries_score. None when none matches.
 fn matched_queries(result: &ShardResult, doc: i32, with_scores: bool) -> Option<String> {
-    if result.named.is_empty() {
+    matched_queries_in(&result.named, &result.reader.leaves, doc, with_scores)
+}
+
+/// matched_queries over the shard's named queries' scores and leaves.
+fn matched_queries_in(
+    named: &[(String, Vec<std::collections::BTreeMap<i32, f32>>)],
+    leaves: &[core_codec_lucene::reader::Leaf],
+    doc: i32,
+    with_scores: bool,
+) -> Option<String> {
+    if named.is_empty() {
         return None;
     }
-    let leaves = &result.reader.leaves;
     let li = leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
     let local = doc - leaves[li].doc_base;
     // namedQueries: a later query of the same name replaces the earlier
     let mut last: HashMap<&str, usize> = HashMap::new();
-    for (i, (name, _)) in result.named.iter().enumerate() {
+    for (i, (name, _)) in named.iter().enumerate() {
         last.insert(name.as_str(), i);
     }
-    let all = JavaHashSet::from_collection(result.named.iter().map(|(n, _)| n.as_str()));
+    let all = JavaHashSet::from_collection(named.iter().map(|(n, _)| n.as_str()));
     let mut with_scorer = JavaHashSet::new();
     for name in all.iter() {
-        if !result.named[last[name]].1[li].is_empty() {
+        if !named[last[name]].1[li].is_empty() {
             with_scorer.insert(name);
         }
     }
     let matches: Vec<(&str, f32)> = with_scorer
         .iter()
-        .filter_map(|name| result.named[last[name]].1[li].get(&local).map(|score| (name, *score)))
+        .filter_map(|name| named[last[name]].1[li].get(&local).map(|score| (name, *score)))
         .collect();
     if matches.is_empty() {
         return None;
@@ -1744,6 +1897,58 @@ fn matched_queries(result: &ShardResult, doc: i32, with_scores: bool) -> Option<
     })
 }
 
+/// The fetch phase's reads of one segment for one fetch plan: its stored
+/// fields, the _ignored doc values, and what the plan's source loader,
+/// fields and doc-value fields read.
+fn load_leaf(reader: &mut IndexReader, leaf_idx: usize, plan: &FetchPlan) -> Result<LeafFetch, EsException> {
+    let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
+    // the nested documents a vector of a nested object is read from
+    let nested = match plan.loader.has_nested() {
+        true => es_data::vector_value::NestedDocs::load(&mut reader.leaves[leaf_idx].seg).map_err(internal)?,
+        false => None,
+    };
+    let leaf = &reader.leaves[leaf_idx];
+    let docs = leaf.seg.stored_documents().map_err(internal)?;
+    let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
+    let versions = match fields {
+        Some(f) if f.needs_version() => leaf.seg.numeric_dv_by_doc("_version").map_err(internal)?,
+        _ => None,
+    };
+    let time_series = match fields {
+        Some(f) if f.needs_time_series() => Some([
+            leaf.seg.ordinal_dv_by_doc(es_data::document::TSID_FIELD).map_err(internal)?,
+            leaf.seg.ordinal_dv_by_doc(es_data::document::TS_ROUTING_HASH_FIELD).map_err(internal)?,
+        ]),
+        _ => None,
+    };
+    let mut vectors = Vec::new();
+    if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
+        for (name, dv) in loader.patch_fields() {
+            match es_data::vector_value::vectors_by_doc(&leaf.seg, name, dv) {
+                Ok(Some(by_doc)) => vectors.push((name.to_string(), Ok(by_doc))),
+                Ok(None) => {}
+                Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {
+                    return Err(EsException::not_supported(reason))
+                }
+                Err(e) => return Err(internal(e)),
+            }
+        }
+    }
+    let columns = match &plan.synthetic {
+        Some(synthetic) if plan.reads_source() => Some(SegmentColumns::load(synthetic, &leaf.seg).map_err(internal)?),
+        _ => None,
+    };
+    let doc_columns = match &plan.doc_fields {
+        Some(p) => p.load_columns(&leaf.seg)?,
+        None => Vec::new(),
+    };
+    let synthetic_ids = match plan.synthetic_id {
+        true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
+        false => None,
+    };
+    Ok(LeafFetch { docs, ignored, vectors, nested, versions, time_series, columns, doc_columns, synthetic_ids })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_hit(
     reader: &mut IndexReader,
@@ -1755,69 +1960,15 @@ fn fetch_hit(
     index: &str,
     plan: &FetchPlan,
     highlight: Option<(&crate::highlight::HighlightPlan, &crate::highlight::HighlightQuery, &mut SegmentDocsCache)>,
+    (inner, inner_state): (&InnerHitsCx, &mut InnerHitsState),
 ) -> Result<String, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
-    // the nested documents a vector of a nested object is read from
-    let nested = match !stored.contains_key(&(shard, leaf_idx)) && loader.has_nested() {
-        true => es_data::vector_value::NestedDocs::load(&mut reader.leaves[leaf_idx].seg).map_err(internal)?,
-        false => None,
-    };
-    let leaf = &reader.leaves[leaf_idx];
     if !stored.contains_key(&(shard, leaf_idx)) {
-        let docs = leaf.seg.stored_documents().map_err(internal)?;
-        let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
-        let versions = match fields {
-            Some(f) if f.needs_version() => leaf.seg.numeric_dv_by_doc("_version").map_err(internal)?,
-            _ => None,
-        };
-        let time_series = match fields {
-            Some(f) if f.needs_time_series() => Some([
-                leaf.seg.ordinal_dv_by_doc(es_data::document::TSID_FIELD).map_err(internal)?,
-                leaf.seg.ordinal_dv_by_doc(es_data::document::TS_ROUTING_HASH_FIELD).map_err(internal)?,
-            ]),
-            _ => None,
-        };
-        let mut vectors = Vec::new();
-        if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
-            for (name, dv) in loader.patch_fields() {
-                match es_data::vector_value::vectors_by_doc(&leaf.seg, name, dv) {
-                    Ok(Some(by_doc)) => vectors.push((name.to_string(), Ok(by_doc))),
-                    Ok(None) => {}
-                    Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {
-                        return Err(EsException::not_supported(reason))
-                    }
-                    Err(e) => return Err(internal(e)),
-                }
-            }
-        }
-        let columns = match &plan.synthetic {
-            Some(synthetic) if plan.reads_source() => Some(SegmentColumns::load(synthetic, &leaf.seg).map_err(internal)?),
-            _ => None,
-        };
-        let doc_columns = match &plan.doc_fields {
-            Some(p) => p.load_columns(&leaf.seg)?,
-            None => Vec::new(),
-        };
-        let synthetic_ids = match plan.synthetic_id {
-            true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
-            false => None,
-        };
-        stored.insert(
-            (shard, leaf_idx),
-            LeafFetch {
-                docs,
-                ignored,
-                vectors,
-                nested,
-                versions,
-                time_series,
-                columns,
-                doc_columns,
-                synthetic_ids,
-            },
-        );
+        let loaded = load_leaf(reader, leaf_idx, plan)?;
+        stored.insert((shard, leaf_idx), loaded);
     }
+    let leaf = &reader.leaves[leaf_idx];
     let seg_fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
     let local = (doc - leaf.doc_base) as usize;
@@ -1826,8 +1977,9 @@ fn fetch_hit(
     let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
     let mut routing: Option<String> = None;
     let mut loaded: Option<Loaded> = None;
-    // the fields and the highlighters read the source
-    let reads_source = fields.is_some() || highlight.as_ref().is_some_and(|(h, ..)| h.needs_source());
+    // the fields, the highlighters and the inner hits read the source
+    let reads_source =
+        fields.is_some() || highlight.as_ref().is_some_and(|(h, ..)| h.needs_source()) || !inner.plans.is_empty();
     for sf in doc {
         let name = seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
         match (name, &sf.value) {
@@ -1929,6 +2081,217 @@ fn fetch_hit(
         one.push(',');
         one.push_str(matched);
     }
+    // InnerHitsPhase: each definition over the hit's nested documents, the
+    // root's source as this hit loaded it
+    if !inner.plans.is_empty() {
+        let root = match &loaded {
+            Some(l) => Some(from_node(&es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?, false)),
+            None => None,
+        };
+        let parent = NestedParent { leaf: leaf_idx, doc: local, level: None, id: &id, root: root.as_ref() };
+        render_inner_hits(reader, shard, index, &parent, inner.plans, inner, inner_state, &mut one)?;
+    }
+    one.push('}');
+    Ok(one)
+}
+
+/// What the inner hits of a search's hits read beside the hit: the
+/// definitions of the hit's index and its nested paths' parents, the
+/// shard's named queries (MatchedQueriesPhase on the nested hits), and
+/// the response's options.
+struct InnerHitsCx<'a> {
+    plans: &'a [InnerHitPlan],
+    nested_parents: &'a HashMap<String, Option<String>>,
+    named: &'a [(String, Vec<std::collections::BTreeMap<i32, f32>>)],
+    named_scores: bool,
+    total_as_int: bool,
+    serialized: bool,
+}
+
+/// What the inner hits read once per shard: each definition's query
+/// scores, each segment's nested documents, and each definition's reads
+/// of a segment.
+#[derive(Default)]
+struct InnerHitsState {
+    scores: HashMap<(usize, usize), Vec<std::collections::BTreeMap<i32, f32>>>,
+    nested: HashMap<(usize, usize), Option<es_data::vector_value::NestedDocs>>,
+    leaves: HashMap<(usize, usize, usize), LeafFetch>,
+}
+
+/// The hit whose inner hits are rendered: its segment and document there,
+/// its nested level (None: a root document), and the root's _id and
+/// source.
+struct NestedParent<'a> {
+    leaf: usize,
+    doc: usize,
+    level: Option<&'a str>,
+    id: &'a str,
+    root: Option<&'a JavaValue>,
+}
+
+/// InnerHitsPhase.hitExecute: each definition's top docs among the
+/// parent's children (NestedInnerHitSubContext.topDocs), fetched as
+/// nested hits; the definitions in the order of the HashMap holding
+/// their results, by name.
+#[allow(clippy::too_many_arguments)]
+fn render_inner_hits(
+    reader: &mut IndexReader,
+    shard: usize,
+    index: &str,
+    parent: &NestedParent,
+    plans: &[InnerHitPlan],
+    cx: &InnerHitsCx,
+    state: &mut InnerHitsState,
+    out: &mut String,
+) -> Result<(), EsException> {
+    // the definitions iterate as the HashMaps holding them (a default
+    // one), then fill the results' map, sized for them
+    // (Maps.newMapWithExpectedSize)
+    let names: Vec<&str> = plans.iter().map(|p| p.name.as_str()).collect();
+    let capacity = if names.len() < 2 { names.len() + 1 } else { (names.len() as f64 / 0.75 + 1.0) as usize };
+    let mut results = JavaHashSet::with_capacity(capacity);
+    for i in core_codec_lucene::java_hash::hash_map_order(&names) {
+        results.insert(names[i]);
+    }
+    let order: Vec<usize> =
+        results.iter().map(|k| names.iter().position(|n| *n == k).expect("an inserted name")).collect();
+    out.push_str(r#","inner_hits":{"#);
+    for (n, i) in order.into_iter().enumerate() {
+        let plan = &plans[i];
+        if n > 0 {
+            out.push(',');
+        }
+        if !state.scores.contains_key(&(shard, plan.id)) {
+            let scores = scores_by_leaf(reader, &plan.query, ES_DEFAULT_SIMILARITY).map_err(search_failure(&plan.query))?;
+            state.scores.insert((shard, plan.id), scores);
+        }
+        if !state.nested.contains_key(&(shard, parent.leaf)) {
+            let docs = es_data::vector_value::NestedDocs::load(&mut reader.leaves[parent.leaf].seg).map_err(internal)?;
+            state.nested.insert((shard, parent.leaf), docs);
+        }
+        let children = match &state.nested[&(shard, parent.leaf)] {
+            Some(nested) => nested.children(parent.level, parent.doc, &plan.path),
+            None => Vec::new(),
+        };
+        let top = crate::inner_hits::top_docs(&children, &state.scores[&(shard, plan.id)][parent.leaf], plan.from, plan.size);
+        let total = TotalHitsOptions { up_to: TRACK_TOTAL_HITS_ACCURATE, as_int: cx.total_as_int }.render(top.total);
+        out.push_str(&format!(
+            r#"{}:{{"hits":{{{total}"max_score":{},"hits":["#,
+            string(&plan.name),
+            top.max_score.map(java_float).unwrap_or_else(|| "null".into())
+        ));
+        for (h, &(doc, score)) in top.docs.iter().enumerate() {
+            if h > 0 {
+                out.push(',');
+            }
+            let hit = fetch_nested_hit(reader, shard, index, parent, plan, doc, score, cx, state)?;
+            out.push_str(&hit);
+        }
+        out.push_str("]}}");
+    }
+    out.push('}');
+    Ok(())
+}
+
+/// FetchPhase.prepareNestedHitContext, then the fetch sub-phases on a
+/// nested hit: the root's _id, the nested identity, the score, the nested
+/// object's _source (NestedIdentity.extractSource, then FetchSourcePhase:
+/// filtered as wrapped in its path, then unwrapped), the stored and
+/// doc-value fields of the nested document, the fields read from the
+/// wrapped source, the named queries it matches, and its own inner hits.
+#[allow(clippy::too_many_arguments)]
+fn fetch_nested_hit(
+    reader: &mut IndexReader,
+    shard: usize,
+    index: &str,
+    parent: &NestedParent,
+    plan: &InnerHitPlan,
+    doc: usize,
+    score: f32,
+    cx: &InnerHitsCx,
+    state: &mut InnerHitsState,
+) -> Result<String, EsException> {
+    let leaf_idx = parent.leaf;
+    let levels = {
+        let nested = state.nested[&(shard, leaf_idx)].as_ref().expect("children come from nested documents");
+        let parent_of = |p: &str| cx.nested_parents.get(p).cloned().flatten();
+        nested
+            .identity(doc, &parent_of)
+            .ok_or_else(|| internal(format!("no nested identity for document [{doc}] of path [{}]", plan.path)))?
+    };
+    if !state.leaves.contains_key(&(shard, leaf_idx, plan.id)) {
+        let loaded = load_leaf(reader, leaf_idx, &plan.fetch)?;
+        state.leaves.insert((shard, leaf_idx, plan.id), loaded);
+    }
+    let fetch = &state.leaves[&(shard, leaf_idx, plan.id)];
+    let seg_fields = &reader.leaves[leaf_idx].seg.fields;
+    // the root's _id (InnerHitSubContext.getRootId), whatever the stored
+    // fields
+    let mut one = format!(r#"{{"_index":{},"_id":{},"#, string(index), string(parent.id));
+    one.push_str(&crate::inner_hits::identity_json(&levels));
+    one.push_str(&format!(r#","_score":{}"#, java_float(score)));
+    // the wrapped nested source the sub-phases read (Source.empty when the
+    // root has none or the path holds no object)
+    let wrapped = match parent.root {
+        Some(root) => crate::inner_hits::extract_source(root, &levels)?,
+        None => None,
+    };
+    let empty = || JavaValue::Map(JMap { entries: Vec::new(), hashed: false });
+    let render = |v: &JavaValue| {
+        let mut text = String::new();
+        crate::update::write_value(v, &mut text);
+        text
+    };
+    let source = match (&plan.fetch.source_phase, parent.root) {
+        (SourcePhase::Skip, _) | (_, None) => None,
+        (SourcePhase::Empty, _) => Some("{}".to_string()),
+        (SourcePhase::Raw, _) => Some(match &wrapped {
+            Some(w) => crate::inner_hits::extract_nested(w, &levels).map_or_else(|| "{}".to_string(), render),
+            None => "{}".to_string(),
+        }),
+        (SourcePhase::Filter(f), _) => {
+            let wrapped_text = render(wrapped.as_ref().unwrap_or(&empty()));
+            let filtered = f.filter_map_bytes(wrapped_text.as_bytes())?;
+            let filtered = from_node(&es_data::json::parse(&filtered).map_err(|e| internal(e.message))?, false);
+            Some(crate::inner_hits::extract_nested(&filtered, &levels).map_or_else(|| "{}".to_string(), render))
+        }
+    };
+    if let Some(src) = source {
+        one.push_str(r#","_source":"#);
+        one.push_str(&src);
+    }
+    let stored = &fetch.docs[doc];
+    let early = match &plan.fetch.doc_fields {
+        Some(p) => {
+            let values: Vec<(&str, &StoredValue)> = stored
+                .iter()
+                .filter_map(|sf| seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| (f.name.as_str(), &sf.value)))
+                .collect();
+            p.fetch(&values, &fetch.doc_columns, doc)?
+        }
+        None => Vec::new(),
+    };
+    let fetched = match &plan.fetch.fields {
+        Some(fetcher) => {
+            let map = wrapped.clone().unwrap_or_else(empty);
+            let version = fetch.versions.as_ref().and_then(|v| v[doc].first().copied());
+            let hit = HitData { id: parent.id, ignored: &[], version, tsid: None, routing_hash: None };
+            fetcher.fetch(&map, &hit)?
+        }
+        None => Vec::new(),
+    };
+    if !early.is_empty() || !fetched.is_empty() {
+        crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, cx.serialized), &mut one);
+    }
+    let global = reader.leaves[leaf_idx].doc_base + doc as i32;
+    if let Some(matched) = matched_queries_in(cx.named, &reader.leaves, global, cx.named_scores) {
+        one.push(',');
+        one.push_str(&matched);
+    }
+    if !plan.children.is_empty() {
+        let nested = NestedParent { leaf: leaf_idx, doc, level: Some(&plan.path), id: parent.id, root: parent.root };
+        render_inner_hits(reader, shard, index, &nested, &plan.children, cx, state, &mut one)?;
+    }
     one.push('}');
     Ok(one)
 }
@@ -1967,8 +2330,8 @@ impl TotalHitsOptions {
 enum MainQuery {
     /// the body's or the URL's query (match_all when neither gives one),
     /// with the knn queries inside it (Query::Rewrite(i) stands for the
-    /// i-th) and its named queries
-    Dsl(Query, Vec<KnnRequest>, Vec<(String, Query)>),
+    /// i-th), its named queries and its inner hits
+    Dsl(Query, Vec<KnnRequest>, Vec<(String, Query)>, Vec<crate::inner_hits::InnerHitDef>),
     /// a knn query as the whole of the body's query
     Knn(KnnRequest),
 }
@@ -2160,7 +2523,7 @@ fn parse_request(
     let mut has_query = main.is_some();
     if let Some(v) = q {
         let query = dsl::parse_query(&serde_json::json!({ "query_string": v }), types).map_err(dsl_exception)?;
-        main = Some(MainQuery::Dsl(query, Vec::new(), Vec::new()));
+        main = Some(MainQuery::Dsl(query, Vec::new(), Vec::new(), Vec::new()));
         has_query = true;
     }
     // URL parameters take precedence over the body; the URL's sort
@@ -2180,7 +2543,7 @@ fn parse_request(
     }
     let request_size = size_param.or(body_size);
     Ok(Parsed {
-        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new(), Vec::new())),
+        main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new(), Vec::new(), Vec::new())),
         has_query,
         size: request_size.map_or(10, |n| n as usize),
         from: from_param.or(body_from).map_or(0, |n| n as usize),
@@ -2212,7 +2575,7 @@ fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsExce
             nested_knn_bodies(node, &mut bodies);
             assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
             let nested = bodies.into_iter().map(crate::knn::parse_nested_query).collect::<Result<_, _>>()?;
-            MainQuery::Dsl(parsed.query, nested, parsed.named)
+            MainQuery::Dsl(parsed.query, nested, parsed.named, parsed.inner_hits)
         }
     })
 }

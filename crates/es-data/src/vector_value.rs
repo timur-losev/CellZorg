@@ -14,6 +14,9 @@
 //     computeSquaredMagnitude, createByteBuffer, writeValues, readValue,
 //     syntheticVectorsLoader, IndexedSyntheticFieldLoader.docValuesLoader / copyVectorAsList)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DecodedVector.java
+//   server/src/main/java/org/elasticsearch/search/NestedDocuments.java (loadNestedIdentity)
+//   server/src/main/java/org/elasticsearch/index/query/NestedQueryBuilder.java (NestedInnerHitSubContext.topDocs:
+//     the children of one parent)
 //   server/src/main/java/org/elasticsearch/search/vectors/VectorData.java (asFloatVector, asByteVector)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java
 //     (wrapSyntheticVectorsLoader, collectChildren)
@@ -785,11 +788,49 @@ impl NestedDocs {
         docs
     }
 
-    /// collectChildren: the documents of nested path `path` between the
-    /// previous document of the parent level (the roots, or the nested
-    /// documents of `parent_path`) and `parent`, in order; a child's
-    /// offset is its index in the list.
-    fn children(&self, parent_path: Option<&str>, parent: usize, path: &str) -> Vec<usize> {
+    /// NestedDocuments.loadNestedIdentity: the identity of nested
+    /// document `doc`, outermost first: at each level the path relative
+    /// to its nested parent (`nested_parent`: NestedLookup.getNestedParent)
+    /// and the offset among that path's documents since the previous
+    /// document of the parent level. None for a root document, or one no
+    /// path holds.
+    pub fn identity(&self, doc: usize, nested_parent: &dyn Fn(&str) -> Option<String>) -> Option<Vec<(String, usize)>> {
+        if self.root.get(doc).copied().unwrap_or(true) {
+            return None;
+        }
+        // findObjectPath: the shortest path whose documents hold it
+        let mut path = self.by_path.iter().filter(|(_, bits)| bits[doc]).map(|(p, _)| p).min_by_key(|p| p.len())?.clone();
+        let mut levels = Vec::new();
+        let mut current = doc;
+        loop {
+            let parent = nested_parent(&path);
+            let parents = match &parent {
+                None => &self.root,
+                Some(p) => self.by_path.get(p)?,
+            };
+            let kids = self.by_path.get(&path)?;
+            let start = (0..current).rev().find(|&d| parents[d]).map_or(0, |d| d + 1);
+            let offset = (start..current).filter(|&d| kids[d]).count();
+            let relative = match &parent {
+                None => path.clone(),
+                Some(p) => path[p.len() + 1..].to_string(),
+            };
+            levels.push((relative, offset));
+            current = (current..parents.len()).find(|&d| parents[d])?;
+            match parent {
+                None => break,
+                Some(p) => path = p,
+            }
+        }
+        levels.reverse();
+        Some(levels)
+    }
+
+    /// collectChildren (and NestedInnerHitSubContext.topDocs): the documents
+    /// of nested path `path` between the previous document of the parent
+    /// level (the roots, or the nested documents of `parent_path`) and
+    /// `parent`, in order; a child's offset is its index in the list.
+    pub fn children(&self, parent_path: Option<&str>, parent: usize, path: &str) -> Vec<usize> {
         let parents = match parent_path {
             None => Some(&self.root),
             Some(p) => self.by_path.get(p),
@@ -1003,6 +1044,28 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_identities() {
+        // root A: n[0] {i[0], i[1]}, n[1]; root B: n[0] {i[0]}
+        let paths: Vec<Option<String>> = [Some("n.i"), Some("n.i"), Some("n"), Some("n"), None, Some("n.i"), Some("n"), None]
+            .iter()
+            .map(|p| p.map(str::to_string))
+            .collect();
+        let nested = NestedDocs::of_block(&paths);
+        let parent = |p: &str| (p == "n.i").then(|| "n".to_string());
+        let id = |d: usize| nested.identity(d, &parent);
+        let lv = |l: &[(&str, usize)]| Some(l.iter().map(|(p, o)| (p.to_string(), *o)).collect::<Vec<_>>());
+        assert_eq!(id(1), lv(&[("n", 0), ("i", 1)]));
+        assert_eq!(id(3), lv(&[("n", 1)]));
+        assert_eq!(id(5), lv(&[("n", 0), ("i", 0)]));
+        assert_eq!(id(6), lv(&[("n", 0)]));
+        assert_eq!(id(4), None);
+        assert_eq!(nested.children(None, 4, "n"), vec![2, 3]);
+        assert_eq!(nested.children(None, 7, "n.i"), vec![5]);
+        assert_eq!(nested.children(Some("n"), 2, "n.i"), vec![0, 1]);
+        assert_eq!(nested.children(Some("n"), 3, "n.i"), Vec::<usize>::new());
+    }
 
     #[test]
     fn nested_vectors_carry_their_offsets() {

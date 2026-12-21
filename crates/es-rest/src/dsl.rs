@@ -15,6 +15,8 @@
 //   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java
 //     (toQuery: "failed to create query")
 //   server/src/main/java/org/elasticsearch/index/query/support/NestedScope.java (nearestAncestorOf)
+//   server/src/main/java/org/elasticsearch/index/query/InnerHitBuilder.java (PARSER, setFrom, setSize)
+//   server/src/main/java/org/elasticsearch/index/query/InnerHitContextBuilder.java (extractInnerHits)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery,
 //     termsQuery, defaultTermsQuery)
@@ -1057,7 +1059,7 @@ pub(crate) fn named(cx: &mut Cx, qname: &str, name: Option<String>, q: Query) ->
 }
 
 pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0 })
+    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0, inner_hits: Vec::new() })
 }
 
 /// An alias filter. Its names are accepted and dropped:
@@ -1065,7 +1067,11 @@ pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
 /// ParsedQuery copied the named queries, so they never reach
 /// matched_queries.
 pub fn parse_alias_filter(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0 })
+    parse_query_in(
+        v,
+        types,
+        &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new() },
+    )
 }
 
 /// What translating a query carries from one clause to the next: the knn
@@ -1080,6 +1086,11 @@ pub(crate) struct Cx {
     named: Option<Vec<(String, Query)>>,
     depth: usize,
     clauses: usize,
+    /// InnerHitContextBuilder.extractInnerHits: the inner hits of the
+    /// nested queries met so far that the query builders above them pass
+    /// on (bool, constant_score, dis_max, and a nested query with inner
+    /// hits of its own, whose children they become)
+    inner_hits: Vec<crate::inner_hits::InnerHitDef>,
 }
 
 /// indices.query.bool.max_nested_depth's default (SearchModule): a node
@@ -1197,13 +1208,15 @@ fn failed_to_parse_field(parser: &str, field: &str, e: DslError) -> DslError {
 }
 
 /// A search's query as parse_search_query translates it: the query, the
-/// number of knn queries in it, and its named queries in the order they
-/// were built.
+/// number of knn queries in it, its named queries in the order they were
+/// built, and its inner hits.
 #[derive(Debug)]
 pub struct SearchQuery {
     pub query: Query,
     pub knn_count: usize,
     pub named: Vec<(String, Query)>,
+    /// the inner hits definitions extractInnerHits reaches
+    pub inner_hits: Vec<crate::inner_hits::InnerHitDef>,
 }
 
 /// A search's query, whose knn queries the caller builds against each
@@ -1212,9 +1225,15 @@ pub struct SearchQuery {
 /// Elsewhere (alias filters, a knn query's own filters) a knn query and a
 /// name are refused.
 pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<SearchQuery, DslError> {
-    let mut cx = Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0 };
+    let mut cx =
+        Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new() };
     let query = parse_query_in(v, types, &mut cx)?;
-    Ok(SearchQuery { query, knn_count: cx.knn.expect("counting"), named: cx.named.expect("collecting") })
+    Ok(SearchQuery {
+        query,
+        knn_count: cx.knn.expect("counting"),
+        named: cx.named.expect("collecting"),
+        inner_hits: cx.inner_hits,
+    })
 }
 
 thread_local! {
@@ -1696,6 +1715,11 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             let mut adjust_pure_negative = true;
             let mut unbuilt: Option<DslError> = None;
             let mut query_name = None;
+            // BoolQueryBuilder.extractInnerHitBuilders: the inner hits of
+            // the filter clauses, then the must, then the should ones
+            // (none of must_not)
+            let outer_inner_hits = std::mem::take(&mut cx.inner_hits);
+            let mut clause_inner_hits: [Vec<crate::inner_hits::InnerHitDef>; 3] = Default::default();
             for (key, v) in o {
                 let field = |e: DslError| failed_to_parse_field("bool", key, e);
                 let clauses = match key.as_str() {
@@ -1734,7 +1758,15 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     _ => &[],
                 };
                 for q in one {
-                    match parse_query_in(q, types, cx) {
+                    let parsed = parse_query_in(q, types, cx);
+                    let found = std::mem::take(&mut cx.inner_hits);
+                    match key.as_str() {
+                        "filter" => clause_inner_hits[0].extend(found),
+                        "must" => clause_inner_hits[1].extend(found),
+                        "should" => clause_inner_hits[2].extend(found),
+                        _ => {}
+                    }
+                    match parsed {
                         Ok(q) => clauses.push(q),
                         Err(e) if is_parse_failure(&e) => return Err(field(e)),
                         Err(e) => {
@@ -1746,6 +1778,8 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             if let Some(e) = unbuilt {
                 return Err(e);
             }
+            cx.inner_hits = outer_inner_hits;
+            cx.inner_hits.extend(clause_inner_hits.into_iter().flatten());
             let name = query_name;
             let q = bool_query(must, should, must_not, filter, minimum_should_match.as_deref(), adjust_pure_negative)?;
             named(cx, "bool", name, Query::boosted(q, boost))
@@ -1800,6 +1834,99 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
     }
 }
 
+/// InnerHitBuilder.fromXContent (its ObjectParser): the fields this node
+/// serves read here, the fetch options kept for the search to parse
+/// (their parsers read located nodes), the others refused.
+fn parse_inner_hit_builder(v: &Value) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
+    const SERVED: &[&str] = &[
+        "name", "ignore_unmapped", "from", "size", "explain", "version", "seq_no_primary_term", "track_scores",
+        "stored_fields", "docvalue_fields", "fields", "_source",
+    ];
+    const UNSERVED: &[&str] = &["script_fields", "sort", "highlight", "collapse"];
+    const P: &str = "inner_hits";
+    let obj = v.as_object().expect("an object");
+    let mut o = crate::inner_hits::InnerHitOptions::default();
+    for (key, v) in obj {
+        if !SERVED.contains(&key.as_str()) {
+            check_keys(P, &serde_json::Map::from_iter([(key.clone(), v.clone())]), KeyStyle::ObjectParser, SERVED, UNSERVED)?;
+        }
+        let field = |e: DslError| failed_to_parse_field(P, key, e);
+        let int = |v: &Value| -> Result<i32, DslError> {
+            check_value_type_int(P, key, v)?;
+            crate::simple_query_string::int_param(P, v).map_err(field)
+        };
+        let boolean = |v: &Value| -> Result<bool, DslError> {
+            check_value_type(P, key, ValueType::Boolean, v)?;
+            crate::simple_query_string::bool_param(P, key, v).map_err(field)
+        };
+        match key.as_str() {
+            "name" => {
+                check_value_type(P, key, ValueType::String, v)?;
+                o.name = v.as_str().map(str::to_string);
+            }
+            // the nested query's own ignore_unmapped replaces it
+            "ignore_unmapped" => {
+                boolean(v)?;
+            }
+            "from" => {
+                let n = int(v)?;
+                if n < 0 {
+                    return Err(field(err("illegal_argument_exception", "illegal from value, at least 0 or higher")));
+                }
+                o.from = n;
+            }
+            "size" => {
+                let n = int(v)?;
+                if n < 0 {
+                    return Err(field(err("illegal_argument_exception", "illegal size value, at least 0 or higher")));
+                }
+                o.size = n;
+            }
+            "explain" => o.explain = boolean(v)?,
+            "version" => o.version = boolean(v)?,
+            "seq_no_primary_term" => o.seq_no_primary_term = boolean(v)?,
+            "track_scores" => o.track_scores = boolean(v)?,
+            "stored_fields" => {
+                check_value_type(P, key, ValueType::StringArray, v)?;
+                o.stored_fields = Some(v.clone());
+            }
+            "docvalue_fields" | "fields" => {
+                if !matches!(v, Value::Object(_) | Value::Array(_)) {
+                    return Err(err(
+                        "x_content_parse_exception",
+                        format!("[{P}] {key} doesn't support values of type: {}", crate::match_builders::token_name(v)),
+                    ));
+                }
+                let list = match v {
+                    Value::Object(_) => Value::Array(vec![v.clone()]),
+                    _ => v.clone(),
+                };
+                if key == "fields" {
+                    o.fields = Some(list);
+                } else {
+                    o.docvalue_fields = Some(list);
+                }
+            }
+            "_source" => {
+                if matches!(v, Value::Number(_) | Value::Null) {
+                    return Err(err(
+                        "x_content_parse_exception",
+                        format!("[{P}] _source doesn't support values of type: {}", crate::match_builders::token_name(v)),
+                    ));
+                }
+                o.source = Some(v.clone());
+            }
+            _ => unreachable!("checked"),
+        }
+    }
+    Ok(o)
+}
+
+/// ObjectParser.ValueType.INT: a number or a string.
+fn check_value_type_int(parser: &str, field: &str, v: &Value) -> Result<(), DslError> {
+    check_value_type(parser, field, ValueType::Float, v)
+}
+
 /// NestedQueryBuilder.fromXContent, then toQuery: the inner query (built
 /// with the path as the current nested level) joined to the parents of
 /// the path's documents: the nearest enclosing nested query's path that
@@ -1816,11 +1943,12 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
     let mut ignore_unmapped = false;
     let mut boost = 1.0f32;
     let mut query_name = None;
+    let mut inner_hit: Option<crate::inner_hits::InnerHitOptions> = None;
     for (key, v) in obj {
         match v {
             Value::Object(_) => match key.as_str() {
                 "query" => query = Some(v),
-                "inner_hits" => return Err(unsupported("[nested] option [inner_hits] is not supported yet")),
+                "inner_hits" => inner_hit = Some(parse_inner_hit_builder(v)?),
                 other => return Err(err("parsing_exception", format!("[nested] query does not support [{other}]"))),
             },
             Value::Array(_) => {
@@ -1864,16 +1992,31 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
     };
     // NestedScope.nearestAncestorOf, taken before the path becomes the level
     let ancestor = cx.nested_scope.iter().rev().find(|level| path.starts_with(&format!("{level}."))).cloned();
+    // the inner hits under the query: this one's children, or lost when
+    // it has none (NestedQueryBuilder.extractInnerHitBuilders)
+    let outer_inner_hits = std::mem::take(&mut cx.inner_hits);
     cx.nested_scope.push(path.clone());
     let inner = parse_query_in(query, types, cx);
     cx.nested_scope.pop();
+    let children = std::mem::replace(&mut cx.inner_hits, outer_inner_hits);
     let inner = inner?;
     check_boost("nested", body, boost)?;
     if types.nested(&path).is_none() {
         if ignore_unmapped {
+            // NestedInnerHitContextBuilder.doBuild: no nested mapper, its
+            // inner hits ignored as unmapped
             return named(cx, "nested", query_name, Query::MatchNone);
         }
         return Err(err("query_shard_exception", format!("[nested] failed to find nested object under path [{path}]")));
+    }
+    if let Some(options) = inner_hit {
+        cx.inner_hits.push(crate::inner_hits::InnerHitDef {
+            name: options.name.clone().unwrap_or_else(|| path.clone()),
+            path: path.clone(),
+            query: inner.clone(),
+            options,
+            children,
+        });
     }
     let parents = match &ancestor {
         None => crate::nested_helper::non_nested_filter(),
