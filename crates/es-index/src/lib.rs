@@ -17,6 +17,7 @@ pub mod engine;
 pub mod errors;
 pub mod fielddata;
 pub mod gateway;
+pub mod global_state_restore;
 pub use es_data::glob;
 pub mod index_sort;
 pub mod index_templates;

@@ -91,7 +91,7 @@ const STATIC_NODE_SETTINGS: [&str; 4] = ["node.name", "cluster.name", "path.data
 const NODE_ATTR_PREFIX: &str = "node.attr.";
 
 /// AbstractScopedSettings.ARCHIVED_SETTINGS_PREFIX
-const ARCHIVED_SETTINGS_PREFIX: &str = "archived.";
+pub(crate) const ARCHIVED_SETTINGS_PREFIX: &str = "archived.";
 
 /// Flat settings keys in sorted (TreeMap) order.
 pub type FlatSettings = BTreeMap<String, SettingValue>;
@@ -131,7 +131,7 @@ fn parse_positive_time(text: &str, key: &str) -> Result<i64, EsException> {
 }
 
 /// Setting.get over a modelled setting's text (Setting.validateWithoutDependencies).
-fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
+pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
         MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS => parse_bool_setting(text).map(|_| ()),
@@ -228,7 +228,7 @@ impl ClusterSettings {
     /// AbstractScopedSettings.validateUpdate over the merged settings: the
     /// update consumers' validators, here SearchService.validateKeepAlives
     /// (the values render as their TimeValues do).
-    fn validate_update(&self) -> Result<(), EsException> {
+    pub(crate) fn validate_update(&self) -> Result<(), EsException> {
         if self.default_keep_alive_ms() > self.max_keep_alive_ms() {
             let render = |key: &str| {
                 let text = self.keep_alive_text(key);

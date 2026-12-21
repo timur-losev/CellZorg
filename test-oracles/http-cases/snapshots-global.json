@@ -1,0 +1,890 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-gx",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gxr",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gxs",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gxt",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-git1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-git2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-gct1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-gct2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-glt1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-glt2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "persistent": {
+    "search.default_keep_alive": null,
+    "cluster.max_shards_per_node": null
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-gl",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-gl",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-glloc"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-gct1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 2
+    },
+    "mappings": {
+     "properties": {
+      "a": {
+       "type": "keyword"
+      }
+     }
+    }
+   },
+   "version": 3,
+   "_meta": {
+    "k": "v"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-git1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "index_patterns": [
+    "zz-gi*"
+   ],
+   "composed_of": [
+    "zz-gct1"
+   ],
+   "priority": 7,
+   "template": {
+    "aliases": {
+     "zz-gial": {}
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-glt1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "index_patterns": [
+    "zz-gl*"
+   ],
+   "order": 3,
+   "settings": {
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "b": {
+      "type": "long"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "persistent": {
+    "search.default_keep_alive": "3m"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gx",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-gx/_doc/1?refresh=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "f": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-gl/zz-gs1?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "include_global_state": true,
+   "feature_states": [
+    "none"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-gl/zz-gs2?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "include_global_state": false
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-gct2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 3
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-git2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "index_patterns": [
+    "zz-gj*"
+   ],
+   "composed_of": [
+    "zz-gct2"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-gct1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 4
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-glt1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "index_patterns": [
+    "zz-gl*"
+   ],
+   "order": 9
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_template/zz-glt2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "index_patterns": [
+    "zz-gm*"
+   ],
+   "order": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "persistent": {
+    "search.default_keep_alive": "4m",
+    "cluster.max_shards_per_node": 2000
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-gl/zz-gs2/_restore?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "include_global_state": true,
+   "rename_pattern": "zz-gx",
+   "rename_replacement": "zz-gxr"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-gl/zz-gs1/_restore?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "include_global_state": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_component_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_index_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-gl/zz-gs1/_restore?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "include_global_state": true,
+   "rename_pattern": "zz-gx",
+   "rename_replacement": "zz-gxr"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_component_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_index_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gxr/_count",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gi1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "settings": {
+    "number_of_replicas": 0
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gi1/_settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gi1/_mapping",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gi1/_alias",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gi1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-gl1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/zz-gl1/_mapping",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gl1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-gct2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 5
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_index_template/zz-git2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "index_patterns": [
+    "zz-gj*"
+   ],
+   "composed_of": [
+    "zz-gct2"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.max_shards_per_node": 1500
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-gl/zz-gs1/_restore?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-nomatch*",
+   "include_global_state": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_component_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_index_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_component_template/zz-gct2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "template": {
+    "settings": {
+     "number_of_shards": 5
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-gl/zz-gs1/_restore?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "include_global_state": false,
+   "rename_pattern": "zz-gx",
+   "rename_replacement": "zz-gxs"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_component_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-gl/zz-gs1/_restore?wait_for_completion=true",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "indices": "zz-gx",
+   "rename_pattern": "zz-gx",
+   "rename_replacement": "zz-gxt"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_component_template/zz-g*",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gx",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gxr",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gxs",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-gxt",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-git1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_index_template/zz-git2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-gct1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_component_template/zz-gct2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-glt1",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_template/zz-glt2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "body": {
+   "persistent": {
+    "search.default_keep_alive": null,
+    "cluster.max_shards_per_node": null
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-gl/zz-gs1,zz-gs2",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-gl",
+  "mask": [
+   "\"uuid\" ?: ?\"[^\"]*\"",
+   "\"(created|modified)_date_millis\":\\d+",
+   "(gs\\d)/[A-Za-z0-9_-]{22}"
+  ],
+  "compare": false
+ }
+]

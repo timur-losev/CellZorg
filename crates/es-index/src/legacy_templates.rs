@@ -231,7 +231,7 @@ impl GatewayState {
     }
 
     /// The legacy templates written back in name order (DIVERGENCES D-0017).
-    fn store_legacy_templates(&mut self, mut entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
+    pub(crate) fn store_legacy_templates(&mut self, mut entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         self.set_project_field(TEMPLATES_FIELD, SmileValue::Object(entries)).map_err(|e| EsException::internal(e.to_string()))
     }

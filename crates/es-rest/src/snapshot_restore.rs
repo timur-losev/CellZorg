@@ -9,6 +9,7 @@
 //   action/admin/cluster/snapshots/restore/TransportRestoreSnapshotAction.java
 //   action/admin/cluster/snapshots/restore/RestoreSnapshotResponse.java
 //   snapshots/RestoreInfo.java
+//   repositories/blobstore/BlobStoreRepository.java (getSnapshotGlobalMetadata)
 //   snapshots/RestoreService.java (restoreSnapshot, startRestore,
 //     validateSnapshotRestorable, getFeatureStatesToRestore,
 //     getDataStreamsToRestore, renamedIndices, renameIndex, safeRenameIndex,
@@ -28,8 +29,13 @@
 // snapshot's files, then recover as in Elasticsearch (a new history, an
 // empty translog). The restore runs to completion before the answer.
 //
+// With the global state, the persistent settings, legacy templates and
+// component and composable index templates are restored after the
+// indices (es-index global_state_restore).
+//
 // Not supported yet, each an explicit feature_not_supported: restoring
-// the global state, feature states (system indices) or data streams,
+// the global state of a snapshot holding customs this node does not model,
+// feature states (system indices) or data streams,
 // restoring over an open index, a partial restore of an index with failed
 // shards, and searchable snapshot indices.
 
@@ -39,7 +45,8 @@ use std::path::Path;
 
 use core_codec_lucene::java_hash::JavaHashSet;
 use es_codec::index_metadata::{IndexMetadata, IndexState, SettingValue};
-use es_index::blob_store_format::{deserialize, INDEX_METADATA_CODEC, SNAPSHOT_CODEC};
+use es_index::blob_store_format::{deserialize, deserialize_tree, GLOBAL_METADATA_CODEC, INDEX_METADATA_CODEC, SNAPSHOT_CODEC};
+use es_index::global_state_restore::{global_state_from_snapshot, GlobalStateToRestore};
 use es_index::errors::{repository, EsException};
 use es_index::recovery_state::SnapshotSource;
 use es_index::repository_data::{RepositoryData, SnapshotId};
@@ -462,6 +469,15 @@ pub(crate) fn snapshot_index_metadata(repo: &FsRepository, data: &RepositoryData
     IndexMetadata::from_snapshot_document(&body).map_err(|e| failed(e.to_string()))
 }
 
+/// BlobStoreRepository.getSnapshotGlobalMetadata: the snapshot's global
+/// metadata, read for restoring
+fn snapshot_global_state(repo: &FsRepository, id: &SnapshotId) -> Result<GlobalStateToRestore, EsException> {
+    let failed = |e: String| repository(Some(&repo.name), &format!("failed to read global metadata for {id}: {e}"), None);
+    let blob = fs::read(repo.root.join(format!("meta-{}.dat", id.uuid))).map_err(blob_io(repo, "failed to read global metadata"))?;
+    let doc = deserialize_tree(GLOBAL_METADATA_CODEC, &blob).map_err(|e| failed(format!("{e:?}")))?;
+    global_state_from_snapshot(&doc)
+}
+
 /// RestoreService.updateIndexSettings
 fn update_index_settings(
     repository: &str,
@@ -592,13 +608,14 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
         .ok_or_else(|| restore_exception(&request.repository, &request.snapshot, "snapshot does not exist"))?;
     let info = repo.snapshot_info(&id)?;
     validate_snapshot_restorable(request, &id, &info)?;
-    // getSnapshotGlobalMetadata: the global state is not restored here
-    if request.include_global_state {
-        return Err(EsException::not_supported(format!(
-            "[{}:{}] restoring the global state of a snapshot is not supported yet",
-            request.repository, request.snapshot
-        )));
-    }
+    // getSnapshotGlobalMetadata: the global state to restore, read (and
+    // checked against what this node can restore) before anything changes
+    let global_state = if request.include_global_state {
+        node.indices_service()?.check_global_state_restorable()?;
+        Some(snapshot_global_state(&repo, &id)?)
+    } else {
+        None
+    };
     let request_indices: Vec<String> = if request.indices.is_empty() { vec!["*".to_string()] } else { request.indices.clone() };
     // getFeatureStatesToRestore
     let feature_states = feature_states_to_restore(request, &id, &info)?;
@@ -764,6 +781,10 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
     };
     if !targets.is_empty() {
         indices_service.restore_indices(targets, &mut fill)?;
+    }
+    // applyGlobalStateRestore
+    if let Some(state) = &global_state {
+        indices_service.restore_global_state(state)?;
     }
     Ok(RestoreInfo {
         snapshot: id.name.clone(),

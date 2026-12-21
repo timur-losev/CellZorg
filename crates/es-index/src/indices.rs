@@ -1311,7 +1311,7 @@ pub struct IndicesService {
     pub(crate) gateway: Mutex<GatewayState>,
     /// the metadata's cluster settings (the persistent ones are the
     /// gateway's too); written under the gateway lock
-    cluster_settings: RwLock<ClusterSettings>,
+    pub(crate) cluster_settings: RwLock<ClusterSettings>,
     /// the counters of the copies closed on this node (IndicesService's
     /// OldShardsStats index event listener)
     old_shards_stats: Mutex<OldShardsStats>,

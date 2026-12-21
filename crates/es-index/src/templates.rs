@@ -574,6 +574,20 @@ impl GatewayState {
     }
 
     /// ProjectMetadata.Builder.put: `new HashMap<>(existing)`, then put.
+    /// ProjectMetadata.Builder.removeCustom of a template map custom:
+    /// none left, its order a fresh map's.
+    pub(crate) fn remove_template_custom(&mut self, custom: &str) -> Result<(), crate::engine::BoxErr> {
+        if let SmileValue::Object(fields) = self.project_mut()? {
+            fields.retain(|(k, _)| k != custom);
+        }
+        if custom == COMPONENT_TEMPLATE_CUSTOM {
+            self.component_order = JavaHashSet::new();
+        } else {
+            self.index_template_order = JavaHashSet::new();
+        }
+        Ok(())
+    }
+
     pub(crate) fn put_template_entry(&mut self, custom: &str, name: &str, template: SmileValue) -> Result<(), EsException> {
         let mut order = self.template_order(custom).copy_of_map();
         order.insert(name);
@@ -601,7 +615,7 @@ impl GatewayState {
         self.store_template_entries(custom, order, entries)
     }
 
-    fn store_template_entries(&mut self, custom: &str, order: JavaHashSet, entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
+    pub(crate) fn store_template_entries(&mut self, custom: &str, order: JavaHashSet, entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
         let mut ordered = Vec::with_capacity(entries.len());
         for k in order.iter() {
             let v = entries.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).expect("ordered names are the entries");
