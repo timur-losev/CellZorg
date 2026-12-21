@@ -171,7 +171,7 @@ fn iae(reason: impl Into<String>) -> DslError {
 }
 
 /// A setter's IllegalArgumentException under ObjectParser's field failure.
-fn setter_failure(ty: &str, field: &str, reason: impl Into<String>) -> DslError {
+pub(super) fn setter_failure(ty: &str, field: &str, reason: impl Into<String>) -> DslError {
     field_failure(ty, field, vec![("illegal_argument_exception", reason.into())])
 }
 
@@ -184,7 +184,7 @@ fn numeric_length(ty: &str, field: &str, text: &str) -> Result<(), DslError> {
     Ok(())
 }
 
-fn string_value<'v>(ty: &str, field: &str, v: &'v Value) -> Result<&'v str, DslError> {
+pub(super) fn string_value<'v>(ty: &str, field: &str, v: &'v Value) -> Result<&'v str, DslError> {
     match v {
         Value::String(s) => Ok(s),
         other => Err(type_failure(ty, field, other)),
@@ -209,7 +209,7 @@ fn double_value(ty: &str, field: &str, v: &Value) -> Result<f64, DslError> {
 
 /// declareBoolean: XContentParser.booleanValue (a string through
 /// Booleans.parseBoolean, an empty one false)
-fn bool_value(ty: &str, field: &str, v: &Value) -> Result<bool, DslError> {
+pub(super) fn bool_value(ty: &str, field: &str, v: &Value) -> Result<bool, DslError> {
     match v {
         Value::Bool(b) => Ok(*b),
         Value::String(s) if s == "true" => Ok(true),
@@ -223,7 +223,7 @@ fn bool_value(ty: &str, field: &str, v: &Value) -> Result<bool, DslError> {
 
 /// declareLong: XContentParser.longValue with coercion (a string through
 /// toLong, a fraction truncated)
-fn long_value(ty: &str, field: &str, v: &Value) -> Result<i64, DslError> {
+pub(super) fn long_value(ty: &str, field: &str, v: &Value) -> Result<i64, DslError> {
     match v {
         Value::Number(n) => {
             let in_range = match n.as_i64() {
@@ -779,7 +779,9 @@ pub(super) fn collect_histogram(
         }
         keyed.push(pairs);
     }
-    let (buckets, _) = terms_buckets(reader, keyed, spec, r, types, usize::MAX, &key_asc())?;
+    let order = key_asc();
+    let thresholds = super::Thresholds { shard_size: usize::MAX, shard_min: 0, order: &order, below_min_uncounted: false };
+    let (buckets, _) = terms_buckets(reader, keyed, Vec::new(), spec, r, types, &thresholds)?;
     // EmptyBucketInfo: buildEmptySubAggregations
     let empty = if min_doc_count == 0 {
         Some(collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?)
