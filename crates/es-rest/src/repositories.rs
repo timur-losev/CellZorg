@@ -63,7 +63,8 @@ use es_codec::settings_tree::flatten;
 use es_index::byte_size::{parse_bytes_size_value, ByteSizeValue, Unit};
 use es_index::errors::{repository, repository_missing, repository_verification, EsException};
 use es_index::repositories_metadata::{RepositoryMetadata, RepositorySettings, EMPTY_REPO_GEN, UNKNOWN_REPO_GEN};
-use es_index::repository_data::RepositoryData;
+use es_index::repository_data::{RepositoryData, SnapshotId};
+use es_index::snapshot_info::SnapshotInfo;
 use es_index::settings::{parse_bool_setting, parse_int_setting};
 use es_index::stats::XContentBuilder;
 use es_index::uuids::random_base64_uuid;
@@ -420,12 +421,40 @@ impl FsRepository {
         let body = fs::read(self.root.join(format!("index-{gen_id}"))).map_err(|e| read(io_cause(e)))?;
         es_index::repository_data::from_json(&body, gen_id).map_err(read)
     }
+
+    /// BlobStoreRepository.getSnapshotInfo: SNAPSHOT_FORMAT read from the
+    /// snap-<uuid>.dat blob.
+    pub(crate) fn snapshot_info(&self, id: &SnapshotId) -> Result<SnapshotInfo, EsException> {
+        use es_index::blob_store_format::{deserialize, BlobFormatError, SNAPSHOT_CODEC};
+        // SnapshotException: "[repo:name/uuid] msg"
+        let failed = |msg: &str, status: u16, error_type: &str, cause: EsException| {
+            EsException::new(error_type, format!("[{}:{}/{}] {msg}", self.name, id.name, id.uuid), status).with_cause(cause)
+        };
+        let path = self.root.join(format!("snap-{}.dat", id.uuid));
+        let blob = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let cause = EsException::java("no_such_file_exception", path.display().to_string());
+                return Err(failed("is missing", 404, "snapshot_missing_exception", cause));
+            }
+            Err(e) => return Err(failed(&format!("failed to get snapshot info{}/{}", id.name, id.uuid), 500, "snapshot_exception", io_cause(e))),
+        };
+        // the blob's own failures are IOExceptions
+        let body = deserialize(SNAPSHOT_CODEC, &blob).map_err(|e| {
+            let cause = match e {
+                BlobFormatError::Corrupt(m) => EsException::new("corrupt_state_exception", m, 500),
+                BlobFormatError::Content(m) => EsException::java("i_o_exception", m),
+            };
+            failed(&format!("failed to get snapshot info{}/{}", id.name, id.uuid), 500, "snapshot_exception", cause)
+        })?;
+        SnapshotInfo::from_xcontent(&body).map_err(|e| failed("Snapshot could not be read", 500, "snapshot_exception", e))
+    }
 }
 
 /// Repository.getRepositoryData through the registered repository: a
 /// writable repository whose generation the cluster state does not know
 /// yet records the generation it found (initializeRepoGenerationTracking).
-fn get_repository_data(node: &Node, meta: &RepositoryMetadata, repo: &FsRepository) -> Result<RepositoryData, EsException> {
+pub(crate) fn get_repository_data(node: &Node, meta: &RepositoryMetadata, repo: &FsRepository) -> Result<RepositoryData, EsException> {
     let data = repo.repository_data()?;
     if meta.generation == UNKNOWN_REPO_GEN && !repo.read_only {
         node.indices_service()?.initialize_repository_generation(&meta.name, data.gen_id)?;
@@ -573,7 +602,7 @@ pub fn put_repository(node: &Node, req: &RestRequest) -> Result<Response, EsExce
 }
 
 /// ResolvedRepositories.isMatchAll
-fn is_match_all(patterns: &[String]) -> bool {
+pub(crate) fn is_match_all(patterns: &[String]) -> bool {
     patterns.is_empty() || (patterns.len() == 1 && (patterns[0].eq_ignore_ascii_case(ALL_PATTERN) || patterns[0] == "*"))
 }
 
@@ -798,20 +827,6 @@ pub(crate) fn render_repositories_stats(b: &mut XContentBuilder, names: &[String
         b.end_object();
     }
     b.end_object();
-}
-
-/// Each snapshot repository the patterns name must be one this node can
-/// list snapshots of: one without any (reading their SnapshotInfo blobs is
-/// not supported yet).
-pub(crate) fn ensure_no_snapshots(node: &Node, repos: &[RepositoryMetadata]) -> Result<(), EsException> {
-    for meta in repos {
-        let repo = create_repository(node, meta)?;
-        let data = get_repository_data(node, meta, &repo)?;
-        if !data.snapshots.is_empty() {
-            return Err(EsException::not_supported(format!("[{}] listing the snapshots of a repository is not supported yet", meta.name)));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

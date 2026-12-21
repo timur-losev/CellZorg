@@ -30,7 +30,7 @@
 use es_index::errors::EsException;
 
 use crate::action::Node;
-use crate::cat::{build_response, cat_request, Table};
+use crate::cat::{build_response, cat_request, Table, Value};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
 use crate::local_node::TRANSPORT_PORT;
@@ -254,8 +254,8 @@ fn snapshots_table(_: &RestRequest) -> Table {
 }
 
 /// RestSnapshotAction: GET /_cat/snapshots[/{repository}]. The snapshots
-/// of the matching repositories; a named repository that is not
-/// registered is missing (404).
+/// of the matching repositories (GET /_snapshot/{repository}/_all); a
+/// named repository that is not registered is missing (404).
 pub fn snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     cat_request(req, snapshots_table, |req| {
         let _master_timeout = req.param_as_time("master_timeout")?;
@@ -263,19 +263,41 @@ pub fn snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsException
             None => vec![crate::repositories::ALL_PATTERN.to_string()],
             Some(value) => split_string_by_comma(&value),
         };
-        let _ignore_unavailable = req.param_as_bool("ignore_unavailable", false)?;
+        let mut request = crate::snapshots::GetSnapshotsRequest::new(repositories);
+        request.snapshots = vec![crate::repositories::ALL_PATTERN.to_string()];
+        request.ignore_unavailable = req.param_as_bool("ignore_unavailable", false)?;
         req.finish_prepare()?;
-        // GetSnapshotsRequest.validate: the other checks hold for the
-        // defaults this request keeps
-        if repositories.is_empty() {
-            return Err(EsException::validation(&["repositories are missing".to_string()]));
+        let response = crate::snapshots::get_snapshots(node, &request)?;
+        let mut table = snapshots_table(req);
+        for l in &response.snapshots {
+            let info = &l.info;
+            let state = l.state.unwrap_or(info.state);
+            table.start_row();
+            table.add_cell(info.name.as_str());
+            table.add_cell(l.repository.as_str());
+            table.add_cell(Value::Enum { name: state.name(), ordinal: state.value() as u32 });
+            // TimeUnit.SECONDS.convert: truncated
+            table.add_cell(Value::Long(info.start_time / 1000));
+            table.add_cell(hh_mm_ss(info.start_time));
+            table.add_cell(Value::Long(info.end_time / 1000));
+            table.add_cell(hh_mm_ss(info.end_time));
+            // no snapshot is ever in progress here
+            table.add_cell(Value::millis(info.end_time - info.start_time));
+            table.add_cell(Value::Int(info.indices.len() as i32));
+            table.add_cell(Value::Int(info.successful_shards));
+            table.add_cell(Value::Int(info.failed_shards()));
+            table.add_cell(Value::Int(info.total_shards));
+            table.add_cell(Value::opt_str(info.reason.as_deref()));
+            table.end_row();
         }
-        let found = crate::repositories::resolve_registered(node, &repositories)?;
-        // the repositories' snapshots: an empty repository has none, one
-        // holding snapshots fails (its data is not read yet)
-        crate::repositories::ensure_no_snapshots(node, &found)?;
-        build_response(&snapshots_table(req), req)
+        build_response(&table, req)
     })
+}
+
+/// DateFormatter.forPattern("HH:mm:ss") in UTC
+fn hh_mm_ss(millis: i64) -> String {
+    let secs = millis.div_euclid(1000).rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", secs / 3600, secs % 3600 / 60, secs % 60)
 }
 
 #[cfg(test)]

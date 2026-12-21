@@ -307,7 +307,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.recovery", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
-    "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete",
+    "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -645,6 +645,11 @@ impl Node {
             ("GET", ["_snapshot", repository]) if *repository != "_status" => {
                 bind(r, &[("repository", repository)]);
                 ("snapshot.get_repository", Box::new(|r| crate::repositories::get_repositories(self, r)))
+            }
+            // GET /_snapshot/{repository}/_status is the snapshot status API
+            ("GET", ["_snapshot", repository, snapshot]) if *snapshot != "_status" => {
+                bind(r, &[("repository", repository), ("snapshot", snapshot)]);
+                ("snapshot.get", Box::new(|r| crate::snapshots::get_snapshots_action(self, r)))
             }
             ("DELETE", ["_snapshot", repository]) => {
                 bind(r, &[("repository", repository)]);

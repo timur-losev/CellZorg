@@ -8,6 +8,7 @@ description = "Elasticsearch-compatible shard engine: sequence numbers, versions
 
 [dependencies]
 core-codec-lucene = { path = "../core-codec-lucene" }
+crc32fast = "1"
 es-codec = { path = "../es-codec" }
 es-data = { path = "../es-data" }
 serde_json = { version = "1", features = ["preserve_order"] }

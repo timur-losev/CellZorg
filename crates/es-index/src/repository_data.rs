@@ -78,6 +78,8 @@ const KNOWN_MIN_VERSIONS: [&str; 3] = ["7.12.0", "7.9.0", "7.6.0"];
 const NUMERIC_INDEX_VERSION_MARKER_STRING: &str = "8.11.0";
 /// IndexVersion.fromId(8_11_00_99)
 const NUMERIC_INDEX_VERSION_MARKER: i64 = 8_11_00_99;
+/// IndexVersions.FIRST_DETACHED_INDEX_VERSION
+const FIRST_DETACHED_INDEX_VERSION: i64 = 8_500_000;
 
 impl RepositoryData {
     /// RepositoryData.EMPTY
@@ -97,6 +99,77 @@ impl RepositoryData {
     /// The snapshot of that name.
     pub fn snapshot_named(&self, name: &str) -> Option<&SnapshotId> {
         self.snapshots.iter().find(|s| s.name == name)
+    }
+
+    /// RepositoryData.snapshotsToXContent in the current format (uuids,
+    /// index metadata generations and shard generations): the index-N
+    /// document.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut root = Map::new();
+        // SnapshotsService.UUIDS_IN_REPO_DATA_VERSION, as a version string
+        root.insert("min_version".into(), Value::from(KNOWN_MIN_VERSIONS[0]));
+        if self.uuid != MISSING_UUID {
+            root.insert("uuid".into(), Value::from(self.uuid.as_str()));
+        }
+        if self.cluster_uuid != MISSING_UUID {
+            root.insert("cluster_id".into(), Value::from(self.cluster_uuid.as_str()));
+        }
+        let mut snapshots = Vec::with_capacity(self.snapshots.len());
+        for id in &self.snapshots {
+            let mut o = Map::new();
+            o.insert("name".into(), Value::from(id.name.as_str()));
+            o.insert("uuid".into(), Value::from(id.uuid.as_str()));
+            let empty = SnapshotDetails { start_time_millis: -1, end_time_millis: -1, ..Default::default() };
+            let d = self.details.get(&id.uuid).unwrap_or(&empty);
+            if let Some(state) = d.state {
+                o.insert("state".into(), Value::from(state));
+            }
+            let lookup: Map<String, Value> = self
+                .index_metadata_lookup
+                .get(&id.uuid)
+                .into_iter()
+                .flatten()
+                .map(|(index_id, key)| (index_id.clone(), Value::from(key.as_str())))
+                .collect();
+            o.insert("index_metadata_lookup".into(), Value::Object(lookup));
+            if let Some(version) = d.version {
+                if version == NUMERIC_INDEX_VERSION_MARKER {
+                    o.insert("version".into(), Value::from(NUMERIC_INDEX_VERSION_MARKER_STRING));
+                } else if version >= FIRST_DETACHED_INDEX_VERSION {
+                    o.insert("version".into(), Value::from(NUMERIC_INDEX_VERSION_MARKER_STRING));
+                    o.insert("index_version".into(), Value::from(version));
+                } else {
+                    // Version.fromId(id).toString()
+                    let v = format!("{}.{}.{}", version / 1_000_000, version / 10_000 % 100, version / 100 % 100);
+                    o.insert("version".into(), Value::from(v));
+                }
+            }
+            if d.start_time_millis != -1 {
+                o.insert("start_time_millis".into(), Value::from(d.start_time_millis));
+            }
+            if d.end_time_millis != -1 {
+                o.insert("end_time_millis".into(), Value::from(d.end_time_millis));
+            }
+            if let Some(p) = &d.slm_policy {
+                o.insert("slm_policy".into(), Value::from(p.as_str()));
+            }
+            snapshots.push(Value::Object(o));
+        }
+        root.insert("snapshots".into(), Value::Array(snapshots));
+        let mut indices = Map::new();
+        for index in &self.indices {
+            let mut o = Map::new();
+            o.insert("id".into(), Value::from(index.id.as_str()));
+            o.insert("snapshots".into(), Value::Array(index.snapshots.iter().map(|u| Value::from(u.as_str())).collect()));
+            let gens = index.shard_generations.iter().map(|g| g.as_deref().map_or(Value::Null, Value::from)).collect();
+            o.insert("shard_generations".into(), Value::Array(gens));
+            indices.insert(index.name.clone(), Value::Object(o));
+        }
+        root.insert("indices".into(), Value::Object(indices));
+        let identifiers: Map<String, Value> =
+            self.index_metadata_identifiers.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect();
+        root.insert("index_metadata_identifiers".into(), Value::Object(identifiers));
+        serde_json::to_vec(&Value::Object(root)).expect("a JSON tree serializes")
     }
 }
 
@@ -290,6 +363,15 @@ mod tests {
         assert_eq!(d.indices[0].shard_generations, vec![Some("g0".to_string()), None]);
         assert_eq!(d.index_metadata_lookup["a"], vec![("i1".to_string(), "k1".to_string())]);
         assert_eq!(d.index_metadata_identifiers, vec![("k1".to_string(), "m1".to_string())]);
+    }
+
+    #[test]
+    fn writes_what_it_reads() {
+        let body = br#"{"min_version":"7.12.0","uuid":"u","cluster_id":"c","snapshots":[{"name":"s1","uuid":"a","state":1,"index_metadata_lookup":{"i1":"k1"},"version":"8.11.0","index_version":9127000,"start_time_millis":5,"end_time_millis":7}],"indices":{"idx":{"id":"i1","snapshots":["a"],"shard_generations":["g0",null]}},"index_metadata_identifiers":{"k1":"m1"}}"#;
+        let d = from_json(body, 2).unwrap();
+        assert_eq!(String::from_utf8(d.to_json()).unwrap(), std::str::from_utf8(body).unwrap());
+        let old = br#"{"min_version":"7.12.0","uuid":"u","cluster_id":"c","snapshots":[{"name":"s1","uuid":"a","state":1,"index_metadata_lookup":{},"version":"7.17.3"}],"indices":{},"index_metadata_identifiers":{}}"#;
+        assert_eq!(String::from_utf8(from_json(old, 2).unwrap().to_json()).unwrap(), std::str::from_utf8(old).unwrap());
     }
 
     #[test]

@@ -1,0 +1,1197 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-snap",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-snap",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-snaploc",
+    "readonly": true
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/*",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s1,zz-s2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s*",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s*,-zz-s2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/-zz-s1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s1,-zz-s1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-nope",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s1,zz-nope",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-nope,zz-nope2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-n*",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_current",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_current,zz-s1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_CURRENT",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s3,_current",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-nope?ignore_unavailable=true",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s1,zz-nope?ignore_unavailable=true",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/_all/zz-s1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/*/_all",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-*,-zz-snap/_all",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-nope/_all",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap,zz-nope/_all",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap,zz-nope,zz-nope2/_all",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&index_names=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?index_names=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?index_details=true",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?index_details=true&human",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?human",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?include_repository=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?index_details=true&index_names=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&include_repository=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&human",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s2?pretty",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s2?pretty&verbose=false",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-s1?index_details=bogus",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/zz-nope?ignore_unavailable=true&index_details=bogus&include_repository=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=start_time&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=start_time&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=start_time&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=start_time&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=duration&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=duration&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=duration&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=duration&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=failed_shard_count&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=failed_shard_count&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=failed_shard_count&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=failed_shard_count&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&order=asc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&order=asc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&order=desc&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?order=DESC",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?size=2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?size=2&offset=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?size=1&offset=5",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?offset=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?offset=10",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&after=enotczEsenotc25hcCx6ei1zMQ==",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&order=desc&after=enotczMsenotc25hcCx6ei1zMw==",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&size=1&after=enotczEsenotc25hcCx6ei1zMQ==",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&after=MSx6ei1zbmFwLHp6LXMx",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&order=desc&after=Mix6ei1zbmFwLHp6LXMy",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&after=enotc25hcCx6ei1zbmFwLHp6LXMx",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&after=eCx6ei1zbmFwLHp6LXMx",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&after=enotczEsenotc25hcCw=",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&after=bm9wZQ",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&after=a.b",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&after=YWI",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&from_sort_value=zz-s2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=name&order=desc&from_sort_value=zz-s2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&from_sort_value=2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&from_sort_value=2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=shard_count&order=desc&from_sort_value=2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=failed_shard_count&from_sort_value=0",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=start_time&from_sort_value=0",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=duration&from_sort_value=0",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=duration&order=desc&from_sort_value=0",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&from_sort_value=zz-snap",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&from_sort_value=zz-snaq",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=repository&order=desc&from_sort_value=zz-sna",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=start_time&from_sort_value=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=index_count&from_sort_value=99999999999",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=SUCCESS",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=FAILED",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=SUCCESS,PARTIAL",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=IN_PROGRESS",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=success",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=%20",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?state=SUCCESS,",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?slm_policy_filter=_none",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?slm_policy_filter=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?slm_policy_filter=*",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?slm_policy_filter=*,-x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?slm_policy_filter=_none,x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?size=0",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?size=-2",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?offset=-1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?size=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&sort=name",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&size=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&offset=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&order=desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&slm_policy_filter=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&from_sort_value=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&after=MSx6ei1zbmFwLHp6LXMx",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?offset=1&after=MSx6ei1zbmFwLHp6LXMx",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?from_sort_value=1&after=MSx6ei1zbmFwLHp6LXMx",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?sort=bogus",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?order=bogus",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?ignore_unavailable=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?index_names=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?bogus=1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?verbose=false&sort=name&size=0&offset=-1",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?master_timeout=x",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-snap/_all?master_timeout=10s",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?v",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?h=id,status,indices,ss,fs,ts,reason",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?h=*",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?s=id:desc",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?s=status",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?format=json",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?bytes=b",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?ignore_unavailable=true",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap?time=ms&h=id,dur",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-nope",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-snap,zz-nope",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-snap",
+  "mask": [
+   "\"metadata\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}",
+   "\"index_details\":\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}"
+  ],
+  "compare": false
+ }
+]

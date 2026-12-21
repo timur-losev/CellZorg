@@ -84,6 +84,7 @@ pub mod put_settings;
 pub mod range_query;
 pub mod recovery;
 pub mod repositories;
+pub mod snapshots;
 pub mod query_builder_json;
 pub mod query_phase;
 pub(crate) mod queries;
