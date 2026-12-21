@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 56d9c0c (YAML run 96), with completion fields (indexing, their Completion104 postings format, index stats).*
-
-*Since then: the completion suggester (prefix, fuzzy and regex suggestions, skip_duplicates, across shards; completion multi-fields).*
+*Last updated 2026-12-21, at commit 5505735 (YAML run 97), with the completion suggester (prefix, fuzzy and regex suggestions, skip_duplicates, across shards; completion multi-fields).*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,606 of 2,595 (61.9%)**, run on c2b05a3 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,615 of 2,595 (62.2%)**, run on 5318192 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -114,6 +112,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | nested and filtered knn searches | 1582 (61.0%) |
 | 2026-12-21 | the dense_vector query | 1605 (61.8%) |
 | 2026-12-21 | completion fields | 1606 (61.9%) |
+| 2026-12-21 | the completion suggester | 1615 (62.2%) |
 
 ## Milestones
 
