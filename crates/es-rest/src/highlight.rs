@@ -50,7 +50,7 @@ use serde_json::Value as Json;
 
 use crate::aliases::{unknown_field, xcp};
 use crate::dsl;
-use crate::fetch_fields::{FieldAndFormat, FieldFetcher, Fetched, HitData};
+use crate::fetch_fields::{FieldFetcher, Fetched, HitData};
 use crate::update::Value;
 
 /// HighlightBuilder's defaults (defaultOptions)
@@ -472,12 +472,20 @@ pub(crate) enum HighlightQuery {
     Knn,
 }
 
-/// Where the unified highlighter reads offsets from (getOffsetSource;
-/// postings offsets are not indexed here).
+/// Where the unified highlighter reads offsets from
+/// (DefaultHighlighter.getOffsetSource). The matches are the same from
+/// each: the field's value re-analyzed gives the tokens the index holds,
+/// so they are always found over the one-document MemoryIndex; the source
+/// decides only whether the index.highlight.max_analyzed_offset check
+/// applies (CustomUnifiedHighlighter.highlightField: ANALYSIS only, before
+/// getOptimizedOffsetSource).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum OffsetSource {
     Analysis,
     TermVectors,
+    /// offsets in the postings (index_options: offsets), with or without
+    /// term vectors (POSTINGS, POSTINGS_WITH_TERM_VECTORS)
+    Postings,
 }
 
 /// A field to highlight on an index: its name, the highlighter's
@@ -508,12 +516,12 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
     let mut fields: Vec<FieldPlan> = Vec::new();
     for (pattern, options) in &ctx.fields {
         let wildcard = pattern.contains('*');
-        let matching: Vec<&FieldMapping> = if es_index::glob::is_simple_match_pattern(pattern) {
-            mapped.iter().filter(|(f, _)| es_index::glob::glob_match(pattern, &f.full_path)).map(|(f, _)| *f).collect()
+        let matching: Vec<(&FieldMapping, &str)> = if es_index::glob::is_simple_match_pattern(pattern) {
+            mapped.iter().filter(|(f, _)| es_index::glob::glob_match(pattern, &f.full_path)).copied().collect()
         } else {
-            mapped.iter().filter(|(f, _)| f.full_path == *pattern).map(|(f, _)| *f).collect()
+            mapped.iter().filter(|(f, _)| f.full_path == *pattern).copied().collect()
         };
-        for fm in matching {
+        for (fm, source_path) in matching {
             let highlighter = options.highlighter_type.as_deref().unwrap_or("unified");
             match highlighter {
                 "unified" => {}
@@ -541,8 +549,18 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             }
             let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
             let (analyzer, position_increment_gap, tokenized, offset_source) = match &fm.kind {
-                LeafKind::Text { position_increment_gap, term_vector, .. } => {
-                    let source = if term_vector.contains("offsets") { OffsetSource::TermVectors } else { OffsetSource::Analysis };
+                LeafKind::Text { position_increment_gap, term_vector, index_options, .. } => {
+                    // a source loader that reorders values (synthetic
+                    // source) leaves only ANALYSIS
+                    let source = if mapping.source.mode == es_data::mapping::SourceMode::Synthetic {
+                        OffsetSource::Analysis
+                    } else if *index_options == es_data::mapping::IndexOptionsParam::Offsets {
+                        OffsetSource::Postings
+                    } else if term_vector.contains("offsets") {
+                        OffsetSource::TermVectors
+                    } else {
+                        OffsetSource::Analysis
+                    };
                     (index_analyzer().analyzer.clone(), *position_increment_gap, true, source)
                 }
                 LeafKind::MatchOnlyText => {
@@ -562,8 +580,8 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                     )))
                 }
             };
-            let request = [FieldAndFormat { field: fm.full_path.clone(), format: None, include_unmapped: None }];
-            let fetcher = FieldFetcher::create(mapping, index, &request)?;
+            // HighlightUtils.loadFieldValues: the field type's value fetcher
+            let fetcher = FieldFetcher::single(mapping, fm, source_path)?;
             let plan = FieldPlan {
                 name: fm.full_path.clone(),
                 options: options.clone(),
@@ -821,9 +839,22 @@ impl HighlightPlan {
             // BoundedBreakIteratorScanner.getSentence(locale, fragment_size)
             // when fragment_size > 0, else the sentence instance; the word
             // instance ignores the size
-            BoundaryScanner::Sentence | BoundaryScanner::Word => {
-                let _bounded = |main, inner| BoundedBreakIteratorScanner::new(main, inner, o.fragment_size);
-                Err(jdk_break_iterator_unsupported(o))
+            BoundaryScanner::Sentence => {
+                root_locale(o)?;
+                if o.fragment_size > 0 {
+                    let bounded = BoundedBreakIteratorScanner::new(
+                        Box::new(crate::jdk_break::sentence()),
+                        Box::new(crate::jdk_break::word()),
+                        o.fragment_size,
+                    );
+                    Ok(Box::new(SplittingBreakIterator::new(bounded, MULTIVAL_SEP_CHAR)))
+                } else {
+                    Ok(Box::new(SplittingBreakIterator::new(crate::jdk_break::sentence(), MULTIVAL_SEP_CHAR)))
+                }
+            }
+            BoundaryScanner::Word => {
+                root_locale(o)?;
+                Ok(Box::new(SplittingBreakIterator::new(crate::jdk_break::word(), MULTIVAL_SEP_CHAR)))
             }
             BoundaryScanner::Chars => Err(EsException::illegal_argument("Invalid boundary scanner type: chars")),
         }
@@ -841,12 +872,19 @@ impl HighlightPlan {
             return Ok(Vec::new());
         }
         let end = content[pos..].iter().position(|&c| c == MULTIVAL_SEP_CHAR).map_or(content.len(), |i| pos + i);
-        if (no_match_size as usize) + pos < end {
+        let mut end = end as i32;
+        if (no_match_size as usize) + pos < end as usize {
             // BreakIterator.getWordInstance(locale).following(noMatchSize +
-            // pos), DONE giving the content's end
-            return Err(jdk_break_iterator_unsupported(&field.options));
+            // pos) over the content, DONE giving the content's end
+            root_locale(&field.options)?;
+            let mut bi = crate::jdk_break::word();
+            bi.set_text(content);
+            end = bi.following(no_match_size + pos as i32);
+            if end == core_codec_lucene::break_iterator::DONE {
+                end = content.len() as i32;
+            }
         }
-        Ok(vec![Passage { start_offset: pos as i32, end_offset: end as i32, score: f32::NAN, matches: Vec::new() }])
+        Ok(vec![Passage { start_offset: pos as i32, end_offset: end, score: f32::NAN, matches: Vec::new() }])
     }
 }
 
@@ -968,13 +1006,17 @@ impl BreakIterator for BoundedBreakIteratorScanner {
     }
 }
 
-/// The JDK's sentence and word break iterators are not available yet.
-fn jdk_break_iterator_unsupported(o: &FieldOptions) -> EsException {
-    let locale = o.boundary_scanner_locale.as_deref().unwrap_or("root");
-    EsException::not_supported(format!(
-        "highlighting with the JDK sentence or word break iterator (boundary_scanner, locale [{locale}]) is not supported \
-         yet; number_of_fragments 0 or a keyword field highlights whole values"
-    ))
+/// The JDK break iterators are modelled for Locale.ROOT, which
+/// boundary_scanner_locale gives when absent (or as Locale.forLanguageTag
+/// of "" or "und"); another locale's instances are not.
+fn root_locale(o: &FieldOptions) -> Result<(), EsException> {
+    match o.boundary_scanner_locale.as_deref() {
+        None | Some("" | "und") => Ok(()),
+        Some(locale) => Err(EsException::not_supported(format!(
+            "highlighting with the sentence or word break iterator of the locale [{locale}] (boundary_scanner_locale) is not \
+             supported yet; only the root locale is"
+        ))),
+    }
 }
 
 fn highlight_failure(e: impl std::fmt::Display) -> EsException {

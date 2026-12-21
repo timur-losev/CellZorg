@@ -1,0 +1,58 @@
+## line and paragraph separators, empty, whitespace-only
+a\nb
+a.\nb
+a\n\nb
+a.\n\nb
+a\r\nb
+a.\r\nb
+a\rb
+a.\rb
+a\u2028b
+a.\u2028b
+a\u2029b
+a.\u2029b
+a\u2029\u2029b
+a\u2029\u0301b
+a\u0085b
+a.\u0085b
+a\u000Cb
+a.\u000Cb
+a\u000Bb
+a\u0000b
+a.\u0000b
+a.\u0000B
+## empty and whitespace-only lines follow (first line is empty)
+
+ 
+   
+\n
+\n\n
+\u2029
+\u2029\u2029
+ . 
+.
+. 
+?
+## trailing whitespace placement
+Hi. 
+Hi.   There.  
+Hi!\n
+Hi!\n\n
+Hi! \n There
+## UAX29-comparison cases
+etc.)  Next
+He said "Stop." Then left.
+He said "Stop."Then left.
+(Hi.) There
+Hi.) there
+Hi?) there
+Hello.World
+Hello?World
+3.4 is it
+U.S.A. Next
+U.S.A. next
+x.y.z next
+x. ;next
+a.\u00ADb
+\u0301abc. Def
+.\u0301 Def

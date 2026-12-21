@@ -1,0 +1,8 @@
+## random-access deviations (fresh iterator per call)
+end. ; next
+approx. $5
+No. (1)
+ca. -10
+Hi. (a)
+a. -
+end. \U{1F600}

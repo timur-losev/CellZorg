@@ -1,0 +1,10 @@
+\uFFFF
+ \uFFFF
+\u2029\uFFFF
+ab\uFFFFcd
+1.B
+a."b
+a."- 
+a.\u0964b
+a\u0964)b
+a\u0964\u2029b

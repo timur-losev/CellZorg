@@ -1,0 +1,297 @@
+## basic terminators followed by space + uppercase
+A. B  len=4  B=[0, 3, 4]  [A. ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A? B  len=4  B=[0, 3, 4]  [A? ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A! B  len=4  B=[0, 3, 4]  [A! ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A; B  len=4  B=[0, 4]  [A; B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A: B  len=4  B=[0, 4]  [A: B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A, B  len=4  B=[0, 4]  [A, B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u3002 B  len=4  B=[0, 3, 4]  [A\u3002 ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A\u3002B  len=3  B=[0, 2, 3]  [A\u3002][B]
+    following: -1->IllegalArgumentException 0->2 1->2 2->3 3->-1 4->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->2 4->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@2 2->T@2 3->T@3 4->IllegalArgumentException
+\u4F60\u597D\u3002\u4F60\u597D\u3002  len=6  B=[0, 3, 6]  [\u4F60\u597D\u3002][\u4F60\u597D\u3002]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->6 4->6 5->6 6->-1 7->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->3 6->3 7->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->F@6 5->F@6 6->T@6 7->IllegalArgumentException
+\u4F60\u597D\uFF01\u4F60\u597D\uFF1F\u4F60\u597D  len=8  B=[0, 3, 6, 8]  [\u4F60\u597D\uFF01][\u4F60\u597D\uFF1F][\u4F60\u597D]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->6 4->6 5->6 6->8 7->8 8->-1 9->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->3 6->3 7->6 8->6 9->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->F@6 5->F@6 6->T@6 7->F@8 8->T@8 9->IllegalArgumentException
+\u4F60\u597D\uFF0E\u4F60\u597D  len=5  B=[0, 5]  [\u4F60\u597D\uFF0E\u4F60\u597D]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->IllegalArgumentException
+A\uFF01 B  len=4  B=[0, 3, 4]  [A\uFF01 ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A\uFF1F B  len=4  B=[0, 3, 4]  [A\uFF1F ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A\uFF0E B  len=4  B=[0, 3, 4]  [A\uFF0E ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A\uFF61 B  len=4  B=[0, 4]  [A\uFF61 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u061F B  len=4  B=[0, 4]  [A\u061F B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+\u0645\u0631\u062D\u0628\u0627\u061F \u0645\u0631\u062D\u0628\u0627  len=12  B=[0, 12]  [\u0645\u0631\u062D\u0628\u0627\u061F \u0645\u0631\u062D\u0628\u0627]
+    following: -1->IllegalArgumentException 0->12 1->12 2->12 3->12 4->12 5->12 6->12 7->12 8->12 9->12 10->12 11->12 12->-1 13->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->0 7->0 8->0 9->0 10->0 11->0 12->0 13->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@12 2->F@12 3->F@12 4->F@12 5->F@12 6->F@12 7->F@12 8->F@12 9->F@12 10->F@12 11->F@12 12->T@12 13->IllegalArgumentException
+A\u06D4 B  len=4  B=[0, 4]  [A\u06D4 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0964 B  len=4  B=[0, 3, 4]  [A\u0964 ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+A\u0965 B  len=4  B=[0, 3, 4]  [A\u0965 ][B]
+    following: -1->IllegalArgumentException 0->3 1->3 2->3 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->3 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@3 2->F@3 3->T@3 4->T@4 5->IllegalArgumentException
+\u0928\u092E\u0938\u094D\u0924\u0947\u0964 \u0928\u092E\u0938\u094D\u0924\u0947  len=14  B=[0, 8, 14]  [\u0928\u092E\u0938\u094D\u0924\u0947\u0964 ][\u0928\u092E\u0938\u094D\u0924\u0947]
+    following: -1->IllegalArgumentException 0->8 1->8 2->8 3->8 4->8 5->8 6->8 7->8 8->14 9->14 10->14 11->14 12->14 13->14 14->-1 15->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->0 7->0 8->0 9->8 10->8 11->8 12->8 13->8 14->8 15->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@8 2->F@8 3->F@8 4->F@8 5->F@8 6->F@8 7->F@8 8->T@8 9->F@14 10->F@14 11->F@14 12->F@14 13->F@14 14->T@14 15->IllegalArgumentException
+\u0928\u092E\u0938\u094D\u0924\u0947\u0964\u0928\u092E\u0938\u094D\u0924\u0947  len=13  B=[0, 7, 13]  [\u0928\u092E\u0938\u094D\u0924\u0947\u0964][\u0928\u092E\u0938\u094D\u0924\u0947]
+    following: -1->IllegalArgumentException 0->7 1->7 2->7 3->7 4->7 5->7 6->7 7->13 8->13 9->13 10->13 11->13 12->13 13->-1 14->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->0 7->0 8->7 9->7 10->7 11->7 12->7 13->7 14->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@7 2->F@7 3->F@7 4->F@7 5->F@7 6->F@7 7->T@7 8->F@13 9->F@13 10->F@13 11->F@13 12->F@13 13->T@13 14->IllegalArgumentException
+A\u2026 B  len=4  B=[0, 4]  [A\u2026 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2026 b  len=4  B=[0, 4]  [A\u2026 b]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u203D B  len=4  B=[0, 4]  [A\u203D B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u203C B  len=4  B=[0, 4]  [A\u203C B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2047 B  len=4  B=[0, 4]  [A\u2047 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2048 B  len=4  B=[0, 4]  [A\u2048 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2049 B  len=4  B=[0, 4]  [A\u2049 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u00A1 B  len=4  B=[0, 4]  [A\u00A1 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u00BF B  len=4  B=[0, 4]  [A\u00BF B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u037E B  len=4  B=[0, 4]  [A\u037E B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0589 B  len=4  B=[0, 4]  [A\u0589 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u055C B  len=4  B=[0, 4]  [A\u055C B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u055E B  len=4  B=[0, 4]  [A\u055E B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0700 B  len=4  B=[0, 4]  [A\u0700 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0701 B  len=4  B=[0, 4]  [A\u0701 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0702 B  len=4  B=[0, 4]  [A\u0702 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u07F9 B  len=4  B=[0, 4]  [A\u07F9 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1362 B  len=4  B=[0, 4]  [A\u1362 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1367 B  len=4  B=[0, 4]  [A\u1367 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1368 B  len=4  B=[0, 4]  [A\u1368 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u166E B  len=4  B=[0, 4]  [A\u166E B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1803 B  len=4  B=[0, 4]  [A\u1803 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1809 B  len=4  B=[0, 4]  [A\u1809 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1944 B  len=4  B=[0, 4]  [A\u1944 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u1945 B  len=4  B=[0, 4]  [A\u1945 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2024 B  len=4  B=[0, 4]  [A\u2024 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2E2E B  len=4  B=[0, 4]  [A\u2E2E B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u2E3C B  len=4  B=[0, 4]  [A\u2E3C B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\uFE52 B  len=4  B=[0, 4]  [A\uFE52 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\uFE56 B  len=4  B=[0, 4]  [A\uFE56 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\uFE57 B  len=4  B=[0, 4]  [A\uFE57 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0E2F B  len=4  B=[0, 4]  [A\u0E2F B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u104A B  len=4  B=[0, 4]  [A\u104A B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u104B B  len=4  B=[0, 4]  [A\u104B B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u0F0D B  len=4  B=[0, 4]  [A\u0F0D B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\u3001 B  len=4  B=[0, 4]  [A\u3001 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\uFF64 B  len=4  B=[0, 4]  [A\uFF64 B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->-1 5->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->IllegalArgumentException
+A\uD83D\uDE00. B  len=6  B=[0, 5, 6]  [A\uD83D\uDE00. ][B]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->6 6->-1 7->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->5 7->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->T@6 7->IllegalArgumentException
+A.\uD83D\uDE00 B  len=6  B=[0, 6]  [A.\uD83D\uDE00 B]
+    following: -1->IllegalArgumentException 0->6 1->6 2->6 3->6 4->6 5->6 6->-1 7->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->0 7->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@6 2->F@6 3->F@6 4->F@6 5->F@6 6->T@6 7->IllegalArgumentException
+A\uD804\uDC47 B  len=5  B=[0, 5]  [A\uD804\uDC47 B]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->IllegalArgumentException
+A\uD804\uDC48 B  len=5  B=[0, 5]  [A\uD804\uDC48 B]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->IllegalArgumentException
+A\uD81B\uDE98 B  len=5  B=[0, 5]  [A\uD81B\uDE98 B]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->IllegalArgumentException
+A\uD836\uDE88 B  len=5  B=[0, 5]  [A\uD836\uDE88 B]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->IllegalArgumentException
+A..B C  len=6  B=[0, 6]  [A..B C]
+    following: -1->IllegalArgumentException 0->6 1->6 2->6 3->6 4->6 5->6 6->-1 7->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->0 7->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@6 2->F@6 3->F@6 4->F@6 5->F@6 6->T@6 7->IllegalArgumentException
+A.. B  len=5  B=[0, 4, 5]  [A.. ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException
+A... B  len=6  B=[0, 5, 6]  [A... ][B]
+    following: -1->IllegalArgumentException 0->5 1->5 2->5 3->5 4->5 5->6 6->-1 7->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->0 6->5 7->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@5 2->F@5 3->F@5 4->F@5 5->T@5 6->T@6 7->IllegalArgumentException
+A?! B  len=5  B=[0, 4, 5]  [A?! ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException
+A!? B  len=5  B=[0, 4, 5]  [A!? ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException
+A!! B  len=5  B=[0, 4, 5]  [A!! ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException
+A?? B  len=5  B=[0, 4, 5]  [A?? ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException
+A.? B  len=5  B=[0, 4, 5]  [A.? ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException
+A?. B  len=5  B=[0, 4, 5]  [A?. ][B]
+    following: -1->IllegalArgumentException 0->4 1->4 2->4 3->4 4->5 5->-1 6->IllegalArgumentException
+    preceding: -1->IllegalArgumentException 0->-1 1->0 2->0 3->0 4->0 5->4 6->IllegalArgumentException
+    isBoundary: -1->IllegalArgumentException 0->T@0 1->F@4 2->F@4 3->F@4 4->T@4 5->T@5 6->IllegalArgumentException

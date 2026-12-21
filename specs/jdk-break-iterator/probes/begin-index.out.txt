@@ -1,0 +1,107 @@
+S begin=2 end=20 text=Hello. World. Bye.
+  fwd: 2 9 16 20
+  last=20 rev: 20 16 9 2
+  first()=2 current=2
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=2 following=9/9 preceding=-1/2 isBoundary=true/2
+  i=3 following=9/9 preceding=2/2 isBoundary=false/9
+  i=4 following=9/9 preceding=2/2 isBoundary=false/9
+  i=5 following=9/9 preceding=2/2 isBoundary=false/9
+  i=6 following=9/9 preceding=2/2 isBoundary=false/9
+  i=7 following=9/9 preceding=2/2 isBoundary=false/9
+  i=8 following=9/9 preceding=2/2 isBoundary=false/9
+  i=9 following=16/16 preceding=2/2 isBoundary=true/9
+  i=10 following=16/16 preceding=9/9 isBoundary=false/16
+  i=11 following=16/16 preceding=9/9 isBoundary=false/16
+  i=12 following=16/16 preceding=9/9 isBoundary=false/16
+  i=13 following=16/16 preceding=9/9 isBoundary=false/16
+  i=14 following=16/16 preceding=9/9 isBoundary=false/16
+  i=15 following=16/16 preceding=9/9 isBoundary=false/16
+  i=16 following=20/20 preceding=9/9 isBoundary=true/16
+  i=17 following=20/20 preceding=16/16 isBoundary=false/20
+  i=18 following=20/20 preceding=16/16 isBoundary=false/20
+  i=19 following=20/20 preceding=16/16 isBoundary=false/20
+  i=20 following=-1/20 preceding=16/16 isBoundary=true/20
+  i=21 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+S begin=0 end=13 text=Hello. World.
+  fwd: 0 7 13
+  last=13 rev: 13 7 0
+  first()=0 current=0
+  i=-1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=0 following=7/7 preceding=-1/0 isBoundary=true/0
+  i=1 following=7/7 preceding=0/0 isBoundary=false/7
+  i=2 following=7/7 preceding=0/0 isBoundary=false/7
+  i=3 following=7/7 preceding=0/0 isBoundary=false/7
+  i=4 following=7/7 preceding=0/0 isBoundary=false/7
+  i=5 following=7/7 preceding=0/0 isBoundary=false/7
+  i=6 following=7/7 preceding=0/0 isBoundary=false/7
+  i=7 following=13/13 preceding=0/0 isBoundary=true/7
+  i=8 following=13/13 preceding=7/7 isBoundary=false/13
+  i=9 following=13/13 preceding=7/7 isBoundary=false/13
+  i=10 following=13/13 preceding=7/7 isBoundary=false/13
+  i=11 following=13/13 preceding=7/7 isBoundary=false/13
+  i=12 following=13/13 preceding=7/7 isBoundary=false/13
+  i=13 following=-1/13 preceding=7/7 isBoundary=true/13
+  i=14 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+W begin=2 end=13 text=can't stop!
+  fwd: 2 7 8 12 13
+  last=13 rev: 13 12 8 7 2
+  first()=2 current=2
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=2 following=7/7 preceding=-1/2 isBoundary=true/2
+  i=3 following=7/7 preceding=2/2 isBoundary=false/7
+  i=4 following=7/7 preceding=2/2 isBoundary=false/7
+  i=5 following=7/7 preceding=2/2 isBoundary=false/7
+  i=6 following=7/7 preceding=2/2 isBoundary=false/7
+  i=7 following=8/8 preceding=2/2 isBoundary=true/7
+  i=8 following=12/12 preceding=7/7 isBoundary=true/8
+  i=9 following=12/12 preceding=8/8 isBoundary=false/12
+  i=10 following=12/12 preceding=8/8 isBoundary=false/12
+  i=11 following=12/12 preceding=8/8 isBoundary=false/12
+  i=12 following=13/13 preceding=8/8 isBoundary=true/12
+  i=13 following=-1/13 preceding=12/12 isBoundary=true/13
+  i=14 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+W begin=2 end=5 text=a b
+  fwd: 2 3 4 5
+  last=5 rev: 5 4 3 2
+  first()=2 current=2
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=2 following=3/3 preceding=-1/2 isBoundary=true/2
+  i=3 following=4/4 preceding=2/2 isBoundary=true/3
+  i=4 following=5/5 preceding=3/3 isBoundary=true/4
+  i=5 following=-1/5 preceding=4/4 isBoundary=true/5
+  i=6 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+S begin=0 end=0 text=
+  fwd: 0
+  last=0 rev: 0
+  first()=0 current=0
+  i=-1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=0 following=-1/0 preceding=-1/0 isBoundary=true/0
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+W begin=0 end=0 text=
+  fwd: 0
+  last=0 rev: 0
+  first()=0 current=0
+  i=-1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=0 following=-1/0 preceding=-1/0 isBoundary=true/0
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+S begin=2 end=5 text=   
+  fwd: 2 5
+  last=5 rev: 5 2
+  first()=2 current=2
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=2 following=5/5 preceding=-1/2 isBoundary=true/2
+  i=3 following=5/5 preceding=2/2 isBoundary=false/5
+  i=4 following=5/5 preceding=2/2 isBoundary=false/5
+  i=5 following=-1/5 preceding=2/2 isBoundary=true/5
+  i=6 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+W begin=2 end=5 text=   
+  fwd: 2 5
+  last=5 rev: 5 2
+  first()=2 current=2
+  i=1 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException
+  i=2 following=5/5 preceding=-1/2 isBoundary=true/2
+  i=3 following=5/5 preceding=2/2 isBoundary=false/5
+  i=4 following=5/5 preceding=2/2 isBoundary=false/5
+  i=5 following=-1/5 preceding=2/2 isBoundary=true/5
+  i=6 following=IllegalArgumentException preceding=IllegalArgumentException isBoundary=IllegalArgumentException

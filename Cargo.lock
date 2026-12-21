@@ -65,6 +65,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cr-break-iterator"
+version = "0.0.1"
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -138,6 +142,7 @@ version = "0.0.1"
 dependencies = [
  "core-analysis-lucene",
  "core-codec-lucene",
+ "cr-break-iterator",
  "es-codec",
  "es-data",
  "es-index",

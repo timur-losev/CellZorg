@@ -1,0 +1,56 @@
+## abbreviation-like and continuation
+Mr. Smith went home.
+e.g. this is it.
+U.S.A. is big.
+The U.S.A. Is big.
+Pi is 3.14 roughly. Yes.
+a.b c
+end.Next one
+end. next one
+end.  Next one
+end. 1 next
+end. 1 Next
+end. "Next"
+end. (Next)
+end. [Next]
+end. 'next'
+end. -next
+end. -Next
+end. _next
+end. , next
+end. ; next
+end. \u00E9t\u00E9
+end. \u00C9t\u00E9
+end. \u4F60\u597D
+end. \u0928\u092E
+end. \u05D0\u05D1
+end. \u0627\u0628
+end. \u3042
+end. \u30A2
+end. \u0E01\u0E02
+end. \U{1F600}
+end. \u00BFQu\u00E9?
+end. \u00A1Hola!
+end? next
+end! next
+end? 1 next
+end! 1 next
+end?Next
+end!Next
+end?next
+end.\tNext
+end.\t next
+end.\u00A0Next
+end.\u00A0 Next
+end.\u2003Next
+end.\u3000Next
+end.\u3000next
+end.\u200BNext
+end.\u200B Next
+end. \u200BNext
+end.\u00ADNext
+end. \u0301Next
+end.\u0301 Next
+end. \u2060Next
+end. \uFEFFNext
+end\u0301. Next

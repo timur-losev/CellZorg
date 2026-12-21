@@ -379,6 +379,18 @@ impl FieldFetcher {
         Ok(FieldFetcher { contexts, unmapped: UnmappedFetcher::new(mapped_names, &unmapped_patterns) })
     }
 
+    /// One mapped field's own value fetcher (MappedFieldType.valueFetcher),
+    /// as the highlighter loads a field's values: a field inside a nested
+    /// object reads every value along its path, without the nested
+    /// grouping of the fields option.
+    pub(crate) fn single(mapping: &Mapping, fm: &FieldMapping, source_path: &str) -> Result<FieldFetcher, EsException> {
+        let fetcher = value_fetcher(fm, &mapping.analysis, source_path, None).map_err(|e| match e {
+            BuildError::Invalid(message) => fetch_error(&fm.full_path, None, message),
+            BuildError::NotSupported(reason) => EsException::not_supported(reason),
+        })?;
+        Ok(FieldFetcher { contexts: vec![(fm.full_path.clone(), fetcher)], unmapped: UnmappedFetcher::new(vec![fm.full_path.clone()], &[]) })
+    }
+
     /// The fetch reads the hit's source as a map (Source.source()): a
     /// mapped field read from the source (every one but the metadata
     /// fields and ValueFetcher.EMPTY), or an include_unmapped pattern.

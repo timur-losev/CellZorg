@@ -1,0 +1,13 @@
+[package]
+name = "cr-break-iterator"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sentence and word boundaries as the JDK's Locale.ROOT BreakIterator instances report them (clean-room, from black-box specs)"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

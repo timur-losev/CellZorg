@@ -1,0 +1,4 @@
+a<1D400>b  FB=0,4,  0:T/0 fol=4 | 1:F/4 fol=4 | 2:F/4 fol=3 | 3:T/3 fol=4 | 4:T/4 fol=-1 | 
+<1D400>bc  FB=0,4,  0:T/0 fol=4 | 1:F/4 fol=4 | 2:F/4 fol=4 | 3:F/4 fol=4 | 4:T/4 fol=-1 | 
+ab<1D400>  FB=0,4,  0:T/0 fol=4 | 1:F/4 fol=4 | 2:F/4 fol=4 | 3:F/4 fol=4 | 4:T/4 fol=-1 | 
+x <1D400>y  FB=0,1,2,5,  0:T/0 fol=1 | 1:T/1 fol=2 | 2:T/2 fol=5 | 3:F/5 fol=4 | 4:T/4 fol=5 | 5:T/5 fol=-1 | 

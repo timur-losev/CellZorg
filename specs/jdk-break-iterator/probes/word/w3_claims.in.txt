@@ -1,0 +1,18 @@
+## claims checked for word.md
+ \nx
+  \r\nx
+\r\u000Cx
+\r\u2029x
+\n\u0301
+\u6F22\u5B57\u0301
+a1b2
+a'
+a\u0964\u0031
+\u3400a
+\u30AB\u0301\u30AB
+\u3042\u3042\u3099
+a$5
+5$
+a\u00AD
+x\u0301\u0301y
+\u200B\u200B a

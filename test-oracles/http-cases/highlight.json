@@ -205,6 +205,28 @@
   "path": "/zz-hl/_search",
   "body": {
    "query": {
+    "match": {
+     "title": "dog"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "no_match_size": 5,
+    "fields": {
+     "title": {},
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl/_search",
+  "body": {
+   "query": {
     "bool": {
      "must": [
       {

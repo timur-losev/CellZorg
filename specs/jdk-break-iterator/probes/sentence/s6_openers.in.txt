@@ -1,0 +1,15 @@
+## openers (Ps/Pi) vs other in the backward scan; fresh iterator per call
+No. (1)
+ca. (1)
+No. (1
+Ba. (1)
+No. (a)
+No. -10
+ca. -10
+Bo. -1)
+ca. [1]
+ca. \u201C1\u201D
+ca. \u00AB1\u00BB
+ca. \u300C1\u300D
+ca. ,1
+x. \u201Ca

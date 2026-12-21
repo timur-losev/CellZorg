@@ -9,6 +9,7 @@ description = "Elasticsearch-compatible REST layer: index and document APIs, _se
 [dependencies]
 core-analysis-lucene = { path = "../core-analysis-lucene" }
 core-codec-lucene = { path = "../core-codec-lucene" }
+cr-break-iterator = { path = "../cr-break-iterator" }
 es-codec = { path = "../es-codec" }
 es-data = { path = "../es-data" }
 es-index = { path = "../es-index" }

@@ -1,0 +1,29 @@
+\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35\u0E04\u0E23\u0E31\u0E1A
+\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22
+\u0E01\u0E32\u0E23\u0E40\u0E14\u0E34\u0E19\u0E17\u0E32\u0E07 \u0E44\u0E1B
+\u0E3F100
+\u0E51\u0E52\u0E53 \u0E01
+can't stop
+U.S.A. is
+3.14 and 1,000,000 and 1.2.3
+a.b a..b a,b 1,a a,1 1.a a.1
+foo_bar foo-bar foo--bar -5 5-
+e-mail co-op x_1 _x x_
+hello   world\t\tx
+a\r\nb a\n\nb a\r\rb
+\u4E2D\u6587\u5B57\u7B26 \u4E2D\u6587abc
+\u3072\u3089\u304C\u306A\u30AB\u30BF\u30AB\u30CA\u6F22\u5B57
+\u30AB\u30FC\u30C9 \u3042\u30FC \u30AB\u3099 \u3042\u309B
+\U{1F600}\U{1F600} a\U{1F600}b \U{1F44D}\U{1F3FD}
+\U{20000}\U{20001} \u3400\u3401
+$100 100% #1 \u00A35 5\u00A2 \u20AC5
+a"b 1"2 "quoted"
+x\u00ADy x\u200By x\u200Dy x\uFEFFy x\u2060y
+e\u0301t\u00E9 \u0301a
+a\u0964b a\u0964 \u0964b
+1\u066B5 1\u066C5
+it's 'quoted' rock'n'roll
+...
+?!
+a\u0000b
+a\u2029b a\u2028b a\u000Cb a\u0085b
