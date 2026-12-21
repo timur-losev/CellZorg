@@ -23,13 +23,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 *Last updated 2026-12-21, at commit b41abc7 (YAML run 118), with snapshots listed, created and deleted in the blob store repository format.*
 
-*Since then: restoring snapshots in progress.*
+*Since then: restoring snapshots (61ede90): indices renamed or over closed ones, their shards recovered from the repository files.*
 
 | Measure | Value |
 |---|---|
 | Elasticsearch YAML REST tests passed | **1,801 of 2,595 (69.4%)**, run on e18ef0a against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 8 crates, about 212,000 lines of Rust |
+| Code | 8 crates, about 213,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -168,7 +168,7 @@ A single node with one copy of each shard (primaries only).
 | Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace, letter, ngram and edge_ngram (with `token_chars`) and the token filters lowercase, uppercase, asciifolding, stop, trim, edge_ngram, ngram, reverse, porter_stem, keyword_marker and shingle (which turns graph queries off as in Elasticsearch); the built-in analyzers and the english analyzer; `index.max_ngram_diff` and `index.max_shingle_diff`; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats) or rules from synonym sets; the synonyms management APIs (sets and rules in the `.synonyms` system index), with the reload of the search analyzers that use a set when it changes, and `_reload_search_analyzers`. Missing: char filters, the other filters and tokenizers, the other language analyzers, synonym filters that read synonym files |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), cluster statistics (`_cluster/stats`: shards, documents, store, segments, mapping, analysis and index version statistics, dense vector telemetry, search usage telemetry, the node figures this node can report), desired nodes, cluster allocation explain (the server's allocation deciders over this node's routing; the disk watermarks are node settings), the health report (the server's and the modules' indicators; x-pack indicators absent), cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation, field data. Missing: nodes, thread pools, circuit breakers, tasks |
-| Snapshots | Started | repositories: `path.repo` and the shared file system type; registering (with verification), listing, verifying, cleaning up and removing repositories, the cat, node statistics and health views of them; listing snapshots from the repository data and snapshot metadata Elasticsearch writes (`GET /_snapshot/{repository}/{snapshot}` with its sorting, paging and filters, and the cat view); creating snapshots in the same blob format, incrementally, with or without the global state (Elasticsearch restores them, and this node appends to repositories Elasticsearch wrote); deleting snapshots and cleaning up stale blobs, leaving the same blobs as Elasticsearch. Missing: restoring and cloning snapshots, snapshots of data streams, the snapshot status API, the other repository types |
+| Snapshots | Started | repositories: `path.repo` and the shared file system type; registering (with verification), listing, verifying, cleaning up and removing repositories, the cat, node statistics and health views of them; listing snapshots from the repository data and snapshot metadata Elasticsearch writes (`GET /_snapshot/{repository}/{snapshot}` with its sorting, paging and filters, and the cat view); creating snapshots in the same blob format, incrementally, with or without the global state (Elasticsearch restores them, and this node appends to repositories Elasticsearch wrote); deleting snapshots and cleaning up stale blobs, leaving the same blobs as Elasticsearch; restoring indices (renamed, with changed settings, over closed indices) from the snapshots either node writes. Missing: cloning snapshots, restoring the global state and feature states, snapshots of data streams, the snapshot status API, the other repository types |
 | Not started | | scripting (Painless), ingest, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
@@ -177,8 +177,8 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Snapshots: restoring them from the blob store repository format, then
-   the snapshot status and clone APIs.
+1. Snapshots: the snapshot status and clone APIs, then restoring the
+   global state.
 2. The desired balance and cluster reroute APIs.
 3. Rescore (the `rescore` section and the rescorer retriever).
 4. The shard request cache.
