@@ -242,6 +242,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | aggregations and docvalue_fields on text field data: terms and value_count over uninverted terms, the fielddata-disabled errors, docvalue_fields of text field data (c35e1eb) | 1647 (63.5%): no regressions, no new passes; text-aggs.json 24 of 24 |
 | 2026-12-21 | scroll: the search `scroll` parameter, `_search/scroll` rounds, clear_scroll, keep alives and their cluster settings, scroll statistics (cf9e602) | 1664 (64.1%): no regressions, 17 new passes (scroll basics, clear and keep alive, window limits with scroll, pre-filter shard size); scroll.json 100 of 100 |
 | 2026-12-21 | sliced scroll: the search body's `slice` by `_id` terms or a numeric doc-values field, `index.max_slices_per_scroll` (7aa6896) | 1667 (64.2%): no regressions, 3 new passes (scroll/12_slices); sliced-scroll.json 132 of 132 |
+| 2026-12-21 | terms aggregation options: shard_size, min_doc_count, shard_min_doc_count, show_term_doc_count_error, execution_hint, collect_mode (1e5de28) | 1667 (64.2%): no regressions, no new passes; terms-options.json 325 of 325 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
