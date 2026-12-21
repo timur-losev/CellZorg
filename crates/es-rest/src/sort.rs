@@ -1499,14 +1499,17 @@ impl ShardSort {
     }
 
     /// TopFieldCollector over a shard's matching docs (`hits`): every doc's
-    /// sort values, the docs after `after` (search_after), in sort order
-    /// (ties: doc id), the first `k`.
+    /// sort values, the docs after `after` (search_after, or a scroll's last
+    /// emitted FieldDoc with its doc `after_doc`), in sort order (ties: doc
+    /// id), the first `k`.
+    #[allow(clippy::too_many_arguments)]
     pub fn top_docs(
         &self,
         reader: &mut IndexReader,
         field_data: Option<&FieldDataCache>,
         hits: &[Hit],
         after: Option<&[SortValue]>,
+        after_doc: Option<i32>,
         shard_index: usize,
         k: usize,
     ) -> Result<Vec<SortedHit>, EsException> {
@@ -1537,9 +1540,14 @@ impl ShardSort {
         }
         let fields = self.merge_fields();
         if let Some(top) = after {
-            // PagingFieldCollector: only docs strictly after the top (its
-            // doc is Integer.MAX_VALUE, so an equal doc was collected before)
-            out.retain(|h| compare_all(&fields, top, &h.values) == Ordering::Less);
+            // PagingFieldCollector: only docs after the top; on equal values
+            // the docs after its doc (search_after's is Integer.MAX_VALUE, so
+            // an equal doc was collected before)
+            out.retain(|h| match compare_all(&fields, top, &h.values) {
+                Ordering::Less => true,
+                Ordering::Equal => after_doc.is_some_and(|d| h.doc > d),
+                Ordering::Greater => false,
+            });
         }
         out.sort_by(|a, b| compare_all(&fields, &a.values, &b.values).then(a.doc.cmp(&b.doc)));
         out.truncate(k);

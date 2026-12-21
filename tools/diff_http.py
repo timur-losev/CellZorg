@@ -52,6 +52,9 @@ A case is an object:
                          CRLF line separators of ES on Windows read as LF
                          (DIVERGENCES D-0048): the causes of a query_string
                          parse failure
+  save_scroll_id         a name under which each node's `_scroll_id` of
+                         this response is kept: `${name}` in a later case's
+                         path, body or raw body reads the same node's id
   delay                  seconds to wait before sending the case to either
                          node: for effects ES applies asynchronously after
                          acknowledging the previous request (the refresh
@@ -74,6 +77,9 @@ Normalized before comparing:
   "_id":"<20 chars>"            -> <auto>   (only ids the server generated:
                                              test ids must not be 20 long)
   Location /x/_doc/<20 chars>   -> <auto>
+  "_scroll_id":"..."            -> <scroll>  (each node's own contexts)
+  [[<22 chars>][N] searcherId   -> [[<session>][<id>] searcherId  (a scroll
+                                context's id: the node's session and counter)
 Each rule also matches the `"name" : value` layout of ?pretty output.
 
 A file whose name starts with known-divergent- is expected to differ; it
@@ -92,7 +98,21 @@ UUID = r"[A-Za-z0-9_-]{22}"
 AUTO_ID = r"[A-Za-z0-9_-]{20}"
 
 
-def call(port, case):
+def substitute(text, saved):
+    for name, value in saved.items():
+        text = text.replace("${" + name + "}", value)
+    return text
+
+
+def call(port, case, saved=None):
+    saved = saved or {}
+    if saved:
+        case = dict(case)
+        case["path"] = substitute(case["path"], saved)
+        if case.get("raw") is not None:
+            case["raw"] = substitute(case["raw"], saved)
+        if case.get("body") is not None:
+            case["body"] = json.loads(substitute(json.dumps(case["body"]), saved))
     given = case.get("headers", {})
     pairs = list(given.items()) if isinstance(given, dict) else [tuple(h) for h in given]
     names = {k.lower() for k, _ in pairs}
@@ -135,6 +155,8 @@ def norm(body):
     body = re.sub(r'"(build_hash|build_date|build_type)"' + SEP + r'"[^"]*"', r'"\1"\2"<build>"', body)
     body = re.sub(r"\[([^/\[\]\s\"]+)/" + UUID + r"\]", r"[\1/<uuid>]", body)
     body = re.sub(r'"_id"' + SEP + '"' + AUTO_ID + '"', r'"_id"\g<1>"<auto>"', body)
+    body = re.sub(r'"_scroll_id"' + SEP + r'"[A-Za-z0-9_=-]*"', r'"_scroll_id"\g<1>"<scroll>"', body)
+    body = re.sub(r"\[\[" + UUID + r"\]\[\d+\] searcherId", "[[<session>][<id>] searcherId", body)
     return body
 
 
@@ -301,11 +323,19 @@ def run(path):
     expect_diff = os.path.basename(path).startswith("known-divergent-")
     cases = json.load(open(path, encoding="utf-8"))
     ok = compared = 0
+    saved = {9200: {}, 9201: {}}
     for c in cases:
         if c.get("delay"):
             time.sleep(c["delay"])
-        es = call(9200, c)
-        cz = call(9201, c)
+        es = call(9200, c, saved[9200])
+        cz = call(9201, c, saved[9201])
+        if c.get("save_scroll_id"):
+            for port, r in ((9200, es), (9201, cz)):
+                try:
+                    saved[port][c["save_scroll_id"]] = json.loads(r[2]).get("_scroll_id", "")
+                except ValueError:
+                    saved[port][c["save_scroll_id"]] = ""
+
         if not c.get("compare", True):
             for _ in range(c.get("repeat", 1) - 1):
                 call(9200, c)

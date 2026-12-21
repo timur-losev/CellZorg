@@ -16,6 +16,9 @@
 //   server/src/main/java/org/elasticsearch/cluster/routing/allocation/decider/EnableAllocationDecider.java
 //     (CLUSTER_ROUTING_ALLOCATION_ENABLE_SETTING, Allocation)
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (SETTING_CLUSTER_MAX_SHARDS_PER_NODE)
+//   server/src/main/java/org/elasticsearch/search/SearchService.java (DEFAULT_KEEPALIVE_SETTING,
+//     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives)
+//   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java (validateUpdate)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
 //
@@ -35,7 +38,7 @@ use std::collections::BTreeMap;
 use es_codec::index_metadata::SettingValue;
 
 use crate::errors::EsException;
-use crate::settings::{parse_bool_setting, parse_int_setting, SettingRaw};
+use crate::settings::{parse_bool_setting, parse_int_setting, parse_time_value, time_value_string, SettingRaw};
 
 /// SynonymsManagementAPIService.MAX_SYNONYM_RULES_SETTING (Dynamic, NodeScope)
 pub const MAX_SYNONYM_RULES: &str = "synonyms.max_synonym_rules";
@@ -49,9 +52,28 @@ pub const ALLOCATION_ENABLE: &str = "cluster.routing.allocation.enable";
 pub const MAX_SHARDS_PER_NODE: &str = "cluster.max_shards_per_node";
 /// its default
 pub const DEFAULT_MAX_SHARDS_PER_NODE: i64 = 1000;
+/// SearchService.DEFAULT_KEEPALIVE_SETTING (positive time, Dynamic, NodeScope)
+pub const DEFAULT_KEEPALIVE: &str = "search.default_keep_alive";
+/// SearchService.MAX_KEEPALIVE_SETTING (positive time, Dynamic, NodeScope)
+pub const MAX_KEEPALIVE: &str = "search.max_keep_alive";
+/// SearchService.MAX_OPEN_SCROLL_CONTEXT (int >= 0, Dynamic, NodeScope)
+pub const MAX_OPEN_SCROLL_CONTEXT: &str = "search.max_open_scroll_context";
+/// its default
+pub const DEFAULT_MAX_OPEN_SCROLL_CONTEXT: i64 = 500;
+/// the keep alives' defaults (5m, 24h), as their TimeValues render
+const DEFAULT_KEEPALIVE_DEFAULT: &str = "5m";
+const MAX_KEEPALIVE_DEFAULT: &str = "24h";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 4] = [MAX_SYNONYM_RULES, DESTRUCTIVE_REQUIRES_NAME, ALLOCATION_ENABLE, MAX_SHARDS_PER_NODE];
+const MODELLED: [&str; 7] = [
+    MAX_SYNONYM_RULES,
+    DESTRUCTIVE_REQUIRES_NAME,
+    ALLOCATION_ENABLE,
+    MAX_SHARDS_PER_NODE,
+    DEFAULT_KEEPALIVE,
+    MAX_KEEPALIVE,
+    MAX_OPEN_SCROLL_CONTEXT,
+];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
 /// ClusterName.CLUSTER_NAME_SETTING, Environment.PATH_DATA_SETTING,
@@ -87,12 +109,26 @@ fn parse_allocation(value: &str) -> Result<Allocation, EsException> {
     }
 }
 
+/// Setting.positiveTimeSetting's parser (timeSetting with a minimum of
+/// 0ms, not filtered): the value in milliseconds.
+fn parse_positive_time(text: &str, key: &str) -> Result<i64, EsException> {
+    let millis = parse_time_value(text, key)?;
+    if millis < 0 {
+        return Err(EsException::illegal_argument(format!(
+            "failed to parse value [{text}] for setting [{key}], must be >= [0ms]"
+        )));
+    }
+    Ok(millis)
+}
+
 /// Setting.get over a modelled setting's text (Setting.validateWithoutDependencies).
 fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
         MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         DESTRUCTIVE_REQUIRES_NAME => parse_bool_setting(text).map(|_| ()),
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
+        DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
+        MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
         _ => unreachable!("not a modelled cluster setting: {key}"),
     }
 }
@@ -156,6 +192,47 @@ impl ClusterSettings {
     /// the metadata settings over the node's).
     pub fn destructive_requires_name(&self) -> Option<bool> {
         self.get(DESTRUCTIVE_REQUIRES_NAME).and_then(|t| parse_bool_setting(&t).ok())
+    }
+
+    /// The text of a keep alive setting (its default's when unset).
+    fn keep_alive_text(&self, key: &str) -> String {
+        self.get(key).unwrap_or_else(|| if key == DEFAULT_KEEPALIVE { DEFAULT_KEEPALIVE_DEFAULT } else { MAX_KEEPALIVE_DEFAULT }.to_string())
+    }
+
+    /// search.default_keep_alive in milliseconds
+    pub fn default_keep_alive_ms(&self) -> i64 {
+        parse_positive_time(&self.keep_alive_text(DEFAULT_KEEPALIVE), DEFAULT_KEEPALIVE).unwrap_or(5 * 60_000)
+    }
+
+    /// search.max_keep_alive in milliseconds
+    pub fn max_keep_alive_ms(&self) -> i64 {
+        parse_positive_time(&self.keep_alive_text(MAX_KEEPALIVE), MAX_KEEPALIVE).unwrap_or(24 * 3_600_000)
+    }
+
+    /// search.max_open_scroll_context
+    pub fn max_open_scroll_context(&self) -> i64 {
+        self.get(MAX_OPEN_SCROLL_CONTEXT)
+            .and_then(|t| parse_int_setting(&t, 0, i32::MAX as i64, MAX_OPEN_SCROLL_CONTEXT).ok())
+            .unwrap_or(DEFAULT_MAX_OPEN_SCROLL_CONTEXT)
+    }
+
+    /// AbstractScopedSettings.validateUpdate over the merged settings: the
+    /// update consumers' validators, here SearchService.validateKeepAlives
+    /// (the values render as their TimeValues do).
+    fn validate_update(&self) -> Result<(), EsException> {
+        if self.default_keep_alive_ms() > self.max_keep_alive_ms() {
+            let render = |key: &str| {
+                let text = self.keep_alive_text(key);
+                time_value_string(&text, key).unwrap_or(text)
+            };
+            return Err(EsException::illegal_argument(format!(
+                "Default keep alive setting for request [{DEFAULT_KEEPALIVE}] should be smaller than max keep alive \
+                 [{MAX_KEEPALIVE}], was ({} > {})",
+                render(DEFAULT_KEEPALIVE),
+                render(MAX_KEEPALIVE)
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -235,6 +312,8 @@ pub fn update(
     let mut out = ClusterSettingsUpdate { settings: current.clone(), ..Default::default() };
     out.changed |= update_scope(transient_to_apply, &mut out.settings.transient, &mut out.transient_updates, "transient")?;
     out.changed |= update_scope(persistent_to_apply, &mut out.settings.persistent, &mut out.persistent_updates, "persistent")?;
+    // the dry run of the resulting settings (SettingsUpdater.updateSettings)
+    out.settings.validate_update()?;
     Ok(out)
 }
 
@@ -284,5 +363,25 @@ mod tests {
         let ok = update(&ClusterSettings::default(), &none, &raw(&[("archived.foo", None)])).unwrap();
         assert!(!ok.changed);
         assert_eq!(parse_allocation("New_Primaries").unwrap(), Allocation::NewPrimaries);
+    }
+
+    #[test]
+    fn keep_alives_validate_together() {
+        let none = BTreeMap::new();
+        let d = ClusterSettings::default();
+        assert_eq!((d.default_keep_alive_ms(), d.max_keep_alive_ms()), (300_000, 86_400_000));
+        assert_eq!(d.max_open_scroll_context(), 500);
+        let u = update(&d, &none, &raw(&[(DEFAULT_KEEPALIVE, Some("1m")), (MAX_KEEPALIVE, Some("1m"))])).unwrap();
+        assert_eq!(u.settings.max_keep_alive_ms(), 60_000);
+        let e = update(&d, &none, &raw(&[(MAX_KEEPALIVE, Some("90s"))])).unwrap_err();
+        assert_eq!(
+            e.reason,
+            "Default keep alive setting for request [search.default_keep_alive] should be smaller than max keep alive \
+             [search.max_keep_alive], was (5m > 1.5m)"
+        );
+        let e = update(&d, &none, &raw(&[(DEFAULT_KEEPALIVE, Some("-1"))])).unwrap_err();
+        assert_eq!(e.reason, "failed to parse value [-1] for setting [search.default_keep_alive], must be >= [0ms]");
+        let e = update(&d, &none, &raw(&[(MAX_OPEN_SCROLL_CONTEXT, Some("-1"))])).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [-1] for setting [search.max_open_scroll_context] must be >= 0");
     }
 }

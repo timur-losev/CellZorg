@@ -32,6 +32,9 @@ pub struct EsException {
     pub caused_by: Option<Box<EsException>>,
     /// an ElasticsearchException (as opposed to a plain Java exception)
     pub is_elasticsearch: bool,
+    /// the fields an exception class adds itself (metadataToXContent), as
+    /// rendered JSON members, after the `es.` metadata
+    pub own_xcontent: Option<String>,
     /// ParsingException's line and column, rendered after the metadata
     pub parse_location: Option<(usize, usize)>,
     /// a Java exception without a message (getMessage() null): the reason
@@ -58,6 +61,7 @@ impl EsException {
             metadata: Vec::new(),
             caused_by: None,
             is_elasticsearch: true,
+            own_xcontent: None,
             parse_location: None,
             null_reason: false,
             suppressed: Vec::new(),

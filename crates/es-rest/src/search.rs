@@ -33,6 +33,10 @@
 //     (sendExecuteFetch: chunked fetch), TransportSearchAction.adjustSearchType (knn: DFS)
 //   search/fetch/subphase/{StoredFieldsPhase,FetchDocValuesPhase}.java, search/fetch/FetchContext.java
 //     (stored_fields and docvalue_fields: fetch_doc_fields.rs)
+//   search/builder/SearchSourceBuilder.java, action/search/SearchRequest.java (validate in a
+//     scroll context), search/query/QueryPhaseCollectorManager.java (forScroll: the docs after
+//     the last emitted one), action/search/FetchSearchPhase.java (getLastEmittedDocPerShard),
+//     action/search/SearchScrollAsyncAction.java (a round's reduce and response; scroll.rs)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -64,6 +68,7 @@
 // are not computed), and the pre-filter over indices served read-only.
 
 use std::collections::{hash_map::Entry, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code, JavaHashSet};
@@ -99,6 +104,7 @@ use crate::synthetic_vectors::{Loaded, VectorSource};
 use crate::update::{from_node, JMap, Value as JavaValue};
 use crate::sort::{self, AfterValue, ShardSort, SortSpec, SortValue, SortedHit};
 use crate::search_usage::SearchUsage;
+use crate::scroll::{LastEmitted, Round, ScrollSearch, ScrollTarget, ShardScroll};
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -937,6 +943,12 @@ struct ShardRequest {
     docvalue_fields: Option<Vec<FieldAndFormat>>,
     /// the `stats` URL parameter's groups
     url_stats: Option<Vec<String>>,
+    /// the request opens or continues a scroll
+    scroll: bool,
+    /// track_total_hits as the body or the URL set it
+    track_total_hits_up_to: Option<i32>,
+    /// the request_cache URL parameter
+    request_cache: Option<bool>,
 }
 
 impl ShardRequest {
@@ -1003,10 +1015,30 @@ impl ShardRequest {
                 errors.push(format!("cannot specify [retriever] and [{}]", specified.join(", ")));
             }
         }
+        if self.scroll {
+            // SearchSourceBuilder.validate in a scroll context (rescore and
+            // collapse fail earlier here, as not supported)
+            if self.track_total_hits_up_to.is_some_and(|t| t != TRACK_TOTAL_HITS_ACCURATE) {
+                errors.push("disabling [track_total_hits] is not allowed in a scroll context".to_string());
+            }
+            if parsed.from > 0 {
+                errors.push("using [from] is not allowed in a scroll context".to_string());
+            }
+            if parsed.request_size == Some(0) {
+                errors.push("[size] cannot be [0] in a scroll context".to_string());
+            }
+            if parsed.search_after.as_ref().is_some_and(|a| !a.is_empty()) {
+                errors.push("[search_after] cannot be used in a scroll context".to_string());
+            }
+        }
         if parsed.from > 0 && parsed.search_after.is_some() {
             errors.push("[from] parameter must be set to 0 when [search_after] is used".to_string());
         }
         errors.extend(extra.iter().cloned());
+        // SearchRequest.validate, after the source's
+        if self.scroll && self.request_cache == Some(true) {
+            errors.push("[request_cache] cannot be used in a scroll context".to_string());
+        }
         (!errors.is_empty()).then(|| EsException::validation(&errors))
     }
 
@@ -1086,6 +1118,13 @@ impl ShardRequest {
         // DefaultSearchContext.preProcess (a count asks for no hits)
         let max_result_window = kinds.limits.max_result_window;
         let result_window = parsed.from + parsed.size;
+        if self.is_search && !parsed.suggest_only && result_window > max_result_window && self.scroll {
+            return Err(EsException::illegal_argument(format!(
+                "Batch size is too large, size must be less than or equal to: [{max_result_window}] but was \
+                 [{result_window}]. Scroll batch sizes cost as much memory as result windows so they are controlled by \
+                 the [{INDEX_MAX_RESULT_WINDOW}] index level setting."
+            )));
+        }
         if self.is_search && !parsed.suggest_only && result_window > max_result_window {
             return Err(EsException::illegal_argument(format!(
                 "Result window is too large, from + size must be less than or equal to: [{max_result_window}] but was \
@@ -1250,7 +1289,8 @@ impl Node {
         self.run_search_or_count(req, is_search, index, params, started)
     }
 
-    /// The search (or count) of parameters already read.
+    /// The search (or count) of parameters already read; a search with
+    /// `scroll` opens a scroll.
     pub(crate) fn run_search_or_count(
         &self,
         req: &RestRequest,
@@ -1259,13 +1299,85 @@ impl Node {
         params: SearchParams,
         started: Instant,
     ) -> Result<Response, EsException> {
+        let phase = match params.scroll {
+            Some(keep_alive) if is_search => ScrollPhase::Open(keep_alive),
+            _ => ScrollPhase::None,
+        };
+        self.run_search(req, is_search, index, params, started, phase)
+    }
+
+    /// A round of a scroll: the opening search's request over the
+    /// round's contexts.
+    pub(crate) fn run_scroll_round(
+        &self,
+        req: &RestRequest,
+        params: SearchParams,
+        started: Instant,
+        round: &mut Round,
+    ) -> Result<Response, EsException> {
+        self.run_search(req, true, None, params, started, ScrollPhase::Round(round))
+    }
+
+    /// The indices of a scroll round, as the opening search resolved them,
+    /// and the target of each context.
+    fn scroll_targets(
+        &self,
+        round: &Round,
+        system_access: bool,
+    ) -> Result<(Option<Project>, Vec<Target<'_>>, Vec<usize>), EsException> {
+        let project = match &self.indices {
+            Some(_) => {
+                let mut project = Project::from_node(self)?;
+                project.system_access = system_access;
+                Some(project)
+            }
+            None => None,
+        };
+        let mut targets: Vec<Target> = Vec::new();
+        let mut by_stored: HashMap<usize, usize> = HashMap::new();
+        let mut of_context = Vec::with_capacity(round.contexts.len());
+        for (_, ctx) in &round.contexts {
+            let t = match by_stored.entry(ctx.target) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(v) => {
+                    let stored = &round.search.targets[ctx.target];
+                    let source = self.resolve(&stored.name).ok_or_else(|| EsException::index_not_found(&stored.name))?;
+                    targets.push(Target {
+                        name: stored.name.clone(),
+                        source,
+                        filtering: stored.filtering.clone(),
+                        routing: stored.routing.clone(),
+                    });
+                    *v.insert(targets.len() - 1)
+                }
+            };
+            of_context.push(t);
+        }
+        Ok((project, targets, of_context))
+    }
+
+    fn run_search(
+        &self,
+        req: &RestRequest,
+        is_search: bool,
+        index: Option<String>,
+        params: SearchParams,
+        started: Instant,
+        mut phase: ScrollPhase<'_>,
+    ) -> Result<Response, EsException> {
+        let is_scroll = !matches!(phase, ScrollPhase::None);
+        let continuing = matches!(phase, ScrollPhase::Round(_));
         // RestSearchAction.checkSearchType
         if is_search && params.not_yet.contains(&"search_type") && body_has_knn(&params.body) {
             return Err(EsException::illegal_argument(
                 "cannot set [search_type] when using [knn] search, since the search type is determined automatically",
             ));
         }
-        params.check_supported(if is_search { "_search" } else { "_count" })?;
+        // a parameter not run here yet is refused once the request has
+        // parsed and validated, as Elasticsearch would run it then
+        let unsupported = params.check_supported(if is_search { "_search" } else { "_count" }).err();
+        // the opening search's request, which each round runs again
+        let mut stored_params = matches!(phase, ScrollPhase::Open(_)).then(|| params.clone());
         let SearchParams {
             q,
             size,
@@ -1284,6 +1396,8 @@ impl Node {
             named_queries_score,
             terminate_after: url_terminate_after,
             min_score: url_min_score,
+            request_cache,
+            pre_filter_shard_size,
             ..
         } = params;
         let stored_errors = crate::fetch_doc_fields::validation_errors(
@@ -1303,7 +1417,12 @@ impl Node {
             url_min_score,
             docvalue_fields: docvalue_fields.clone(),
             url_stats,
+            scroll: is_scroll,
+            track_total_hits_up_to,
+            request_cache,
         };
+        // SearchRequest.resolveTrackTotalHitsUpTo: a scroll counts every hit
+        let track_total_hits_up_to = if is_scroll { Some(TRACK_TOTAL_HITS_ACCURATE) } else { track_total_hits_up_to };
         // RestSearchAction / RestCountAction parse the body
         // (SearchSourceBuilder), then ActionRequest.validate runs, before
         // any index is resolved: the failures that need no mapping come
@@ -1321,15 +1440,28 @@ impl Node {
         // later, on the shards; the usage collected before it counts); the
         // node's own searches (an origin) do not come through the REST
         // layer
-        if is_search && !request.body.is_empty() && req.origin.is_none() {
+        if is_search && !request.body.is_empty() && req.origin.is_none() && !continuing {
             self.search_usage.update_usage(&usage);
         }
-        if is_search {
+        if is_search && !continuing {
             if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&no_mapping), &stored_errors) {
                 return Err(failure);
             }
         }
-        let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), req.origin.is_some())?;
+        if let Some(e) = unsupported {
+            return Err(e);
+        }
+        // a round reads the indices and shards of its contexts
+        let (project, targets, round_targets) = match &phase {
+            ScrollPhase::Round(round) => {
+                let (project, targets, of_context) = self.scroll_targets(round, req.origin.is_some())?;
+                (project, targets, Some(of_context))
+            }
+            _ => {
+                let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), req.origin.is_some())?;
+                (project, targets, None)
+            }
+        };
         // TransportSearchAction rewrites the source once the indices are
         // resolved: a retriever extracts itself into it
         if is_search {
@@ -1337,7 +1469,7 @@ impl Node {
                 request.body = body;
             }
         }
-        if is_search {
+        if is_search && !continuing {
             // a body that only parses against a mapping (a nested path) is
             // validated here (the DSL translator builds queries as it parses)
             let kinds = targets.first().and_then(|t| t.kinds().ok()).unwrap_or_default();
@@ -1348,17 +1480,25 @@ impl Node {
         // buildPerIndexOriginalIndices: each concrete index, in the order of
         // the HashMap<Index> holding them, raises its READ block (the body
         // was parsed before, in the REST layer)
-        if let Some(blocked) = read_blocked(&targets) {
+        if let Some(blocked) = read_blocked(&targets).filter(|_| !continuing) {
             request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
             return Err(blocked);
         }
 
-        // the shards, in ShardId order: shard number, then index name
+        // the shards, in ShardId order: shard number, then index name (a
+        // round: its contexts, in the scroll id's order)
         let mut shards: Vec<(u32, usize)> = Vec::new();
-        for (t, target) in targets.iter().enumerate() {
-            shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
+        match (&phase, &round_targets) {
+            (ScrollPhase::Round(round), Some(of_context)) => {
+                shards.extend(round.contexts.iter().zip(of_context).map(|((_, ctx), &t)| (ctx.shard, t)));
+            }
+            _ => {
+                for (t, target) in targets.iter().enumerate() {
+                    shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
+                }
+                shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
+            }
         }
-        shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
 
         // shouldPreFilterSearchShards (a knn section makes the search
         // DFS_QUERY_THEN_FETCH, which never pre-filters), then the
@@ -1367,13 +1507,15 @@ impl Node {
         let body_json = request.body_json();
         let source_query = request.source_query(body_json.as_ref());
         let primary_field_sort = request.primary_field_sort();
-        let pre_filter_size = if targets.iter().any(Target::write_blocked) || primary_field_sort {
-            1
-        } else {
-            DEFAULT_PRE_FILTER_SHARD_SIZE
+        let pre_filter_size = match pre_filter_shard_size {
+            Some(n) => n as usize,
+            None if targets.iter().any(Target::write_blocked) || primary_field_sort => 1,
+            None => DEFAULT_PRE_FILTER_SHARD_SIZE,
         };
         let has_suggest = is_search && body_json.as_ref().is_some_and(|b| b.get("suggest").is_some());
-        let pre_filter = !body_has_knn(&request.body)
+        // a round runs on every context the scroll kept
+        let pre_filter = !continuing
+            && !body_has_knn(&request.body)
             && !has_suggest
             && pre_filter_size < total_shards
             && (can_match::can_rewrite_to_match_none(&source_query) || primary_field_sort);
@@ -1398,6 +1540,20 @@ impl Node {
             skipped = keep.iter().filter(|k| !**k).count();
             let mut keep = keep.into_iter();
             shards.retain(|_| keep.next().expect("one per shard"));
+        }
+
+        // SearchService.createOrGetReaderContext on each shard of a scroll:
+        // its keep alive, then room for its context
+        let (mut reservation, mut opened) = (None, None);
+        if let ScrollPhase::Open(keep_alive) = &phase {
+            if !shards.is_empty() {
+                let settings = self.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default();
+                crate::scroll::check_keep_alive_limit(*keep_alive, settings.max_keep_alive_ms())?;
+                reservation = Some(self.scrolls.reserve(shards.len(), settings.max_open_scroll_context())?);
+                opened = Some(crate::scroll::OpenedContexts::new(
+                    shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect(),
+                ));
+            }
         }
 
         // each targeted index builds the query against its own mapping
@@ -1437,7 +1593,8 @@ impl Node {
             },
         };
 
-        let agg_request = if is_search { body_aggs(&request.body).map_err(dsl_exception)? } else { None };
+        // a round reduces no aggregations (SearchScrollAsyncAction.reducedScrollQueryPhase)
+        let agg_request = if is_search && !continuing { body_aggs(&request.body).map_err(dsl_exception)? } else { None };
         let aggs_requested = agg_request.is_some();
         let specs: Vec<AggSpec> = agg_request.unwrap_or_default();
 
@@ -1445,13 +1602,25 @@ impl Node {
         // point in time
         let tr = |t: usize| translated[t].as_ref().expect("translated").as_ref().expect("no failure");
         let mut readers: Vec<IndexReader> = Vec::with_capacity(shards.len());
-        for &(shard, t) in &shards {
-            readers.push(targets[t].open_reader(shard)?);
+        match &mut phase {
+            ScrollPhase::Round(round) => {
+                for (_, ctx) in round.contexts.iter_mut() {
+                    readers.push(ctx.reader.take().expect("a scroll context holds its reader"));
+                }
+            }
+            _ => {
+                for &(shard, t) in &shards {
+                    readers.push(targets[t].open_reader(shard)?);
+                }
+            }
         }
 
         // the DFS phase of the knn searches: each shard's best k, the best
         // k of them all (mergeKnnResults), kept per shard
         let knn_count = shards.first().map_or(0, |&(_, t)| tr(t).knn.len());
+        if is_scroll && knn_count > 0 {
+            return Err(EsException::not_supported("a knn search in a scroll context is not supported yet"));
+        }
         let mut knn_hits: Vec<Vec<Vec<LeafHit>>> = vec![vec![Vec::new(); shards.len()]; knn_count];
         if knn_count > 0 && shards.len() > 1 && shards.iter().any(|&(_, t)| tr(t).uses_term_statistics()) {
             return Err(EsException::not_supported(
@@ -1478,6 +1647,12 @@ impl Node {
         // each shard's statistics counters and field data cache
         let metrics: Vec<Option<std::sync::Arc<ShardMetrics>>> =
             shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect();
+        // ScrollContext.lastEmittedDoc of each shard of a round: its hits
+        // start after it
+        let after: Vec<Option<LastEmitted>> = match &phase {
+            ScrollPhase::Round(round) => round.contexts.iter().map(|(_, ctx)| ctx.last_emitted.clone()).collect(),
+            _ => vec![None; shards.len()],
+        };
         let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
             let translated = tr(t);
             let kinds = &translated.kinds;
@@ -1530,9 +1705,14 @@ impl Node {
                             sort.check_missing()?;
                             max_score = all.first().map(|h| h.score);
                             let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                            sorted = sort.top_docs(&mut reader, fd, &all, translated.search_after.as_deref(), s, from + size)?;
+                            let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
+                            sorted = sort.top_docs(&mut reader, fd, &all, after_values, after_doc, s, from + size)?;
                         }
                         None => {
+                            if is_scroll {
+                                max_score = all.first().map(|h| h.score);
+                                retain_after(&mut all, &after[s]);
+                            }
                             all.truncate(from + size);
                             hits = all;
                         }
@@ -1564,7 +1744,18 @@ impl Node {
                             let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
                             max_score = all.first().map(|h| h.score);
                             let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                            sorted = sort.top_docs(&mut reader, fd, &all, translated.search_after.as_deref(), s, from + size)?;
+                            let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
+                            sorted = sort.top_docs(&mut reader, fd, &all, after_values, after_doc, s, from + size)?;
+                        }
+                        None if is_scroll => {
+                            // TopScoreDocCollector after the last emitted doc;
+                            // the shard's best score is the scroll's
+                            let mut all =
+                                search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
+                            max_score = all.first().map(|h| h.score);
+                            retain_after(&mut all, &after[s]);
+                            all.truncate(from + size);
+                            hits = all;
                         }
                         None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
                     }
@@ -1611,7 +1802,11 @@ impl Node {
         // SearchService.executeQueryPhase: the only shard of a search
         // (without knn, which takes the DFS path) fetches right after its
         // query, whether or not it has hits to fetch
-        let fetch_with_query = total_shards == 1 && shards.len() == 1 && knn_count == 0;
+        let fetch_with_query = match &phase {
+            // the scroll id's type: queryAndFetch
+            ScrollPhase::Round(round) => round.query_and_fetch,
+            _ => total_shards == 1 && shards.len() == 1 && knn_count == 0,
+        };
         let record_fetch = |s: usize, took: std::time::Duration, failed: bool| {
             if let Some(m) = &metrics[s] {
                 m.pre_fetch(&groups);
@@ -1658,12 +1853,20 @@ impl Node {
         }
 
         let sorts: Vec<&ShardSort> = shards.iter().filter_map(|&(_, t)| tr(t).sort.as_ref()).collect();
+        // FetchSearchPhase.getLastEmittedDocPerShard: each shard's last doc
+        // in the returned window
+        let mut emitted: Vec<Option<LastEmitted>> = vec![None; shards.len()];
         let (window, max_score) = if !sorts.is_empty() {
             // mergeTopDocs by the sort values, then getHits: the score is
             // the _score entry's value, else the query's with track_scores
             let track_scores = tr(shards[0].1).track_scores;
             let shard_hits: Vec<Vec<SortedHit>> = results.iter_mut().map(|r| std::mem::take(&mut r.sorted)).collect();
             let merged = sort::merge(&sorts, shard_hits, from, size)?;
+            if is_scroll {
+                for (shard, h) in &merged {
+                    emitted[*shard] = Some(LastEmitted::Fields { doc: h.doc, values: h.values.clone() });
+                }
+            }
             let formats = sorts.last().expect("a sorted shard");
             let score_index = sorts[0].score_index();
             let window: Vec<WindowHit> = merged
@@ -1700,6 +1903,9 @@ impl Node {
                 Some(0.0)
             } else if size == 0 {
                 None
+            } else if is_scroll {
+                // the shards' best scores (a round's window starts past them)
+                results.iter().filter_map(|r| r.max_score).reduce(f32::max)
             } else {
                 merged.first().map(|m| m.0)
             };
@@ -1709,6 +1915,11 @@ impl Node {
                 .take(size)
                 .map(|&(score, shard, doc)| WindowHit { shard, doc, score: Some(score), sort: None })
                 .collect();
+            if is_scroll {
+                for w in &window {
+                    emitted[w.shard] = Some(LastEmitted::Score { doc: w.doc, score: w.score.expect("a scored hit") });
+                }
+            }
             (window, max_score)
         };
 
@@ -1728,7 +1939,9 @@ impl Node {
         // DFS_QUERY_THEN_FETCH); otherwise the fetch phase runs on its own
         // and, chunked (search.fetch_phase_chunked_enabled, true by
         // default), sends its hits to the coordinating code serialized
-        let serialized = total_shards > 1 || body_has_knn(&request.body);
+        // (a scroll fetches classically: SearchTransportService refuses the
+        // chunked fetch to it)
+        let serialized = !is_scroll && (total_shards > 1 || body_has_knn(&request.body));
         // SearchPhaseController.sortDocs: the top docs, then the reduced
         // completion suggestions' options (ordered by suggestion name)
         let reduced_suggest = if has_suggest && !results.is_empty() {
@@ -1813,6 +2026,72 @@ impl Node {
         }
         let option_hits = hit_json.split_off(window_len);
 
+        // the scroll's contexts keep the readers and the last emitted docs
+        let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None });
+        let scroll_json = match &mut phase {
+            ScrollPhase::None => String::new(),
+            ScrollPhase::Open(keep_alive) => {
+                let search = Arc::new(ScrollSearch {
+                    params: stored_params.take().expect("the opening request"),
+                    targets: targets
+                        .iter()
+                        .map(|t| ScrollTarget {
+                            name: t.name.clone(),
+                            filtering: t.filtering.clone(),
+                            routing: t.routing.clone(),
+                            service: match &t.source {
+                                Resolved::Managed(svc) => Some(Arc::downgrade(svc)),
+                                Resolved::Static(_) => None,
+                            },
+                        })
+                        .collect(),
+                });
+                let now = Instant::now();
+                let contexts: Vec<ShardScroll> = results
+                    .iter_mut()
+                    .zip(&shards)
+                    .enumerate()
+                    .map(|(s, (r, &(shard, t)))| ShardScroll {
+                        search: search.clone(),
+                        target: t,
+                        shard,
+                        reader: Some(take_reader(r)),
+                        metrics: metrics[s].clone(),
+                        keep_alive_ms: *keep_alive,
+                        last_access: now,
+                        started: now,
+                        last_emitted: emitted[s].take(),
+                    })
+                    .collect();
+                let ids = match reservation.take() {
+                    Some(reservation) => self.scrolls.register(reservation, contexts),
+                    None => Vec::new(),
+                };
+                if let Some(opened) = opened.take() {
+                    opened.disarm();
+                }
+                let node_ids: Vec<crate::scroll::ContextIdForNode> = ids
+                    .into_iter()
+                    .map(|id| crate::scroll::ContextIdForNode {
+                        session_id: self.scrolls.session_id().to_string(),
+                        id,
+                        node: self.local.id.clone(),
+                    })
+                    .collect();
+                format!(r#""_scroll_id":"{}","#, crate::scroll::build_scroll_id(total_shards > 1, &node_ids))
+            }
+            ScrollPhase::Round(round) => {
+                for (s, r) in results.iter_mut().enumerate() {
+                    let ctx = &mut round.contexts[s].1;
+                    ctx.reader = Some(take_reader(r));
+                    if let Some(e) = emitted[s].take() {
+                        ctx.last_emitted = Some(e);
+                    }
+                }
+                round.scroll_id.as_ref().map(|id| format!(r#""_scroll_id":"{id}","#)).unwrap_or_default()
+            }
+        };
+
         let total_hits = TotalHitsOptions {
             up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
             as_int: total_hits_as_int,
@@ -1847,7 +2126,7 @@ impl Node {
         Ok(Response::json(
             200,
             format!(
-                r#"{{"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}}}"#,
+                r#"{{{scroll_json}"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}}}"#,
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
                 aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
@@ -3017,6 +3296,32 @@ fn body_stats_groups(body: &[u8]) -> Vec<String> {
 }
 
 /// The body has a knn section.
+/// How a search takes part in a scroll.
+pub(crate) enum ScrollPhase<'a> {
+    None,
+    /// the search opens a scroll, its contexts kept this long (ms)
+    Open(i64),
+    /// a later round, over the scroll's contexts
+    Round(&'a mut Round),
+}
+
+/// The paging of a sorted shard search: a scroll round's last emitted
+/// FieldDoc (its values, then its doc), else search_after's values.
+fn sort_after<'a>(last: &'a Option<LastEmitted>, search_after: Option<&'a [SortValue]>) -> (Option<&'a [SortValue]>, Option<i32>) {
+    match last {
+        Some(LastEmitted::Fields { doc, values }) => (Some(values), Some(*doc)),
+        _ => (search_after, None),
+    }
+}
+
+/// TopScoreDocCollector's paging after a ScoreDoc: lower scores, and on an
+/// equal score the later docs.
+fn retain_after(hits: &mut Vec<Hit>, last: &Option<LastEmitted>) {
+    if let Some(LastEmitted::Score { doc, score }) = last {
+        hits.retain(|h| h.score < *score || (h.score == *score && h.doc > *doc));
+    }
+}
+
 fn body_has_knn(body: &[u8]) -> bool {
     matches!(body_node(body), Ok(JNode { val: JVal::Obj(fields), .. }) if fields.iter().any(|(k, _)| k == "knn"))
 }
@@ -3073,6 +3378,9 @@ mod tests {
             url_min_score: None,
             docvalue_fields: None,
             url_stats: None,
+            scroll: false,
+            track_total_hits_up_to: None,
+            request_cache: None,
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();

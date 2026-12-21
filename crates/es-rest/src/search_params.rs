@@ -33,7 +33,7 @@ use crate::rest::RestRequest;
 use crate::source_filter::FetchSourceContext;
 
 /// The URL parameters a search or count request carries.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SearchParams {
     /// the query_string query the URL's `q` and its parameters build, as
     /// its builder's body
@@ -72,6 +72,13 @@ pub struct SearchParams {
     pub terminate_after: Option<i32>,
     /// the `min_score` URL parameter of a count
     pub min_score: Option<f32>,
+    /// the `scroll` keep alive (ms): the search opens a scroll
+    pub scroll: Option<es_index::settings::TimeMillis>,
+    /// the `request_cache` URL parameter (no request cache runs here: a
+    /// true is refused, unless the scroll validation refuses it first)
+    pub request_cache: Option<bool>,
+    /// SearchRequest.preFilterShardSize, when the URL sets it
+    pub pre_filter_shard_size: Option<i32>,
 }
 
 impl SearchParams {
@@ -89,6 +96,8 @@ impl SearchParams {
 pub const TRACK_TOTAL_HITS_ACCURATE: i32 = i32::MAX;
 pub const TRACK_TOTAL_HITS_DISABLED: i32 = -1;
 pub const DEFAULT_TRACK_TOTAL_HITS_UP_TO: i32 = 10_000;
+/// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
+pub const DEFAULT_PRE_FILTER_SHARD_SIZE: i32 = 128;
 
 /// RestActions.queryStringParams
 const QUERY_STRING_PARAMS: [&str; 5] = ["df", "analyzer", "analyze_wildcard", "lenient", "default_operator"];
@@ -118,11 +127,6 @@ fn enum_value_of(class: &str, constants: &[&str], value: &str) -> Result<(), EsE
     } else {
         Err(EsException::illegal_argument(format!("No enum constant {class}.{upper}")))
     }
-}
-
-/// paramAsBoolean(key, Boolean): read (consumes), validate, report presence.
-fn opt_bool(req: &RestRequest, key: &str) -> Result<bool, EsException> {
-    Ok(req.param_as_opt_bool(key)?.is_some())
 }
 
 /// RestActions.urlParamsToQueryBuilder: the query_string query of `q`
@@ -221,8 +225,12 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     req.param("index");
     mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
     if req.has_param("pre_filter_shard_size") {
-        req.param_as_int("pre_filter_shard_size")?;
-        nv.push("pre_filter_shard_size");
+        // SearchRequest.setPreFilterShardSize
+        let size = req.param_as_int("pre_filter_shard_size")?.unwrap_or(DEFAULT_PRE_FILTER_SHARD_SIZE);
+        if size < 1 {
+            return Err(EsException::illegal_argument("preFilterShardSize must be >= 1"));
+        }
+        p.pre_filter_shard_size = Some(size);
     }
     if req.has_param("enable_fields_emulation") {
         // a no-op since 8.0, consumed so that its presence is no error
@@ -338,11 +346,10 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         }
     }
     // back in parseSearchRequest
-    mark(nv, "request_cache", opt_bool(req, "request_cache")?);
-    if req.param("scroll").is_some() {
-        req.param_as_time("scroll")?;
-        nv.push("scroll");
-    }
+    p.request_cache = req.param_as_opt_bool("request_cache")?;
+    p.scroll = req.param_as_time("scroll")?;
+    let nv = &mut p.not_yet;
+    mark(nv, "request_cache", p.request_cache == Some(true));
     p.routing = search_routing(req)?;
     let nv = &mut p.not_yet;
     mark(nv, "preference", req.param("preference").is_some());

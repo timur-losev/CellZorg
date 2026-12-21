@@ -538,6 +538,10 @@ fn exception_head(e: &EsException, skip_cause: bool) -> String {
             )),
         }
     }
+    if let Some(own) = &e.own_xcontent {
+        s.push(',');
+        s.push_str(own);
+    }
     // ParsingException.metadataToXContent
     if let Some((line, col)) = e.parse_location {
         s.push_str(&format!(r#","line":{line},"col":{col}"#));

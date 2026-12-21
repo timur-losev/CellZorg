@@ -1,0 +1,50 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-scr4",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-scr4",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-scr4\", \"_id\": \"0\"}}\n{\"f\": 0}\n{\"index\": {\"_index\": \"zz-scr4\", \"_id\": \"1\"}}\n{\"f\": 1}\n{\"index\": {\"_index\": \"zz-scr4\", \"_id\": \"2\"}}\n{\"f\": 2}\n{\"index\": {\"_index\": \"zz-scr4\", \"_id\": \"3\"}}\n{\"f\": 3}\n{\"index\": {\"_index\": \"zz-scr4\", \"_id\": \"4\"}}\n{\"f\": 4}\n{\"index\": {\"_index\": \"zz-scr4\", \"_id\": \"5\"}}\n{\"f\": 5}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-scr4/_search?scroll=1m&size=2",
+  "body": {
+   "sort": [
+    "f"
+   ]
+  },
+  "compare": false,
+  "save_scroll_id": "x"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_search/scroll/${x}",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_search/scroll?scroll=1m&scroll_id=${x}",
+  "root_cause_only": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-scr4",
+  "compare": false
+ }
+]

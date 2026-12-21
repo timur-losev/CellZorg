@@ -66,6 +66,8 @@ pub struct Node {
     pub local: crate::local_node::LocalNode,
     /// what the node's searches used (UsageService's SearchUsageHolder)
     pub search_usage: crate::search_usage::SearchUsageHolder,
+    /// the node's scroll contexts (SearchService)
+    pub scrolls: std::sync::Arc<crate::scroll::ScrollRegistry>,
 }
 
 /// The node settings this node reads (`-E` on the command line).
@@ -208,7 +210,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default() })
+        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default(), scrolls: Default::default() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -758,6 +760,18 @@ impl Node {
             ("DELETE", [index, slice, "_doc", id]) => {
                 bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
                 ("delete", Box::new(|r| crate::documents::delete_document(self, r)))
+            }
+            ("GET" | "POST", ["_search", "scroll"]) if route.api == "scroll" => ("scroll", Box::new(|r| self.search_scroll(r))),
+            ("GET" | "POST", ["_search", "scroll", id]) if route.api == "scroll" => {
+                bind(r, &[("scroll_id", id)]);
+                ("scroll", Box::new(|r| self.search_scroll(r)))
+            }
+            ("DELETE", ["_search", "scroll"]) if route.api == "clear_scroll" => {
+                ("clear_scroll", Box::new(|r| self.clear_scroll(r)))
+            }
+            ("DELETE", ["_search", "scroll", id]) if route.api == "clear_scroll" => {
+                bind(r, &[("scroll_id", id)]);
+                ("clear_scroll", Box::new(|r| self.clear_scroll(r)))
             }
             ("GET" | "POST", ["_search"]) => ("search", Box::new(|r| self.search_or_count(r, true))),
             ("GET" | "POST", [index, "_search"]) => {
