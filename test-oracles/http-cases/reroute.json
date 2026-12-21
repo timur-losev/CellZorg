@@ -1,0 +1,2540 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-rr1",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rr0",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rr1",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-rr0",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-rr0?wait_for_status=green",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": []
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?retry_failed=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?metric=none",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?metric=metadata&explain=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "dry_run": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [],
+   "dry_run": "true"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 9,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 9,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local",
+      "allowPrimary": false
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local",
+      "allowPrimary": false
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local",
+      "allow_primary": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 1,
+      "from_node": "_local",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 1,
+      "from_node": "_local",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr0",
+      "shard": "0",
+      "fromNode": "_local",
+      "toNode": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr0",
+      "shard": "0",
+      "fromNode": "_local",
+      "toNode": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 5,
+      "from_node": "_local",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 5,
+      "from_node": "_local",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-nope",
+      "shard": 0,
+      "from_node": "_local",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-nope",
+      "shard": 0,
+      "from_node": "_local",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "from_node": "nonode",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "from_node": "nonode",
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "from_node": "_local",
+      "to_node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "from_node": "_local",
+      "to_node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 1,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 1,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 4,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 4,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "accept_data_loss": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "accept_data_loss": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 3,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 3,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "accept_data_loss": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "accept_data_loss": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 3,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 3,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-nope",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "nonode"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true&dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_stale_primary": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    },
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr0",
+      "shard": 0,
+      "node": "_local"
+     }
+    },
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "nope": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": {}
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    1
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {}
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "nope": {}
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "x": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "x": {}
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "x": null
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "cancel": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local"
+     },
+     "move": {}
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "from_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "move": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "to_node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": -1,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 0
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "accept_data_loss": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "nod": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": 1,
+      "shard": 0,
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": {
+      "index": "zz-rr1",
+      "shard": "x",
+      "node": "_local"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_replica": 5
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "commands": [
+    {
+     "allocate_empty_primary": {
+      "index": "zz-rr1",
+      "shard": 0,
+      "node": "_local",
+      "accept_data_loss": "maybe"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "dry_run": "maybe"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=true",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "body": {
+   "dry_run": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?explain=maybe",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?dry_run=maybe",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?master_timeout=x",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/reroute?nope=1",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rr1",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-rr0",
+  "mask": [
+   "(node|from|to) \\{[^\"]*?\\}(?=( [a-z]|, |\"))",
+   "a\\[id=[^\\]]*\\]",
+   "node\\[[^\\]]*\\]",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "\"index_uuid\":\"[^\"]*\""
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}",
+   "(?<=\\[YES\\(Decider is disabled\\.\\)\\])\\[[^\"]*"
+  ],
+  "compare": false
+ }
+]

@@ -204,8 +204,8 @@ impl EsException {
             let descend = if cur.is_elasticsearch {
                 c.is_elasticsearch
             } else {
-                cur.error_type == "x_content_parse_exception"
-                    && (c.is_elasticsearch || c.error_type == "x_content_parse_exception")
+                is_x_content_parse_exception(&cur.error_type)
+                    && (c.is_elasticsearch || is_x_content_parse_exception(&c.error_type))
             };
             if !descend {
                 break;
@@ -239,6 +239,12 @@ pub fn repository_verification(name: &str, msg: &str, cause: Option<EsException>
         Some(c) => e.with_cause(c),
         None => e,
     }
+}
+
+/// XContentParseException and its subclasses (NamedObjectNotFoundException,
+/// XContentEOFException)
+fn is_x_content_parse_exception(error_type: &str) -> bool {
+    matches!(error_type, "x_content_parse_exception" | "named_object_not_found_exception" | "x_content_e_o_f_exception")
 }
 
 /// Exception types that are plain Java / Jackson exceptions rather than

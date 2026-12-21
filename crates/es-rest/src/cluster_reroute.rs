@@ -1,0 +1,830 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   rest/action/admin/cluster/RestClusterRerouteAction.java,
+//   action/admin/cluster/reroute/{ClusterRerouteRequest,
+//     ClusterRerouteResponse, TransportClusterRerouteAction}.java,
+//   cluster/routing/allocation/command/{AllocationCommands,
+//     AbstractAllocateAllocationCommand, BasePrimaryAllocationCommand,
+//     AllocateReplicaAllocationCommand, AllocateEmptyPrimaryAllocationCommand,
+//     AllocateStalePrimaryAllocationCommand, CancelAllocationCommand,
+//     MoveAllocationCommand}.java,
+//   cluster/routing/allocation/{AllocationService (reroute with commands),
+//     RoutingExplanations, RerouteExplanation, RoutingAllocation
+//     (decision)}.java,
+//   cluster/routing/allocation/allocator/ShardsAllocator.java (execute),
+//   cluster/routing/allocation/decider/{Decision, the deciders'
+//     canAllocate for a started primary}.java,
+//   cluster/node/DiscoveryNodes.java (resolveNode),
+//   action/admin/indices/shards/TransportIndicesShardStoresAction.java
+//     (the statuses the stale primary verification reads)
+//
+// POST /_cluster/reroute: run allocation commands against the routing
+// table, explain them, retry failed allocations.
+//
+// The routing this node keeps is a single node's (allocation_explain.rs):
+// every primary started here, every replica copy unassigned. Over it the
+// commands decide as Elasticsearch's do: a replica may not go next to its
+// primary (SameShardAllocationDecider), a primary is never unassigned,
+// moving a shard can only target the node it is on, and a started primary
+// is cancelled only with allow_primary. That last command is the one that
+// would change the routing (the shard fails and recovers from its store):
+// it is explained on a dry run as the last command, and answers
+// feature_not_supported otherwise. The commands run with debug decisions
+// and allocation enabling ignored, as ShardsAllocator.execute sets them.
+//
+// The REST layer forces `?metric=none` (the V9 API): no cluster state in
+// the answer; a `metric` parameter only adds a deprecation warning, which
+// this node does not send (DIVERGENCES D-0006).
+
+use es_data::json::{parse_prefix, Node as JNode};
+use es_index::errors::EsException;
+use es_index::stats::XContentBuilder;
+
+use crate::action::Node;
+use crate::admin::body_parse_error;
+use crate::aliases::{expect_start_object, unknown_field, xcp, Cursor, Kind};
+use crate::allocation_explain::{
+    awareness, cluster_info, no, routing_indices, shards_limit, started_summary, yes, Copy, IndexRouting, Multi, Routing,
+    Single, Type,
+};
+use crate::http::Response;
+use crate::local_node::LocalNode;
+use crate::rest::RestRequest;
+
+/// cluster.routing.allocation.node_concurrent_{incoming,outgoing}_recoveries
+/// defaults
+const CONCURRENT_RECOVERIES: i32 = 2;
+
+// ------------------------------------------------------------ commands
+
+#[derive(Debug, Clone, PartialEq)]
+enum Command {
+    /// CancelAllocationCommand
+    Cancel { index: String, shard: i32, node: String, allow_primary: bool },
+    /// MoveAllocationCommand
+    Move { index: String, shard: i32, from_node: String, to_node: String },
+    /// AllocateReplicaAllocationCommand
+    AllocateReplica { index: String, shard: i32, node: String },
+    /// AllocateEmptyPrimaryAllocationCommand
+    AllocateEmptyPrimary { index: String, shard: i32, node: String, accept_data_loss: bool },
+    /// AllocateStalePrimaryAllocationCommand
+    AllocateStalePrimary { index: String, shard: i32, node: String, accept_data_loss: bool },
+}
+
+impl Command {
+    /// AllocationCommand.name
+    fn name(&self) -> &'static str {
+        match self {
+            Command::Cancel { .. } => "cancel",
+            Command::Move { .. } => "move",
+            Command::AllocateReplica { .. } => "allocate_replica",
+            Command::AllocateEmptyPrimary { .. } => "allocate_empty_primary",
+            Command::AllocateStalePrimary { .. } => "allocate_stale_primary",
+        }
+    }
+
+    /// the command's toXContent
+    fn parameters(&self, b: &mut XContentBuilder) {
+        b.start_object(Some("parameters"));
+        match self {
+            Command::Cancel { index, shard, node, allow_primary } => {
+                b.field_str("index", index);
+                b.field_i64("shard", *shard as i64);
+                b.field_str("node", node);
+                b.field_bool("allow_primary", *allow_primary);
+            }
+            Command::Move { index, shard, from_node, to_node } => {
+                b.field_str("index", index);
+                b.field_i64("shard", *shard as i64);
+                b.field_str("from_node", from_node);
+                b.field_str("to_node", to_node);
+            }
+            Command::AllocateReplica { index, shard, node } => {
+                b.field_str("index", index);
+                b.field_i64("shard", *shard as i64);
+                b.field_str("node", node);
+            }
+            Command::AllocateEmptyPrimary { index, shard, node, accept_data_loss }
+            | Command::AllocateStalePrimary { index, shard, node, accept_data_loss } => {
+                b.field_str("index", index);
+                b.field_i64("shard", *shard as i64);
+                b.field_str("node", node);
+                b.field_bool("accept_data_loss", *accept_data_loss);
+            }
+        }
+        b.end_object();
+    }
+}
+
+/// IndexNotFoundException(String), as RoutingTable and Metadata throw it
+fn index_not_found(index: &str) -> EsException {
+    EsException::new("index_not_found_exception", format!("no such index [{index}]"), 404).with_index(index, "_na_")
+}
+
+/// ElasticsearchParseException
+fn parse_exception(reason: impl Into<String>) -> EsException {
+    EsException::new("parse_exception", reason, 400)
+}
+
+/// CancelAllocationCommand.fromXContent and MoveAllocationCommand
+/// .fromXContent: hand-written loops over the command's object.
+fn parse_simple(c: &mut Cursor, name: &'static str) -> Result<Command, EsException> {
+    let mut index = None;
+    let mut shard = -1;
+    let mut node = None;
+    let mut from_node = None;
+    let mut to_node = None;
+    let mut allow_primary = false;
+    let mut field: Option<String> = None;
+    loop {
+        let Some(t) = c.next() else { break };
+        let (kind, text, node_ref) = (t.kind, t.text.clone(), t.node);
+        match kind {
+            Kind::EndObject => break,
+            Kind::FieldName => field = text,
+            k if k.is_value() => {
+                let f = field.clone().unwrap_or_else(|| "null".to_string());
+                match (name, f.as_str()) {
+                    (_, "index") => index = Some(c.text()?),
+                    (_, "shard") => shard = crate::documents::int_value(node_ref)?,
+                    ("cancel", "node") => node = Some(c.text()?),
+                    ("cancel", "allow_primary" | "allowPrimary") => allow_primary = c.boolean_value()?,
+                    ("move", "from_node" | "fromNode") => from_node = Some(c.text()?),
+                    ("move", "to_node" | "toNode") => to_node = Some(c.text()?),
+                    _ => return Err(parse_exception(format!("[{name}] command does not support field [{f}]"))),
+                }
+            }
+            k => return Err(parse_exception(format!("[{name}] command does not support complex json tokens [{}]", k.name()))),
+        }
+    }
+    let Some(index) = index else {
+        return Err(parse_exception(format!("[{name}] command missing the index parameter")));
+    };
+    if shard == -1 {
+        return Err(parse_exception(format!("[{name}] command missing the shard parameter")));
+    }
+    if name == "cancel" {
+        let Some(node) = node else {
+            return Err(parse_exception(format!("[{name}] command missing the node parameter")));
+        };
+        return Ok(Command::Cancel { index, shard, node, allow_primary });
+    }
+    let Some(from_node) = from_node else {
+        return Err(parse_exception(format!("[{name}] command missing the from_node parameter")));
+    };
+    let Some(to_node) = to_node else {
+        return Err(parse_exception(format!("[{name}] command missing the to_node parameter")));
+    };
+    Ok(Command::Move { index, shard, from_node, to_node })
+}
+
+/// AbstractAllocateAllocationCommand.createAllocateParser (and
+/// BasePrimaryAllocationCommand's, with accept_data_loss): an ObjectParser
+/// named after the command, then Builder.build's validation.
+fn parse_allocate(c: &mut Cursor, name: &'static str) -> Result<Command, EsException> {
+    let primary = name != "allocate_replica";
+    let fields: &[&str] = if primary { &["index", "shard", "node", "accept_data_loss"] } else { &["index", "shard", "node"] };
+    expect_start_object(c, name)?;
+    let mut index = None;
+    let mut shard = -1;
+    let mut node = None;
+    let mut accept_data_loss = false;
+    let mut field: Option<(String, (usize, usize))> = None;
+    loop {
+        let Some(t) = c.next() else { break };
+        let (kind, text, loc, node_ref) = (t.kind, t.text.clone(), t.loc, t.node);
+        match kind {
+            Kind::EndObject => break,
+            Kind::FieldName => field = Some((text.unwrap_or_default(), loc)),
+            _ => {
+                let Some((f, f_loc)) = field.take() else {
+                    return Err(xcp(loc, format!("[{name}] no field found")));
+                };
+                if !fields.contains(&f.as_str()) {
+                    return Err(xcp(f_loc, unknown_field(name, &f, fields)));
+                }
+                // ObjectParser.ValueType: STRING, INT, STRING, BOOLEAN
+                let supported = match f.as_str() {
+                    "index" | "node" => kind == Kind::String,
+                    "shard" => matches!(kind, Kind::Number { .. } | Kind::String),
+                    _ => matches!(kind, Kind::Boolean | Kind::String),
+                };
+                if !supported {
+                    return Err(xcp(loc, format!("[{name}] {f} doesn't support values of type: {}", kind.name())));
+                }
+                let set = (|| -> Result<(), EsException> {
+                    match f.as_str() {
+                        "index" => index = Some(c.text()?),
+                        "shard" => shard = crate::documents::int_value(node_ref)?,
+                        "node" => node = Some(c.text()?),
+                        _ => accept_data_loss = c.boolean_value()?,
+                    }
+                    Ok(())
+                })();
+                set.map_err(|e| xcp(c.loc(), format!("[{name}] failed to parse field [{f}]")).with_cause(e))?;
+            }
+        }
+    }
+    // Builder.validate
+    let Some(index) = index else {
+        return Err(EsException::illegal_argument("Argument [index] must be defined"));
+    };
+    if shard < 0 {
+        return Err(EsException::illegal_argument("Argument [shard] must be defined and non-negative"));
+    }
+    let Some(node) = node else {
+        return Err(EsException::illegal_argument("Argument [node] must be defined"));
+    };
+    Ok(match name {
+        "allocate_replica" => Command::AllocateReplica { index, shard, node },
+        "allocate_empty_primary" => Command::AllocateEmptyPrimary { index, shard, node, accept_data_loss },
+        _ => Command::AllocateStalePrimary { index, shard, node, accept_data_loss },
+    })
+}
+
+/// AllocationCommands.fromXContent, from the `commands` field's value.
+fn parse_commands(c: &mut Cursor) -> Result<Vec<Command>, EsException> {
+    match c.kind() {
+        Some(Kind::StartArray) => {}
+        Some(k) => {
+            return Err(parse_exception(format!(
+                "expected either field name [commands], or start array, got [{}] instead",
+                k.name()
+            )))
+        }
+        None => return Err(parse_exception("No commands")),
+    }
+    let mut commands = Vec::new();
+    loop {
+        let Some(t) = c.next() else { break };
+        match t.kind {
+            Kind::EndArray => break,
+            Kind::StartObject => {
+                // to the command's name, then its value
+                let name_tok = c.next().map(|t| (t.kind, t.text.clone(), t.loc));
+                let name = match &name_tok {
+                    Some((Kind::FieldName, Some(n), _)) => n.clone(),
+                    _ => "null".to_string(),
+                };
+                let value = c.next().map(|t| (t.kind, t.loc));
+                let value_kind = value.map(|v| v.0);
+                // NamedXContentRegistry.parseNamedObject
+                let command = match name.as_str() {
+                    "cancel" => parse_simple(c, "cancel")?,
+                    "move" => parse_simple(c, "move")?,
+                    "allocate_replica" => parse_allocate(c, "allocate_replica")?,
+                    "allocate_empty_primary" => parse_allocate(c, "allocate_empty_primary")?,
+                    "allocate_stale_primary" => parse_allocate(c, "allocate_stale_primary")?,
+                    other => {
+                        let loc = value.map_or(c.loc(), |v| v.1);
+                        return Err(EsException::java(
+                            "named_object_not_found_exception",
+                            format!("[{}:{}] unknown field [{other}]", loc.0, loc.1),
+                        ));
+                    }
+                };
+                commands.push(command);
+                // the command's object is done: the next token must close
+                // the array item (the message names the token read before
+                // the command was parsed)
+                if c.next().map(|t| t.kind) != Some(Kind::EndObject) {
+                    return Err(parse_exception(format!(
+                        "allocation command is malformed, done parsing a command, but didn't get END_OBJECT, got [{}] instead",
+                        value_kind.map_or("null", Kind::name)
+                    )));
+                }
+            }
+            k => return Err(parse_exception(format!("allocation command is malformed, got [{}] instead", k.name()))),
+        }
+    }
+    Ok(commands)
+}
+
+/// ClusterRerouteRequest as RestClusterRerouteAction.createRequest builds it
+#[derive(Debug, Default)]
+struct RerouteRequest {
+    commands: Vec<Command>,
+    dry_run: bool,
+    explain: bool,
+    retry_failed: bool,
+}
+
+const BODY_FIELDS: [&str; 2] = ["commands", "dry_run"];
+
+/// RestClusterRerouteAction.PARSER, the ObjectParser "cluster_reroute"
+fn parse_body(c: &mut Cursor, r: &mut RerouteRequest) -> Result<(), EsException> {
+    const PARSER: &str = "cluster_reroute";
+    expect_start_object(c, PARSER)?;
+    let mut field: Option<(String, (usize, usize))> = None;
+    loop {
+        let Some(t) = c.next() else { break };
+        let (kind, text, loc) = (t.kind, t.text.clone(), t.loc);
+        match kind {
+            Kind::EndObject => break,
+            Kind::FieldName => field = Some((text.unwrap_or_default(), loc)),
+            _ => {
+                let Some((name, name_loc)) = field.take() else {
+                    return Err(xcp(loc, format!("[{PARSER}] no field found")));
+                };
+                if !BODY_FIELDS.contains(&name.as_str()) {
+                    return Err(xcp(name_loc, unknown_field(PARSER, &name, &BODY_FIELDS)));
+                }
+                // ValueType.OBJECT_ARRAY and BOOLEAN
+                let supported = match name.as_str() {
+                    "commands" => matches!(kind, Kind::StartObject | Kind::StartArray),
+                    _ => matches!(kind, Kind::Boolean | Kind::String),
+                };
+                if !supported {
+                    return Err(xcp(loc, format!("[{PARSER}] {name} doesn't support values of type: {}", kind.name())));
+                }
+                let set = match name.as_str() {
+                    "commands" => parse_commands(c).map(|cmds| r.commands = cmds),
+                    _ => c.boolean_value().map(|v| r.dry_run = v),
+                };
+                set.map_err(|e| xcp(c.loc(), format!("[{PARSER}] failed to parse field [{name}]")).with_cause(e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// RestClusterRerouteAction.createRequest
+fn read_request(req: &RestRequest) -> Result<RerouteRequest, EsException> {
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    let _ack_timeout = req.param_as_time("timeout")?;
+    let mut r = RerouteRequest {
+        dry_run: req.param_as_bool("dry_run", false)?,
+        explain: req.param_as_bool("explain", false)?,
+        retry_failed: req.param_as_bool("retry_failed", false)?,
+        ..RerouteRequest::default()
+    };
+    // the V9 API ignores `metric` (a deprecation warning, D-0006)
+    let _metric = req.param("metric");
+    if req.has_content() {
+        let root: JNode = parse_prefix(req.content()).map_err(body_parse_error)?.0;
+        parse_body(&mut Cursor::new(&root), &mut r)?;
+    }
+    Ok(r)
+}
+
+// ------------------------------------------------------------ execution
+
+/// Decision.Single.toString
+fn single_string(d: &Single) -> String {
+    format!("{}({})", d.ty.name(), d.explanation)
+}
+
+/// Decision.Multi.toString
+fn multi_string(m: &Multi) -> String {
+    m.0.iter().map(|d| format!("[{}]", single_string(d))).collect()
+}
+
+/// A command's RerouteExplanation: its decision, one or many.
+struct Explanation<'c> {
+    command: &'c Command,
+    decisions: Multi,
+}
+
+/// What a command did.
+enum Outcome {
+    /// it decided without changing the routing (a NO, explained)
+    Explained(Multi),
+    /// it would change the routing: cancelling a started primary
+    WouldChange(Multi),
+}
+
+struct Allocation<'a> {
+    routing: Routing<'a>,
+    explain: bool,
+}
+
+impl Allocation<'_> {
+    fn local(&self) -> &LocalNode {
+        self.routing.local
+    }
+
+    /// DiscoveryNodes.resolveNode: the node selector must select the one
+    /// node of this cluster
+    fn resolve_node(&self, node: &str) -> Result<(), EsException> {
+        if crate::nodes_info::resolve_nodes(self.local(), &[node.to_string()])? {
+            Ok(())
+        } else {
+            Err(EsException::illegal_argument(format!("failed to resolve [{node}], no matching nodes")))
+        }
+    }
+
+    fn index(&self, name: &str) -> Option<&IndexRouting> {
+        self.routing.indices.iter().find(|i| i.name == name)
+    }
+
+    /// RoutingAllocation.decision in debug mode
+    fn single(ty: Type, label: &'static str, explanation: String) -> Multi {
+        Multi(vec![Single { ty, label, explanation }])
+    }
+
+    /// AbstractAllocateAllocationCommand.explainOrThrowRejectedCommand
+    fn rejected(&self, name: &str, reason: String) -> Result<Outcome, EsException> {
+        if self.explain {
+            let label: &'static str = match name {
+                "allocate_replica" => "allocate_replica (allocation command)",
+                "allocate_empty_primary" => "allocate_empty_primary (allocation command)",
+                _ => "allocate_stale_primary (allocation command)",
+            };
+            return Ok(Outcome::Explained(Self::single(Type::No, label, reason)));
+        }
+        Err(EsException::illegal_argument(format!("[{name}] {reason}")))
+    }
+
+    /// explainOrThrowRejectedCommand with the exception itself
+    fn rejected_by(&self, name: &str, e: EsException) -> Result<Outcome, EsException> {
+        if self.explain {
+            let label: &'static str = match name {
+                "allocate_replica" => "allocate_replica (allocation command)",
+                "allocate_empty_primary" => "allocate_empty_primary (allocation command)",
+                _ => "allocate_stale_primary (allocation command)",
+            };
+            return Ok(Outcome::Explained(Self::single(Type::No, label, e.reason.clone())));
+        }
+        Err(e)
+    }
+
+    /// RoutingTable.shardRoutingTable(index, shard): the index and the
+    /// shard must exist
+    fn shard_table(&self, index: &str, shard: i32) -> Result<&IndexRouting, EsException> {
+        let Some(routing) = self.index(index) else {
+            return Err(index_not_found(index));
+        };
+        if shard < 0 || shard as usize >= routing.primaries.len() {
+            return Err(EsException::new("shard_not_found_exception", "no such shard", 404)
+                .with_index(&routing.name, &routing.uuid)
+                .with_meta("shard", &shard.to_string()));
+        }
+        Ok(routing)
+    }
+
+    /// the started primary of [index][shard] on this node, if any
+    /// (RoutingNode.getByShardId)
+    fn started<'r>(&'r self, index: &str, shard: i32) -> Option<Copy<'r>> {
+        let routing = self.index(index)?;
+        (shard >= 0 && (shard as usize) < routing.primaries.len()).then(|| Copy {
+            index: routing,
+            shard: shard as u32,
+            unassigned: None,
+        })
+    }
+
+    fn execute(&self, command: &Command) -> Result<Outcome, EsException> {
+        let node_description = self.local().description();
+        match command {
+            Command::Cancel { index, shard, node, allow_primary } => {
+                self.resolve_node(node)?;
+                // the index metadata must exist before the node is searched
+                if self.index(index).is_none() {
+                    return Err(index_not_found(index));
+                }
+                const LABEL: &str = "cancel_allocation_command";
+                if self.started(index, *shard).is_none() {
+                    let reason = format!("can't cancel [{index}][{shard}], failed to find it on node {node_description}");
+                    if self.explain {
+                        return Ok(Outcome::Explained(Self::single(Type::No, LABEL, reason)));
+                    }
+                    return Err(EsException::illegal_argument(format!("[cancel_allocation] {reason}")));
+                }
+                if !allow_primary {
+                    let reason =
+                        format!("can't cancel [{index}][{shard}] on node {node_description}, shard is primary and started");
+                    if self.explain {
+                        return Ok(Outcome::Explained(Self::single(Type::No, LABEL, reason)));
+                    }
+                    return Err(EsException::illegal_argument(format!("[cancel_allocation] {reason}")));
+                }
+                Ok(Outcome::WouldChange(Self::single(
+                    Type::Yes,
+                    LABEL,
+                    format!("shard [{index}][{shard}] on node {node_description} can be cancelled"),
+                )))
+            }
+            Command::Move { index, shard, from_node, to_node } => {
+                self.resolve_node(from_node)?;
+                self.resolve_node(to_node)?;
+                const LABEL: &str = "move_allocation_command";
+                let Some(copy) = self.started(index, *shard) else {
+                    if self.explain {
+                        return Ok(Outcome::Explained(Self::single(
+                            Type::No,
+                            LABEL,
+                            format!("shard [{index}][{shard}] not found"),
+                        )));
+                    }
+                    return Err(EsException::illegal_argument(format!(
+                        "[move_allocation] can't move [{index}][{shard}], failed to find it on node {node_description}"
+                    )));
+                };
+                // the only target is the node the shard is on
+                let decision = self.can_allocate_started(&copy);
+                if decision.ty() != Type::No {
+                    return Err(EsException::internal("a shard may not be moved to the node it is on"));
+                }
+                if self.explain {
+                    return Ok(Outcome::Explained(decision));
+                }
+                Err(EsException::illegal_argument(format!(
+                    "[move_allocation] can't move [{index}][{shard}], from {node_description}, to {node_description}, \
+                     since its not allowed, reason: {}",
+                    multi_string(&decision)
+                )))
+            }
+            Command::AllocateReplica { index, shard, node } => {
+                let name = command.name();
+                if let Err(e) = self.resolve_node(node) {
+                    return self.rejected_by(name, e);
+                }
+                let routing = match self.shard_table(index, *shard) {
+                    Ok(r) => r,
+                    Err(e) => return self.rejected_by(name, e),
+                };
+                // the primary is started here; its unassigned replicas
+                let Some(unassigned) = routing.unassigned.first() else {
+                    return self.rejected(
+                        name,
+                        format!(
+                            "all copies of [{index}][{shard}] are already assigned. Use the move allocation command instead"
+                        ),
+                    );
+                };
+                let copy = Copy { index: routing, shard: *shard as u32, unassigned: Some(unassigned) };
+                let decision = self.routing.can_allocate(&copy);
+                if decision.ty() != Type::No {
+                    return Err(EsException::internal("a replica copy may not be allocated next to its primary"));
+                }
+                if self.explain {
+                    return Ok(Outcome::Explained(decision));
+                }
+                Err(EsException::illegal_argument(format!(
+                    "[{name}] allocation of [{index}][{shard}] on node {node_description} is not allowed, reason: {}",
+                    multi_string(&decision)
+                )))
+            }
+            Command::AllocateEmptyPrimary { index, shard, node, .. }
+            | Command::AllocateStalePrimary { index, shard, node, .. } => {
+                let name = command.name();
+                if let Err(e) = self.resolve_node(node) {
+                    return self.rejected_by(name, e);
+                }
+                if let Err(e) = self.shard_table(index, *shard) {
+                    return self.rejected_by(name, e);
+                }
+                // no primary is unassigned here
+                self.rejected(name, format!("primary [{index}][{shard}] is already assigned"))
+            }
+        }
+    }
+
+    /// AllocationDeciders.canAllocate(shard, node) in debug mode for a
+    /// started primary on the node it is on (the move command's only
+    /// target), deciders in ClusterModule's order.
+    fn can_allocate_started(&self, copy: &Copy) -> Multi {
+        let r = &self.routing;
+        let y = true;
+        let mut m = Multi::default();
+        // MaxRetryAllocationDecider: no failed allocation or relocation
+        m.add(y, yes("max_retry", "shard has no previous failures"));
+        // ResizeAllocationDecider: not an unassigned resize target
+        // (Decision.ALWAYS)
+        m.add(y, yes("replica_after_primary_active", "shard is primary and can be allocated"));
+        // the rebalancing deciders: Decision.ALWAYS
+        m.add(y, r.enable_can_allocate(true));
+        // a relocating primary: the target's versions against the source's,
+        // the same node
+        let index_version = crate::index_versions::to_release_version(crate::local_node::MAX_INDEX_VERSION);
+        m.add(
+            y,
+            yes(
+                "index_version",
+                format!(
+                    "can relocate primary shard from a node with index version [{index_version}] to a node with \
+                     equal-or-newer index version [{index_version}]"
+                ),
+            ),
+        );
+        let version = crate::root::VERSION_NUMBER;
+        m.add(
+            y,
+            yes(
+                "node_version",
+                format!(
+                    "can relocate primary shard from a node with version [{version}] to a node with equal-or-newer \
+                     version [{version}]"
+                ),
+            ),
+        );
+        // SnapshotInProgressAllocationDecider.canMove: a primary; no
+        // snapshot is ever in progress here
+        m.add(y, yes("snapshot_in_progress", "no snapshots are currently running"));
+        // RestoreInProgressAllocationDecider: a started shard has no
+        // recovery source
+        m.add(y, yes("restore_in_progress", "ignored as shard is not being recovered from a snapshot"));
+        m.add(y, yes("node_shutdown", "no nodes are shutting down"));
+        m.add(y, yes("write_load", "Decider is disabled"));
+        m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
+        m.add(y, yes("filter", "node passes include/exclude/require filters"));
+        // SameShardAllocationDecider: the copy itself is on the node
+        m.add(
+            y,
+            no(
+                "same_shard",
+                format!(
+                    "this shard is already allocated to this node [{}]",
+                    started_summary(copy.index, copy.shard, r.node_id())
+                ),
+            ),
+        );
+        m.add(y, r.disk_can_allocate(copy));
+        // ThrottlingAllocationDecider: a peer recovery; nothing recovers
+        m.add(
+            y,
+            yes(
+                "throttling",
+                format!(
+                    "below shard recovery limit of outgoing: [0 < {CONCURRENT_RECOVERIES}] incoming: [0 < {CONCURRENT_RECOVERIES}]"
+                ),
+            ),
+        );
+        m.add(y, shards_limit());
+        m.add(y, awareness());
+        m.add(y, yes("index_balance", "Decider is disabled."));
+        m
+    }
+}
+
+/// TransportClusterRerouteAction.verifyThenSubmitUpdate: before an
+/// allocate_stale_primary command runs, the shard stores of its index
+/// (IndicesShardStoresRequest: IndicesOptions.strictExpand, the yellow and
+/// red shards) must show the shard's data on the command's node. Here each
+/// shard's one store is its primary's, on this node; an index is yellow
+/// while its replicas are unassigned, and a green index is left out of the
+/// statuses (the command then fails on its own).
+fn verify_stale_primaries(a: &Allocation, commands: &[Command]) -> Result<(), EsException> {
+    // the commands by index: a HashMap of the index names
+    let mut indices: Vec<&str> = Vec::new();
+    let mut by_index: Vec<Vec<(&str, i32)>> = Vec::new();
+    for command in commands {
+        if let Command::AllocateStalePrimary { index, shard, node, .. } = command {
+            match indices.iter().position(|i| i == index) {
+                Some(at) => by_index[at].push((node, *shard)),
+                None => {
+                    indices.push(index);
+                    by_index.push(vec![(node, *shard)]);
+                }
+            }
+        }
+    }
+    if indices.is_empty() {
+        return Ok(());
+    }
+    let order = core_codec_lucene::java_hash::hash_map_order(&indices);
+    // the shard stores request resolves its indices (keySet order) strictly
+    for &i in &order {
+        let name = indices[i];
+        if !name.contains('*') && a.index(name).is_none() {
+            return Err(EsException::index_not_found(name));
+        }
+    }
+    let local = a.local();
+    let mut failures = Vec::new();
+    for &i in &order {
+        let name = indices[i];
+        // not in the statuses: a green index (or a wildcard expression,
+        // which no status is keyed by)
+        let Some(routing) = a.index(name).filter(|r| !r.unassigned.is_empty()) else {
+            continue;
+        };
+        for &(node, shard) in &by_index[i] {
+            if shard < 0 || shard as usize >= routing.primaries.len() {
+                failures.push(EsException::illegal_argument(format!(
+                    "No data for shard [{shard}] of index [{name}] found on any node"
+                )));
+            } else if node != local.name && node != local.id {
+                failures.push(EsException::illegal_argument(format!(
+                    "No data for shard [{shard}] of index [{name}] found on node [{node}]"
+                )));
+            }
+        }
+    }
+    match EsException::first_suppressing_others(failures) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let r = read_request(req)?;
+    req.finish_prepare()?;
+    let svc = node.indices_service()?;
+    let local = &node.local;
+    let allocation = Allocation {
+        routing: Routing {
+            local,
+            indices: routing_indices(svc)?,
+            enable: svc.cluster_settings().allocation_enable(),
+            watermarks: node.settings.disk_watermarks,
+            info: cluster_info(svc, &local.id)?,
+            // ShardsAllocator.execute: debug decisions, enabling ignored
+            include_yes: true,
+            ignore_disable: true,
+        },
+        explain: r.explain,
+    };
+    verify_stale_primaries(&allocation, &r.commands)?;
+    // retry_failed: RoutingNodes.resetFailedCounter; no allocation has
+    // failed here
+    let _ = r.retry_failed;
+    let mut explanations = Vec::new();
+    let mut changed = false;
+    for command in &r.commands {
+        if changed {
+            return Err(EsException::not_supported(
+                "an allocation command after the cancellation of a started primary shard is not supported yet",
+            ));
+        }
+        match allocation.execute(command)? {
+            Outcome::Explained(decisions) => explanations.push(Explanation { command, decisions }),
+            Outcome::WouldChange(decisions) => {
+                if !r.dry_run {
+                    if let Command::Cancel { index, shard, .. } = command {
+                        return Err(EsException::not_supported(format!(
+                            "cancelling the allocation of started primary shard [{index}][{shard}] is not supported yet"
+                        )));
+                    }
+                }
+                changed = true;
+                explanations.push(Explanation { command, decisions });
+            }
+        }
+    }
+
+    // the task's new state (AllocationService.reroute) is published unless
+    // this is a dry run
+    if !r.dry_run {
+        svc.publish_reroute()?;
+    }
+
+    // ClusterRerouteResponse.toXContentChunked with ?metric=none
+    let mut b = XContentBuilder::new(req.human());
+    b.start_object(None);
+    b.field_bool("acknowledged", true);
+    if r.explain {
+        b.start_array("explanations");
+        for e in &explanations {
+            b.start_object(None);
+            b.field_str("command", e.command.name());
+            e.command.parameters(&mut b);
+            b.start_array("decisions");
+            e.decisions.to_xcontent(&mut b);
+            b.end_array();
+            b.end_object();
+        }
+        b.end_array();
+    }
+    b.end_object();
+    Ok(Response::json(200, b.into_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commands(body: &str) -> Result<Vec<Command>, EsException> {
+        let root = parse_prefix(body.as_bytes()).unwrap().0;
+        let mut r = RerouteRequest::default();
+        parse_body(&mut Cursor::new(&root), &mut r)?;
+        Ok(r.commands)
+    }
+
+    #[test]
+    fn parses_every_command() {
+        let c = commands(
+            r#"{"commands":[{"cancel":{"index":"i","shard":1,"node":"n","allow_primary":true}},
+                {"move":{"index":"i","shard":"2","fromNode":"a","to_node":"b"}},
+                {"allocate_replica":{"index":"i","shard":0,"node":"n"}},
+                {"allocate_empty_primary":{"index":"i","shard":0,"node":"n","accept_data_loss":true}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(c.len(), 4);
+        assert_eq!(c[0], Command::Cancel { index: "i".into(), shard: 1, node: "n".into(), allow_primary: true });
+        assert_eq!(c[1], Command::Move { index: "i".into(), shard: 2, from_node: "a".into(), to_node: "b".into() });
+    }
+
+    #[test]
+    fn rejects_malformed_commands() {
+        let e = commands(r#"{"commands":[{"cancel":{"index":"i","node":"n"}}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[1:47] [cluster_reroute] failed to parse field [commands]");
+        let e = commands(r#"{"commands":[{"allocate_replica":{"index":"i","shard":0}}]}"#).unwrap_err();
+        assert!(e.reason.ends_with("failed to parse field [commands]"));
+        let e = commands(r#"{"commands":[{"nope":{}}]}"#).unwrap_err();
+        assert!(e.reason.ends_with("failed to parse field [commands]"));
+    }
+}

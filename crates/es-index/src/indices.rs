@@ -1566,6 +1566,14 @@ impl IndicesService {
         Ok(update)
     }
 
+    /// AllocationService.reroute after the reroute API's commands: the
+    /// routing is rebuilt and published, the next cluster state version,
+    /// even when no shard moves (none can here).
+    pub fn publish_reroute(&self) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        gateway.publish_routing(&self.owned_metadata(None, &[])).map_err(publish_failed)
+    }
+
     pub fn node_id(&self) -> &str {
         &self.env.node_id
     }

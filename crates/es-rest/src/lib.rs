@@ -25,6 +25,7 @@ pub mod cat_segments;
 pub mod cat_shards;
 pub mod close_open;
 pub(crate) mod collapse;
+pub mod cluster_reroute;
 pub mod cluster_settings;
 pub mod cluster_state;
 pub mod desired_nodes;

@@ -311,6 +311,7 @@ const SERVED_APIS: &[&str] = &[
     "snapshot.restore",
     "snapshot.status",
     "snapshot.clone",
+    "cluster.reroute",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -632,6 +633,7 @@ impl Node {
             ("GET" | "POST", ["_cluster", "allocation", "explain"]) => {
                 ("cluster.allocation_explain", Box::new(|r| crate::allocation_explain::allocation_explain(self, r)))
             }
+            ("POST", ["_cluster", "reroute"]) => ("cluster.reroute", Box::new(|r| crate::cluster_reroute::cluster_reroute(self, r))),
             // RestGetHealthAction
             ("GET", ["_health_report"]) => ("health_report", Box::new(|r| crate::health_report::health_report(self, r))),
             ("GET", ["_health_report", indicator]) => {

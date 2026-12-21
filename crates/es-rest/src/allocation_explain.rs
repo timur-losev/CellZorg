@@ -255,7 +255,7 @@ fn read_request(req: &RestRequest) -> Result<ExplainRequest, EsException> {
 
 /// Decision.Type
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Type {
+pub(crate) enum Type {
     No,
     NotPreferred,
     /// no decider throttles on this node (nothing recovers or relocates)
@@ -285,7 +285,7 @@ impl Type {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Type::No => "NO",
             Type::NotPreferred => "NOT_PREFERRED",
@@ -301,17 +301,17 @@ impl Type {
 
 /// Decision.Single with its label and explanation
 #[derive(Debug)]
-struct Single {
-    ty: Type,
-    label: &'static str,
-    explanation: String,
+pub(crate) struct Single {
+    pub(crate) ty: Type,
+    pub(crate) label: &'static str,
+    pub(crate) explanation: String,
 }
 
-fn yes(label: &'static str, explanation: impl Into<String>) -> Option<Single> {
+pub(crate) fn yes(label: &'static str, explanation: impl Into<String>) -> Option<Single> {
     Some(Single { ty: Type::Yes, label, explanation: explanation.into() })
 }
 
-fn no(label: &'static str, explanation: impl Into<String>) -> Option<Single> {
+pub(crate) fn no(label: &'static str, explanation: impl Into<String>) -> Option<Single> {
     Some(Single { ty: Type::No, label, explanation: explanation.into() })
 }
 
@@ -319,10 +319,10 @@ fn no(label: &'static str, explanation: impl Into<String>) -> Option<Single> {
 /// decider's decision but Decision.ALWAYS (a decider that does not decide,
 /// None here), and without the YES ones unless they are asked for.
 #[derive(Debug, Default)]
-struct Multi(Vec<Single>);
+pub(crate) struct Multi(pub(crate) Vec<Single>);
 
 impl Multi {
-    fn add(&mut self, include_yes: bool, decision: Option<Single>) {
+    pub(crate) fn add(&mut self, include_yes: bool, decision: Option<Single>) {
         if let Some(d) = decision {
             if include_yes || d.ty != Type::Yes {
                 self.0.push(d);
@@ -331,7 +331,7 @@ impl Multi {
     }
 
     /// the worst decision's type, YES when there is none
-    fn ty(&self) -> Type {
+    pub(crate) fn ty(&self) -> Type {
         let mut worst: Option<Type> = None;
         for d in &self.0 {
             if worst.is_none_or(|w| d.ty.decision_ordinal() < w.decision_ordinal()) {
@@ -342,7 +342,7 @@ impl Multi {
     }
 
     /// Decision.Multi.toXContent: each decision as an object
-    fn to_xcontent(&self, b: &mut XContentBuilder) {
+    pub(crate) fn to_xcontent(&self, b: &mut XContentBuilder) {
         for d in &self.0 {
             b.start_object(None);
             b.field_str("decider", d.label);
@@ -385,26 +385,26 @@ impl AllocationDecision {
 // ------------------------------------------------------------ routing
 
 /// An index of the routing table.
-struct IndexRouting {
-    name: String,
-    uuid: String,
+pub(crate) struct IndexRouting {
+    pub(crate) name: String,
+    pub(crate) uuid: String,
     /// IndexMetadata.getNumberOfReplicas
     replicas: u32,
     /// each shard's primary allocation id
-    primaries: Vec<String>,
+    pub(crate) primaries: Vec<String>,
     /// the unassigned replica copies of every shard
-    unassigned: Vec<UnassignedReplica>,
+    pub(crate) unassigned: Vec<UnassignedReplica>,
     /// index.routing.rebalance.enable, if set
     rebalance_enable: Option<String>,
 }
 
 /// A ShardRouting of the routing table: a started primary or an
 /// unassigned replica copy.
-struct Copy<'a> {
-    index: &'a IndexRouting,
-    shard: u32,
+pub(crate) struct Copy<'a> {
+    pub(crate) index: &'a IndexRouting,
+    pub(crate) shard: u32,
     /// the unassigned replica copy's info; None for the started primary
-    unassigned: Option<&'a UnassignedReplica>,
+    pub(crate) unassigned: Option<&'a UnassignedReplica>,
 }
 
 impl Copy<'_> {
@@ -413,14 +413,14 @@ impl Copy<'_> {
     }
 
     /// ShardId.toString
-    fn shard_id(&self) -> String {
+    pub(crate) fn shard_id(&self) -> String {
         format!("[{}][{}]", self.index.name, self.shard)
     }
 }
 
 /// ShardRouting.shortSummary of a started primary on `node_id` (a started
 /// shard keeps no recovery source, priority or unassigned info).
-fn started_summary(index: &IndexRouting, shard: u32, node_id: &str) -> String {
+pub(crate) fn started_summary(index: &IndexRouting, shard: u32, node_id: &str) -> String {
     format!(
         "[{}][{shard}], node[{node_id}], [P], s[STARTED], a[id={}], failed_attempts[0]",
         index.name, index.primaries[shard as usize]
@@ -428,7 +428,7 @@ fn started_summary(index: &IndexRouting, shard: u32, node_id: &str) -> String {
 }
 
 /// ClusterInfo's figures as InternalClusterInfoService gathers them.
-struct ClusterInfo {
+pub(crate) struct ClusterInfo {
     /// the node's least and most available data path (it has one)
     usage: Option<DiskUsage>,
     /// shardIdentifierFromRouting -> store size
@@ -473,17 +473,20 @@ impl DiskUsage {
 
 /// What the explanation reads of the cluster: the routing table, the
 /// settings the deciders read, ClusterInfo.
-struct Routing<'a> {
-    local: &'a LocalNode,
+pub(crate) struct Routing<'a> {
+    pub(crate) local: &'a LocalNode,
     /// the routing table's indices, in its iteration order
-    indices: Vec<IndexRouting>,
+    pub(crate) indices: Vec<IndexRouting>,
     /// cluster.routing.allocation.enable
-    enable: Allocation,
+    pub(crate) enable: Allocation,
     /// the disk watermarks (DiskThresholdSettings)
-    watermarks: DiskWatermarks,
-    info: ClusterInfo,
+    pub(crate) watermarks: DiskWatermarks,
+    pub(crate) info: ClusterInfo,
     /// DebugMode.ON (else EXCLUDE_YES_DECISIONS)
-    include_yes: bool,
+    pub(crate) include_yes: bool,
+    /// RoutingAllocation.ignoreDisable: set while the reroute API's
+    /// commands run
+    pub(crate) ignore_disable: bool,
 }
 
 /// ByteSizeValue.ofBytes(bytes).toString()
@@ -492,7 +495,7 @@ fn bytes(n: i64) -> String {
 }
 
 impl Routing<'_> {
-    fn node_id(&self) -> &str {
+    pub(crate) fn node_id(&self) -> &str {
         &self.local.id
     }
 
@@ -500,7 +503,7 @@ impl Routing<'_> {
 
     /// AllocationDeciders.canAllocate(shard, node) for an unassigned replica
     /// copy on this node, in debug mode.
-    fn can_allocate(&self, copy: &Copy) -> Multi {
+    pub(crate) fn can_allocate(&self, copy: &Copy) -> Multi {
         let y = self.include_yes;
         let index = copy.index;
         let mut m = Multi::default();
@@ -513,20 +516,7 @@ impl Routing<'_> {
         // RebalanceOnlyWhenActive, ClusterRebalance, ConcurrentRebalance:
         // rebalancing deciders (Decision.ALWAYS)
         // EnableAllocationDecider (the index setting cannot be set here)
-        let setting = |v: &str| format!("cluster setting [cluster.routing.allocation.enable={v}]");
-        m.add(
-            y,
-            match self.enable {
-                Allocation::All => yes("enable", "all allocations are allowed"),
-                Allocation::None => no("enable", format!("no allocations are allowed due to {}", setting("none"))),
-                Allocation::NewPrimaries => {
-                    no("enable", format!("non-new primary allocations are forbidden due to {}", setting("new_primaries")))
-                }
-                Allocation::Primaries => {
-                    no("enable", format!("replica allocations are forbidden due to {}", setting("primaries")))
-                }
-            },
-        );
+        m.add(y, self.enable_can_allocate(copy.primary()));
         // IndexVersionAllocationDecider, NodeVersionAllocationDecider: the
         // primary is on this node, as new as itself
         let index_version = crate::index_versions::to_release_version(crate::local_node::MAX_INDEX_VERSION);
@@ -594,6 +584,28 @@ impl Routing<'_> {
         // IndexBalanceAllocationDecider: not a stateless node
         m.add(y, yes("index_balance", "Decider is disabled."));
         m
+    }
+
+    /// EnableAllocationDecider.canAllocate for a shard that is not new
+    /// (every copy here: a started primary, or a replica of one); the
+    /// index setting cannot be set here.
+    pub(crate) fn enable_can_allocate(&self, primary: bool) -> Option<Single> {
+        if self.ignore_disable {
+            return yes(
+                "enable",
+                "explicitly ignoring any disabling of allocation due to manual allocation commands via the reroute API",
+            );
+        }
+        let setting = |v: &str| format!("cluster setting [cluster.routing.allocation.enable={v}]");
+        match self.enable {
+            Allocation::All => yes("enable", "all allocations are allowed"),
+            Allocation::None => no("enable", format!("no allocations are allowed due to {}", setting("none"))),
+            Allocation::NewPrimaries => {
+                no("enable", format!("non-new primary allocations are forbidden due to {}", setting("new_primaries")))
+            }
+            Allocation::Primaries if primary => yes("enable", "primary allocations are allowed"),
+            Allocation::Primaries => no("enable", format!("replica allocations are forbidden due to {}", setting("primaries"))),
+        }
     }
 
     /// AllocationDeciders.canRemain(shard, node) for a started primary.
@@ -667,7 +679,7 @@ impl Routing<'_> {
     }
 
     /// DiskThresholdDecider.canAllocate for an unassigned replica
-    fn disk_can_allocate(&self, copy: &Copy) -> Option<Single> {
+    pub(crate) fn disk_can_allocate(&self, copy: &Copy) -> Option<Single> {
         const NAME: &str = "disk_threshold";
         // earlyTerminate: the decider is enabled; usages may be unknown
         let Some(usage) = &self.info.usage else {
@@ -811,7 +823,7 @@ impl Routing<'_> {
 
 /// ShardsLimitAllocationDecider: both limits disabled by default (neither
 /// can be set here)
-fn shards_limit() -> Option<Single> {
+pub(crate) fn shards_limit() -> Option<Single> {
     yes(
         "shards_limit",
         format!("total shard limits are disabled: [index: {TOTAL_SHARDS_PER_NODE}, cluster: {TOTAL_SHARDS_PER_NODE}] <= 0"),
@@ -820,7 +832,7 @@ fn shards_limit() -> Option<Single> {
 
 /// AwarenessAllocationDecider.underCapacity: no awareness attribute can
 /// be set here (checked before the index's auto-expansion)
-fn awareness() -> Option<Single> {
+pub(crate) fn awareness() -> Option<Single> {
     yes(
         "awareness",
         "allocation awareness is not enabled, set cluster setting [cluster.routing.allocation.awareness.attributes] to enable it",
@@ -848,7 +860,7 @@ enum ShardDecision {
 
 /// The routing table's indices, in RoutingTable's iteration order (a
 /// HashMap of the index names).
-fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>, EsException> {
+pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>, EsException> {
     if let Some(name) = svc.foreign().keys().next() {
         return Err(EsException::not_supported(format!(
             "explaining the allocation with index [{name}], served read-only from its directory, is not supported yet"
@@ -880,7 +892,7 @@ fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>, EsExceptio
 
 /// InternalClusterInfoService: the node's file system and the shards'
 /// store statistics.
-fn cluster_info(svc: &IndicesService, node_id: &str) -> Result<ClusterInfo, EsException> {
+pub(crate) fn cluster_info(svc: &IndicesService, node_id: &str) -> Result<ClusterInfo, EsException> {
     // the node's one data path as Environment holds it (absolute and
     // normalized): FsInfo's path and every shard's ShardPath root
     let path = std::path::absolute(svc.data_path()).unwrap_or_else(|_| svc.data_path().to_path_buf());
@@ -1090,6 +1102,7 @@ pub fn allocation_explain(node: &Node, req: &RestRequest) -> Result<Response, Es
         watermarks: node.settings.disk_watermarks,
         info: cluster_info(svc, &local.id)?,
         include_yes: r.include_yes_decisions,
+        ignore_disable: false,
     };
     let copy = find_shard(&r, &a, local)?;
     let decision = match copy.unassigned {
@@ -1217,6 +1230,7 @@ impl<'a> HealthRouting<'a> {
             watermarks: node.settings.disk_watermarks,
             info: cluster_info(svc, &node.local.id)?,
             include_yes: true,
+            ignore_disable: false,
         }))
     }
 

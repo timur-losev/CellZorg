@@ -3,7 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
-//   cluster/node/DiscoveryNode.java (toXContent, getRolesFromSettings)
+//   cluster/node/DiscoveryNode.java (toXContent, toString, getRolesFromSettings)
 //   cluster/node/DiscoveryNodeRole.java (the built-in roles, isEnabledByDefault)
 //   node/Node.java, node/NodeConstruction.java (node.attr.* attributes)
 //   common/network/NetworkAddress.java (format of a socket address)
@@ -115,6 +115,30 @@ impl LocalNode {
             roles: DEFAULT_ROLES.to_vec(),
             start_millis: es_index::shard::now_millis(),
         }
+    }
+
+    /// DiscoveryNode.toString: the description without attributes, then
+    /// the attributes as a Java map prints them (Map.copyOf's iteration
+    /// order is salted per JVM: sorted here).
+    pub fn description(&self) -> String {
+        let mut s = String::new();
+        if !self.name.is_empty() {
+            s.push_str(&format!("{{{}}}", self.name));
+        }
+        s.push_str(&format!("{{{}}}{{{}}}", self.id, self.ephemeral_id));
+        if !self.external_id.is_empty() {
+            s.push_str(&format!("{{{}}}", self.external_id));
+        }
+        s.push_str(&format!("{{{}}}{{{}}}", self.host_name, self.transport_address));
+        if !self.roles.is_empty() {
+            s.push_str(&format!("{{{}}}", crate::cat_allocation::role_abbreviations(&self.roles)));
+        }
+        s.push_str(&format!("{{{VERSION}}}{{{MIN_INDEX_VERSION}-{MAX_INDEX_VERSION}}}"));
+        if !self.attributes.is_empty() {
+            let pairs: Vec<String> = self.attributes.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            s.push_str(&format!("{{{}}}", pairs.join(", ")));
+        }
+        s
     }
 
     /// DiscoveryNode.toXContent: `"<id>":{...}`

@@ -575,11 +575,23 @@ impl GatewayState {
     /// metadata (with tombstones for `deleted` indices), the foreign
     /// documents as read and `owned` from this node's metadata.
     pub fn publish(&mut self, owned: &[IndexMetadata], deleted: &[(String, String)]) -> Result<(), BoxErr> {
+        self.publish_state(owned, deleted, true)
+    }
+
+    /// Accept and commit the next cluster state version whose metadata is
+    /// unchanged (a routing change only): its metadata version stays.
+    pub fn publish_routing(&mut self, owned: &[IndexMetadata]) -> Result<(), BoxErr> {
+        self.publish_state(owned, &[], false)
+    }
+
+    fn publish_state(&mut self, owned: &[IndexMetadata], deleted: &[(String, String)], metadata_changed: bool) -> Result<(), BoxErr> {
         self.version += 1;
         self.state_uuid = random_base64_uuid();
         let md = meta_data(&mut self.global)?;
-        let metadata_version = md.get("version").and_then(SmileValue::as_i64).unwrap_or(0) + 1;
-        set_long(md, "version", metadata_version);
+        if metadata_changed {
+            let metadata_version = md.get("version").and_then(SmileValue::as_i64).unwrap_or(0) + 1;
+            set_long(md, "version", metadata_version);
+        }
         if !deleted.is_empty() {
             add_tombstones(md, deleted)?;
         }
