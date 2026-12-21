@@ -239,6 +239,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | the completion suggester: prefix, fuzzy and regex suggestions, skip_duplicates, across shards, suggest-only searches; completion multi-fields (5318192) | 1615 (62.2%): no regressions, 9 new passes (`suggest/20_completion` 7, `suggest/50_completion_with_multi_fields` 1, `indices.stats/40_updates_on_refresh` 1); completion-suggest.json 84 of 84 |
 | 2026-12-21 | text field data: sorting on `fielddata: true` text fields, the per-shard field data cache with its memory statistics, `fielddata_frequency_filter`, `_cache/clear`, `_cat/fielddata` (232d460) | 1643 (63.3%): no regressions, 28 new passes (`indices.stats/13_fields` 23, `indices.clear_cache/10_basic` 3, `cat.fielddata/10_basic` 2); fielddata.json 66 of 66 |
 | 2026-12-21 | global ordinals: built by terms aggregations over several segments and by `eager_global_ordinals` at refresh, cached per searcher, their memory, build times and value counts in the field data statistics (ec28cef) | 1647 (63.5%): no regressions, 4 new passes (`indices.stats/90_global_ordinals` 4); global-ordinals.json 52 of 52 |
+| 2026-12-21 | aggregations and docvalue_fields on text field data: terms and value_count over uninverted terms, the fielddata-disabled errors, docvalue_fields of text field data (c35e1eb) | 1647 (63.5%): no regressions, no new passes; text-aggs.json 24 of 24 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
