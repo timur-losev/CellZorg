@@ -1141,6 +1141,18 @@ pub fn complement(a: Automaton, determinize_work_limit: i32) -> Result<Automaton
     Ok(remove_dead_states(a))
 }
 
+/// Operations.minus: the language of a1 without a2's (a1 itself when
+/// a2's is empty).
+pub fn minus(a1: Automaton, a2: Automaton, determinize_work_limit: i32) -> Result<Automaton, AutomatonError> {
+    if is_empty(&a1) {
+        return Ok(make_empty());
+    }
+    if is_empty(&a2) {
+        return Ok(a1);
+    }
+    intersection(&a1, &complement(a2, determinize_work_limit)?)
+}
+
 /// Operations.intersection: the intersection of the languages (the
 /// product of the automata, from their initial states).
 pub fn intersection(a1: &Automaton, a2: &Automaton) -> Result<Automaton, AutomatonError> {

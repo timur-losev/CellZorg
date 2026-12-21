@@ -80,6 +80,7 @@ use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
 mod histogram;
+mod include_exclude;
 
 pub enum AggKind {
     Terms { size: usize, order: TermsOrder, opts: TermsOpts },
@@ -110,8 +111,9 @@ pub struct TermsOrder(Vec<(OrderBy, bool)>);
 
 /// The terms aggregation's other options (TermsAggregationBuilder): the
 /// bucket count thresholds beside `size`, the per-bucket doc count error,
-/// and the execution hint (collect_mode, which only decides when the
-/// sub-aggregations are collected, is checked and dropped).
+/// the execution hint (collect_mode, which only decides when the
+/// sub-aggregations are collected, is checked and dropped), and
+/// include/exclude.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermsOpts {
     /// shard_size as given (BucketCountThresholds' -1: not given)
@@ -121,12 +123,20 @@ pub struct TermsOpts {
     /// show_term_doc_count_error
     pub show_error: bool,
     pub execution_hint: Option<String>,
+    pub include_exclude: Option<include_exclude::IncludeExclude>,
 }
 
 impl Default for TermsOpts {
     /// TermsAggregationBuilder.DEFAULT_BUCKET_COUNT_THRESHOLDS
     fn default() -> Self {
-        TermsOpts { shard_size: None, min_doc_count: 1, shard_min_doc_count: 0, show_error: false, execution_hint: None }
+        TermsOpts {
+            shard_size: None,
+            min_doc_count: 1,
+            shard_min_doc_count: 0,
+            show_error: false,
+            execution_hint: None,
+            include_exclude: None,
+        }
     }
 }
 
@@ -558,6 +568,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "show_term_doc_count_error",
             "execution_hint",
             "collect_mode",
+            "include",
+            "exclude",
         ]
     } else {
         &["field"]
@@ -608,6 +620,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                     }
                     "show_term_doc_count_error" => opts.show_error = histogram::bool_value("terms", k, v)?,
                     "execution_hint" => opts.execution_hint = Some(histogram::string_value("terms", k, v)?.to_string()),
+                    "include" => opts.include_exclude = Some(include_exclude::set_include(opts.include_exclude.take(), v)?),
+                    "exclude" => opts.include_exclude = Some(include_exclude::set_exclude(opts.include_exclude.take(), v)?),
                     // SubAggCollectionMode.parse: either mode collects the
                     // same buckets
                     "collect_mode" => {
@@ -1351,25 +1365,33 @@ fn collect_terms(
     let (buckets, other) = match r.source {
         Source::Unmapped => (TermBuckets::Unmapped, 0),
         Source::Bytes(format) => {
+            let mode = opts.execution_mode(false)?;
+            let filter = match &opts.include_exclude {
+                Some(ie) => Some(include_exclude::bytes_filter(ie, &spec.name, format)?),
+                None => None,
+            };
             let mut keyed = Vec::with_capacity(matching.len());
             let mut all_terms: Vec<Vec<u8>> = Vec::new();
             for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
                 let mut pairs = Vec::new();
                 if let Some((ords, terms)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? {
+                    let accepted: Option<Vec<bool>> = filter.as_ref().map(|f| terms.iter().map(|t| f.accept(t)).collect());
+                    let ok = |o: usize| accepted.as_ref().is_none_or(|a| a[o]);
                     let doc_counts = DocCounts::load(leaf).map_err(internal)?;
                     for &d in docs {
                         for o in &ords[d as usize] {
-                            pairs.push((d, terms[*o as usize].clone(), doc_counts.of(d)));
+                            if ok(*o as usize) {
+                                pairs.push((d, terms[*o as usize].clone(), doc_counts.of(d)));
+                            }
                         }
                     }
                     if zeros {
-                        all_terms.extend(terms);
+                        all_terms.extend(terms.into_iter().enumerate().filter(|(o, _)| ok(*o)).map(|(_, t)| t));
                     }
                 }
                 keyed.push(pairs);
             }
             // global ordinals always fill in the blanks
-            let mode = opts.execution_mode(false)?;
             thresholds.below_min_uncounted =
                 mode == ExecutionMode::GlobalOrdinals && match_all_top && filter_by_filter(reader, spec, r, types)?;
             let fill = zeros && (mode == ExecutionMode::GlobalOrdinals || !enough(&keyed));
@@ -1378,22 +1400,44 @@ fn collect_terms(
             (TermBuckets::Bytes(format, b), other)
         }
         Source::Long { format, nanos } => {
+            let filter = match &opts.include_exclude {
+                Some(ie) => Some(include_exclude::long_filter(ie, &spec.name, |t| include_exclude::long_value(format, t))?),
+                None => None,
+            };
             let key = |v| if nanos { nanos_to_millis(v) } else { Ok(v) };
-            let keyed = numeric_keys(reader, matching, &spec.field, key)?;
-            let zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, order, size, key)?;
+            let keyed = filtered(numeric_keys(reader, matching, &spec.field, key)?, filter.as_ref());
+            let mut zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, order, size, key)?;
+            zero_keys.retain(|k| filter.as_ref().is_none_or(|f| f.accept(*k)));
             let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
             (TermBuckets::Long(format, b), other)
         }
         Source::Double(t) => {
             // the double values as sortable longs (FieldData.toSortableLongBits)
+            let filter = match &opts.include_exclude {
+                Some(ie) => Some(include_exclude::long_filter(ie, &spec.name, include_exclude::double_value)?),
+                None => None,
+            };
             let key = |v| Ok(double_to_sortable_long(decode_floating(t, v)));
-            let keyed = numeric_keys(reader, matching, &spec.field, key)?;
-            let zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, order, size, key)?;
+            let keyed = filtered(numeric_keys(reader, matching, &spec.field, key)?, filter.as_ref());
+            let mut zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, order, size, key)?;
+            zero_keys.retain(|k| filter.as_ref().is_none_or(|f| f.accept(*k)));
             let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
             (TermBuckets::Double(b), other)
         }
     };
     Ok(ShardAgg::Terms { buckets, other, shard_size })
+}
+
+/// The (doc, key, doc count) entries whose key the include/exclude filter
+/// accepts (NumericTermsAggregator.collectValue).
+fn filtered(
+    mut keyed: Vec<Vec<(i32, i64, u64)>>,
+    filter: Option<&include_exclude::LongFilter>,
+) -> Vec<Vec<(i32, i64, u64)>> {
+    if let Some(f) = filter {
+        keyed.iter_mut().for_each(|l| l.retain(|e| f.accept(e.1)));
+    }
+    keyed
 }
 
 /// The shard's top buckets from the (doc, key, doc count) entries of each

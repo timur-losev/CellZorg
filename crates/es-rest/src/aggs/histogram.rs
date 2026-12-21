@@ -157,7 +157,7 @@ pub struct Built {
 
 /// ObjectParser's failure for a value of a token the field's ValueType
 /// does not take.
-fn type_failure(ty: &str, field: &str, v: &Value) -> DslError {
+pub(super) fn type_failure(ty: &str, field: &str, v: &Value) -> DslError {
     DslError {
         kind: "x_content_parse_exception",
         reason: format!("[{ty}] {field} doesn't support values of type: {}", token_name(v)),
