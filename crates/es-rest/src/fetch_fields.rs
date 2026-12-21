@@ -7,6 +7,8 @@
 //     (valueFetcher: SourceValueFetcher.toString)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
+//   index/mapper/NestedValueFetcher.java, search/NestedUtils.java (partitionByChildren),
+//   index/mapper/NestedLookup.java (getImmediateChildMappers)
 //   search/builder/SearchSourceBuilder.java (the `fields` key)
 //   index/mapper/{ValueFetcher,SourceValueFetcher,DocValueFetcher,StoredValueFetcher}.java
 //   index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java (valueFetcher)
@@ -33,8 +35,13 @@
 // rendered with the hit's metadata), date formats that need what
 // es-data's java.time lacks (named time zones, locales other than ROOT and
 // ENGLISH), and the fields of read-only indices served from a directory
-// (they have no mapping), and the fields of nested objects. The mapping
-// model has no alias, copy_to or runtime fields.
+// (they have no mapping), and include_unmapped on an index with nested
+// objects. The mapping model has no alias, copy_to or runtime fields.
+//
+// The fields of a nested object come grouped under its path: one map per
+// nested object of the hit's source, holding the values of the requested
+// fields the object has (NestedValueFetcher, nested objects within nested
+// objects grouped again).
 //
 // JVM artifacts not carried over: the per-segment setNextReader plumbing
 // and StoredFieldsSpec; the hit's doc values are read with its segment.
@@ -163,6 +170,9 @@ pub(crate) enum Fetched {
     /// a value of the source as it is (an unmapped or binary field, an
     /// ignored value)
     Source(Value),
+    /// one nested object's fields (NestedValueFetcher's HashMap of field
+    /// name below the nested path to values), in HashMap order
+    Nested(Vec<(String, Vec<Fetched>)>),
 }
 
 /// A field of a hit: its values and its ignored values (DocumentField).
@@ -233,6 +243,9 @@ enum ValueFetcher {
     Tsid,
     /// DocValueFetcher(_ts_routing_hash), Uid.decodeId
     RoutingHash,
+    /// NestedValueFetcher: the fields of a nested object's scope, read
+    /// from each of its objects in the source
+    Nested { path: String, fetcher: Box<FieldFetcher> },
 }
 
 /// FieldFetcher: the requested fields of one index, with their fetchers.
@@ -335,15 +348,6 @@ impl FieldFetcher {
                 resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Keyed));
             }
         }
-        // FieldFetcher.buildFieldContexts groups the fields of a nested
-        // object into one NestedValueFetcher per nested path
-        for (field, _, _, source) in &resolved {
-            if let (Resolved::Mapped(..) | Resolved::Keyed, Some(parent)) = (source, mapping.nested_parent(field)) {
-                return Err(EsException::not_supported(format!(
-                    "the [fields] option on field [{field}] inside the nested object [{parent}] is not supported yet"
-                )));
-            }
-        }
         if !unmapped_patterns.is_empty() && mapping.has_nested() {
             return Err(EsException::not_supported(
                 "the [fields] option with [include_unmapped] on an index with nested objects is not supported yet",
@@ -351,7 +355,64 @@ impl FieldFetcher {
         }
         // a stable sort: names resolved twice keep the request's order
         resolved.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut contexts: Vec<(String, ValueFetcher)> = Vec::with_capacity(resolved.len());
+        let contexts = Self::contexts(mapping, index, "", resolved)?;
+        let mapped_names: Vec<String> = contexts.iter().map(|(n, _)| n.clone()).collect();
+        Ok(FieldFetcher { contexts, unmapped: UnmappedFetcher::new(mapped_names, &unmapped_patterns) })
+    }
+
+    /// buildFieldContexts: the fetchers of the resolved fields (sorted by
+    /// name) of one nested scope ("" for the root): the scope's own fields
+    /// directly, those of each immediate child nested object under one
+    /// NestedValueFetcher (partitionByChildren; the scopes in the order of
+    /// its HashMap, a scope's fields in name order).
+    fn contexts(
+        mapping: &Mapping,
+        index: &str,
+        scope: &str,
+        resolved: Vec<(String, Option<String>, Option<String>, Resolved)>,
+    ) -> Result<Vec<(String, ValueFetcher)>, EsException> {
+        // NestedLookup.getImmediateChildMappers: sorted
+        let mut children: Vec<String> = mapping
+            .nested_paths()
+            .into_iter()
+            .filter(|p| mapping.nested_parent(p).unwrap_or("") == scope)
+            .collect();
+        children.sort();
+        let mut groups: Vec<(String, Vec<(String, Option<String>, Option<String>, Resolved)>)> =
+            std::iter::once(scope.to_string()).chain(children.iter().cloned()).map(|s| (s, Vec::new())).collect();
+        for r in resolved {
+            let at = children.iter().position(|c| r.0.starts_with(&format!("{c}."))).map_or(0, |i| i + 1);
+            groups[at].1.push(r);
+        }
+        let order: Vec<usize> = if children.is_empty() {
+            vec![0]
+        } else {
+            let keys: Vec<&str> = groups.iter().map(|(s, _)| s.as_str()).collect();
+            hash_map_order(&keys)
+        };
+        let mut slots: Vec<Option<(String, Vec<_>)>> = groups.into_iter().map(Some).collect();
+        let mut contexts: Vec<(String, ValueFetcher)> = Vec::new();
+        for i in order {
+            let (group_scope, fields) = slots[i].take().expect("each scope once");
+            if i == 0 {
+                Self::own_contexts(mapping, index, fields, &mut contexts)?;
+            } else if !fields.is_empty() {
+                let nested = Self::contexts(mapping, index, &group_scope, fields)?;
+                let names: Vec<String> = nested.iter().map(|(n, _)| n.clone()).collect();
+                let fetcher = FieldFetcher { contexts: nested, unmapped: UnmappedFetcher::new(names, &[]) };
+                contexts.push((group_scope.clone(), ValueFetcher::Nested { path: group_scope, fetcher: Box::new(fetcher) }));
+            }
+        }
+        Ok(contexts)
+    }
+
+    /// The fetchers of a scope's own fields.
+    fn own_contexts(
+        mapping: &Mapping,
+        index: &str,
+        resolved: Vec<(String, Option<String>, Option<String>, Resolved)>,
+        contexts: &mut Vec<(String, ValueFetcher)>,
+    ) -> Result<(), EsException> {
         for (field, pattern, format, source) in resolved {
             let fetcher = match source {
                 Resolved::Metadata => metadata_fetcher(&field, format.as_deref(), index)?,
@@ -375,8 +436,7 @@ impl FieldFetcher {
                 None => contexts.push((field, fetcher)),
             }
         }
-        let mapped_names: Vec<String> = contexts.iter().map(|(n, _)| n.clone()).collect();
-        Ok(FieldFetcher { contexts, unmapped: UnmappedFetcher::new(mapped_names, &unmapped_patterns) })
+        Ok(())
     }
 
     /// One mapped field's own value fetcher (MappedFieldType.valueFetcher),
@@ -397,7 +457,7 @@ impl FieldFetcher {
     /// FetchSourcePhase then filters that map (SourceFilter.filterMap,
     /// keys in HashMap order) instead of the bytes.
     pub(crate) fn reads_source(&self) -> bool {
-        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Source { .. } | ValueFetcher::Vector { .. }))
+        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Source { .. } | ValueFetcher::Vector { .. } | ValueFetcher::Nested { .. }))
             || !self.unmapped.wildcards.is_empty()
             || !self.unmapped.concrete.is_empty()
     }
@@ -656,6 +716,7 @@ impl ValueFetcher {
             ValueFetcher::RoutingHash => {
                 Ok(hit.routing_hash.filter(|h| !h.is_empty()).map(|h| Fetched::Str(es_codec::uid::decode_id(h))).into_iter().collect())
             }
+            ValueFetcher::Nested { path, fetcher } => nested_values(path, fetcher, source, hit),
         }
     }
 }
@@ -1341,7 +1402,78 @@ pub(crate) fn write_fetched(v: &Fetched, out: &mut String) {
         Fetched::Double(d) => write_value(&Value::Double(*d), out),
         Fetched::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Fetched::Source(value) => write_value(value, out),
+        Fetched::Nested(entry) => {
+            out.push('{');
+            for (i, (key, values)) in entry.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&string(key));
+                out.push_str(":[");
+                for (j, v) in values.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    write_fetched(v, out);
+                }
+                out.push(']');
+            }
+            out.push('}');
+        }
     }
+}
+
+/// NestedValueFetcher.fetchValues: for each object at the nested path
+/// (extractNestedSources), the scope's fields fetched from a source
+/// holding that object alone at the path; the objects with values, each a
+/// map of the field names below the path to their values.
+fn nested_values(path: &str, fetcher: &FieldFetcher, source: &Value, hit: &HitData) -> Result<Vec<Fetched>, EsException> {
+    let entries = match extract_value(path, source, None) {
+        None => return Ok(Vec::new()),
+        Some(Value::Map(m)) => vec![Value::Map(m)],
+        Some(Value::List(items)) => {
+            fn objects(items: Vec<Value>, out: &mut Vec<Value>) {
+                for item in items {
+                    match item {
+                        Value::Map(_) => out.push(item),
+                        Value::List(inner) => objects(inner, out),
+                        _ => {}
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            objects(items, &mut out);
+            out
+        }
+        Some(other) => {
+            let mut text = String::new();
+            write_value(&other, &mut text);
+            return Err(EsException::internal(format!("Cannot extract nested source from path [{path}]: got [{text}]")));
+        }
+    };
+    let parts = java_split_dots(path);
+    let mut out = Vec::new();
+    for entry in entries {
+        // createSourceMapStub: the entry under the path's parts
+        let mut stub = entry;
+        for part in parts.iter().rev() {
+            stub = Value::Map(crate::update::JMap { entries: vec![(part.to_string(), stub)], hashed: true });
+        }
+        let fields = fetcher.fetch(&stub, hit)?;
+        let nested: Vec<(String, Vec<Fetched>)> = fields
+            .into_iter()
+            .filter(|f| !f.values.is_empty())
+            .map(|f| (f.name[path.len() + 1..].to_string(), f.values))
+            .collect();
+        if !nested.is_empty() {
+            // a HashMap filled in the fetch's order
+            let keys: Vec<&str> = nested.iter().map(|(k, _)| k.as_str()).collect();
+            let order = hash_map_order(&keys);
+            let mut slots: Vec<Option<(String, Vec<Fetched>)>> = nested.into_iter().map(Some).collect();
+            out.push(Fetched::Nested(order.into_iter().map(|i| slots[i].take().expect("each key once")).collect()));
+        }
+    }
+    Ok(out)
 }
 
 /// SearchHit.toInnerXContent's `fields` and `ignored_field_values`, each

@@ -2794,16 +2794,6 @@ fn check_synthetic_mapping(mapping: &Mapping) -> Result<(), EsException> {
     if let Some(reason) = es_data::synthetic::unsupported_reason(mapping) {
         return Err(EsException::not_supported(reason));
     }
-    // a vector is left out of the stored _source and put back from its
-    // document's doc values (SourceLoader.SyntheticVectorsLoader), which
-    // for a nested object's vectors are the nested documents'
-    for field in mapping.synthetic_vector_field_list() {
-        if let Some(parent) = mapping.nested_parent(&field) {
-            return Err(EsException::not_supported(format!(
-                "the dense_vector field [{field}] inside the nested object [{parent}] is not supported yet"
-            )));
-        }
-    }
     Ok(())
 }
 

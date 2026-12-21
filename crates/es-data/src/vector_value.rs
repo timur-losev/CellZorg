@@ -15,6 +15,10 @@
 //     syntheticVectorsLoader, IndexedSyntheticFieldLoader.docValuesLoader / copyVectorAsList)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DecodedVector.java
 //   server/src/main/java/org/elasticsearch/search/vectors/VectorData.java (asFloatVector, asByteVector)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java
+//     (wrapSyntheticVectorsLoader, collectChildren)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (syntheticVectorsLoader:
+//     the fields grouped by their nested objects)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/BFloat16.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/BFloat16Support.java
 //   libs/simdvec/native/src/vec/c/amd64/vec_f32_1.cpp (vec_dotf32)
@@ -50,13 +54,16 @@
 // JVM artifacts not carried over: the ByteBuffer cursor and VectorData
 // wrapper; the vector is a Vec and its bytes are written in one pass.
 
-use core_codec_lucene::reader::SegmentHandle;
+use std::collections::HashMap;
+
+use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 
 use crate::document::{failed_to_parse, java_parse_float, DocError};
 use crate::java_codec::{base64_decode, is_hex_digit, latin1, parse_hex};
 use crate::java_fmt::java_float;
 use crate::json::{JVal, Node};
 use crate::mapping::dense_vector::{DenseVector, ElementType, VectorSimilarity};
+use crate::mapping::Mapping;
 
 /// DenseVectorFieldMapper.COSINE_MAGNITUDE_FIELD_SUFFIX
 pub const COSINE_MAGNITUDE_FIELD_SUFFIX: &str = "._magnitude";
@@ -721,6 +728,141 @@ pub fn vectors_by_doc(seg: &SegmentHandle, name: &str, dv: &DenseVector) -> Resu
     Ok(Some(by_doc))
 }
 
+/// A vector of a document, as the synthetic vectors loader puts it back:
+/// the field, the nested objects it sits in (outermost first, each with the
+/// offset of the object among its parent's objects of that path:
+/// NestedOffsetSyntheticVectorPath), and its bytes as vectors_by_doc gives
+/// them, or why the segment's vectors of the field cannot be read yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorValue {
+    pub field: String,
+    pub nested: Vec<(String, usize)>,
+    pub value: Result<Vec<u8>, String>,
+}
+
+/// The documents of a block of nested documents and their roots, by
+/// nested path (NestedPathFieldMapper's terms) and as roots (the documents
+/// with a primary term: Queries.newNonNestedFilter).
+#[derive(Clone, Debug, Default)]
+pub struct NestedDocs {
+    root: Vec<bool>,
+    by_path: HashMap<String, Vec<bool>>,
+}
+
+impl NestedDocs {
+    /// The segment's nested documents; None when it holds none.
+    pub fn load(seg: &mut SegmentHandle) -> Result<Option<NestedDocs>, BoxErr> {
+        let Some(postings) = seg.all_postings(crate::document::NESTED_PATH)? else {
+            return Ok(None);
+        };
+        let max_doc = seg.max_doc as usize;
+        let mut root = vec![false; max_doc];
+        for d in seg.numeric_dv_docs("_primary_term")?.unwrap_or_default() {
+            root[d as usize] = true;
+        }
+        let mut by_path = HashMap::new();
+        for (term, docs) in postings {
+            let mut bits = vec![false; max_doc];
+            for (d, ..) in docs {
+                bits[d as usize] = true;
+            }
+            by_path.insert(String::from_utf8_lossy(&term).into_owned(), bits);
+        }
+        Ok(Some(NestedDocs { root, by_path }))
+    }
+
+    /// The documents of one block in shard index order (each nested
+    /// document before its parent, the root last), given each document's
+    /// nested path (None: the root).
+    pub fn of_block(paths: &[Option<String>]) -> NestedDocs {
+        let n = paths.len();
+        let mut docs = NestedDocs { root: paths.iter().map(Option::is_none).collect(), by_path: HashMap::new() };
+        for (d, p) in paths.iter().enumerate() {
+            if let Some(p) = p {
+                docs.by_path.entry(p.clone()).or_insert_with(|| vec![false; n])[d] = true;
+            }
+        }
+        docs
+    }
+
+    /// collectChildren: the documents of nested path `path` between the
+    /// previous document of the parent level (the roots, or the nested
+    /// documents of `parent_path`) and `parent`, in order; a child's
+    /// offset is its index in the list.
+    fn children(&self, parent_path: Option<&str>, parent: usize, path: &str) -> Vec<usize> {
+        let parents = match parent_path {
+            None => Some(&self.root),
+            Some(p) => self.by_path.get(p),
+        };
+        let (Some(parents), Some(kids)) = (parents, self.by_path.get(path)) else {
+            return Vec::new();
+        };
+        let start = (0..parent).rev().find(|&d| parents[d]).map_or(0, |d| d + 1);
+        (start..parent).filter(|&d| kids[d]).collect()
+    }
+}
+
+/// The nested objects above a field, outermost first.
+pub fn nested_chain(mapping: &Mapping, field: &str) -> Vec<String> {
+    let mut chain: Vec<String> = Vec::new();
+    let mut at = field;
+    while let Some(parent) = mapping.nested_parent(at) {
+        chain.insert(0, parent.to_string());
+        at = parent;
+    }
+    chain
+}
+
+/// The vectors of a root document `doc`: each vector field of the mapping
+/// (in its order) with its values by document (or why they cannot be
+/// read), a field inside nested objects (`chain_of`: nested_chain) read
+/// from the document's nested documents (the nested objects' wrapped
+/// loaders, innermost first).
+pub fn doc_vectors(
+    chain_of: &dyn Fn(&str) -> Vec<String>,
+    fields: &[(String, Result<Vec<Option<Vec<u8>>>, String>)],
+    nested: Option<&NestedDocs>,
+    doc: usize,
+) -> Vec<VectorValue> {
+    let mut out = Vec::new();
+    for (field, values) in fields {
+        let by_doc = match values {
+            Ok(by_doc) => by_doc,
+            Err(reason) => {
+                out.push(VectorValue { field: field.clone(), nested: Vec::new(), value: Err(reason.clone()) });
+                continue;
+            }
+        };
+        let chain = chain_of(field);
+        if chain.is_empty() {
+            if let Some(Some(v)) = by_doc.get(doc) {
+                out.push(VectorValue { field: field.clone(), nested: Vec::new(), value: Ok(v.clone()) });
+            }
+            continue;
+        }
+        let Some(nested) = nested else { continue };
+        let mut stack: Vec<(usize, Vec<(String, usize)>)> = vec![(doc, Vec::new())];
+        let mut found = Vec::new();
+        while let Some((d, offsets)) = stack.pop() {
+            let level = offsets.len();
+            if level == chain.len() {
+                if let Some(Some(v)) = by_doc.get(d) {
+                    found.push(VectorValue { field: field.clone(), nested: offsets, value: Ok(v.clone()) });
+                }
+                continue;
+            }
+            let parent_path = if level == 0 { None } else { Some(chain[level - 1].as_str()) };
+            for (offset, child) in nested.children(parent_path, d, &chain[level]).into_iter().enumerate().rev() {
+                let mut o = offsets.clone();
+                o.push((chain[level].clone(), offset));
+                stack.push((child, o));
+            }
+        }
+        out.extend(found);
+    }
+    out
+}
+
 /// A vector as vectors_by_doc gives it, written as a JSON array the way
 /// XContentBuilder writes those numbers: from the vector index of an
 /// indexed field (FloatVectorValues: floats, bfloat16 ones widened), from
@@ -861,6 +1003,48 @@ pub fn resolve_query_vector(dv: &DenseVector, dims: i32, input: &QueryVectorInpu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_vectors_carry_their_offsets() {
+        // a block: n[0] with inner objects i0, i1 (i1 without a vector),
+        // n[1] without a vector, n[2]; then the root
+        let paths: Vec<Option<String>> = ["n.i", "n.i", "n", "n", "n"]
+            .iter()
+            .map(|p| Some(p.to_string()))
+            .chain(std::iter::once(None))
+            .collect();
+        let nested = NestedDocs::of_block(&paths);
+        let v = |b: u8| Some(vec![b]);
+        let fields = vec![
+            ("n.vec".to_string(), Ok(vec![None, None, v(1), None, v(3), None])),
+            ("n.i.vec".to_string(), Ok(vec![v(7), None, None, None, None, None])),
+            ("top".to_string(), Ok(vec![None, None, None, None, None, v(9)])),
+            ("bad".to_string(), Err("unreadable".to_string())),
+        ];
+        let chain = |f: &str| -> Vec<String> {
+            match f {
+                "n.vec" => vec!["n".into()],
+                "n.i.vec" => vec!["n".into(), "n.i".into()],
+                _ => Vec::new(),
+            }
+        };
+        let got = doc_vectors(&chain, &fields, Some(&nested), 5);
+        let at = |field: &str, nested: &[(&str, usize)], b: u8| VectorValue {
+            field: field.into(),
+            nested: nested.iter().map(|(p, o)| (p.to_string(), *o)).collect(),
+            value: Ok(vec![b]),
+        };
+        assert_eq!(
+            got,
+            vec![
+                at("n.vec", &[("n", 0)], 1),
+                at("n.vec", &[("n", 2)], 3),
+                at("n.i.vec", &[("n", 0), ("n.i", 0)], 7),
+                at("top", &[], 9),
+                VectorValue { field: "bad".into(), nested: Vec::new(), value: Err("unreadable".into()) },
+            ]
+        );
+    }
 
     #[test]
     fn query_vectors() {

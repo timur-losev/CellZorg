@@ -1576,7 +1576,10 @@ struct LeafFetch {
     ignored: Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>,
     /// the binary doc values of the vector fields the source loader puts
     /// back, by doc
-    vectors: Vec<(String, Vec<Option<Vec<u8>>>)>,
+    vectors: Vec<(String, Result<Vec<Option<Vec<u8>>>, String>)>,
+    /// the segment's nested documents, when the loader puts back a vector
+    /// of a nested object
+    nested: Option<es_data::vector_value::NestedDocs>,
     /// the _version doc values, when a requested field reads them
     versions: Option<Vec<Vec<i64>>>,
     /// the _tsid and _ts_routing_hash doc values (ordinals per doc and the
@@ -1755,6 +1758,11 @@ fn fetch_hit(
 ) -> Result<String, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
+    // the nested documents a vector of a nested object is read from
+    let nested = match !stored.contains_key(&(shard, leaf_idx)) && loader.has_nested() {
+        true => es_data::vector_value::NestedDocs::load(&mut reader.leaves[leaf_idx].seg).map_err(internal)?,
+        false => None,
+    };
     let leaf = &reader.leaves[leaf_idx];
     if !stored.contains_key(&(shard, leaf_idx)) {
         let docs = leaf.seg.stored_documents().map_err(internal)?;
@@ -1774,7 +1782,7 @@ fn fetch_hit(
         if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
             for (name, dv) in loader.patch_fields() {
                 match es_data::vector_value::vectors_by_doc(&leaf.seg, name, dv) {
-                    Ok(Some(by_doc)) => vectors.push((name.to_string(), by_doc)),
+                    Ok(Some(by_doc)) => vectors.push((name.to_string(), Ok(by_doc))),
                     Ok(None) => {}
                     Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {
                         return Err(EsException::not_supported(reason))
@@ -1797,18 +1805,24 @@ fn fetch_hit(
         };
         stored.insert(
             (shard, leaf_idx),
-            LeafFetch { docs, ignored, vectors, versions, time_series, columns, doc_columns, synthetic_ids },
+            LeafFetch {
+                docs,
+                ignored,
+                vectors,
+                nested,
+                versions,
+                time_series,
+                columns,
+                doc_columns,
+                synthetic_ids,
+            },
         );
     }
     let seg_fields = &leaf.seg.fields;
     let fetch = &stored[&(shard, leaf_idx)];
     let local = (doc - leaf.doc_base) as usize;
     let doc = &fetch.docs[local];
-    let vectors: Vec<(String, Result<Vec<u8>, String>)> = fetch
-        .vectors
-        .iter()
-        .filter_map(|(name, by_doc)| by_doc.get(local).cloned().flatten().map(|v| (name.clone(), Ok(v))))
-        .collect();
+    let vectors = es_data::vector_value::doc_vectors(&|f| loader.nested_chain(f), &fetch.vectors, fetch.nested.as_ref(), local);
     let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
     let mut routing: Option<String> = None;
     let mut loaded: Option<Loaded> = None;

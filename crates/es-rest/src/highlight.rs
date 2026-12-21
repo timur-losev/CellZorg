@@ -1243,6 +1243,8 @@ impl HighlightPlan {
                     Fetched::Double(x) => es_data::java_fmt::java_double(x),
                     Fetched::Bool(b) => b.to_string(),
                     Fetched::Source(v) => crate::fetch_fields::java_to_string(&v),
+                    // a field's own fetcher never groups nested objects
+                    Fetched::Nested(_) => continue,
                 });
             }
         }

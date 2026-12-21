@@ -10,7 +10,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceLoader.java
 //     (Stored, SyntheticVectors, applySyntheticVectors, applyPatches)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
-//     (insertValue, extractSuffixMaps)
+//     (insertValue, extractSuffixMaps, extractNestedSources, extractValue, nodeMapValue)
 //   server/src/main/java/org/elasticsearch/search/lookup/Source.java (withMutations, fromMap, filter)
 //   server/src/main/java/org/elasticsearch/action/update/UpdateHelper.java,
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java
@@ -41,11 +41,12 @@
 use es_data::json::parse;
 use es_data::mapping::dense_vector::DenseVector;
 use es_data::mapping::{LeafKind, Mapping};
-use es_data::vector_value::doc_value_json;
+use es_data::vector_value::{doc_value_json, VectorValue};
 
-/// A document's vectors, by field (GetResult.vectors): the bytes, or why the
-/// segment's vectors of that field cannot be read yet.
-pub(crate) type DocVectors = [(String, Result<Vec<u8>, String>)];
+/// A document's vectors, by field and nested object (GetResult.vectors):
+/// the bytes, or why the segment's vectors of that field cannot be read
+/// yet.
+pub(crate) type DocVectors = [VectorValue];
 use es_index::errors::EsException;
 
 use crate::source_filter::{detected_as_json, fetched_source, undetected_source, FetchSourceContext, SourceFilter};
@@ -85,8 +86,8 @@ impl Loaded {
 /// MappingLookup.newSourceLoader with the filter it gives).
 pub(crate) struct VectorSource {
     /// the vector fields put back, in the mapping's order, with their
-    /// mappings (syntheticVectorsLoader)
-    patch: Vec<(String, DenseVector)>,
+    /// mappings and the nested objects above them (syntheticVectorsLoader)
+    patch: Vec<(String, DenseVector, Vec<String>)>,
     /// SourceLoader.Stored: the byte filter the stored source goes through
     /// when nothing is put back
     stored: Option<SourceFilter>,
@@ -142,11 +143,14 @@ impl VectorSource {
         } else {
             None
         };
-        let patch: Vec<(String, DenseVector)> = fields
+        let patch: Vec<(String, DenseVector, Vec<String>)> = fields
             .into_iter()
             .filter(|f| !filter.as_ref().is_some_and(|sf| sf.is_path_filtered(f, false)))
             .filter_map(|f| match mapping.lookup(&f).map(|m| &m.kind) {
-                Some(LeafKind::DenseVector(dv)) => Some((f, (**dv).clone())),
+                Some(LeafKind::DenseVector(dv)) => {
+                    let chain = es_data::vector_value::nested_chain(mapping, &f);
+                    Some((f, (**dv).clone(), chain))
+                }
                 _ => None,
             })
             .collect();
@@ -159,7 +163,17 @@ impl VectorSource {
 
     /// The vector fields whose vectors the loader reads, with their mappers.
     pub(crate) fn patch_fields(&self) -> impl Iterator<Item = (&str, &DenseVector)> {
-        self.patch.iter().map(|(path, dv)| (path.as_str(), dv))
+        self.patch.iter().map(|(path, dv, _)| (path.as_str(), dv))
+    }
+
+    /// Whether a field the loader puts back sits inside a nested object.
+    pub(crate) fn has_nested(&self) -> bool {
+        self.patch.iter().any(|(_, _, chain)| !chain.is_empty())
+    }
+
+    /// The nested objects above a field the loader puts back.
+    pub(crate) fn nested_chain(&self, field: &str) -> Vec<String> {
+        self.patch.iter().find(|(f, ..)| f == field).map(|(_, _, c)| c.clone()).unwrap_or_default()
     }
 
     /// The loader leaves the stored source as it is.
@@ -174,14 +188,17 @@ impl VectorSource {
         if let Some(filter) = &self.stored {
             return Ok(Loaded::Bytes(filter.filter_bytes(stored)?));
         }
-        let mut patches: Vec<(&str, String)> = Vec::new();
-        for (path, dv) in &self.patch {
-            match vectors.iter().find(|(name, _)| name == path) {
-                None => {}
-                Some((_, Err(reason))) => return Err(EsException::not_supported(reason.clone())),
-                Some((_, Ok(bytes))) => {
-                    if let Some(json) = doc_value_json(dv, bytes) {
-                        patches.push((path.as_str(), json));
+        // the fields in the mapping's order, a field's values in the order
+        // of its nested objects: each map gets its vectors in field order
+        let mut patches: Vec<(&VectorValue, String)> = Vec::new();
+        for (path, dv, _) in &self.patch {
+            for v in vectors.iter().filter(|v| v.field == *path) {
+                match &v.value {
+                    Err(reason) => return Err(EsException::not_supported(reason.clone())),
+                    Ok(bytes) => {
+                        if let Some(json) = doc_value_json(dv, bytes) {
+                            patches.push((v, json));
+                        }
                     }
                 }
             }
@@ -195,8 +212,15 @@ impl VectorSource {
             return Err(EsException::not_supported("putting vectors back into a _source that is not a JSON object is not supported yet"));
         };
         let mut root = Value::Map(map);
-        for (path, json) in patches {
-            insert_value(path, &mut root, Value::Raw(json))?;
+        for (v, json) in patches {
+            // applyPatches: a nested object's patches against its map, at
+            // the path relative to the object
+            let target = nested_target(&mut root, &v.nested)?;
+            let relative = match v.nested.last() {
+                Some((nested, _)) => &v.field[nested.len() + 1..],
+                None => v.field.as_str(),
+            };
+            insert_value(relative, target, Value::Raw(json))?;
         }
         let Value::Map(map) = root else { unreachable!("the root stays a map") };
         let mut out = String::new();
@@ -241,6 +265,99 @@ pub(crate) fn source_for_update(mapping: &Mapping, stored: &[u8], vectors: &DocV
     Ok(VectorSource::new(mapping, Some(&all)).load(stored, vectors)?.into_bytes())
 }
 
+/// The map of the nested object a patch applies to: from the root, each
+/// nested object's maps (extractNestedSources at the path relative to the
+/// enclosing nested object), the one at the patch's offset.
+fn nested_target<'a>(root: &'a mut Value, nested: &[(String, usize)]) -> Result<&'a mut Value, EsException> {
+    let mut current = root;
+    let mut root_path = "";
+    for (path, offset) in nested {
+        let relative = if root_path.is_empty() { path.as_str() } else { &path[root_path.len() + 1..] };
+        let elements: Vec<&str> = relative.split('.').collect();
+        let maps = nested_source_steps(&elements, 0, current, &mut Vec::new()).unwrap_or_default();
+        let Some(steps) = maps.into_iter().nth(*offset) else {
+            return Err(EsException::internal(format!(
+                "no nested object [{offset}] at [{path}] of the _source to put a vector back into"
+            )));
+        };
+        current = follow(current, steps);
+        root_path = path;
+    }
+    Ok(current)
+}
+
+/// extractNestedSources over XContentMapValues.extractValue: the maps the
+/// path holds (as steps from `current`), arrays of them flattened; None
+/// when the path holds nothing.
+fn nested_source_steps(elements: &[&str], index: usize, current: &Value, steps: &mut Vec<Step>) -> Option<Vec<Vec<Step>>> {
+    if index == elements.len() {
+        let mut out = Vec::new();
+        flatten_maps(current, steps, &mut out);
+        return Some(out);
+    }
+    match current {
+        Value::Map(map) => {
+            let mut i = index;
+            let mut key = elements[i].to_string();
+            loop {
+                if let Some((_, value)) = map.entries.iter().find(|(k, _)| *k == key) {
+                    steps.push(Step::Key(key.clone()));
+                    let found = nested_source_steps(elements, i + 1, value, steps);
+                    steps.pop();
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+                i += 1;
+                if i == elements.len() {
+                    return None;
+                }
+                key.push('.');
+                key.push_str(elements[i]);
+            }
+        }
+        Value::List(items) => {
+            let mut out = Vec::new();
+            for (n, item) in items.iter().enumerate() {
+                steps.push(Step::Index(n));
+                if let Some(found) = nested_source_steps(elements, index, item, steps) {
+                    out.extend(found);
+                }
+                steps.pop();
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// extractObjects: the maps of a value, lists walked down.
+fn flatten_maps(value: &Value, steps: &mut Vec<Step>, out: &mut Vec<Vec<Step>>) {
+    match value {
+        Value::Map(_) => out.push(steps.clone()),
+        Value::List(items) => {
+            for (n, item) in items.iter().enumerate() {
+                steps.push(Step::Index(n));
+                flatten_maps(item, steps, out);
+                steps.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The value the steps lead to.
+fn follow(mut target: &mut Value, steps: Vec<Step>) -> &mut Value {
+    for step in steps {
+        target = match (step, target) {
+            (Step::Key(k), Value::Map(m)) => &mut m.entries.iter_mut().find(|(key, _)| *key == k).expect("found by extract").1,
+            (Step::Index(i), Value::List(items)) => &mut items[i],
+            _ => unreachable!("steps follow the structure they were found in"),
+        };
+    }
+    target
+}
+
 /// A step from a map or list to one of its values.
 #[derive(Clone, Debug)]
 enum Step {
@@ -266,14 +383,7 @@ fn insert_value(path: &str, root: &mut Value, value: Value) -> Result<(), EsExce
     let Some((steps, suffix)) = found.into_iter().next() else {
         return Err(EsException::internal("extractSuffixMaps returned an empty suffix map list"));
     };
-    let mut target = root;
-    for step in steps {
-        target = match (step, target) {
-            (Step::Key(k), Value::Map(m)) => &mut m.entries.iter_mut().find(|(key, _)| *key == k).expect("found by extract").1,
-            (Step::Index(i), Value::List(items)) => &mut items[i],
-            _ => unreachable!("steps follow the structure they were found in"),
-        };
-    }
+    let target = follow(root, steps);
     let Value::Map(map) = target else { unreachable!("suffix maps are maps") };
     put(map, suffix, value);
     Ok(())

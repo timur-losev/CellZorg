@@ -92,7 +92,7 @@ use es_data::document::{
 };
 use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
 use es_data::synthetic::{DocView, SegmentColumns, SynthError, SyntheticSource};
-use es_data::vector_value::VectorsError;
+use es_data::vector_value::{NestedDocs, VectorValue, VectorsError};
 
 use crate::shard_metrics::ShardMetrics;
 use crate::translog::{Location, Translog};
@@ -369,11 +369,12 @@ pub struct GetResult {
     pub routing: Option<String>,
     pub source: Vec<u8>,
     /// the document's vectors of the mapping's dense_vector fields (full
-    /// path, bytes in the binary doc value's layout), in the mapping's
-    /// order: the vectors the stored source leaves out. Err for a field
-    /// whose vectors the segment holds in a format this node cannot read
-    /// yet: only a read that puts them back fails.
-    pub vectors: Vec<(String, Result<Vec<u8>, String>)>,
+    /// path, the nested objects they sit in, bytes in the binary doc
+    /// value's layout), in the mapping's order: the vectors the stored
+    /// source leaves out. Err for a field whose vectors the segment holds
+    /// in a format this node cannot read yet: only a read that puts them
+    /// back fails.
+    pub vectors: Vec<VectorValue>,
     /// the document's stored fields other than _id and _source, in stored
     /// order (read for the `stored_fields` of a get; empty from the
     /// translog unless asked for)
@@ -548,6 +549,9 @@ struct SegmentDocs {
     /// the vectors of the mapping's dense_vector fields the segment holds,
     /// by doc (Err: in a format this node cannot read yet)
     vectors: Vec<(String, Result<Vec<Option<Vec<u8>>>, String>)>,
+    /// the segment's nested documents, when it has vectors and nested
+    /// documents
+    nested: Option<NestedDocs>,
     /// the _ignored doc values, by doc
     ignored: Option<Vec<Vec<String>>>,
 }
@@ -596,14 +600,8 @@ impl SegmentDocs {
         self.ignored.as_ref().map(|by_doc| by_doc[doc].clone()).unwrap_or_default()
     }
 
-    fn vectors_of(&self, doc: usize) -> Vec<(String, Result<Vec<u8>, String>)> {
-        self.vectors
-            .iter()
-            .filter_map(|(name, vectors)| match vectors {
-                Ok(by_doc) => by_doc.get(doc).cloned().flatten().map(|v| (name.clone(), Ok(v))),
-                Err(reason) => Some((name.clone(), Err(reason.clone()))),
-            })
-            .collect()
+    fn vectors_of(&self, mapping: &Mapping, doc: usize) -> Vec<VectorValue> {
+        es_data::vector_value::doc_vectors(&|f| es_data::vector_value::nested_chain(mapping, f), &self.vectors, self.nested.as_ref(), doc)
     }
 }
 
@@ -1749,7 +1747,7 @@ impl Engine {
         if let Some(c) = self.seg_cache.get(&r.name) {
             return Ok(c.clone());
         }
-        let handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+        let mut handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
         let number = |n: &str| handle.field(n).map(|f| f.number);
         let (id_no, routing_no, source_no) = (number("_id"), number("_routing"), number("_source"));
         let mut docs = SegmentDocs::default();
@@ -1842,6 +1840,9 @@ impl Engine {
                 Err(e) => return Err(format!("vectors [{name}] of segment [{}]: {e}", r.name).into()),
             }
         }
+        if !docs.vectors.is_empty() {
+            docs.nested = NestedDocs::load(&mut handle).map_err(|e| format!("nested documents of segment [{}]: {e}", r.name))?;
+        }
         let docs = Arc::new(docs);
         self.seg_cache.insert(r.name.clone(), docs.clone());
         Ok(docs)
@@ -1933,7 +1934,7 @@ impl Engine {
             primary_term: v.term,
             routing: d.routing.clone(),
             source: d.source()?,
-            vectors: docs.vectors_of(loc.doc as usize),
+            vectors: docs.vectors_of(&self.mapping, loc.doc as usize),
             stored: d.others.clone(),
             ignored: docs.ignored_of(loc.doc as usize),
         }))
@@ -2040,7 +2041,7 @@ impl Engine {
     /// The vectors of a translog operation's document: TranslogDirectoryReader
     /// indexes the operation into an in-memory index, whose doc values the
     /// synthetic vectors loader reads.
-    fn translog_vectors(&self, id: &str, routing: Option<&str>, source: &[u8]) -> Vec<(String, Result<Vec<u8>, String>)> {
+    fn translog_vectors(&self, id: &str, routing: Option<&str>, source: &[u8]) -> Vec<VectorValue> {
         let names = self.mapping.synthetic_vector_field_list();
         if names.is_empty() {
             return Vec::new();
@@ -2049,27 +2050,52 @@ impl Engine {
         let Ok(parsed) = parse_routed_document(&self.mapping, Some(id), routing, source, &seq) else {
             return Vec::new();
         };
-        names
-            .into_iter()
-            .filter_map(|name| {
-                let f = parsed.fields.iter().find(|f| f.name == name)?;
-                if let Some(knn) = &f.vector {
-                    let Some(LeafKind::DenseVector(dv)) = self.mapping.lookup(&name).map(|m| &m.kind) else {
-                        return None;
-                    };
-                    let magnitude_field = format!("{name}{}", es_data::vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
-                    let magnitude = parsed.fields.iter().find(|m| m.name == magnitude_field).and_then(|m| match m.doc_value {
-                        Some(DocValue::Numeric(bits)) => Some(bits),
-                        _ => None,
-                    });
-                    return Some((name.clone(), Ok(es_data::vector_value::indexed_value(dv, &knn.data, magnitude))));
-                }
-                match &f.doc_value {
-                    Some(DocValue::Binary(b)) => Some((name.clone(), Ok(b.clone()))),
+        // the block: the nested documents, then the root
+        let block: Vec<&[DocField]> =
+            parsed.nested.iter().map(Vec::as_slice).chain(std::iter::once(parsed.fields.as_slice())).collect();
+        let value_in = |doc: &[DocField], name: &str| -> Option<Vec<u8>> {
+            let f = doc.iter().find(|f| f.name == name)?;
+            if let Some(knn) = &f.vector {
+                let Some(LeafKind::DenseVector(dv)) = self.mapping.lookup(name).map(|m| &m.kind) else {
+                    return None;
+                };
+                let magnitude_field = format!("{name}{}", es_data::vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
+                let magnitude = doc.iter().find(|m| m.name == magnitude_field).and_then(|m| match m.doc_value {
+                    Some(DocValue::Numeric(bits)) => Some(bits),
                     _ => None,
+                });
+                return Some(es_data::vector_value::indexed_value(dv, &knn.data, magnitude));
+            }
+            match &f.doc_value {
+                Some(DocValue::Binary(b)) => Some(b.clone()),
+                _ => None,
+            }
+        };
+        let fields: Vec<(String, Result<Vec<Option<Vec<u8>>>, String>)> =
+            names.into_iter().map(|name| {
+                let by_doc = block.iter().map(|doc| value_in(doc, &name)).collect();
+                (name, Ok(by_doc))
+            }).collect();
+        let paths: Vec<Option<String>> = block
+            .iter()
+            .enumerate()
+            .map(|(i, doc)| {
+                if i + 1 == block.len() {
+                    return None;
                 }
+                doc.iter().find(|f| f.name == es_data::document::NESTED_PATH).and_then(|f| match &f.invert {
+                    Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                    _ => None,
+                })
             })
-            .collect()
+            .collect();
+        let nested = NestedDocs::of_block(&paths);
+        es_data::vector_value::doc_vectors(
+            &|f| es_data::vector_value::nested_chain(&self.mapping, f),
+            &fields,
+            Some(&nested),
+            block.len() - 1,
+        )
     }
 
     /// Non-realtime get (realtime=false): VersionsAndSeqNoResolver over the
@@ -2098,7 +2124,7 @@ impl Engine {
                     primary_term: docs.term[d],
                     routing: docs.stored[d].routing.clone(),
                     source: docs.stored[d].source()?,
-                    vectors: docs.vectors_of(d),
+                    vectors: docs.vectors_of(&self.mapping, d),
                     stored: docs.stored[d].others.clone(),
                     ignored: docs.ignored_of(d),
                 };
