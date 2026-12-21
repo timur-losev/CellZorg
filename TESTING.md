@@ -258,6 +258,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | knn rescore_vector (bef574b) | 1737 (66.9%): no regressions, 9 new passes (search.vectors' 40_knn_search, 40_knn_search_bfloat16, 42_knn_search_flat, 42_knn_search_flat_bfloat16, 45_knn_search_bit, 45_knn_search_bit_flat and 45_knn_search_byte: rescoring non-quantized vectors, and searching without data dimensions); rescore-vector.json 594 of 594 |
 | 2026-12-21 | cluster allocation explain (5411531) | 1762 (67.9%): no regressions, 25 new passes (all of cluster.allocation_explain/10_basic: the request in the URL and the body, its errors, an unassigned replica, a started primary and a closed index); alloc-explain.json 156 of 156 |
 | 2026-12-21 | health report (49ebd7f) | 1773 (68.3%): no regressions, 11 new passes (health: the basic report, the file settings, master stability, shards availability, disk, shards capacity and data stream lifecycle indicators, verbose and not); health-report.json 51 of 51 |
+| 2026-12-21 | snapshot repositories (6a5a8c7) | 1783 (68.7%): no regressions, 10 new passes (snapshot.get_repository/10_basic, cat.repositories/10_basic, health/40_repository_integrity and nodes.stats/70_repository_throttling_stats: registering, listing and verifying fs repositories, their cat view, nodes stats metric and health indicator); repositories.json 112 of 112 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
