@@ -24,6 +24,7 @@
 //   repositories/RepositoryData.java (addSnapshot, withClusterUuid,
 //     resolveNewIndices, SnapshotDetails.fromSnapshotInfo)
 //   repositories/IndexMetaDataGenerations.java (buildUniqueIdentifier)
+//   repositories/ShardGenerations.java (obsoleteShardGenerations)
 //   index/snapshots/blobstore/BlobStoreIndexShardSnapshots.java
 //     (findPhysicalIndexFile, withAddedSnapshot)
 //
@@ -221,12 +222,12 @@ impl CreateSnapshotRequest {
     }
 }
 
-fn snapshot_exception(error_type: &str, repository: &str, snapshot: &str, msg: &str, status: u16) -> EsException {
+pub(crate) fn snapshot_exception(error_type: &str, repository: &str, snapshot: &str, msg: &str, status: u16) -> EsException {
     EsException::new(error_type, format!("[{repository}:{snapshot}] {msg}"), status)
 }
 
 /// SnapshotsServiceUtils.validate(repositoryName, snapshotName)
-fn validate_name(repository: &str, snapshot: &str) -> Result<(), EsException> {
+pub(crate) fn validate_name(repository: &str, snapshot: &str) -> Result<(), EsException> {
     let invalid = |desc: &str| {
         snapshot_exception(
             "invalid_snapshot_name_exception",
@@ -261,7 +262,7 @@ fn validate_name(repository: &str, snapshot: &str) -> Result<(), EsException> {
     Ok(())
 }
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -283,7 +284,7 @@ struct ShardSnapshotResult {
 /// The shard's snapshots in the repository
 /// (buildBlobStoreIndexShardSnapshots): none for a new shard, else the
 /// index-<generation> blob.
-fn shard_snapshots(repo: &FsRepository, shard_dir: &Path, generation: &str) -> Result<ShardSnapshots, EsException> {
+pub(crate) fn shard_snapshots(repo: &FsRepository, shard_dir: &Path, generation: &str) -> Result<ShardSnapshots, EsException> {
     if generation == NEW_SHARD_GEN {
         return Ok(ShardSnapshots::default());
     }
@@ -661,24 +662,52 @@ fn finalize(
     let mut lookup = Vec::new();
     let mut new_identifiers: Vec<(String, String)> = Vec::new();
     for (svc, (index, _)) in services.iter().zip(updated) {
-        let meta = svc.metadata();
-        let identifier = metadata_identifier(&meta);
-        let known = data.index_metadata_identifiers.iter().chain(&new_identifiers).any(|(k, _)| *k == identifier);
-        if !known {
-            let blob_uuid = base64_uuid();
-            let dir = repo.container(Some(&format!("indices/{}", index.id))).map_err(blob_io(repo, "failed to create an index container"))?;
-            let blob = serialize(INDEX_METADATA_CODEC, &meta.to_snapshot_smile(), repo.compress);
-            FsRepository::write_blob_atomic_as(&dir, &format!("meta-{blob_uuid}.dat"), &blob, false)
-                .map_err(blob_io(repo, "failed to write the index metadata"))?;
-            new_identifiers.push((identifier.clone(), blob_uuid));
-        }
+        let identifier = write_index_metadata(repo, data, &index.id, &svc.metadata(), &mut new_identifiers)?;
         lookup.push((index.id.clone(), identifier));
     }
     // the SnapshotInfo
     FsRepository::write_blob_atomic_as(&root, &format!("snap-{}.dat", snapshot.uuid), &serialize(SNAPSHOT_CODEC, &info.to_smile(), repo.compress), false)
         .map_err(blob_io(repo, "failed to write the snapshot info"))?;
 
-    // RepositoryData.addSnapshot
+    let mut next = add_snapshot(data, snapshot, info, updated, lookup, new_identifiers);
+    let obsolete_generations = obsolete_shard_generations(data, updated);
+    commit_snapshot(node, repo, data, &mut next, &obsolete_generations)?;
+    Ok(())
+}
+
+/// The index's metadata blob, written once per identifier
+/// (IndexMetaDataGenerations): returns the identifier, recording a new one
+/// in `new_identifiers`.
+pub(crate) fn write_index_metadata(
+    repo: &FsRepository,
+    data: &RepositoryData,
+    index_id: &str,
+    meta: &es_codec::index_metadata::IndexMetadata,
+    new_identifiers: &mut Vec<(String, String)>,
+) -> Result<String, EsException> {
+    let identifier = metadata_identifier(meta);
+    let known = data.index_metadata_identifiers.iter().chain(new_identifiers.iter()).any(|(k, _)| *k == identifier);
+    if !known {
+        let blob_uuid = base64_uuid();
+        let dir = repo.container(Some(&format!("indices/{index_id}"))).map_err(blob_io(repo, "failed to create an index container"))?;
+        let blob = serialize(INDEX_METADATA_CODEC, &meta.to_snapshot_smile(), repo.compress);
+        FsRepository::write_blob_atomic_as(&dir, &format!("meta-{blob_uuid}.dat"), &blob, false)
+            .map_err(blob_io(repo, "failed to write the index metadata"))?;
+        new_identifiers.push((identifier.clone(), blob_uuid));
+    }
+    Ok(identifier)
+}
+
+/// RepositoryData.addSnapshot: the snapshot, its details and index
+/// metadata, and the shard generations of its indices.
+pub(crate) fn add_snapshot(
+    data: &RepositoryData,
+    snapshot: &SnapshotId,
+    info: &SnapshotInfo,
+    updated: &[(RepositoryIndex, Vec<String>)],
+    lookup: Vec<(String, String)>,
+    new_identifiers: Vec<(String, String)>,
+) -> RepositoryData {
     let mut next = data.clone();
     next.snapshots.push(snapshot.clone());
     // SnapshotDetails.fromSnapshotInfo: the SLM policy from the metadata
@@ -696,15 +725,11 @@ fn finalize(
             slm_policy: Some(slm_policy),
         },
     );
-    let mut obsolete_generations: Vec<(String, u32, String)> = Vec::new();
     for (index, generations) in updated {
         match next.indices.iter_mut().find(|i| i.name == index.name) {
             Some(existing) => {
                 existing.snapshots.push(snapshot.uuid.clone());
                 for (shard, g) in generations.iter().enumerate() {
-                    if let Some(Some(old)) = existing.shard_generations.get(shard) {
-                        obsolete_generations.push((existing.id.clone(), shard as u32, old.clone()));
-                    }
                     if shard < existing.shard_generations.len() {
                         existing.shard_generations[shard] = Some(g.clone());
                     } else {
@@ -722,12 +747,41 @@ fn finalize(
     }
     next.index_metadata_lookup.insert(snapshot.uuid.clone(), lookup);
     next.index_metadata_identifiers.extend(new_identifiers);
+    next
+}
 
+/// ShardGenerations.obsoleteShardGenerations: (index id, shard, generation)
+/// of each shard generation the snapshot replaced with a different one.
+pub(crate) fn obsolete_shard_generations(data: &RepositoryData, updated: &[(RepositoryIndex, Vec<String>)]) -> Vec<(String, u32, String)> {
+    let mut obsolete = Vec::new();
+    for (index, generations) in updated {
+        if let Some(existing) = data.indices.iter().find(|i| i.name == index.name) {
+            for (shard, g) in generations.iter().enumerate() {
+                if let Some(Some(old)) = existing.shard_generations.get(shard) {
+                    if old != g {
+                        obsolete.push((existing.id.clone(), shard as u32, old.clone()));
+                    }
+                }
+            }
+        }
+    }
+    obsolete
+}
+
+/// The end of BlobStoreRepository.finalizeSnapshot: the new root blob over
+/// `data`'s generation, then cleanupOldMetadata: the root blobs of up to
+/// 1000 generations back and the replaced shard generations (failures are
+/// only logged).
+pub(crate) fn commit_snapshot(
+    node: &Node,
+    repo: &FsRepository,
+    data: &RepositoryData,
+    next: &mut RepositoryData,
+    obsolete_generations: &[(String, u32, String)],
+) -> Result<(), EsException> {
+    let root = repo.container(None).map_err(blob_io(repo, "failed to create the repository root"))?;
     let expected_gen = data.gen_id;
-    let new_gen = write_index_gen(node, repo, &mut next, expected_gen)?;
-
-    // cleanupOldMetadata: the root blobs of up to 1000 generations back and
-    // the shard generations this one replaced (failures are only logged)
+    let new_gen = write_index_gen(node, repo, next, expected_gen)?;
     let from = (expected_gen - 1).max(0).max(new_gen - 1000);
     for gen in from..new_gen {
         let _ = fs::remove_file(root.join(format!("index-{gen}")));

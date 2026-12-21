@@ -261,7 +261,7 @@ fn is_all_indices(names: &[String]) -> bool {
 /// SnapshotUtils.filterIndices: the available names the selection picks,
 /// in the order Elasticsearch lists them (its HashSet's, when a set was
 /// built).
-fn filter_indices(available: &[String], selected: &[String], options: &IndicesOptions) -> Result<Vec<String>, EsException> {
+pub(crate) fn filter_indices(available: &[String], selected: &[String], options: &IndicesOptions) -> Result<Vec<String>, EsException> {
     if is_all_indices(selected) {
         return Ok(available.to_vec());
     }
@@ -442,7 +442,7 @@ fn rename_index(index: &str, request: &RestoreSnapshotRequest) -> Result<String,
 
 /// IndexMetaDataGenerations.indexMetaBlobId, and the snapshot's own uuid
 /// for repositories from before index metadata deduplication
-fn index_meta_blob_id(data: &RepositoryData, snapshot: &SnapshotId, index_id: &str) -> String {
+pub(crate) fn index_meta_blob_id(data: &RepositoryData, snapshot: &SnapshotId, index_id: &str) -> String {
     let identifier = data
         .index_metadata_lookup
         .get(&snapshot.uuid)
@@ -453,7 +453,7 @@ fn index_meta_blob_id(data: &RepositoryData, snapshot: &SnapshotId, index_id: &s
 }
 
 /// BlobStoreRepository.getSnapshotIndexMetaData
-fn snapshot_index_metadata(repo: &FsRepository, data: &RepositoryData, snapshot: &SnapshotId, index_id: &str) -> Result<IndexMetadata, EsException> {
+pub(crate) fn snapshot_index_metadata(repo: &FsRepository, data: &RepositoryData, snapshot: &SnapshotId, index_id: &str) -> Result<IndexMetadata, EsException> {
     let blob_id = index_meta_blob_id(data, snapshot, index_id);
     let path = repo.root.join("indices").join(index_id).join(format!("meta-{blob_id}.dat"));
     let failed = |e: String| repository(Some(&repo.name), &format!("failed to read index metadata [{blob_id}]: {e}"), None);

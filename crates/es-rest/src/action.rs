@@ -309,6 +309,8 @@ const SERVED_APIS: &[&str] = &[
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
     "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
     "snapshot.restore",
+    "snapshot.status",
+    "snapshot.clone",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -642,6 +644,15 @@ impl Node {
                 bind(r, &[("repository", repository)]);
                 ("snapshot.create_repository", Box::new(|r| crate::repositories::put_repository(self, r)))
             }
+            ("GET", ["_snapshot", "_status"]) => ("snapshot.status", Box::new(|r| crate::snapshot_status::snapshots_status_action(self, r))),
+            ("GET", ["_snapshot", repository, "_status"]) => {
+                bind(r, &[("repository", repository)]);
+                ("snapshot.status", Box::new(|r| crate::snapshot_status::snapshots_status_action(self, r)))
+            }
+            ("GET", ["_snapshot", repository, snapshot, "_status"]) => {
+                bind(r, &[("repository", repository), ("snapshot", snapshot)]);
+                ("snapshot.status", Box::new(|r| crate::snapshot_status::snapshots_status_action(self, r)))
+            }
             ("GET", ["_snapshot"]) => ("snapshot.get_repository", Box::new(|r| crate::repositories::get_repositories(self, r))),
             ("GET", ["_snapshot", repository]) if *repository != "_status" => {
                 bind(r, &[("repository", repository)]);
@@ -667,6 +678,10 @@ impl Node {
             ("POST", ["_snapshot", repository, "_cleanup"]) => {
                 bind(r, &[("repository", repository)]);
                 ("snapshot.cleanup_repository", Box::new(|r| crate::repositories::cleanup_repository(self, r)))
+            }
+            ("PUT", ["_snapshot", repository, snapshot, "_clone", target_snapshot]) => {
+                bind(r, &[("repository", repository), ("snapshot", snapshot), ("target_snapshot", target_snapshot)]);
+                ("snapshot.clone", Box::new(|r| crate::snapshot_clone::clone_snapshot_action(self, r)))
             }
             ("POST", ["_snapshot", repository, snapshot, "_restore"]) => {
                 bind(r, &[("repository", repository), ("snapshot", snapshot)]);

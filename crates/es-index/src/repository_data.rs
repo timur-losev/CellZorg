@@ -33,6 +33,13 @@ pub struct SnapshotId {
     pub uuid: String,
 }
 
+/// SnapshotId.toString
+impl std::fmt::Display for SnapshotId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.name, self.uuid)
+    }
+}
+
 /// RepositoryData.SnapshotDetails (state as SnapshotState's byte, version
 /// as an IndexVersion id)
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

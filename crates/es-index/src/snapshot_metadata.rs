@@ -38,7 +38,7 @@ const PROJECT_CUSTOMS_NOT_SNAPSHOTTED: [&str; 2] = ["index-graveyard", "reposito
 /// depend on the binary flag beyond templates and filters.
 const TEMPLATE_CUSTOMS: [&str; 2] = ["component_template", "index_template"];
 /// DataStreamMetadata.TYPE
-const DATA_STREAM_CUSTOM: &str = "data_stream";
+pub const DATA_STREAM_CUSTOM: &str = "data_stream";
 /// Cluster customs in Metadata.API_AND_GATEWAY.
 const CLUSTER_CUSTOMS_NOT_SNAPSHOTTED: [&str; 1] = ["desired_nodes"];
 /// Metadata's own fields, before the projects.
@@ -105,7 +105,7 @@ fn unbinary(v: &SmileValue, in_template: bool) -> Result<SmileValue, EsException
 
 /// DataStreamMetadata of the snapshot's project: the snapshot holds no data
 /// streams here (a snapshot naming one is refused before it starts).
-fn empty_data_streams() -> SmileValue {
+pub fn empty_data_streams() -> SmileValue {
     SmileValue::Object(vec![
         (DATA_STREAM_CUSTOM.into(), SmileValue::Object(Vec::new())),
         ("data_stream_aliases".into(), SmileValue::Object(Vec::new())),

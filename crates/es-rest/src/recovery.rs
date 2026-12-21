@@ -207,7 +207,7 @@ fn state_xcontent(b: &mut XContentBuilder, id: u32, s: &RecoveryState, target: &
 
 /// XContentBuilder.timestampFieldsFromUnixEpochMillis: with `?human` the
 /// date first (DEFAULT_FORMATTER), then the millis.
-fn timestamp_fields(b: &mut XContentBuilder, raw: &str, readable: &str, millis: i64) {
+pub(crate) fn timestamp_fields(b: &mut XContentBuilder, raw: &str, readable: &str, millis: i64) {
     if b.human_readable() {
         b.field_str(readable, &format_date_millis(millis));
     }

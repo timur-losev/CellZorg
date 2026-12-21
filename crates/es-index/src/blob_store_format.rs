@@ -49,6 +49,19 @@ impl std::fmt::Display for BlobFormatError {
 
 /// ChecksumBlobStoreFormat.deserialize: the blob's SMILE body as a tree.
 pub fn deserialize(codec: &str, blob: &[u8]) -> Result<Value, BlobFormatError> {
+    let smile = smile_body(codec, blob)?;
+    es_codec::smile::decode(&smile).map_err(|e| BlobFormatError::Content(e.to_string()))
+}
+
+/// deserialize, keeping the SMILE value types (for blobs copied into new
+/// ones)
+pub fn deserialize_tree(codec: &str, blob: &[u8]) -> Result<es_codec::smile::SmileValue, BlobFormatError> {
+    let smile = smile_body(codec, blob)?;
+    es_codec::smile::decode_tree(&smile).map_err(|e| BlobFormatError::Content(e.to_string()))
+}
+
+/// The blob's checked header and footer, then its body, inflated
+fn smile_body(codec: &str, blob: &[u8]) -> Result<Vec<u8>, BlobFormatError> {
     let corrupt = |m: String| BlobFormatError::Corrupt(m);
     // CodecUtil.checkHeader(..., codec, VERSION, VERSION)
     let mut input = ByteSliceInput::new(blob);
@@ -77,14 +90,11 @@ pub fn deserialize(codec: &str, blob: &[u8]) -> Result<Value, BlobFormatError> {
     }
     let body = &blob[start..blob.len() - FOOTER_LENGTH];
     verify_footer(blob)?;
-    let plain;
-    let smile = if body.starts_with(DEFLATE_HEADER) {
-        plain = es_codec::cluster_state::uncompress(body).map_err(|e| BlobFormatError::Content(e.to_string()))?;
-        &plain[..]
+    if body.starts_with(DEFLATE_HEADER) {
+        es_codec::cluster_state::uncompress(body).map_err(|e| BlobFormatError::Content(e.to_string()))
     } else {
-        body
-    };
-    es_codec::smile::decode(smile).map_err(|e| BlobFormatError::Content(e.to_string()))
+        Ok(body.to_vec())
+    }
 }
 
 /// DeserializeMetaBlobInputStream.verifyFooter

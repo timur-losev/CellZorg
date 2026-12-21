@@ -59,6 +59,21 @@ impl IndicesOptions {
         ignore_aliases: false,
     };
 
+    /// IndicesOptions.STRICT_EXPAND_OPEN_CLOSED_HIDDEN (strictExpandHidden()).
+    pub const STRICT_EXPAND_OPEN_CLOSED_HIDDEN: IndicesOptions = IndicesOptions {
+        ignore_unavailable: false,
+        match_open: true,
+        match_closed: true,
+        include_hidden: true,
+        allow_no_indices: true,
+        allow_alias_to_multiple_indices: true,
+        allow_closed_indices: true,
+        allow_selectors: true,
+        include_failure_indices: false,
+        ignore_throttled: false,
+        ignore_aliases: false,
+    };
+
     /// IndicesOptions.LENIENT_EXPAND_OPEN (lenientExpandOpen()).
     pub const LENIENT_EXPAND_OPEN: IndicesOptions = IndicesOptions {
         ignore_unavailable: true,
