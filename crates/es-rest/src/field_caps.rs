@@ -449,7 +449,12 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
     let match_all = o.fields.iter().any(|f| is_match_all_pattern(f));
     let mut order = JavaHashSet::new();
     let mut map: BTreeMap<String, FieldCap> = BTreeMap::new();
-    for ft in &all {
+    // SearchExecutionContext.getAllFields: the entries of FieldTypeLookup's
+    // HashMap of every field type (filled here in name order)
+    let mut lookup = JavaHashSet::new();
+    all.iter().for_each(|f| lookup.insert(&f.name));
+    let by_name: BTreeMap<&str, &FieldType> = all.iter().map(|f| (f.name.as_str(), f)).collect();
+    for ft in lookup.iter().map(|n| by_name[n]) {
         if !(match_all || simple_match_any(o.fields, &ft.name)) && !(include_dimensions && ft.mapper.is_some_and(|m| m.time_series_dimension)) {
             continue;
         }
