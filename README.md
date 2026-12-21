@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit c11f6e6 (YAML run 84), with objects with `subobjects: false` and passthrough objects. Since then, the range field types and date math are in, which run 85 will count.*
+*Last updated 2026-12-21, at commit 05d7104 (YAML run 85), with the range field types and date math.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,442 of 2,595 (55.6%)**, run on 3190bb7 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,460 of 2,595 (56.3%)**, run on efe87c8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 7 crates, about 170,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -102,6 +102,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-20 | span queries | 1411 (54.4%) |
 | 2026-12-20 | flattened mapped sub-fields and synthetic source | 1423 (54.8%) |
 | 2026-12-21 | subobjects false and passthrough objects | 1442 (55.6%) |
+| 2026-12-21 | range field types and date math | 1460 (56.3%) |
 
 ## Milestones
 
