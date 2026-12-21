@@ -307,7 +307,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.recovery", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
-    "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get",
+    "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -666,6 +666,10 @@ impl Node {
             ("POST", ["_snapshot", repository, "_cleanup"]) => {
                 bind(r, &[("repository", repository)]);
                 ("snapshot.cleanup_repository", Box::new(|r| crate::repositories::cleanup_repository(self, r)))
+            }
+            ("PUT" | "POST", ["_snapshot", repository, snapshot]) => {
+                bind(r, &[("repository", repository), ("snapshot", snapshot)]);
+                ("snapshot.create", Box::new(|r| crate::snapshot_create::create_snapshot_action(self, r)))
             }
             ("GET", ["_cluster", "pending_tasks"]) => {
                 ("cluster.pending_tasks", Box::new(|r| crate::cat_cluster::pending_tasks(self, r)))

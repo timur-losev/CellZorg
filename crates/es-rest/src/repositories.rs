@@ -39,14 +39,15 @@
 // Snapshot repositories: registering, listing, verifying, cleaning up and
 // removing them. The node implements the shared file system type ("fs"),
 // rooted under path.repo. A repository's root (its latest index-N blob,
-// repository_data.rs) is read; its snapshots are not yet: deleting or
-// listing them, and a cleanup with anything to remove, answer
-// feature_not_supported (DIVERGENCES D-0062).
+// repository_data.rs) is read here; snapshots are listed (snapshots.rs) and
+// created (snapshot_create.rs); deleting snapshots that exist, and a
+// cleanup with anything to remove, answer feature_not_supported
+// (DIVERGENCES D-0062).
 //
 // The repositories a cluster state lists are instantiated per request from
 // their metadata (Elasticsearch keeps live instances per cluster state).
-// No snapshot runs here, so no repository is ever in use, the throttling
-// stats stay zero, and the cluster setting repositories.default_repository
+// A snapshot runs within its request, so no repository is in use between
+// requests, the throttling stats stay zero, and the cluster setting repositories.default_repository
 // (not supported by this node) is always empty.
 //
 // JVM artifact: the SubscribableListener chains and the SNAPSHOT thread pool
@@ -94,11 +95,17 @@ pub(crate) const ALL_PATTERN: &str = "_all";
 
 /// An FsRepository over its blob store.
 pub(crate) struct FsRepository {
-    name: String,
+    pub(crate) name: String,
     /// the location resolved against path.repo
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// BlobStoreRepository.isReadOnly
-    read_only: bool,
+    pub(crate) read_only: bool,
+    /// BlobStoreRepository.COMPRESS_SETTING
+    pub(crate) compress: bool,
+    /// BlobStoreRepository.SUPPORT_URL_REPO (index.latest is written)
+    pub(crate) support_url_repo: bool,
+    /// FsRepository.chunkSize (CHUNK_SIZE_SETTING, unbounded by default)
+    pub(crate) chunk_size: i64,
 }
 
 
@@ -223,8 +230,8 @@ fn fs_repository(node: &Node, meta: &RepositoryMetadata) -> Result<FsRepository,
     let s = &meta.settings;
     let name = meta.name.as_str();
     // BlobStoreRepository(...)
-    bool_setting(s, "compress", true)?;
-    bool_setting(s, "support_url_repo", true)?;
+    let compress = bool_setting(s, "compress", true)?;
+    let support_url_repo = bool_setting(s, "support_url_repo", true)?;
     byte_size_setting(s, "max_snapshot_bytes_per_sec", None)?;
     byte_size_setting(s, "max_restore_bytes_per_sec", None)?;
     let read_only = is_read_only(s)?;
@@ -253,10 +260,14 @@ fn fs_repository(node: &Node, meta: &RepositoryMetadata) -> Result<FsRepository,
         };
         return Err(repository(Some(name), &msg, None));
     };
+    let mut chunk_size = i64::MAX;
     if text(s, "chunk_size").is_some() {
-        byte_size_setting(s, "chunk_size", Some((ByteSizeValue::of(5, Unit::Bytes)?, ByteSizeValue::of(i64::MAX, Unit::Bytes)?)))?;
+        let bounds = Some((ByteSizeValue::of(5, Unit::Bytes)?, ByteSizeValue::of(i64::MAX, Unit::Bytes)?));
+        if let Some(v) = byte_size_setting(s, "chunk_size", bounds)? {
+            chunk_size = v.bytes;
+        }
     }
-    Ok(FsRepository { name: name.to_string(), root, read_only })
+    Ok(FsRepository { name: name.to_string(), root, read_only, compress, support_url_repo, chunk_size })
 }
 
 /// RepositoriesService.createRepository: the type's factory, its failures
@@ -271,14 +282,14 @@ pub(crate) fn create_repository(node: &Node, meta: &RepositoryMetadata) -> Resul
     }
 }
 
-fn io_cause(e: std::io::Error) -> EsException {
+pub(crate) fn io_cause(e: std::io::Error) -> EsException {
     EsException::java("i_o_exception", e.to_string())
 }
 
 impl FsRepository {
     /// FsBlobStore(path, readOnly) then blobContainer(path): a writable
     /// store creates its directories.
-    fn container(&self, sub: Option<&str>) -> Result<PathBuf, std::io::Error> {
+    pub(crate) fn container(&self, sub: Option<&str>) -> Result<PathBuf, std::io::Error> {
         let dir = match sub {
             Some(s) => self.root.join(s),
             None => self.root.clone(),
@@ -291,9 +302,15 @@ impl FsRepository {
 
     /// FsBlobContainer.writeBlobAtomic: a "pending-" temporary blob moved
     /// into place; an existing blob fails.
-    fn write_blob_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), std::io::Error> {
+    pub(crate) fn write_blob_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), std::io::Error> {
+        Self::write_blob_atomic_as(dir, name, bytes, true)
+    }
+
+    /// FsBlobContainer.writeBlobAtomic(..., failIfAlreadyExists): without
+    /// the flag the move replaces an existing blob.
+    pub(crate) fn write_blob_atomic_as(dir: &Path, name: &str, bytes: &[u8], fail_if_exists: bool) -> Result<(), std::io::Error> {
         let target = dir.join(name);
-        if target.exists() {
+        if fail_if_exists && target.exists() {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, target.display().to_string()));
         }
         let tmp = dir.join(format!("pending-{name}-{}", random_base64_uuid()));
@@ -305,7 +322,7 @@ impl FsRepository {
     }
 
     /// FsBlobContainer.writeBlob with failIfAlreadyExists
-    fn write_blob(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), std::io::Error> {
+    pub(crate) fn write_blob(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), std::io::Error> {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(dir.join(name))?;
         f.write_all(bytes)
     }
@@ -375,7 +392,7 @@ impl FsRepository {
 
     /// FsBlobContainer.listBlobsByPrefix(prefix) over the root: the regular
     /// files; a missing directory holds none.
-    fn root_blobs(&self, prefix: &str) -> Result<Vec<(String, u64)>, std::io::Error> {
+    pub(crate) fn root_blobs(&self, prefix: &str) -> Result<Vec<(String, u64)>, std::io::Error> {
         let entries = match fs::read_dir(&self.root) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -495,7 +512,7 @@ fn validate_repository_name(name: &str) -> Result<(), EsException> {
 }
 
 /// The registered repository of that name (RepositoriesService.repository).
-fn registered(node: &Node, name: &str) -> Result<RepositoryMetadata, EsException> {
+pub(crate) fn registered(node: &Node, name: &str) -> Result<RepositoryMetadata, EsException> {
     node.indices_service()?.repositories()?.into_iter().find(|r| r.name == name).ok_or_else(|| repository_missing(name))
 }
 

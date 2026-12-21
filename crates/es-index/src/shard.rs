@@ -645,6 +645,11 @@ impl ClosedShard {
         &self.leases
     }
 
+    /// The copy's Lucene index directory.
+    pub fn index_dir(&self) -> PathBuf {
+        self.shard_path.join(INDEX_DIR)
+    }
+
     /// The commit's local checkpoint, which a verified close left equal to
     /// the max seq_no and the global checkpoint.
     pub fn local_checkpoint(&self) -> i64 {

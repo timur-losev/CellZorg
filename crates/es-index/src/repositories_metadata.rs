@@ -12,7 +12,9 @@
 //   repositories/RepositoriesService.java (RegisterRepositoryTask.execute,
 //     UnregisterRepositoryTask.execute, updateRepositoryUuidInMetadata)
 //   repositories/blobstore/BlobStoreRepository.java
-//     (getClusterStateWithUpdatedRepositoryGeneration)
+//     (getClusterStateWithUpdatedRepositoryGeneration, writeIndexGen's
+//     "set pending repository generation" and "set safe repository
+//     generation" tasks)
 //
 // The snapshot repositories a project registers: a list in registration
 // order, kept in the gateway state as the project custom "repositories"
@@ -291,6 +293,68 @@ impl IndicesService {
         }
         r.generation = generation;
         r.pending_generation = generation;
+        store_and_publish(self, &mut gateway, &repos)
+    }
+
+    /// writeIndexGen, step 1 ("set pending repository generation"): the
+    /// pending generation moves past every generation tried before; the
+    /// safe one is the generation the write starts from. Returns the
+    /// generation to write.
+    pub fn set_pending_repository_generation(&self, name: &str, expected_gen: i64) -> Result<i64, EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let mut repos = current(&gateway)?;
+        let Some(meta) = repos.iter_mut().find(|r| r.name == name) else {
+            return Err(crate::errors::repository_missing(name));
+        };
+        if matches!(meta.settings.get("readonly"), Some(Some(SettingValue::Str(v))) if crate::settings::parse_bool_setting(v).unwrap_or(false)) {
+            return Err(EsException::illegal_argument(format!("[{name}] repository is readonly, cannot update root blob")));
+        }
+        let gen_in_state = meta.generation;
+        let uninitialized = meta.generation == UNKNOWN_REPO_GEN;
+        let safe_generation = if expected_gen == EMPTY_REPO_GEN {
+            EMPTY_REPO_GEN
+        } else if uninitialized {
+            expected_gen
+        } else {
+            gen_in_state
+        };
+        let next_pending = meta.pending_generation + 1;
+        let new_gen = if uninitialized { (expected_gen + 1).max(next_pending) } else { next_pending };
+        meta.generation = safe_generation;
+        meta.pending_generation = new_gen;
+        store_and_publish(self, &mut gateway, &repos)?;
+        Ok(new_gen)
+    }
+
+    /// writeIndexGen, step 3 ("set safe repository generation"): the
+    /// written generation becomes the safe and pending one, with the
+    /// repository data's uuid.
+    pub fn set_safe_repository_generation(&self, name: &str, expected_gen: i64, new_gen: i64, uuid: &str) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let mut repos = current(&gateway)?;
+        let Some(meta) = repos.iter_mut().find(|r| r.name == name) else {
+            return Err(crate::errors::repository_missing(name));
+        };
+        if meta.generation != expected_gen {
+            return Err(EsException::new(
+                "illegal_state_exception",
+                format!("Tried to update repo generation to [{new_gen}] but saw unexpected generation in state [{}]", meta.name),
+                500,
+            ));
+        }
+        if meta.pending_generation != new_gen {
+            return Err(EsException::new(
+                "illegal_state_exception",
+                format!(
+                    "Tried to update from unexpected pending repo generation [{}] after write to generation [{new_gen}]",
+                    meta.pending_generation
+                ),
+                500,
+            ));
+        }
+        meta.generation = new_gen;
+        meta.pending_generation = new_gen;
+        meta.uuid = uuid.to_string();
         store_and_publish(self, &mut gateway, &repos)
     }
 

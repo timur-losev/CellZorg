@@ -142,9 +142,20 @@ impl AliasMetadata {
 
     /// AliasMetadata.Builder.toXContent with binary=true
     pub fn to_xcontent(&self, name: &str, g: &mut SmileGenerator) {
+        self.to_xcontent_as(name, g, true);
+    }
+
+    /// AliasMetadata.Builder.toXContent: a binary filter is its compressed
+    /// bytes, otherwise the filter object itself (CompressedXContent.copyTo).
+    pub fn to_xcontent_as(&self, name: &str, g: &mut SmileGenerator, binary: bool) {
         g.field_name(name).start_object();
         if let Some(f) = &self.filter {
-            g.field_name("filter").binary(&compress(f));
+            if binary {
+                g.field_name("filter").binary(&compress(f));
+            } else {
+                let v: Value = serde_json::from_slice(f).unwrap_or(Value::Null);
+                g.field_name("filter").json(&v);
+            }
         }
         if let Some(r) = &self.index_routing {
             g.field_string("index_routing", r);
@@ -201,6 +212,17 @@ pub fn aliases_from_value(v: &Value) -> Result<BTreeMap<String, AliasMetadata>, 
     Ok(out)
 }
 
+/// How IndexMetadata.toXContent renders the mapping and alias filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// GATEWAY, binary: compressed mapping and filters
+    Binary,
+    /// GATEWAY, binary, the mapping by its hash
+    DeduplicatedMappings,
+    /// SNAPSHOT, not binary: the mapping and filters as objects
+    Snapshot,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexMetadata {
     pub name: String,
@@ -246,7 +268,18 @@ impl IndexMetadata {
 
     /// IndexMetadata.FORMAT file bytes.
     pub fn to_state_bytes(&self) -> Vec<u8> {
-        state_format::encode(|g| self.to_xcontent(g, false))
+        state_format::encode(|g| self.to_xcontent(g, Form::Binary))
+    }
+
+    /// The SMILE document BlobStoreRepository.INDEX_METADATA_FORMAT writes
+    /// into a snapshot: the SNAPSHOT context, binary=false, so the mapping
+    /// is its source object and an alias filter its object.
+    pub fn to_snapshot_smile(&self) -> Vec<u8> {
+        let mut g = SmileGenerator::new();
+        g.start_object();
+        self.to_xcontent(&mut g, Form::Snapshot);
+        g.end_object();
+        g.finish()
     }
 
     /// The SMILE document PersistedClusterStateService stores for this
@@ -255,13 +288,14 @@ impl IndexMetadata {
     pub fn to_gateway_smile(&self) -> Vec<u8> {
         let mut g = SmileGenerator::new();
         g.start_object();
-        self.to_xcontent(&mut g, true);
+        self.to_xcontent(&mut g, Form::DeduplicatedMappings);
         g.end_object();
         g.finish()
     }
 
-    /// IndexMetadata.Builder.toXContent in the GATEWAY context, binary=true.
-    fn to_xcontent(&self, g: &mut SmileGenerator, deduplicated_mappings: bool) {
+    /// IndexMetadata.Builder.toXContent in the GATEWAY context (binary=true,
+    /// the mapping inline or by its hash) or the SNAPSHOT one.
+    fn to_xcontent(&self, g: &mut SmileGenerator, form: Form) {
         {
             g.field_name(&self.name).start_object();
             g.field_long("version", self.version);
@@ -287,20 +321,32 @@ impl IndexMetadata {
                 }
             }
             g.end_object();
-            if deduplicated_mappings {
-                if let Some(m) = &self.mapping {
-                    g.field_string("mappings_hash", &mapping_sha256(m));
+            match form {
+                Form::DeduplicatedMappings => {
+                    if let Some(m) = &self.mapping {
+                        g.field_string("mappings_hash", &mapping_sha256(m));
+                    }
                 }
-            } else {
-                g.field_name("mappings").start_array();
-                if let Some(m) = &self.mapping {
-                    g.binary(&compress(m));
+                Form::Binary => {
+                    g.field_name("mappings").start_array();
+                    if let Some(m) = &self.mapping {
+                        g.binary(&compress(m));
+                    }
+                    g.end_array();
                 }
-                g.end_array();
+                Form::Snapshot => {
+                    // the mapping source copied as it is (copyTo)
+                    g.field_name("mappings").start_array();
+                    if let Some(m) = &self.mapping {
+                        let v: Value = serde_json::from_slice(m).unwrap_or(Value::Null);
+                        g.json(&v);
+                    }
+                    g.end_array();
+                }
             }
             g.field_name("aliases").start_object();
             for (name, alias) in &self.aliases {
-                alias.to_xcontent(name, g);
+                alias.to_xcontent_as(name, g, form != Form::Snapshot);
             }
             g.end_object();
             g.field_name("primary_terms").start_array();

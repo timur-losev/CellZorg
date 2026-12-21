@@ -1074,6 +1074,29 @@ impl IndexService {
         Ok(())
     }
 
+    /// IndexShard.acquireIndexCommitForSnapshot then the snapshot of one
+    /// shard: an open copy is flushed and stays locked while `f` reads its
+    /// last commit, so no write or merge changes its files meanwhile; a
+    /// closed copy's files do not change. `f` gets the Lucene directory and
+    /// the copy's last synced global checkpoint.
+    pub fn with_snapshot_commit<T>(
+        &self,
+        id: u32,
+        f: impl FnOnce(&std::path::Path, i64) -> Result<T, EsException>,
+    ) -> Result<T, EsException> {
+        if self.is_closed() {
+            let copies = self.closed_shards.lock().unwrap();
+            let copy = copies.get(id as usize).ok_or_else(|| EsException::index_closed(&self.name, &self.uuid))?;
+            return f(&copy.index_dir(), copy.local_checkpoint());
+        }
+        let mut shard = self.shard(id)?;
+        shard.flush(true).map_err(|e| self.engine_error(id, e))?;
+        shard.engine.update_global_checkpoint_on_primary();
+        let checkpoint = shard.engine.global_checkpoint();
+        let dir = shard.engine.index_dir().to_path_buf();
+        f(&dir, checkpoint)
+    }
+
     /// The force merge API on every shard (TransportForceMergeAction's
     /// shard operation, IndexShard.forceMerge), one shard after the other
     /// as on the force_merge thread pool of one thread.

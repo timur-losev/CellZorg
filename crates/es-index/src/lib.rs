@@ -29,6 +29,7 @@ pub mod blob_store_format;
 pub mod repositories_metadata;
 pub mod repository_data;
 pub mod snapshot_info;
+pub mod snapshot_metadata;
 pub mod routing;
 pub mod settings;
 pub mod shard;

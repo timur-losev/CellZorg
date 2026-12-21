@@ -26,7 +26,7 @@ use crate::rest::RestRequest;
 
 /// SystemIndices.SERVER_SYSTEM_FEATURE_DESCRIPTORS: each feature with its
 /// system index descriptors' patterns.
-const FEATURES: &[(&str, &str)] = &[("synonyms", ".synonyms-*"), ("tasks", ".tasks*")];
+pub(crate) const FEATURES: &[(&str, &str)] = &[("synonyms", ".synonyms-*"), ("tasks", ".tasks*")];
 
 /// SystemIndices.isSystemName for the server's descriptors: a name their
 /// patterns (simple patterns: `*` stands for any characters) or the

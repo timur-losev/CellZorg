@@ -70,6 +70,13 @@ fn version_key(v: &LuceneVersion) -> (i32, i32, i32) {
     (v.major, v.minor, v.bugfix)
 }
 
+/// The CRC32 of a file's bytes up to its footer's checksum, in base 36:
+/// what Store.verify compares with the footer's value.
+pub fn computed_checksum(bytes: &[u8]) -> String {
+    let end = bytes.len().saturating_sub(8);
+    to_base36(crc32fast::hash(&bytes[..end]) as i64)
+}
+
 /// Store.checksumFromLuceneFile
 fn checksum_file(dir: &Path, file: &str, version: &str, read_as_hash: bool, writer_uuid: Vec<u8>) -> Result<StoreFileMetadata, EsException> {
     let bytes = fs::read(dir.join(file)).map_err(|e| EsException::java("no_such_file_exception", format!("{file}: {e}")))?;
