@@ -42,6 +42,9 @@
 //     action/search/SearchScrollAsyncAction.java (a round's reduce and response; scroll.rs)
 //   search/query/QueryPhaseCollectorManager.java (forCollapsing), action/search/ExpandSearchPhase.java
 //     (field collapsing and its group searches: collapse.rs)
+//   search/fetch/subphase/FetchVersionPhase.java, search/fetch/subphase/SeqNoPrimaryTermPhase.java,
+//     search/SearchHit.java (toInnerXContent), rest/action/search/RestSearchAction.java
+//     (serializationParams): the version and seq_no_primary_term options
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -149,6 +152,8 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "stats",
     "highlight",
     "collapse",
+    "version",
+    "seq_no_primary_term",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -410,6 +415,8 @@ impl Target<'_> {
                     doc_fields: None,
                     no_metadata,
                     synthetic_id: false,
+                    version: false,
+                    seq_no: false,
                 });
             }
         };
@@ -433,7 +440,17 @@ impl Target<'_> {
         };
         let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
         let synthetic_id = mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id);
-        Ok(FetchPlan { loader, source_phase, fields, synthetic, doc_fields, no_metadata, synthetic_id })
+        Ok(FetchPlan {
+            loader,
+            source_phase,
+            fields,
+            synthetic,
+            doc_fields,
+            no_metadata,
+            synthetic_id,
+            version: false,
+            seq_no: false,
+        })
     }
 
     /// An index setting among the search limits (its default for an index
@@ -463,11 +480,14 @@ impl Target<'_> {
         if o.explain {
             return refuse("explain");
         }
-        if o.version {
-            return refuse("version");
-        }
+        // NestedInnerHitSubContext.seqNoAndPrimaryTerm (every inner hits
+        // definition here is a nested one)
         if o.seq_no_primary_term {
-            return refuse("seq_no_primary_term");
+            return Err(EsException::new(
+                "unsupported_operation_exception",
+                "nested documents are not assigned sequence numbers",
+                500,
+            ));
         }
         let node = |v: &Value| -> Result<JNode, EsException> {
             let bytes = serde_json::to_vec(v).map_err(internal)?;
@@ -495,6 +515,8 @@ impl Target<'_> {
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
         let fetch = self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref())?;
+        // FetchVersionPhase on the nested docs (their own _version doc values)
+        let fetch = FetchPlan { version: o.version, ..fetch };
         let id = *next_id;
         *next_id += 1;
         let mut children = Vec::with_capacity(def.children.len());
@@ -620,6 +642,9 @@ struct Translated {
     /// the search_after values in the sort's types
     search_after: Option<Vec<SortValue>>,
     track_scores: bool,
+    /// the version and seq_no_primary_term options
+    version: bool,
+    seq_no: bool,
     /// the named queries (`_name`), in the order they were built
     named: Vec<(String, Named)>,
     /// min_score and terminate_after
@@ -962,6 +987,9 @@ struct ShardRequest {
     /// the `sort` and `track_scores` URL parameters
     url_sort: Option<String>,
     url_track_scores: Option<bool>,
+    /// the `version` and `seq_no_primary_term` URL parameters
+    url_version: Option<bool>,
+    url_seq_no: Option<bool>,
     /// the `terminate_after` URL parameter, and a count's `min_score`
     url_terminate_after: Option<i32>,
     url_min_score: Option<f32>,
@@ -998,6 +1026,8 @@ impl ShardRequest {
             is_search,
             url_sort: params.sort.clone(),
             url_track_scores: params.track_scores,
+            url_version: params.version,
+            url_seq_no: params.seq_no_primary_term,
             url_terminate_after: params.terminate_after,
             url_min_score: params.min_score,
             docvalue_fields: params.docvalue_fields.clone(),
@@ -1037,6 +1067,8 @@ impl ShardRequest {
         let url = UrlParams {
             sort: self.url_sort.as_deref(),
             track_scores: self.url_track_scores,
+            version: self.url_version,
+            seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
             min_score: self.url_min_score,
         };
@@ -1051,6 +1083,8 @@ impl ShardRequest {
         let url = UrlParams {
             sort: self.url_sort.as_deref(),
             track_scores: self.url_track_scores,
+            version: self.url_version,
+            seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
             min_score: self.url_min_score,
         };
@@ -1312,6 +1346,8 @@ impl ShardRequest {
             sort,
             search_after,
             track_scores: parsed.track_scores,
+            version: parsed.version,
+            seq_no: parsed.seq_no,
             named,
             limits: parsed.limits,
             highlight,
@@ -2290,6 +2326,11 @@ impl Node {
                 window.push(WindowHit { shard: o.shard, doc: o.doc, score: Some(o.score), sort: None });
             }
         }
+        // RestSearchAction.serializationParams, on the request's source (a
+        // scroll round's action sets none)
+        let seq_no_render = is_search
+            && !continuing
+            && outer_params.seq_no_render.unwrap_or_else(|| shards.first().is_some_and(|s| tr(s.1).seq_no));
         // FetchSearchPhase fetches from the shards with hits in the window
         let mut fetch_took: Vec<Option<std::time::Duration>> =
             vec![fetch_with_query.then_some(std::time::Duration::ZERO); shards.len()];
@@ -2302,7 +2343,7 @@ impl Node {
                 Entry::Occupied(e) => Ok(&*e.into_mut()),
                 Entry::Vacant(v) => targets[t]
                     .fetch_plan(fetch_source.as_ref(), fetch_fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref())
-                    .map(|p| &*v.insert(p)),
+                    .map(|p| &*v.insert(FetchPlan { version: tr(t).version, seq_no: tr(t).seq_no, ..p })),
             };
             let matched = matched_queries(&results[i], doc, named_queries_score);
             let highlight = match (&tr(t).highlight, highlight_plans.entry(t)) {
@@ -2330,6 +2371,7 @@ impl Node {
                     named_scores: named_queries_score,
                     total_as_int: total_hits_as_int,
                     serialized,
+                    seq_no_render,
                     field_data: metrics[i].as_ref().map(|m| &m.field_data),
                 };
                 fetch_hit(&mut result.reader, &mut stored, i, doc, w.score, extra, index, plan, highlight, (&inner, &mut inner_state))
@@ -2377,7 +2419,7 @@ impl Node {
                 let mut by_name: JavaHashMap<String> = JavaHashMap::with_expected_size(plan.inner_hits.len());
                 for o in &plan.inner_hits {
                     let body = crate::collapse::group_body(&plan.field, value.as_ref(), query.as_deref(), o);
-                    let params = crate::search_params::group_search_params(&outer_params, body.into_bytes())?;
+                    let params = crate::search_params::group_search_params(&outer_params, body.into_bytes(), seq_no_render)?;
                     let group = self.run_search(req, true, index.clone(), params, Instant::now(), ScrollPhase::None)?;
                     let hits = crate::collapse::members(&group.body)
                         .into_iter()
@@ -2584,8 +2626,12 @@ struct LeafFetch {
     /// the segment's nested documents, when the loader puts back a vector
     /// of a nested object
     nested: Option<es_data::vector_value::NestedDocs>,
-    /// the _version doc values, when a requested field reads them
+    /// the _version doc values, when the version option or a requested
+    /// field reads them
     versions: Option<Vec<Vec<i64>>>,
+    /// the _seq_no and _primary_term doc values, with seq_no_primary_term
+    seq_nos: Option<Vec<Vec<i64>>>,
+    primary_terms: Option<Vec<Vec<i64>>>,
     /// the _tsid and _ts_routing_hash doc values (ordinals per doc and the
     /// sorted terms), when a requested field reads them
     time_series: Option<[Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>; 2]>,
@@ -2613,6 +2659,10 @@ struct FetchPlan {
     no_metadata: bool,
     /// a time_series index with synthetic ids (its _id is not stored)
     synthetic_id: bool,
+    /// FetchVersionPhase and SeqNoPrimaryTermPhase run (the request's
+    /// version and seq_no_primary_term options)
+    version: bool,
+    seq_no: bool,
 }
 
 impl FetchPlan {
@@ -2780,8 +2830,16 @@ fn load_leaf(
     let docs = leaf.seg.stored_documents().map_err(internal)?;
     let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
     let versions = match fields {
+        _ if plan.version => leaf.seg.numeric_dv_by_doc("_version").map_err(internal)?,
         Some(f) if f.needs_version() => leaf.seg.numeric_dv_by_doc("_version").map_err(internal)?,
         _ => None,
+    };
+    let (seq_nos, primary_terms) = match plan.seq_no {
+        true => (
+            leaf.seg.numeric_dv_by_doc("_seq_no").map_err(internal)?,
+            leaf.seg.numeric_dv_by_doc("_primary_term").map_err(internal)?,
+        ),
+        false => (None, None),
     };
     let time_series = match fields {
         Some(f) if f.needs_time_series() => Some([
@@ -2811,7 +2869,50 @@ fn load_leaf(
         true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
         false => None,
     };
-    Ok(LeafFetch { docs, ignored, vectors, nested, versions, time_series, columns, doc_columns, synthetic_ids })
+    Ok(LeafFetch {
+        docs,
+        ignored,
+        vectors,
+        nested,
+        versions,
+        seq_nos,
+        primary_terms,
+        time_series,
+        columns,
+        doc_columns,
+        synthetic_ids,
+    })
+}
+
+/// SequenceNumbers.UNASSIGNED_SEQ_NO and UNASSIGNED_PRIMARY_TERM: a
+/// hit's values until SeqNoPrimaryTermPhase sets them
+const UNASSIGNED_SEQ_NO: i64 = -2;
+const UNASSIGNED_PRIMARY_TERM: i64 = 0;
+
+/// SearchHit.toInnerXContent's `_version` (FetchVersionPhase: the doc's
+/// _version doc value, -1 without one, not rendered) and `_seq_no` and
+/// `_primary_term` (SeqNoPrimaryTermPhase: both when the doc has a
+/// primary term, unassigned otherwise; rendered when assigned or when
+/// the response parameters ask).
+fn version_and_seq_no(plan: &FetchPlan, fetch: &LeafFetch, local: usize, seq_no_render: bool) -> String {
+    let mut out = String::new();
+    if plan.version {
+        let version = fetch.versions.as_ref().and_then(|v| v[local].first().copied()).unwrap_or(-1);
+        if version >= 0 {
+            out.push_str(&format!(r#","_version":{version}"#));
+        }
+    }
+    let (mut seq_no, mut primary_term) = (UNASSIGNED_SEQ_NO, UNASSIGNED_PRIMARY_TERM);
+    if plan.seq_no {
+        if let Some(term) = fetch.primary_terms.as_ref().and_then(|t| t[local].first().copied()) {
+            primary_term = term;
+            seq_no = fetch.seq_nos.as_ref().and_then(|s| s[local].first().copied()).unwrap_or(UNASSIGNED_SEQ_NO);
+        }
+    }
+    if seq_no != UNASSIGNED_SEQ_NO || seq_no_render {
+        out.push_str(&format!(r#","_seq_no":{seq_no},"_primary_term":{primary_term}"#));
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2873,10 +2974,12 @@ fn fetch_hit(
     // fetches the metadata fields
     let (ignored, routing) = if plan.no_metadata { (Vec::new(), None) } else { (ignored, routing) };
     let mut one = if plan.no_metadata {
-        format!(r#"{{"_index":{},"_score":{score}"#, string(index))
+        format!(r#"{{"_index":{}"#, string(index))
     } else {
-        format!(r#"{{"_index":{},"_id":{},"_score":{score}"#, string(index), string(&id))
+        format!(r#"{{"_index":{},"_id":{}"#, string(index), string(&id))
     };
+    one.push_str(&version_and_seq_no(plan, fetch, local, inner.seq_no_render));
+    one.push_str(&format!(r#","_score":{score}"#));
     if !ignored.is_empty() {
         let names: Vec<String> = ignored.iter().map(|s| string(s)).collect();
         one.push_str(&format!(r#","_ignored":[{}]"#, names.join(",")));
@@ -2953,7 +3056,7 @@ fn fetch_hit(
             Some(l) => Some(from_node(&es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?, false)),
             None => None,
         };
-        let parent = NestedParent { leaf: leaf_idx, doc: local, level: None, id: &id, root: root.as_ref() };
+        let parent = NestedParent { leaf: leaf_idx, doc: local, level: None, id: &id, id_shown: !plan.no_metadata, root: root.as_ref() };
         render_inner_hits(reader, shard, index, &parent, inner.plans, inner, inner_state, &mut one)?;
     }
     one.push('}');
@@ -2976,6 +3079,9 @@ struct InnerHitsCx<'a> {
     named_scores: bool,
     total_as_int: bool,
     serialized: bool,
+    /// RestSearchAction.serializationParams: an unassigned _seq_no and
+    /// _primary_term are rendered
+    seq_no_render: bool,
     /// the shard's field data cache (docvalue_fields on text field data)
     field_data: Option<&'a es_index::fielddata::FieldDataCache>,
 }
@@ -3001,6 +3107,9 @@ struct NestedParent<'a> {
     doc: usize,
     level: Option<&'a str>,
     id: &'a str,
+    /// the root hit has its _id (InnerHitsPhase sets the root hit's id,
+    /// null with stored_fields `_none_`, as the nested hits' own)
+    id_shown: bool,
     root: Option<&'a JavaValue>,
 }
 
@@ -3115,8 +3224,14 @@ fn fetch_nested_hit(
     let seg_fields = &reader.leaves[leaf_idx].seg.fields;
     // the root's _id (InnerHitSubContext.getRootId), whatever the stored
     // fields
-    let mut one = format!(r#"{{"_index":{},"_id":{},"#, string(index), string(parent.id));
+    let mut one = match parent.id_shown {
+        true => format!(r#"{{"_index":{},"_id":{},"#, string(index), string(parent.id)),
+        false => format!(r#"{{"_index":{},"#, string(index)),
+    };
     one.push_str(&crate::inner_hits::identity_json(&levels));
+    // a nested doc has its own _version doc values; its sequence number
+    // stays unassigned (rendered when the response parameters ask)
+    one.push_str(&version_and_seq_no(&plan.fetch, fetch, doc, cx.seq_no_render));
     one.push_str(&format!(r#","_score":{}"#, java_float(score)));
     // the wrapped nested source the sub-phases read (Source.empty when the
     // root has none or the path holds no object)
@@ -3216,7 +3331,7 @@ fn fetch_nested_hit(
         one.push_str(&matched);
     }
     if !plan.children.is_empty() {
-        let nested = NestedParent { leaf: leaf_idx, doc, level: Some(&plan.path), id: parent.id, root: parent.root };
+        let nested = NestedParent { leaf: leaf_idx, doc, level: Some(&plan.path), id: parent.id, id_shown: parent.id_shown, root: parent.root };
         render_inner_hits(reader, shard, index, &nested, &plan.children, cx, state, &mut one)?;
     }
     one.push('}');
@@ -3280,6 +3395,10 @@ struct Parsed {
     /// the body's sort entries, then the URL's
     sort: Vec<SortSpec>,
     track_scores: bool,
+    /// the version and seq_no_primary_term options (FetchVersionPhase,
+    /// SeqNoPrimaryTermPhase), the URL's over the body's
+    version: bool,
+    seq_no: bool,
     search_after: Option<Vec<AfterValue>>,
     /// the body has a retriever (extracted once the indices are resolved)
     retriever: bool,
@@ -3302,6 +3421,8 @@ struct Parsed {
 struct UrlParams<'a> {
     sort: Option<&'a str>,
     track_scores: Option<bool>,
+    version: Option<bool>,
+    seq_no: Option<bool>,
     terminate_after: Option<i32>,
     min_score: Option<f32>,
 }
@@ -3324,6 +3445,7 @@ fn parse_request(
 ) -> Result<Parsed, EsException> {
     let mut sort_specs: Vec<SortSpec> = Vec::new();
     let mut track_scores = false;
+    let (mut version, mut seq_no) = (false, false);
     let mut search_after: Option<Vec<AfterValue>> = None;
     let mut body_size: Option<i32> = None;
     let mut body_from: Option<i32> = None;
@@ -3440,6 +3562,9 @@ fn parse_request(
                     sort_given = true;
                 }
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
+                // parser.booleanValue(), as track_scores
+                "version" => version = sort::parse_track_scores(node)?,
+                "seq_no_primary_term" => seq_no = sort::parse_track_scores(node)?,
                 // the stats groups the shards count the search in (read
                 // again by body_stats_groups): strings only
                 "stats" => {
@@ -3485,6 +3610,8 @@ fn parse_request(
     if let Some(t) = url.track_scores {
         track_scores = t;
     }
+    version = url.version.unwrap_or(version);
+    seq_no = url.seq_no.unwrap_or(seq_no);
     sort_given |= url.sort.is_some();
     // SearchRequest.rewrite: a sorted search over a point in time breaks
     // ties on _shard_doc (unmapped_type long), unless its last sort is that
@@ -3513,6 +3640,8 @@ fn parse_request(
         knn,
         sort: sort_specs,
         track_scores,
+        version,
+        seq_no,
         search_after,
         retriever,
         sort_given,
@@ -3886,6 +4015,8 @@ mod tests {
             is_search: true,
             url_sort: None,
             url_track_scores: None,
+            url_version: None,
+            url_seq_no: None,
             url_terminate_after: None,
             url_min_score: None,
             docvalue_fields: None,

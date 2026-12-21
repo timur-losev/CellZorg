@@ -74,6 +74,16 @@ pub struct SearchParams {
     pub track_scores: Option<bool>,
     /// include_named_queries_score: matched queries with their scores
     pub named_queries_score: bool,
+    /// the `version` and `seq_no_primary_term` URL parameters (replace the
+    /// body's)
+    pub version: Option<bool>,
+    pub seq_no_primary_term: Option<bool>,
+    /// RestSearchAction.serializationParams: the hits render an unassigned
+    /// _seq_no and _primary_term (-2 and 0) when the source asks for them.
+    /// None: as the request's own source says (a search); Some: fixed by
+    /// the action (false for a multi search's items, the outer search's
+    /// for a collapse's group searches)
+    pub seq_no_render: Option<bool>,
     /// typed_keys, a response parameter: read (as a boolean) only when
     /// aggregations or suggestions are rendered
     pub typed_keys: Option<String>,
@@ -301,10 +311,22 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         }
         p.size = Some(size);
     }
-    for key in ["explain", "version", "seq_no_primary_term"] {
-        if req.has_param(key) {
-            req.param_as_opt_bool(key)?;
-            nv.push(key);
+    if req.has_param("explain") {
+        req.param_as_opt_bool("explain")?;
+        nv.push("explain");
+    }
+    // paramAsBoolean(key, null) replaces the body's value even when the
+    // parameter has no text (a null source value, the same as false)
+    if req.has_param("version") {
+        p.version = Some(req.param_as_opt_bool("version")?.unwrap_or(false));
+    }
+    if req.has_param("seq_no_primary_term") {
+        p.seq_no_primary_term = Some(req.param_as_opt_bool("seq_no_primary_term")?.unwrap_or(false));
+        // the hits render with the REST request as their parameters: its
+        // paramAsBoolean(key, false) reads an empty value as true, while
+        // the source was given null
+        if req.param("seq_no_primary_term").is_some_and(|v| v.is_empty()) {
+            p.seq_no_render = Some(true);
         }
     }
     if req.has_param("timeout") {
@@ -505,9 +527,10 @@ fn body_track_total_hits(v: &Node) -> Result<i32, EsException> {
 /// with a source of its own. The request's options carry over (indices
 /// options, routing, partial results, the pre-filter size, the request
 /// cache) and so do the response parameters the hits render with
-/// (rest_total_hits_as_int, include_named_queries_score); the source's,
-/// and the URL's that RestSearchAction set on the source, do not.
-pub fn group_search_params(outer: &SearchParams, body: Vec<u8>) -> Result<SearchParams, EsException> {
+/// (rest_total_hits_as_int, include_named_queries_score and the outer
+/// source's seq_no_primary_term, `seq_no_render`); the source's, and the
+/// URL's that RestSearchAction set on the source, do not.
+pub fn group_search_params(outer: &SearchParams, body: Vec<u8>, seq_no_render: bool) -> Result<SearchParams, EsException> {
     let keys = body_source_and_fields(&body)?;
     Ok(SearchParams {
         body,
@@ -521,6 +544,7 @@ pub fn group_search_params(outer: &SearchParams, body: Vec<u8>) -> Result<Search
         search_type_param: outer.search_type_param,
         indices_options: outer.indices_options,
         named_queries_score: outer.named_queries_score,
+        seq_no_render: Some(seq_no_render),
         request_cache: outer.request_cache,
         pre_filter_shard_size: outer.pre_filter_shard_size,
         allow_partial_search_results: outer.allow_partial_search_results,

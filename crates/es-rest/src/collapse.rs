@@ -40,8 +40,7 @@
 //
 // Not served, each an explicit error: a collapse over a point in time with
 // inner hits (the group searches would read its contexts), and what the
-// group searches themselves do not serve (version, seq_no_primary_term,
-// explain, script_fields).
+// group searches themselves do not serve (explain, script_fields).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

@@ -309,6 +309,9 @@ impl Node {
             let request = req.item(params, body);
             let mut item_params = read_search_params(&request)?;
             item_params.indices_options = Some(item_options);
+            // RestMultiSearchAction renders its items without
+            // RestSearchAction.serializationParams
+            item_params.seq_no_render = Some(false);
             // RestSearchAction.checkSearchType reads the outer request's
             item_params.search_type_param = outer.search_type.is_some();
             // parseSearchSource and validateSearchRequest, then the parser's end
