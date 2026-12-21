@@ -81,6 +81,7 @@ use crate::json::{java_double, string};
 
 mod histogram;
 mod include_exclude;
+mod missing;
 
 pub enum AggKind {
     Terms { size: usize, order: TermsOrder, opts: TermsOpts },
@@ -113,7 +114,7 @@ pub struct TermsOrder(Vec<(OrderBy, bool)>);
 /// bucket count thresholds beside `size`, the per-bucket doc count error,
 /// the execution hint (collect_mode, which only decides when the
 /// sub-aggregations are collected, is checked and dropped), and
-/// include/exclude.
+/// include/exclude, and the missing value (ValuesSourceAggregationBuilder).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermsOpts {
     /// shard_size as given (BucketCountThresholds' -1: not given)
@@ -124,6 +125,8 @@ pub struct TermsOpts {
     pub show_error: bool,
     pub execution_hint: Option<String>,
     pub include_exclude: Option<include_exclude::IncludeExclude>,
+    /// `missing` as parsed (a string, number or boolean)
+    pub missing: Option<Value>,
 }
 
 impl Default for TermsOpts {
@@ -136,6 +139,7 @@ impl Default for TermsOpts {
             show_error: false,
             execution_hint: None,
             include_exclude: None,
+            missing: None,
         }
     }
 }
@@ -570,6 +574,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "collect_mode",
             "include",
             "exclude",
+            "missing",
         ]
     } else {
         &["field"]
@@ -622,6 +627,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                     "execution_hint" => opts.execution_hint = Some(histogram::string_value("terms", k, v)?.to_string()),
                     "include" => opts.include_exclude = Some(include_exclude::set_include(opts.include_exclude.take(), v)?),
                     "exclude" => opts.include_exclude = Some(include_exclude::set_exclude(opts.include_exclude.take(), v)?),
+                    "missing" => opts.missing = Some(missing::parse(name, v)?),
                     // SubAggCollectionMode.parse: either mode collects the
                     // same buckets
                     "collect_mode" => {
@@ -898,6 +904,7 @@ fn filter_by_filter(reader: &IndexReader, spec: &AggSpec, r: &Resolved, types: &
 /// NumericTermsAggregator's collectZeroDocEntriesIfNeeded: with
 /// min_doc_count 0, unless ordering by count desc with `size` buckets
 /// already, every value of every document (deleted ones included).
+#[allow(clippy::too_many_arguments)]
 fn numeric_zero_keys(
     reader: &IndexReader,
     keyed: &[Vec<(i32, i64, u64)>],
@@ -906,6 +913,7 @@ fn numeric_zero_keys(
     order: &TermsOrder,
     size: usize,
     key: impl Fn(i64) -> Result<i64, DslError>,
+    missing: Option<i64>,
 ) -> Result<Vec<i64>, DslError> {
     if !zeros {
         return Ok(Vec::new());
@@ -916,10 +924,20 @@ fn numeric_zero_keys(
     }
     let mut out = Vec::new();
     for leaf in &reader.leaves {
-        if let Some(values) = leaf.seg.numeric_dv_by_doc(field).map_err(internal)? {
-            for v in values.iter().flatten() {
-                out.push(key(*v)?);
+        match leaf.seg.numeric_dv_by_doc(field).map_err(internal)? {
+            Some(values) => {
+                for doc_values in &values {
+                    if doc_values.is_empty() {
+                        out.extend(missing);
+                    }
+                    for v in doc_values {
+                        out.push(key(*v)?);
+                    }
+                }
             }
+            // every document of the segment reads the missing value
+            None if leaf.seg.max_doc > 0 => out.extend(missing),
+            None => {}
         }
     }
     Ok(out)
@@ -1251,7 +1269,14 @@ fn load_global_ordinals(
 ) -> Result<(), DslError> {
     for (spec, r) in specs.iter().zip(resolved) {
         let global_ordinals = match (&spec.kind, r.source) {
-            (AggKind::Terms { opts, .. }, Source::Bytes(_)) => opts.execution_mode(match_none)? == ExecutionMode::GlobalOrdinals,
+            (AggKind::Terms { opts, .. }, Source::Bytes(format)) => {
+                // the config converts the missing value before the
+                // supplier reads the hint
+                if let Some(v) = &opts.missing {
+                    missing::bytes(v, format)?;
+                }
+                opts.execution_mode(match_none)? == ExecutionMode::GlobalOrdinals
+            }
             _ => false,
         };
         if global_ordinals {
@@ -1306,15 +1331,25 @@ fn numeric_keys(
     matching: &[Vec<i32>],
     field: &str,
     key: impl Fn(i64) -> Result<i64, DslError>,
+    missing: Option<i64>,
 ) -> Result<Vec<Vec<(i32, i64, u64)>>, DslError> {
     let mut keyed = Vec::with_capacity(matching.len());
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
         let mut pairs = Vec::new();
-        if let Some(values) = leaf.seg.numeric_dv_by_doc(field).map_err(internal)? {
+        let values = leaf.seg.numeric_dv_by_doc(field).map_err(internal)?;
+        if values.is_some() || missing.is_some() {
             let doc_counts = DocCounts::load(leaf).map_err(internal)?;
             for &d in docs {
+                let doc_values = values.as_ref().map_or(&[][..], |v| &v[d as usize][..]);
+                // MissingValues.replaceMissing: a doc without values reads
+                // the missing value
+                if doc_values.is_empty() {
+                    if let Some(m) = missing {
+                        pairs.push((d, m, doc_counts.of(d)));
+                    }
+                }
                 let mut prev = None;
-                for v in &values[d as usize] {
+                for v in doc_values {
                     let k = key(*v)?;
                     if prev != Some(k) {
                         pairs.push((d, k, doc_counts.of(d)));
@@ -1377,69 +1412,181 @@ fn collect_terms(
     };
     let mut thresholds = Thresholds { shard_size, shard_min, order, below_min_uncounted: false };
     let (buckets, other) = match r.source {
-        Source::Unmapped => (TermBuckets::Unmapped, 0),
-        Source::Bytes(format) => {
-            let mode = opts.execution_mode(false)?;
+        // UnmappedTerms: no values, no missing value to read instead
+        Source::Unmapped if opts.missing.is_none() => (TermBuckets::Unmapped, 0),
+        // a field with ordinals, or an unmapped field with a missing value:
+        // KEYWORD's empty source, every document reading the missing
+        // value, without ordinals (the map mode)
+        Source::Bytes(_) | Source::Unmapped => {
+            let unmapped = matches!(r.source, Source::Unmapped);
+            let format = match r.source {
+                Source::Bytes(f) => f,
+                _ => KeyFormat::Raw,
+            };
+            // the config's replaceMissing comes before the supplier's checks
+            let missing = match &opts.missing {
+                Some(v) => Some(missing::bytes(v, format)?),
+                None => None,
+            };
+            let hinted = opts.execution_mode(false)?;
+            let mode = if unmapped { ExecutionMode::Map } else { hinted };
             let filter = match &opts.include_exclude {
                 Some(ie) => Some(include_exclude::bytes_filter(ie, &spec.name, format)?),
                 None => None,
             };
+            let missing = missing.filter(|m| filter.as_ref().is_none_or(|f| f.accept(m)));
             let mut keyed = Vec::with_capacity(matching.len());
             let mut all_terms: Vec<Vec<u8>> = Vec::new();
             for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
                 let mut pairs = Vec::new();
-                if let Some((ords, terms)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? {
-                    let accepted: Option<Vec<bool>> = filter.as_ref().map(|f| terms.iter().map(|t| f.accept(t)).collect());
-                    let ok = |o: usize| accepted.as_ref().is_none_or(|a| a[o]);
-                    let doc_counts = DocCounts::load(leaf).map_err(internal)?;
-                    for &d in docs {
-                        for o in &ords[d as usize] {
-                            if ok(*o as usize) {
-                                pairs.push((d, terms[*o as usize].clone(), doc_counts.of(d)));
+                let doc_counts = DocCounts::load(leaf).map_err(internal)?;
+                let ordinals = if unmapped { None } else { leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? };
+                match ordinals {
+                    Some((ords, terms)) => {
+                        let accepted: Option<Vec<bool>> =
+                            filter.as_ref().map(|f| terms.iter().map(|t| f.accept(t)).collect());
+                        let ok = |o: usize| accepted.as_ref().is_none_or(|a| a[o]);
+                        for &d in docs {
+                            let doc_ords = &ords[d as usize];
+                            if doc_ords.is_empty() {
+                                if let Some(m) = &missing {
+                                    pairs.push((d, m.clone(), doc_counts.of(d)));
+                                }
+                            }
+                            for o in doc_ords {
+                                if ok(*o as usize) {
+                                    pairs.push((d, terms[*o as usize].clone(), doc_counts.of(d)));
+                                }
                             }
                         }
+                        if zeros {
+                            all_terms.extend(terms.into_iter().enumerate().filter(|(o, _)| ok(*o)).map(|(_, t)| t));
+                            // the segment's ordinals hold the missing value
+                            all_terms.extend(missing.clone());
+                        }
                     }
-                    if zeros {
-                        all_terms.extend(terms.into_iter().enumerate().filter(|(o, _)| ok(*o)).map(|(_, t)| t));
+                    None => {
+                        if let Some(m) = &missing {
+                            for &d in docs {
+                                pairs.push((d, m.clone(), doc_counts.of(d)));
+                            }
+                            // a mapped field's empty ordinals hold the missing
+                            // value; an unmapped field's values are read per
+                            // live document
+                            let live_doc = leaf.live.as_ref().map_or(leaf.seg.max_doc > 0, |l| l.iter().any(|b| *b));
+                            if zeros && (!unmapped || live_doc) {
+                                all_terms.push(m.clone());
+                            }
+                        }
                     }
                 }
                 keyed.push(pairs);
             }
-            // global ordinals always fill in the blanks
-            thresholds.below_min_uncounted =
-                mode == ExecutionMode::GlobalOrdinals && match_all_top && filter_by_filter(reader, spec, r, types)?;
+            // global ordinals always fill in the blanks, and hold the
+            // missing value even over no segment
+            if zeros && mode == ExecutionMode::GlobalOrdinals {
+                all_terms.extend(missing.clone());
+            }
+            // a missing value keeps the values apart from the indexed terms
+            thresholds.below_min_uncounted = mode == ExecutionMode::GlobalOrdinals
+                && match_all_top
+                && opts.missing.is_none()
+                && filter_by_filter(reader, spec, r, types)?;
             let fill = zeros && (mode == ExecutionMode::GlobalOrdinals || !enough(&keyed));
             let zero_keys = if fill { all_terms } else { Vec::new() };
             let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
             (TermBuckets::Bytes(format, b), other)
         }
         Source::Long { format, nanos } => {
-            let filter = match &opts.include_exclude {
-                Some(ie) => Some(include_exclude::long_filter(ie, &spec.name, |t| include_exclude::long_value(format, t))?),
+            let missing = match &opts.missing {
+                Some(v) => Some(missing::number(v, format)?),
                 None => None,
             };
-            let key = |v| if nanos { nanos_to_millis(v) } else { Ok(v) };
-            let keyed = filtered(numeric_keys(reader, matching, &spec.field, key)?, filter.as_ref());
-            let mut zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, order, size, key)?;
-            zero_keys.retain(|k| filter.as_ref().is_none_or(|f| f.accept(*k)));
-            let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
-            (TermBuckets::Long(format, b), other)
+            match missing {
+                // a missing value with a fraction makes the source floating
+                // point: the long values read as doubles (DoubleTerms)
+                Some(m) if m.is_float() => {
+                    if format != Format::Raw {
+                        return Err(unsupported(format!(
+                            "a [missing] value with a fraction on the field [{}] is not supported yet",
+                            spec.field
+                        )));
+                    }
+                    let filter = match &opts.include_exclude {
+                        Some(ie) => Some(include_exclude::long_filter(ie, &spec.name, include_exclude::double_value)?),
+                        None => None,
+                    };
+                    let key = |v: i64| Ok(double_to_sortable_long(v as f64));
+                    let missing_key = double_to_sortable_long(m.double);
+                    let (b, other) =
+                        numeric_terms(reader, matching, spec, r, types, &thresholds, size, &key, Some(missing_key), filter)?;
+                    (TermBuckets::Double(b), other)
+                }
+                _ => {
+                    let filter = match &opts.include_exclude {
+                        Some(ie) => {
+                            Some(include_exclude::long_filter(ie, &spec.name, |t| include_exclude::long_value(format, t))?)
+                        }
+                        None => None,
+                    };
+                    let key = |v| if nanos { nanos_to_millis(v) } else { Ok(v) };
+                    let (b, other) = numeric_terms(
+                        reader,
+                        matching,
+                        spec,
+                        r,
+                        types,
+                        &thresholds,
+                        size,
+                        &key,
+                        missing.map(|m| m.long),
+                        filter,
+                    )?;
+                    (TermBuckets::Long(format, b), other)
+                }
+            }
         }
         Source::Double(t) => {
+            let missing = match &opts.missing {
+                Some(v) => Some(missing::number(v, Format::Raw)?),
+                None => None,
+            };
             // the double values as sortable longs (FieldData.toSortableLongBits)
             let filter = match &opts.include_exclude {
                 Some(ie) => Some(include_exclude::long_filter(ie, &spec.name, include_exclude::double_value)?),
                 None => None,
             };
             let key = |v| Ok(double_to_sortable_long(decode_floating(t, v)));
-            let keyed = filtered(numeric_keys(reader, matching, &spec.field, key)?, filter.as_ref());
-            let mut zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, order, size, key)?;
-            zero_keys.retain(|k| filter.as_ref().is_none_or(|f| f.accept(*k)));
-            let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
+            let missing_key = missing.map(|m| double_to_sortable_long(m.double));
+            let (b, other) = numeric_terms(reader, matching, spec, r, types, &thresholds, size, &key, missing_key, filter)?;
             (TermBuckets::Double(b), other)
         }
     };
     Ok(ShardAgg::Terms { buckets, other, shard_size })
+}
+
+/// A numeric source's shard buckets: each matching doc's keys (`key` of
+/// each value, `missing` for a doc without one), those the filter accepts,
+/// and with min_doc_count 0 the shard's other keys at 0.
+#[allow(clippy::too_many_arguments)]
+fn numeric_terms(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+    thresholds: &Thresholds,
+    size: usize,
+    key: &dyn Fn(i64) -> Result<i64, DslError>,
+    missing: Option<i64>,
+    filter: Option<include_exclude::LongFilter>,
+) -> Result<(Vec<Bucket<i64>>, u64), DslError> {
+    let AggKind::Terms { opts, .. } = &spec.kind else { unreachable!("a terms aggregation") };
+    let zeros = opts.min_doc_count == 0;
+    let keyed = filtered(numeric_keys(reader, matching, &spec.field, key, missing)?, filter.as_ref());
+    let mut zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, thresholds.order, size, key, missing)?;
+    zero_keys.retain(|k| filter.as_ref().is_none_or(|f| f.accept(*k)));
+    terms_buckets(reader, keyed, zero_keys, spec, r, types, thresholds)
 }
 
 /// The (doc, key, doc count) entries whose key the include/exclude filter
