@@ -259,6 +259,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | cluster allocation explain (5411531) | 1762 (67.9%): no regressions, 25 new passes (all of cluster.allocation_explain/10_basic: the request in the URL and the body, its errors, an unassigned replica, a started primary and a closed index); alloc-explain.json 156 of 156 |
 | 2026-12-21 | health report (49ebd7f) | 1773 (68.3%): no regressions, 11 new passes (health: the basic report, the file settings, master stability, shards availability, disk, shards capacity and data stream lifecycle indicators, verbose and not); health-report.json 51 of 51 |
 | 2026-12-21 | snapshot repositories (6a5a8c7) | 1783 (68.7%): no regressions, 10 new passes (snapshot.get_repository/10_basic, cat.repositories/10_basic, health/40_repository_integrity and nodes.stats/70_repository_throttling_stats: registering, listing and verifying fs repositories, their cat view, nodes stats metric and health indicator); repositories.json 112 of 112 |
+| 2026-12-21 | listing, creating and deleting snapshots (e18ef0a) | 1801 (69.4%): no regressions, 18 new passes (snapshot.get/10_basic, snapshot.create/10_basic, snapshot.delete/10_basic, cat.snapshots/10_basic and snapshot.get_repository/20_repository_uuid: snapshots listed, created in the blob store format and deleted, with the repository uuid); snapshots-read, snapshots-create and snapshots-delete all byte-identical |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
