@@ -9,7 +9,8 @@
 //     OfMatchesIterator, CachedOE, compareTo), AnalysisOffsetStrategy.java
 //     (MultiValueTokenStream: the values of a multi-valued field as one
 //     token stream), UnifiedHighlighter.java (MULTIVAL_SEP_CHAR, the default
-//     passage sort)
+//     passage sort); lucene/highlighter/src/java/org/apache/lucene/search/
+//   highlight/SimpleHTMLEncoder.java
 //
 // The passages of one field value: the matches' offsets (from
 // `matches.rs`) grouped into the passages a break iterator cuts around
@@ -283,6 +284,23 @@ pub fn summary_passages(bi: &mut dyn BreakIterator, max_passages: usize) -> Vec<
         pos = next;
     }
     passages
+}
+
+/// SimpleHTMLEncoder.htmlEncode
+pub fn html_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("&quot;"),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#x27;"),
+            '/' => out.push_str("&#x2F;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// One token of an analyzed value, as AnalysisOffsetStrategy reads it.

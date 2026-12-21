@@ -299,6 +299,12 @@ pub struct QueryLimits {
     pub max_regex_length: usize,
     /// index.query_string.lenient
     pub query_string_lenient: bool,
+    /// index.highlight.max_analyzed_offset
+    pub highlight_max_analyzed_offset: i32,
+    /// index.highlight.max_number_of_fragments
+    pub highlight_max_fragments: i32,
+    /// index.highlight.weight_matches_mode.enabled
+    pub highlight_weight_matches: bool,
 }
 
 impl Default for QueryLimits {
@@ -310,6 +316,9 @@ impl Default for QueryLimits {
             max_docvalue_fields: 100,
             max_regex_length: 1_000,
             query_string_lenient: false,
+            highlight_max_analyzed_offset: 1_000_000,
+            highlight_max_fragments: 10_000,
+            highlight_weight_matches: true,
         }
     }
 }

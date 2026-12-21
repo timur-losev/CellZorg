@@ -211,7 +211,7 @@ fn not_supported(what: &str) -> BoxErr {
 
 /// Whether a query reads the terms of the highlighted field (the part the
 /// overlay answers from the MemoryIndex).
-fn reads_field(q: &Query, field: &str) -> bool {
+pub fn reads_field(q: &Query, field: &str) -> bool {
     match q {
         Query::Term { field: f, .. }
         | Query::TermWithStates { field: f, .. }

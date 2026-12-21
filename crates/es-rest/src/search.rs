@@ -68,6 +68,7 @@ use std::time::Instant;
 
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code, JavaHashSet};
 use core_codec_lucene::knn::merge_top_docs;
+use core_codec_lucene::matches::SegmentDocsCache;
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, RewriteMethod, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
@@ -131,6 +132,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "terminate_after",
     "min_score",
     "stats",
+    "highlight",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -434,6 +436,10 @@ impl Target<'_> {
                     max_docvalue_fields: search_limit(&get, "index.max_docvalue_fields_search") as usize,
                     max_regex_length: search_limit(&get, "index.max_regex_length") as usize,
                     query_string_lenient: es_index::settings::query_string_lenient(&get),
+                    highlight_max_analyzed_offset: search_limit(&get, es_index::settings::INDEX_HIGHLIGHT_MAX_ANALYZED_OFFSET)
+                        as i32,
+                    highlight_max_fragments: search_limit(&get, es_index::settings::INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS) as i32,
+                    highlight_weight_matches: es_index::settings::highlight_weight_matches(&get),
                 };
                 Ok(kinds)
             }
@@ -521,6 +527,8 @@ struct Translated {
     named: Vec<(String, Named)>,
     /// min_score and terminate_after
     limits: Limits,
+    /// SearchHighlightContext (the highlight section built on the index)
+    highlight: Option<crate::highlight::HighlightContext>,
 }
 
 /// A named query: one built from the request's query (its knn queries
@@ -542,6 +550,21 @@ enum MainPlan {
 }
 
 impl Translated {
+    /// SearchContext.parsedQuery().query(), as the highlighters read it:
+    /// match_all when no query is given; a knn search makes it one the
+    /// weight matches mode does not serve.
+    fn highlight_query(&self) -> crate::highlight::HighlightQuery {
+        use crate::highlight::HighlightQuery;
+        if !self.knn.is_empty() {
+            return HighlightQuery::Knn;
+        }
+        match &self.main {
+            MainPlan::None => HighlightQuery::Query(Query::MatchAll),
+            MainPlan::Query(q, knns) if knns.is_empty() => HighlightQuery::Query(q.clone()),
+            _ => HighlightQuery::Knn,
+        }
+    }
+
     /// SearchSourceBuilder.query() after rewriteShardSearchRequest, then
     /// DefaultSearchContext.buildFilteredQuery: the request's query and
     /// each knn entry's hits on this shard as `should` clauses (one alone
@@ -810,6 +833,11 @@ impl ShardRequest {
             let count = crate::fetch_doc_fields::resolve_doc_values(mapping, fields).len();
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
+        // HighlightBuilder.build
+        let highlight = match &parsed.highlight {
+            Some(h) => Some(crate::highlight::build(h, &types, &kinds.limits).map_err(|e| shard_exception_of(e, target))?),
+            None => None,
+        };
         // DefaultSearchContext.preProcess (a count asks for no hits)
         let max_result_window = kinds.limits.max_result_window;
         let result_window = parsed.from + parsed.size;
@@ -832,6 +860,7 @@ impl ShardRequest {
             track_scores: parsed.track_scores,
             named,
             limits: parsed.limits,
+            highlight,
         })
     }
 
@@ -1352,6 +1381,11 @@ impl Node {
         // the _ignored doc values and the requested fields
         let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
         let mut plans: HashMap<usize, FetchPlan> = HashMap::new();
+        // HighlightPhase's processor on each index, with the query it reads;
+        // the segment matches of the queries' other fields, per shard
+        let mut highlight_plans: HashMap<usize, (crate::highlight::HighlightPlan, crate::highlight::HighlightQuery)> =
+            HashMap::new();
+        let mut highlight_caches: HashMap<usize, core_codec_lucene::matches::SegmentDocsCache> = HashMap::new();
         let mut hit_json = Vec::new();
         // a search of one shard fetches with its query (SearchService:
         // numberOfShards == 1, never with knn, which forces
@@ -1374,9 +1408,20 @@ impl Node {
                     .map(|p| &*v.insert(p)),
             };
             let matched = matched_queries(&results[i], doc, named_queries_score);
+            let highlight = match (&tr(t).highlight, highlight_plans.entry(t)) {
+                (None, _) => Ok(None),
+                (Some(_), Entry::Occupied(e)) => Ok(Some(&*e.into_mut())),
+                (Some(ctx), Entry::Vacant(v)) => match targets[t].mapping() {
+                    Some(mapping) => crate::highlight::plan(ctx, &mapping, index)
+                        .map(|p| Some(&*v.insert((p, tr(t).highlight_query())))),
+                    None => Err(EsException::not_supported("highlighting an index given by its directory is not supported yet")),
+                },
+            };
+            let cache = highlight_caches.entry(i).or_default();
             let hit = plan.and_then(|plan| {
                 let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref(), serialized };
-                fetch_hit(&results[i].reader, &mut stored, i, doc, w.score, extra, index, plan)
+                let highlight = highlight?.map(|(p, q)| (p, q, cache));
+                fetch_hit(&mut results[i].reader, &mut stored, i, doc, w.score, extra, index, plan, highlight)
             });
             let took = fetch_took[i].unwrap_or_default() + fetch_started.elapsed();
             if hit.is_err() {
@@ -1680,8 +1725,9 @@ fn matched_queries(result: &ShardResult, doc: i32, with_scores: bool) -> Option<
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fetch_hit(
-    reader: &IndexReader,
+    reader: &mut IndexReader,
     stored: &mut HashMap<(usize, usize), LeafFetch>,
     shard: usize,
     doc: i32,
@@ -1689,6 +1735,7 @@ fn fetch_hit(
     extra: HitExtras,
     index: &str,
     plan: &FetchPlan,
+    highlight: Option<(&crate::highlight::HighlightPlan, &crate::highlight::HighlightQuery, &mut SegmentDocsCache)>,
 ) -> Result<String, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
@@ -1749,20 +1796,22 @@ fn fetch_hit(
     let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
     let mut routing: Option<String> = None;
     let mut loaded: Option<Loaded> = None;
+    // the fields and the highlighters read the source
+    let reads_source = fields.is_some() || highlight.as_ref().is_some_and(|(h, ..)| h.needs_source());
     for sf in doc {
         let name = seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
         match (name, &sf.value) {
             (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
             (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
             (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() => {
-                loaded = source_phase.load(b, loader, &vectors, fields.is_some())?
+                loaded = source_phase.load(b, loader, &vectors, reads_source)?
             }
             _ => {}
         }
     }
     if let (Some(synthetic), Some(columns)) = (&plan.synthetic, &fetch.columns) {
         let source = columns.source_of(synthetic, local, doc, seg_fields).map_err(synth_exception)?;
-        loaded = source_phase.load(&source, loader, &vectors, fields.is_some())?;
+        loaded = source_phase.load(&source, loader, &vectors, reads_source)?;
     }
     let source = match &loaded {
         Some(l) => source_phase.render(l, fields.is_some_and(FieldFetcher::reads_source))?,
@@ -1827,6 +1876,20 @@ fn fetch_hit(
     };
     if !early.is_empty() || !fetched.is_empty() {
         crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, extra.serialized), &mut one);
+    }
+    // HighlightPhase
+    if let Some((highlighter, query, cache)) = highlight.filter(|(h, ..)| h.needs_source()) {
+        let map = match &loaded {
+            Some(l) => {
+                let root = es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?;
+                from_node(&root, false)
+            }
+            None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
+        };
+        let hit = HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None };
+        let mut input =
+            crate::highlight::HitInput { reader, leaf: leaf_idx, doc: local as i32, source: &map, hit: &hit };
+        highlighter.render(&mut input, query, cache, &mut one)?;
     }
     if let Some(values) = extra.sort_values {
         one.push(',');
@@ -1901,6 +1964,8 @@ struct Parsed {
     sort_given: bool,
     /// min_score and terminate_after
     limits: Limits,
+    /// the highlight section
+    highlight: Option<crate::highlight::HighlightRequest>,
 }
 
 /// The URL parameters applied on top of the body's.
@@ -1938,6 +2003,7 @@ fn parse_request(
     let mut retriever = false;
     let mut sort_given = false;
     let mut limits = Limits::default();
+    let mut highlight = None;
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
         let JVal::Obj(fields) = &root.val else {
@@ -2002,6 +2068,7 @@ fn parse_request(
                     limits.terminate_after = crate::search_params::terminate_after(n)?;
                 }
                 "min_score" => limits.min_score = Some(float_value(node)?),
+                "highlight" => highlight = Some(crate::highlight::parse(node)?),
                 "size" | "from" => {
                     // XContentParser.intValue of a value token (any other
                     // token is a key the builder does not know for it)
@@ -2095,6 +2162,7 @@ fn parse_request(
         retriever,
         sort_given,
         limits,
+        highlight,
     })
 }
 

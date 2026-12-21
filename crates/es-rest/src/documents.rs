@@ -1513,7 +1513,7 @@ fn java_parse_double(s: &str) -> Result<f64, EsException> {
 }
 
 /// XContentParser.booleanValue (strings "true"/"false" accepted)
-fn bool_value(v: &JVal) -> Result<bool, EsException> {
+pub(crate) fn bool_value(v: &JVal) -> Result<bool, EsException> {
     match v {
         JVal::Bool(b) => Ok(*b),
         JVal::Str(s) => parse_boolean(s),

@@ -50,6 +50,7 @@ pub mod get_field_mapping;
 pub mod get_index;
 pub use es_index::glob;
 pub mod health;
+pub(crate) mod highlight;
 pub mod http;
 pub mod ip_query;
 pub mod index_block;

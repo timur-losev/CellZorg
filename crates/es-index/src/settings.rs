@@ -413,7 +413,7 @@ pub const INDEX_ROUTING_PATH: &str = "index.routing_path";
 /// IndexSettings: the int settings that bound what a search request may
 /// ask of an index (dynamic), as (key, default, minimum). The rescore
 /// window falls back to the result window.
-pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 10] = [
+pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 12] = [
     (INDEX_MAX_RESULT_WINDOW, 10_000, 1),
     ("index.max_inner_result_window", 100, 1),
     (INDEX_MAX_RESCORE_WINDOW, 10_000, 1),
@@ -426,7 +426,13 @@ pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 10] = [
     // the _analyze API's limits
     (INDEX_ANALYZE_MAX_TOKEN_COUNT, 10_000, 1),
     (INDEX_ANALYZE_MAX_CHAR_COUNT, 1_000_000, 1),
+    // MAX_ANALYZED_OFFSET_SETTING, MAX_NUMBER_OF_FRAGMENTS_SETTING: the
+    // highlighters' limits
+    (INDEX_HIGHLIGHT_MAX_ANALYZED_OFFSET, 1_000_000, 1),
+    (INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS, 10_000, 1),
 ];
+pub const INDEX_HIGHLIGHT_MAX_ANALYZED_OFFSET: &str = "index.highlight.max_analyzed_offset";
+pub const INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS: &str = "index.highlight.max_number_of_fragments";
 pub const INDEX_ANALYZE_MAX_TOKEN_COUNT: &str = "index.analyze.max_token_count";
 pub const INDEX_ANALYZE_MAX_CHAR_COUNT: &str = "index.analyze.max_char_count";
 pub const INDEX_MAX_RESULT_WINDOW: &str = "index.max_result_window";
@@ -951,6 +957,17 @@ pub fn query_string_lenient(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(INDEX_QUERY_STRING_LENIENT).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(false)
 }
 
+/// IndexSettings.WEIGHT_MATCHES_MODE_ENABLED_SETTING (Dynamic,
+/// IndexScope): boolean, true by default; whether the unified highlighter
+/// highlights with the query's matches (weight matches mode).
+pub const INDEX_HIGHLIGHT_WEIGHT_MATCHES: &str = "index.highlight.weight_matches_mode.enabled";
+
+/// Setting.get of index.highlight.weight_matches_mode.enabled (validated
+/// when it was set).
+pub fn highlight_weight_matches(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(INDEX_HIGHLIGHT_WEIGHT_MATCHES).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(true)
+}
+
 /// Setting.get of index.store.stats_refresh_interval (a plain
 /// Setting.timeSetting: TimeValue.parseTimeValue, -1 allowed).
 pub fn store_stats_refresh_interval(get: &dyn Fn(&str) -> Option<String>) -> Result<TimeMillis, EsException> {
@@ -1045,7 +1062,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 58] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 61] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1076,6 +1093,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 58] = [
     SEARCH_LIMIT_SETTINGS[7].0,
     SEARCH_LIMIT_SETTINGS[8].0,
     SEARCH_LIMIT_SETTINGS[9].0,
+    SEARCH_LIMIT_SETTINGS[10].0,
+    SEARCH_LIMIT_SETTINGS[11].0,
     CODEC_FORMAT_SETTINGS[0],
     CODEC_FORMAT_SETTINGS[1],
     CODEC_FORMAT_SETTINGS[2],
@@ -1104,6 +1123,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 58] = [
     crate::translog_settings::INDEX_SOFT_DELETES_ENABLED,
     INDEX_STORE_STATS_REFRESH_INTERVAL,
     INDEX_QUERY_STRING_LENIENT,
+    INDEX_HIGHLIGHT_WEIGHT_MATCHES,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1330,6 +1350,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || is_translog_setting(key)
             || key == INDEX_STORE_STATS_REFRESH_INTERVAL
             || key == INDEX_QUERY_STRING_LENIENT
+            || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
             || key.starts_with(INDEX_ANALYSIS_PREFIX);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
@@ -1524,7 +1545,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
                     out.limit_settings.push((key.clone(), text));
                 }
-                INDEX_QUERY_STRING_LENIENT => {
+                INDEX_QUERY_STRING_LENIENT | INDEX_HIGHLIGHT_WEIGHT_MATCHES => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));
