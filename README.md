@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 1d373c8 (YAML run 113), with the `version` and `seq_no_primary_term` search options.*
+*Last updated 2026-12-21, at commit ba712c0 (YAML run 114), with knn `rescore_vector` (rescoring quantized vectors).*
 
-*Since then: knn `rescore_vector` (rescoring quantized vectors).*
+*Since then: the cluster allocation explain API, in progress.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,728 of 2,595 (66.6%)**, run on d15b807 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,737 of 2,595 (66.9%)**, run on bef574b against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 203,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -131,6 +131,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | `copy_to` | 1706 (65.7%) |
 | 2026-12-21 | field collapsing | 1723 (66.4%) |
 | 2026-12-21 | `version`, `seq_no_primary_term` | 1728 (66.6%) |
+| 2026-12-21 | knn `rescore_vector` | 1737 (66.9%) |
 
 ## Milestones
 
