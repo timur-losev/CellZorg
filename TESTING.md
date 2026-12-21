@@ -252,6 +252,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | phrase suggester, allow_partial_search_results (3da7555) | 1691 (65.2%): no regressions, 4 new passes (suggest/30_context, suggest/40_typed_keys, search/500_date_range's two bad-dates tests); phrase.json 218 of 218 |
 | 2026-12-21 | copy_to (7b4c78b) | 1706 (65.7%): no regressions, 15 new passes (indices.create/20_synthetic_source's ten copy_to tests, mapping/10_copy_to, search.vectors/206_dense_vector_copy_to's three, search.vectors/60_dense_vector_dynamic_mapping); copy_to.json 228 of 228 |
 | 2026-12-21 | field collapsing (a15794d) | 1723 (66.4%): no regressions, 17 new passes (search/110_field_collapsing's eleven, 111_field_collapsing_with_max_score's four, 115_multiple_field_collapsing, search.retrievers/10_standard_retriever's collapse); collapse.json 313 of 313 |
+| 2026-12-21 | version and seq_no_primary_term (d15b807) | 1728 (66.6%): no regressions, 5 new passes (search/110_field_collapsing's inner_hits version and seq_no, search/300_sequence_numbers' two, search.inner_hits/10_basic's nested doc version); version.json 98 of 98 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
