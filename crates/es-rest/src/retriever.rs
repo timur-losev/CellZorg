@@ -36,7 +36,7 @@
 //
 // Not served, each an explicit error: the `rescorer` and `diversify`
 // retrievers, the knn retriever's
-// query_vector_builder and rescore_vector. Retrievers registered only by
+// query_vector_builder. Retrievers registered only by
 // x-pack plugins (rrf, linear, ...) cannot be listed from this repository's
 // sources: they answer as unknown, as the query names do.
 

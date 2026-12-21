@@ -16,6 +16,7 @@
 //     ExactKnnQueryBuilder,NestedLevelJoinQueryBuilder,RootScopedQueryBuilder}.java
 //   search/vectors/{PostFilterKnnQuery,PostFilterableKnnQuery,KnnQueryUtils,ESKnnFloatVectorQuery,
 //     ESKnnByteVectorQuery}.java
+//   search/vectors/{RescoreVectorBuilder,RescoreKnnVectorQuery}.java (rescore_vector)
 //   index/query/support/NestedScope.java (parentLevel, nearestAncestorOf)
 //   common/lucene/search/function/MinScoreScorer.java
 //
@@ -72,15 +73,21 @@
 // every vector of the parent that passes the filters, each on its own
 // (ExactKnnQueryBuilder), with the similarity threshold and without boost.
 //
+// A quantized field with an oversample (the request's rescore_vector over
+// the mapping's) is rescored: the quantized search's best k * oversample,
+// scored again by the raw vectors, the best k of them (RescoreKnnVectorQuery);
+// its inner hits score the raw vectors. rescore_vector has no effect on
+// other fields.
+//
 // Not served, each an explicit error: the bbq index types and bfloat16
-// vectors (they score other vectors), rescoring quantized vectors (a
-// mapping's rescore_vector oversample), segments holding an HNSW graph, an
+// vectors (they score other vectors), a rescored search whose filter is
+// applied after the search (PostFilterKnnQuery), segments holding an HNSW graph, an
 // approximate search over a segment written with a flat index type, a
 // filtered search on an hnsw field whose filter holds a query of a kind
 // whose cost estimate is not modelled (the post-filter's selectivity
 // rests on it: terms, exists, boolean and nested queries are) or that
 // needs the exact search of a quantized field's raw vectors,
-// query_vector_builder, rescore_vector, a flat knn
+// query_vector_builder, a flat knn
 // query on a vector outside nested objects under another query, and
 // read-only indices (no mapping).
 
@@ -114,6 +121,13 @@ use crate::nested_helper::{filtered, join_to_nested_level, nested_type_filter, n
 
 /// KnnSearchBuilder.NUM_CANDS_LIMIT
 const NUM_CANDS_LIMIT: i32 = 10_000;
+/// RescoreVectorBuilder.NO_OVERSAMPLE and MIN_OVERSAMPLE
+const NO_OVERSAMPLE: f32 = 0.0;
+const MIN_OVERSAMPLE: f32 = 1.0;
+/// DirectRescoreKnnVectorQuery.BULK_SCORE_SIZE
+const RESCORE_BULK_SIZE: usize = 32;
+/// DenseVectorFieldMapper.OVERSAMPLE_LIMIT
+const OVERSAMPLE_LIMIT: usize = 10_000;
 /// KnnSearchBuilder.NUM_CANDS_MULTIPLICATIVE_FACTOR
 const NUM_CANDS_MULTIPLICATIVE_FACTOR: f32 = 1.5;
 /// SearchService.DEFAULT_SIZE
@@ -178,6 +192,8 @@ pub(crate) struct KnnRequest {
     pub num_candidates: Option<i32>,
     pub visit_percentage: Option<f32>,
     pub similarity: Option<f32>,
+    /// rescore_vector's oversample (RescoreVectorBuilder)
+    pub oversample: Option<f32>,
     /// the filter queries, built against each index's mapping
     pub filters: Vec<Value>,
     pub boost: f32,
@@ -250,6 +266,41 @@ fn float_value(v: &JNode) -> Result<f32, Fail> {
     es_data::document::java_parse_float(text).map_err(|e| fail(v, e.into()))
 }
 
+/// RescoreVectorBuilder.PARSER, a ConstructingObjectParser whose one
+/// constructor argument, oversample (declareFloat), builds the target as
+/// it arrives: the constructor's check fails the build.
+fn rescore_vector_value(v: &JNode) -> Result<f32, Fail> {
+    const NAME: &str = "rescore_vector";
+    let JVal::Obj(fields) = &v.val else { unreachable!("checked by supports") };
+    let mut oversample = None;
+    for (name, f) in fields {
+        if name != "oversample" {
+            // the error names the field; the parser has moved on to its value
+            let key = f.key.unwrap_or(at(f));
+            return Err(fail(f, xcp(key, unknown_field(NAME, name, &["oversample"]))));
+        }
+        if !matches!(f.val, JVal::Num { .. } | JVal::Str(_)) {
+            let e = xcp(at(f), format!("[{NAME}] oversample doesn't support values of type: {}", f.val.token_name()));
+            return Err(fail(f, e));
+        }
+        let value = float_value(f).map_err(|Fail { loc, e }| Fail {
+            loc,
+            e: xcp(loc, format!("[{NAME}] failed to parse field [oversample]")).with_cause(e),
+        })?;
+        // RescoreVectorBuilder's constructor, run as the argument arrives
+        // (inside the field's parse, which wraps its failure)
+        if value < MIN_OVERSAMPLE && value != NO_OVERSAMPLE {
+            let cause = EsException::illegal_argument(format!("[oversample] must be >= {MIN_OVERSAMPLE:?} or 0"));
+            let build = EsException::java("x_content_parse_exception", format!("Failed to build [{NAME}] after last required field arrived"))
+                .with_cause(cause);
+            return Err(fail(f, xcp(at(f), format!("[{NAME}] failed to parse field [oversample]")).with_cause(build)));
+        }
+        oversample = Some(value);
+    }
+    // Target.finish: the required argument missing, where the object ends
+    oversample.ok_or_else(|| Fail { loc: v.end, e: EsException::illegal_argument("Required [oversample]") })
+}
+
 /// VectorData.parseXContent
 fn vector_value(v: &JNode) -> Result<QueryVectorInput, Fail> {
     match &v.val {
@@ -305,6 +356,7 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
         num_candidates: None,
         visit_percentage: None,
         similarity: None,
+        oversample: None,
         filters: Vec::new(),
         boost: 1.0,
         name: None,
@@ -332,6 +384,7 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
                 "num_candidates" => r.num_candidates = Some(crate::documents::int_value(v).map_err(|e| fail(v, e))?),
                 "visit_percentage" => r.visit_percentage = Some(float_value(v)?),
                 "similarity" => r.similarity = Some(float_value(v)?),
+                "rescore_vector" => r.oversample = Some(rescore_vector_value(v)?),
                 "boost" => r.boost = float_value(v)?,
                 // the retriever's min_score (a top-level knn retriever
                 // does not apply it: extractToSearchSourceBuilder)
@@ -514,6 +567,7 @@ pub(crate) fn parse_dense_vector_query(node: &JNode) -> Result<KnnRequest, EsExc
         num_candidates: None,
         visit_percentage: None,
         similarity: None,
+        oversample: None,
         filters: Vec::new(),
         boost: 1.0,
         name: None,
@@ -660,6 +714,7 @@ pub(crate) enum KnnPlan {
     Field(FieldPlan),
 }
 
+#[derive(Clone)]
 pub(crate) struct FieldPlan {
     field: String,
     /// an approximate (hnsw) index type; else flat, scored exactly
@@ -679,6 +734,9 @@ pub(crate) struct FieldPlan {
     scoring: Scoring,
     /// a dense_vector query's plan (its refusals name it)
     dense_vector: bool,
+    /// RescoreKnnVectorQuery: the k the quantized matches (`k` of them)
+    /// are rescored down to, by the raw vectors
+    rescore_k: Option<usize>,
 }
 
 /// How a plan scores the vectors (DenseVectorQuery's scorers).
@@ -830,13 +888,9 @@ pub(crate) fn translate(
         }
     };
     // needsRescore over effectiveOversample: the request's rescore_vector
-    // is refused by the parser, the mapping's is here
-    let mapping_oversample = dv.index_options.as_ref().and_then(|io| io.rescore_oversample);
-    if let Some(oversample) = mapping_oversample.filter(|o| quantized && *o > 0.0) {
-        return Err(EsException::not_supported(format!(
-            "a knn search on dense_vector field [{field}] rescoring its quantized vectors (rescore_vector oversample [{oversample}]) is not supported yet"
-        )));
-    }
+    // over the mapping's; only quantized vectors are rescored
+    let oversample = request.oversample.or(dv.index_options.as_ref().and_then(|io| io.rescore_oversample));
+    let rescore = quantized && oversample.is_some_and(|o| o > 0.0);
     let filter = match filters.len() {
         0 => None,
         _ => Some(Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: filters, minimum_should_match: 0 }),
@@ -844,6 +898,19 @@ pub(crate) fn translate(
     // the exact query scores every vector with the search's scorer
     // (codecScored)
     let hnsw = hnsw && !exact;
+    // createKnnFloatQuery: a rescored search asks the quantized vectors for
+    // k * oversample (OVERSAMPLE_LIMIT at most), then rescores them for the
+    // best k (RescoreKnnVectorQuery); the exact query of inner hits scores
+    // the raw vectors instead (createIndexedExactKnnQuery)
+    let (k, num_candidates, rescore_k) = match (rescore, exact) {
+        (true, false) => {
+            let oversample = oversample.expect("a rescore has one");
+            let adjusted = ((k as f32 * oversample).ceil() as i32 as usize).min(OVERSAMPLE_LIMIT) as i32;
+            (adjusted, adjusted.max(num_candidates), Some(k.max(0) as usize))
+        }
+        _ => (k, num_candidates, None),
+    };
+    let scoring = if rescore && exact { Scoring::Rescore } else { Scoring::Codec };
     if hnsw && num_candidates < 1 {
         // AbstractKnnVectorQuery's constructor (Lucene's k is num_candidates)
         return Err(shard_failure(EsException::illegal_argument(format!("k must be at least 1, got: {num_candidates}"))));
@@ -860,8 +927,9 @@ pub(crate) fn translate(
         num_candidates: num_candidates.max(0) as usize,
         parents,
         nested_path: vector_path,
-        scoring: Scoring::Codec,
+        scoring,
         dense_vector: false,
+        rescore_k,
     }))
 }
 
@@ -960,6 +1028,7 @@ fn translate_dense_vector(
         nested_path: None,
         scoring,
         dense_vector: true,
+        rescore_k: None,
     }))
 }
 
@@ -1176,6 +1245,9 @@ fn leaf_scorer<'a>(
 /// hnsw field; then the similarity threshold. `top_level`: the query is
 /// the whole of what the shard searches (the bulk scoring path).
 fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) -> Result<Vec<LeafHit>, EsException> {
+    if let Some(final_k) = plan.rescore_k {
+        return rescored_matches(plan, reader, final_k);
+    }
     if plan.hnsw {
         return Ok(hnsw_matches(plan, reader)?
             .into_iter()
@@ -1266,6 +1338,54 @@ fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) ->
         }
     }
     Ok(flat_hits)
+}
+
+/// RescoreKnnVectorQuery (InlineRescoreQuery over a knn query of the
+/// oversampled k, LateRescoreQuery over another): the quantized query's
+/// best `plan.k` matches, each scored again by the field's raw vectors
+/// (DirectRescoreKnnVectorQuery: FloatVectorValues.rescorer, a NaN score
+/// dropped), the best `final_k` of them by score, then document; then
+/// VectorSimilarityQuery's threshold, on the rescored scores.
+fn rescored_matches(plan: &FieldPlan, reader: &mut IndexReader, final_k: usize) -> Result<Vec<LeafHit>, EsException> {
+    // the inner query runs as a search of its own (searcher.search)
+    let inner = FieldPlan { min_score: None, rescore_k: None, ..plan.clone() };
+    let mut candidates = shard_matches(&inner, reader, true)?;
+    candidates.sort_by(by_score_then_doc(reader));
+    candidates.truncate(plan.k);
+    // the candidates leaf by leaf, in document order
+    candidates.sort_by_key(|&(li, doc, _)| (li, doc));
+    let rescorer = FieldPlan { scoring: Scoring::Rescore, hnsw: false, ..inner };
+    let mut rescored: Vec<LeafHit> = Vec::with_capacity(candidates.len());
+    let mut at = 0;
+    while at < candidates.len() {
+        let li = candidates[at].0;
+        let end = at + candidates[at..].iter().take_while(|h| h.0 == li).count();
+        let leaf = &reader.leaves[li];
+        if let Some(search) = leaf_vectors(&rescorer, leaf)? {
+            let (scorer, vector_docs) = leaf_scorer(&rescorer, &search, Some(leaf))?;
+            // the candidates with a vector (the conjunction with the
+            // vectors' iterator), scored in VectorScorer.Bulk batches of
+            // BULK_SCORE_SIZE (PrefetchRing.scoreEntries, a leaf's docs
+            // in order)
+            let with_vector: Vec<(i32, usize)> = candidates[at..end]
+                .iter()
+                .filter_map(|&(_, doc, _)| vector_docs.binary_search(&doc).ok().map(|ord| (doc, ord)))
+                .collect();
+            for batch in with_vector.chunks(RESCORE_BULK_SIZE) {
+                let ords: Vec<usize> = batch.iter().map(|&(_, ord)| ord).collect();
+                for (&(doc, _), score) in batch.iter().zip(scorer.bulk_score(&ords)) {
+                    if !score.is_nan() {
+                        rescored.push((li, doc, score));
+                    }
+                }
+            }
+        }
+        at = end;
+    }
+    rescored.sort_by(by_score_then_doc(reader));
+    rescored.truncate(final_k);
+    rescored.retain(|&(_, _, score)| plan.min_score.is_none_or(|m| score >= m));
+    Ok(rescored)
 }
 
 /// PostFilterKnnQuery.DEFAULT_POST_FILTERING_THRESHOLD (the default of
@@ -1459,6 +1579,14 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
     if selectivity < POST_FILTERING_THRESHOLD {
         return prefiltered();
     }
+    // PostFilterKnnQuery takes the request's k around a query of the
+    // oversampled k; that pairing is not modelled
+    if plan.rescore_k.is_some() {
+        return Err(EsException::not_supported(format!(
+            "a knn search on dense_vector field [{}] rescoring its quantized vectors with a filter applied after the search is not supported yet",
+            plan.field
+        )));
+    }
     let k = plan.k;
     let expected = k;
     // createPostFilterDelegate: the query without the filter, for a scaled k
@@ -1615,7 +1743,13 @@ pub(crate) fn shard_query(plan: &KnnPlan, reader: &mut IndexReader, boost: f32, 
     let top_level = context == KnnContext::TopLevel;
     // TopScoreDocCollector's totalHitsThreshold: no pruning below it
     let pruning = context == KnnContext::UntilPruning && reader.leaves.iter().map(|l| l.seg.max_doc as u64).sum::<u64>() > 10_000;
-    if !plan.hnsw && (context == KnnContext::Unknown || pruning) && plan.parents.is_none() && !plan.scoring.one_at_a_time() {
+    // (a rescored query is a KnnScoreDocQuery of its rescored hits)
+    if !plan.hnsw
+        && plan.rescore_k.is_none()
+        && (context == KnnContext::Unknown || pruning)
+        && plan.parents.is_none()
+        && !plan.scoring.one_at_a_time()
+    {
         let what = if plan.dense_vector { "a dense_vector query on field" } else { "a knn query on flat-indexed field" };
         return Err(EsException::not_supported(format!(
             "{what} [{}] combined with other queries or alias filters is not supported yet",
@@ -1646,6 +1780,40 @@ mod tests {
     fn section(json: &str, size: i32) -> Result<Vec<KnnSearch>, String> {
         let node = parse(json);
         parse_section(&node).and_then(|r| build_section(r, size)).map_err(|e| format!("{}: {}", e.error_type, e.reason))
+    }
+
+    #[test]
+    fn rescore_vector_parse() {
+        let chain = |json: &str| -> String {
+            let mut e = parse_section(&parse(json)).map(|_| ()).unwrap_err();
+            let mut out = vec![format!("{}: {}", e.error_type, e.reason)];
+            while let Some(c) = e.caused_by.take() {
+                out.push(format!("{}: {}", c.error_type, c.reason));
+                e = *c;
+            }
+            out.join(" / ")
+        };
+        let ok = parse_section(&parse(r#"{"field":"v","query_vector":[1],"rescore_vector":{"oversample":"2.5"}}"#)).unwrap();
+        assert_eq!(ok[0].oversample, Some(2.5));
+        let zero = parse_section(&parse(r#"{"field":"v","query_vector":[1],"rescore_vector":{"oversample":0}}"#)).unwrap();
+        assert_eq!(zero[0].oversample, Some(0.0));
+        assert_eq!(
+            chain(r#"{"field":"v","rescore_vector":{"oversample":0.5}}"#),
+            "x_content_parse_exception: [1:45] [knn] failed to parse field [rescore_vector] / \
+             x_content_parse_exception: [1:45] [rescore_vector] failed to parse field [oversample] / \
+             x_content_parse_exception: Failed to build [rescore_vector] after last required field arrived / \
+             illegal_argument_exception: [oversample] must be >= 1.0 or 0"
+        );
+        assert_eq!(
+            chain(r#"{"field":"v","rescore_vector":{}}"#),
+            "x_content_parse_exception: [1:32] [knn] failed to parse field [rescore_vector] / \
+             illegal_argument_exception: Required [oversample]"
+        );
+        assert_eq!(
+            chain(r#"{"field":"v","rescore_vector":{"oversampl":2}}"#),
+            "x_content_parse_exception: [1:44] [knn] failed to parse field [rescore_vector] / \
+             x_content_parse_exception: [1:32] [rescore_vector] unknown field [oversampl] did you mean [oversample]?"
+        );
     }
 
     #[test]
