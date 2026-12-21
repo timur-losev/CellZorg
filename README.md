@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 05d7104 (YAML run 85), with the range field types and date math.*
+*Last updated 2026-12-21, at commit 05d7104 (YAML run 85), with the range field types and date math. Since then, cluster statistics and search usage telemetry are in, which run 86 will count.*
 
 
 
@@ -29,7 +29,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 |---|---|
 | Elasticsearch YAML REST tests passed | **1,460 of 2,595 (56.3%)**, run on efe87c8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 7 crates, about 170,000 lines of Rust |
+| Code | 7 crates, about 0 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -133,7 +133,7 @@ A single node with one copy of each shard (primaries only).
 | Search | Partial | queries: match_all, match_none, term, terms, range (on keyword, text, boolean, date, ip and every numeric type, from terms, points or doc values; CIDR blocks on ip; term and terms on boolean), exists, ids, bool (with `minimum_should_match`; the whole query parsed before it is built, with Elasticsearch's nesting and clause limits and parse errors), prefix, wildcard, regexp, fuzzy, match (every option, fuzziness included), match_phrase (with slop; synonym, multi-phrase and token-graph queries when the search analyzer has synonyms, span queries over a multi-word synonym), match_phrase_prefix, match_bool_prefix, multi_match (every type, field patterns, cross_fields term blending), combined_fields (BM25F over the fields), simple_query_string (Lucene's simple syntax over fields and patterns), query_string (Lucene's classic syntax: fields, groups, phrases, wildcards, regexps, fuzzy terms, ranges, boosts; UTC dates only), intervals (every rule and filter but the script filter), span queries (span_term, span_or, span_near with gaps, span_not, span_first, span_containing, span_within, span_multi, span_field_masking), knn, URI `q` (a query_string query). Also multi-index and multi-shard search, total hits, `_source`, `fields`, the knn section, sort (field, score and doc sorts with `missing`, `mode`, `unmapped_type`, `track_scores`, `search_after`), the can_match pre-filter that skips shards which cannot match. Missing: highlighting, suggesters, scroll, point in time, partial results when some shards fail |
 | Aggregations | Partial | terms (ordered by key or count, single or compound; on keyword, ip, numeric and date fields), min, max, sum, avg, value_count, stats, histogram and date_histogram (fixed-offset time zones), and sub-aggregations under terms and the histograms at any depth. Missing: the other types (54 of the aggregations module's 641 YAML tests pass) |
 | Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace and letter and the token filters lowercase, uppercase, asciifolding, stop and trim; the built-in analyzers; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats) or rules from synonym sets; the synonyms management APIs (sets and rules in the `.synonyms` system index), with the reload of the search analyzers that use a set when it changes, and `_reload_search_analyzers`. Missing: char filters, the other filters and tokenizers, language analyzers, synonym filters that read synonym files |
-| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
+| Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), cluster statistics (`_cluster/stats`: shards, documents, store, segments, mapping, analysis and index version statistics, dense vector telemetry, search usage telemetry, the node figures this node can report), desired nodes, cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation. Missing: nodes, thread pools, field data, circuit breakers, tasks |
 | Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
 
@@ -143,8 +143,7 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Cluster statistics (`_cluster/stats`) on top of the node statistics,
-   and the shard request cache.
+1. The shard request cache.
 2. The remaining cat APIs (nodes, thread pools, field data, circuit
    breakers, tasks), as far as this node can report them truthfully.
 3. Passthrough aliases in the remaining queries and aggregations.
