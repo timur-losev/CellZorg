@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit b444a6d (YAML run 93), with `dense_vector` fields inside nested objects, nested fields in `fields` and the inner hits of nested queries.*
-
-*Since then: knn searches on `dense_vector` fields inside nested objects (with their inner hits) and filtered knn searches on hnsw fields (b1859d3); the YAML run is pending.*
+*Last updated 2026-12-21, at commit 736a495 (YAML run 94), with knn searches on `dense_vector` fields inside nested objects (with their inner hits) and filtered knn searches on hnsw fields.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,541 of 2,595 (59.4%)**, run on 8ed53eb against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,582 of 2,595 (61.0%)**, run on b1859d3 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -111,6 +109,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | n-grams, english and unified matched_fields | 1521 (58.6%) |
 | 2026-12-21 | the unified highlighter's term extraction mode | 1525 (58.8%) |
 | 2026-12-21 | nested vectors, nested fields and inner hits | 1541 (59.4%) |
+| 2026-12-21 | nested and filtered knn searches | 1582 (61.0%) |
 
 ## Milestones
 
