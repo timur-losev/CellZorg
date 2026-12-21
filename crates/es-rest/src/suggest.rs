@@ -2,18 +2,22 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/search/suggest/: SuggestBuilder, SuggestionBuilder, Suggest,
 //   SuggestPhase, Suggester, completion/{CompletionSuggestionBuilder, CompletionSuggestionContext,
-//   CompletionSuggester, CompletionSuggestion, FuzzyOptions, RegexOptions, TopSuggestGroupDocsCollector};
-//   server/.../index/mapper/CompletionFieldMapper.java (prefixQuery, fuzzyQuery, regexpQuery);
-//   server/.../action/search/SearchPhaseController.java (mergeSuggest)
+//   CompletionSuggester, CompletionSuggestion, FuzzyOptions, RegexOptions, TopSuggestGroupDocsCollector},
+//   completion/context/{ContextMappings, ContextMapping, CategoryContextMapping, CategoryQueryContext,
+//   GeoContextMapping, GeoQueryContext} (the query side); server/.../index/mapper/CompletionFieldMapper
+//   (prefixQuery, fuzzyQuery, regexpQuery); server/.../action/search/SearchPhaseController (mergeSuggest);
+//   server/.../common/geo/GeoUtils.java (parsePrecision, checkPrecisionRange)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
 // The search body's `suggest` section with the completion suggester:
 // parsed with the body, built against each shard's mapping, run over the
-// shard's completion fields, reduced across shards, its options' hits
-// fetched with the search's hits. The term and phrase suggesters, and
-// context queries (no completion field takes context mappings here), are
-// refused explicitly.
+// shard's completion fields (with their context mappings, a context
+// query over the query contexts given), reduced across shards, its
+// options' hits fetched with the search's hits. The term and phrase
+// suggesters are refused explicitly.
+
+use std::collections::HashMap;
 
 use core_codec_lucene::automaton::{self, Automaton};
 use core_codec_lucene::reader::IndexReader;
@@ -83,8 +87,9 @@ pub(crate) struct CompletionSpec {
     shard_size: Option<i32>,
     fuzzy: Option<FuzzyOptions>,
     regex: Option<RegexOptions>,
-    /// the contexts were given (kept as given until the mapping reads them)
-    contexts: bool,
+    /// the contexts as given (kept until the field's context mappings read
+    /// them)
+    contexts: Option<JNode>,
     skip_duplicates: bool,
 }
 
@@ -205,6 +210,10 @@ fn supports(parser: &str, name: &str, v: &JVal) -> bool {
             matches!(v, JVal::Bool(_) | JVal::Null | JVal::Num { .. } | JVal::Str(_))
         }
         ("regex", "max_determinized_states") => number,
+        // GeoQueryContext's parser
+        ("geo", "context") => matches!(v, JVal::Obj(_)),
+        ("geo", "boost" | "precision" | "lat" | "lon") => number,
+        ("geo", "neighbours") => matches!(v, JVal::Arr(_)) || number,
         _ => false,
     }
 }
@@ -274,7 +283,13 @@ fn parse_completion(node: &JNode) -> Result<CompletionSpec, EsException> {
             }
             // checked once built (SuggestionContext.setShardSize)
             "shard_size" => spec.shard_size = Some(int(v)?),
-            "contexts" | "context" => spec.contexts = true,
+            // XContentBuilder.copyCurrentStructure into the builder's
+            // bytes, parsed again when built on a shard: locations are
+            // those of the object's compact JSON
+            "contexts" | "context" => {
+                let compact = serde_json::to_string(&crate::admin::to_value(v)).expect("JSON");
+                spec.contexts = Some(es_data::json::parse(compact.as_bytes()).expect("JSON it wrote"));
+            }
             "skip_duplicates" => spec.skip_duplicates = boolean(v)?,
             other => unreachable!("an undeclared field [{other}]"),
         }
@@ -386,6 +401,9 @@ struct Context {
     fuzzy: Option<FuzzyOptions>,
     regex_options: Option<RegexOptions>,
     skip_duplicates: bool,
+    /// the field's context mappings (their names, by type id) and the
+    /// query contexts given, by type id: (category, boost, prefix)
+    contexts: Option<(Vec<String>, Vec<(usize, String, i32, bool)>)>,
 }
 
 /// SuggestBuilder.build on a shard: each suggestion's context, in the
@@ -426,9 +444,27 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
                 return Err(EsException::illegal_argument(format!("Field [{}] is not a completion suggest field", spec.field)))
             }
         };
-        if spec.contexts {
-            return Err(EsException::illegal_argument(format!("suggester [{field_name}] doesn't expect any context")));
+        // an option of a nested document is fetched as a nested hit (its
+        // root's _id and its nested identity), which this fetch does not do
+        if let Some(nested) = mapping.nested_parent(&field_name) {
+            return Err(EsException::not_supported(format!(
+                "a completion suggestion over the field [{field_name}] inside the nested object [{nested}] is not supported yet"
+            )));
         }
+        let contexts = match (&completion.contexts, &spec.contexts) {
+            (Some(mappings), given) => {
+                let names: Vec<String> = mappings.iter().map(|m| m.name.clone()).collect();
+                let query = match given {
+                    Some(given) => parse_query_contexts(given, mappings)?,
+                    None => Vec::new(),
+                };
+                Some((names, query))
+            }
+            (None, Some(_)) => {
+                return Err(EsException::illegal_argument(format!("suggester [{field_name}] doesn't expect any context")))
+            }
+            (None, None) => None,
+        };
         // SuggestBuilder.build: the global text when the suggestion has none
         let text = match text.or_else(|| section.global_text.clone()) {
             Some(t) => t,
@@ -450,9 +486,229 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
             fuzzy: spec.fuzzy.clone(),
             regex_options: spec.regex.clone(),
             skip_duplicates: spec.skip_duplicates,
+            contexts,
         });
     }
     Ok(out)
+}
+
+/// CompletionSuggestionBuilder.parseContextBytes: each named context's
+/// query contexts (ContextMapping.parseQueryContext: an array of them or
+/// one), with the type id of the mapping its name resolves to (the last of
+/// a repeated name, ContextMappings' name map), in the order given.
+fn parse_query_contexts(
+    given: &JNode,
+    mappings: &[es_data::mapping::completion::ContextMapping],
+) -> Result<Vec<(usize, String, i32, bool)>, EsException> {
+    let JVal::Obj(by_name) = &given.val else { unreachable!("an object, as the parser declares it") };
+    // Maps.newMapWithExpectedSize: a context named again replaces the
+    // first one's
+    let mut parsed: Vec<(String, Vec<(String, i32, bool)>)> = Vec::new();
+    for (name, v) in by_name {
+        // ContextMappings.get: the last mapping of the name
+        let Some(mapping) = mappings.iter().rev().find(|m| &m.name == name) else {
+            let mut keys: Vec<&str> = mappings.iter().map(|m| m.name.as_str()).collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            keys.dedup();
+            return Err(EsException::illegal_argument(format!(
+                "Unknown context name [{name}], must be one of [{}]",
+                keys.join(", ")
+            )));
+        };
+        let one = |v: &JNode| -> Result<Vec<(String, i32, bool)>, EsException> {
+            match mapping.kind {
+                es_data::mapping::completion::ContextKind::Category => Ok(vec![category_query_context(v)?]),
+                es_data::mapping::completion::ContextKind::Geo { precision } => geo_query_contexts(v, precision),
+            }
+        };
+        let mut list = Vec::new();
+        match &v.val {
+            JVal::Arr(items) => {
+                for item in items {
+                    list.extend(one(item)?);
+                }
+            }
+            _ => list.extend(one(v)?),
+        }
+        match parsed.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = list,
+            None => parsed.push((name.clone(), list)),
+        }
+    }
+    // ContextMappings.toContextQuery: by type id, each mapping's by name
+    let mut out = Vec::new();
+    for (type_id, m) in mappings.iter().enumerate() {
+        if let Some((_, list)) = parsed.iter().find(|(n, _)| *n == m.name) {
+            out.extend(list.iter().map(|(c, boost, prefix)| (type_id, c.clone(), *boost, *prefix)));
+        }
+    }
+    Ok(out)
+}
+
+/// CategoryQueryContext.fromXContent: a string, number or boolean (the
+/// category), or an object of context, boost (> 0) and prefix; any failure
+/// of the object's parser is reported as one.
+fn category_query_context(v: &JNode) -> Result<(String, i32, bool), EsException> {
+    let unparsable = || EsException::java("x_content_parse_exception", "category context must be a string, number or boolean");
+    match &v.val {
+        JVal::Str(_) | JVal::Num { .. } | JVal::Bool(_) => Ok((v.val.text().expect("a scalar"), 1, false)),
+        JVal::Obj(fields) => {
+            let (mut category, mut boost, mut prefix) = (None, 1, false);
+            for (name, f) in fields {
+                match (name.as_str(), &f.val) {
+                    ("context", JVal::Str(_) | JVal::Num { .. } | JVal::Bool(_)) => category = f.val.text(),
+                    ("boost", JVal::Num { .. } | JVal::Str(_)) => {
+                        boost = crate::documents::int_value(f).map_err(|_| unparsable())?;
+                        if boost <= 0 {
+                            return Err(unparsable());
+                        }
+                    }
+                    ("prefix", JVal::Bool(_) | JVal::Str(_)) => {
+                        prefix = crate::documents::bool_value(&f.val).map_err(|_| unparsable())?
+                    }
+                    _ => return Err(unparsable()),
+                }
+            }
+            // Builder.build: Objects.requireNonNull
+            match category {
+                Some(c) => Ok((c, boost, prefix)),
+                None => Err(EsException { status: 500, ..EsException::java("null_pointer_exception", "category must not be null") }),
+            }
+        }
+        _ => Err(EsException::java("x_content_parse_exception", "category context must be an object, string, number or boolean")),
+    }
+}
+
+/// GeoQueryContext.fromXContent, then GeoContextMapping
+/// .toInternalQueryContexts against the mapping's precision: the point's
+/// geohash at the lesser of the two precisions, with its neighbours when
+/// none are asked for and it is at the mapping's precision, or each asked
+/// neighbour level's cell (shorter than the geohash) and its neighbours;
+/// each a prefix context when shorter than the mapping's precision.
+fn geo_query_contexts(v: &JNode, mapping_precision: i32) -> Result<Vec<(String, i32, bool)>, EsException> {
+    let doc_error = |e: es_data::document::DocError| EsException::from(e);
+    let (point, boost, precision, neighbours) = match &v.val {
+        JVal::Obj(_) => {
+            const DECLARED: &[&str] = &["context", "boost", "precision", "neighbours", "lat", "lon"];
+            let (mut point, mut boost, mut precision, mut neighbours) = (None, 1, 12, Vec::new());
+            let (mut lat, mut lon) = (f64::NAN, f64::NAN);
+            let mut set = |name: &str, f: &JNode| -> Result<(), Fail> {
+                let fail = |e: EsException| Fail { loc: at(f), e };
+                match name {
+                    "context" => point = Some(es_data::geo::parse_point(f, false).map_err(|e| fail(doc_error(e)))?),
+                    "boost" => {
+                        boost = int(f)?;
+                        if boost <= 0 {
+                            return Err(iae(f, "boost must be greater than 0"));
+                        }
+                    }
+                    "precision" => {
+                        precision = parse_precision(f).map_err(fail)?;
+                        if !(1..=12).contains(&precision) {
+                            return Err(iae(f, "precision must be between 1 and 12"));
+                        }
+                    }
+                    "neighbours" => {
+                        let items: Vec<&JNode> = match &f.val {
+                            JVal::Arr(items) => items.iter().collect(),
+                            _ => vec![f],
+                        };
+                        // an item fails where it stands; the values are
+                        // checked once the array is read, at its end
+                        let mut levels = Vec::with_capacity(items.len());
+                        for item in items {
+                            levels.push(parse_precision(item).map_err(|e| Fail { loc: at(item), e })?);
+                        }
+                        if levels.iter().any(|n| !(1..=12).contains(n)) {
+                            return Err(Fail { loc: f.end, e: EsException::illegal_argument("neighbour value must be between 1 and 12") });
+                        }
+                        neighbours = levels;
+                    }
+                    _ => {
+                        let d = match &f.val {
+                            JVal::Num { raw, .. } => raw.parse::<f64>().expect("a JSON number"),
+                            JVal::Str(text) => match es_data::java_fmt::java_parse_double(text) {
+                                Ok(d) => d,
+                                Err(es_data::java_fmt::JavaNumberError::Format(m)) => {
+                                    return Err(fail(EsException::java("number_format_exception", m)))
+                                }
+                                Err(es_data::java_fmt::JavaNumberError::Unsupported(m)) => return Err(fail(EsException::not_supported(m))),
+                            },
+                            _ => unreachable!("a number, as the parser declares it"),
+                        };
+                        if name == "lat" {
+                            lat = d;
+                        } else {
+                            lon = d;
+                        }
+                    }
+                }
+                Ok(())
+            };
+            object_parser(v, "geo", DECLARED, &mut set).map_err(|f| f.e)?;
+            // Builder.build
+            if point.is_none() && !lat.is_nan() && !lon.is_nan() {
+                point = Some(es_data::geo::GeoPoint { lat, lon });
+            }
+            (point, boost, precision, neighbours)
+        }
+        JVal::Str(geohash) => (Some(es_data::geo::reset_from_geohash(geohash).map_err(doc_error)?), 1, 12, Vec::new()),
+        _ => return Err(EsException::new("parse_exception", "geo context must be an object or string", 400)),
+    };
+    let Some(point) = point else {
+        return Err(EsException { status: 500, ..EsException::java("null_pointer_exception", "geoPoint must not be null") });
+    };
+    let geohash = es_data::geo::string_encode(point.lon, point.lat, mapping_precision.min(precision));
+    let mut locations = vec![geohash.clone()];
+    let add = |l: String, locations: &mut Vec<String>| {
+        if !locations.contains(&l) {
+            locations.push(l);
+        }
+    };
+    if neighbours.is_empty() && geohash.len() as i32 == mapping_precision {
+        for n in es_data::geo::neighbors(&geohash) {
+            add(n, &mut locations);
+        }
+    } else {
+        for level in neighbours.iter().filter(|&&n| (n as usize) < geohash.len()) {
+            let truncated = geohash[..*level as usize].to_string();
+            add(truncated.clone(), &mut locations);
+            for n in es_data::geo::neighbors(&truncated) {
+                add(n, &mut locations);
+            }
+        }
+    }
+    Ok(locations.into_iter().map(|l| {
+        let prefix = (l.len() as i32) < mapping_precision;
+        (l, boost, prefix)
+    }).collect())
+}
+
+/// GeoUtils.parsePrecision: a number is a level; a string a level when an
+/// integer, else a distance whose level must be within 1 to 12.
+fn parse_precision(v: &JNode) -> Result<i32, EsException> {
+    match &v.val {
+        JVal::Num { .. } => crate::documents::int_value(v),
+        _ => {
+            let text = v.val.text().unwrap_or_default();
+            if let Ok(level) = text.parse::<i32>() {
+                return Ok(level);
+            }
+            let meters = es_data::geo::parse_distance_meters(&text).map_err(|e| match e {
+                es_data::java_fmt::JavaNumberError::Format(m) => EsException::java("number_format_exception", m),
+                es_data::java_fmt::JavaNumberError::Unsupported(m) => EsException::not_supported(m),
+            })?;
+            let level = es_data::geo::geohash_levels_for_precision(meters);
+            if !(1..=12).contains(&level) {
+                return Err(EsException::illegal_argument(format!("precision too high [{text}]")).with_cause(
+                    EsException::illegal_argument(format!(
+                        "Invalid geohash aggregation precision of {level}. Must be between 1 and 12."
+                    )),
+                ));
+            }
+            Ok(level)
+        }
+    }
 }
 
 /// A built section, ready to run on the shard's reader.
@@ -475,13 +731,50 @@ pub(crate) fn build_on_shard(
     Ok(ShardSuggest { contexts, mapping })
 }
 
-/// A shard's option: its document (the shard's doc id), surface form and
-/// score.
+/// A shard's option: its document (the shard's doc id), surface form,
+/// score and contexts (by name, each name's values, in the order of
+/// ContextMappings.getNamedContexts' HashMap and HashSets).
 #[derive(Clone, Debug)]
 pub(crate) struct ShardOption {
     pub(crate) doc: i32,
     pub(crate) text: String,
     pub(crate) score: f32,
+    pub(crate) contexts: Vec<(String, Vec<String>)>,
+}
+
+/// ContextMappings.getNamedContexts: each raw context's type id (its first
+/// char) names its mapping; a HashMap sized for the raw contexts, a
+/// HashSet of values per name.
+fn named_contexts(names: &[String], raw: &[String]) -> Vec<(String, Vec<String>)> {
+    use core_codec_lucene::java_hash::JavaHashSet;
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    // Maps.capacity
+    let n = raw.len();
+    let capacity = if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize };
+    let mut keys = JavaHashSet::with_capacity(capacity);
+    let mut values: Vec<(String, JavaHashSet)> = Vec::new();
+    for context in raw {
+        let mut chars = context.chars();
+        let type_id = chars.next().expect("a typed context") as usize;
+        let name = &names[type_id];
+        keys.compute_if_absent(name);
+        let slot = match values.iter().position(|(n, _)| n == name) {
+            Some(i) => i,
+            None => {
+                values.push((name.clone(), JavaHashSet::new()));
+                values.len() - 1
+            }
+        };
+        values[slot].1.insert(chars.as_str());
+    }
+    keys.iter()
+        .map(|k| {
+            let set = &values.iter().find(|(n, _)| n == k).expect("a name's values").1;
+            (k.to_string(), set.iter().map(str::to_string).collect())
+        })
+        .collect()
 }
 
 /// A shard's CompletionSuggestion: one entry.
@@ -555,8 +848,8 @@ fn to_query(mapping: &Mapping, ctx: &Context) -> Result<(Automaton, CompletionWe
             )),
         }
     };
-    if let Some(prefix) = &ctx.prefix {
-        prefix_query(prefix)
+    let (a, weight) = if let Some(prefix) = &ctx.prefix {
+        prefix_query(prefix)?
     } else if let Some(regex) = &ctx.regex {
         if ctx.fuzzy.is_some() {
             return Err(EsException::illegal_argument("can not use 'fuzzy' options with 'regex"));
@@ -565,10 +858,27 @@ fn to_query(mapping: &Mapping, ctx: &Context) -> Result<(Automaton, CompletionWe
         validate(regex)?;
         let a = suggest_lookup::regex_automaton(regex, options.flags, options.max_determinized_states)
             .map_err(automaton_exception)?;
-        Ok((a, CompletionWeight::Plain))
+        (a, CompletionWeight::Plain)
     } else {
-        prefix_query(&ctx.text)
+        prefix_query(&ctx.text)?
+    };
+    let Some((_, query)) = &ctx.contexts else {
+        return Ok((a, weight));
+    };
+    // ContextMappings.toContextQuery: each query context typed (its
+    // mapping's index as a char), checked as ContextQuery.addContext
+    // checks it
+    let mut contexts = Vec::with_capacity(query.len());
+    for (type_id, category, boost, prefix) in query {
+        let type_char = char::from_u32(*type_id as u32).expect("a context mapping index");
+        let typed = format!("{type_char}{category}");
+        core_codec_lucene::completion::validate_context(&typed).map_err(EsException::illegal_argument)?;
+        contexts.push((typed.into_bytes(), *boost as f32, !*prefix));
     }
+    if contexts.is_empty() {
+        return Err(EsException::illegal_argument("Missing mandatory contexts in context query"));
+    }
+    suggest_lookup::context_query(a, weight, &contexts).map_err(automaton_exception)
 }
 
 impl ShardSuggest {
@@ -595,7 +905,8 @@ impl ShardSuggest {
     /// CompletionSuggester.innerExecute
     fn lookup(&self, ctx: &Context, reader: &IndexReader) -> Result<Vec<ShardOption>, EsException> {
         let (automaton, weight) = to_query(&self.mapping, ctx)?;
-        let mut collector = TopSuggestDocsCollector::new(ctx.shard_size, ctx.skip_duplicates, true);
+        let group = TopSuggestGroupDocsCollector::default();
+        let mut collector = TopSuggestDocsCollector::with_hook(ctx.shard_size, ctx.skip_duplicates, group);
         let failure = |e: &dyn std::fmt::Display| EsException::internal(format!("I/O exception during suggest phase: {e}"));
         for leaf in &reader.leaves {
             let Some(suggester) = leaf.seg.completion_suggester(&ctx.field.name).map_err(|e| failure(&e))? else {
@@ -616,8 +927,36 @@ impl ShardSuggest {
             .get()
             .into_iter()
             .take(ctx.size)
-            .map(|d| ShardOption { doc: d.doc, text: d.key, score: d.score })
+            .map(|d| {
+                let contexts = match &ctx.contexts {
+                    Some((names, _)) => named_contexts(names, collector.hook().contexts(d.doc)),
+                    None => Vec::new(),
+                };
+                ShardOption { doc: d.doc, text: d.key, score: d.score, contexts }
+            })
             .collect())
+    }
+}
+
+/// TopSuggestGroupDocsCollector: a document is collected once, with its
+/// first suggestion, and the contexts of all its suggestions are kept, in
+/// collection order (the order getContexts gives them).
+#[derive(Default)]
+struct TopSuggestGroupDocsCollector {
+    doc_contexts: HashMap<i32, Vec<String>>,
+}
+
+impl TopSuggestGroupDocsCollector {
+    fn contexts(&self, doc: i32) -> &[String] {
+        self.doc_contexts.get(&doc).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl suggest_lookup::CollectHook for TopSuggestGroupDocsCollector {
+    fn collect(&mut self, doc: i32, _key: &str, context: Option<&str>, _score: f32) -> bool {
+        let is_new = !self.doc_contexts.contains_key(&doc);
+        self.doc_contexts.entry(doc).or_default().extend(context.map(str::to_string));
+        is_new
     }
 }
 
@@ -628,6 +967,7 @@ pub(crate) struct ReducedOption {
     pub(crate) doc: i32,
     pub(crate) text: String,
     pub(crate) score: f32,
+    pub(crate) contexts: Vec<(String, Vec<String>)>,
 }
 
 /// A reduced suggestion, its options' hits to fetch.
@@ -661,7 +1001,13 @@ pub(crate) fn reduce(per_shard: Vec<Vec<ShardSuggestion>>) -> Vec<Reduced> {
         .into_iter()
         .map(|(name, list)| {
             let (leader_shard, leader) = &list[0];
-            let with_shard = |shard: usize, o: &ShardOption| ReducedOption { shard, doc: o.doc, text: o.text.clone(), score: o.score };
+            let with_shard = |shard: usize, o: &ShardOption| ReducedOption {
+                shard,
+                doc: o.doc,
+                text: o.text.clone(),
+                score: o.score,
+                contexts: o.contexts.clone(),
+            };
             if list.len() == 1 {
                 let options = leader.options.iter().map(|o| with_shard(*leader_shard, o)).collect();
                 return Reduced { name, text: leader.text.clone(), options };
@@ -725,10 +1071,23 @@ pub(crate) fn render(reduced: &[Reduced], hits: &[String]) -> String {
             }
             match hits.next() {
                 // the hit's own fields after the option's text
-                Some(hit) => out.push_str(&format!(r#"{{"text":{},{}"#, string(&o.text), &hit[1..])),
+                Some(hit) => out.push_str(&format!(r#"{{"text":{},{}"#, string(&o.text), &hit[1..hit.len() - 1])),
                 // Option.toXContent of an option without its hit
-                None => out.push_str(&format!(r#"{{"text":{},"score":{}}}"#, string(&o.text), java_float(o.score))),
+                None => out.push_str(&format!(r#"{{"text":{},"score":{}"#, string(&o.text), java_float(o.score))),
             }
+            // then its contexts, when it has any
+            if !o.contexts.is_empty() {
+                out.push_str(r#","contexts":{"#);
+                for (k, (name, values)) in o.contexts.iter().enumerate() {
+                    if k > 0 {
+                        out.push(',');
+                    }
+                    let values: Vec<String> = values.iter().map(|v| string(v)).collect();
+                    out.push_str(&format!("{}:[{}]", string(name), values.join(",")));
+                }
+                out.push('}');
+            }
+            out.push('}');
         }
         out.push_str("]}]");
     }
@@ -742,6 +1101,18 @@ mod tests {
 
     fn node(json: &str) -> JNode {
         es_data::json::parse(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn group_collector_takes_a_document_once_with_all_its_contexts() {
+        use suggest_lookup::CollectHook;
+        let mut g = TopSuggestGroupDocsCollector::default();
+        assert!(g.collect(3, "a", Some("\u{0}red"), 2.0));
+        assert!(!g.collect(3, "b", Some("\u{0}blue"), 1.0));
+        assert!(!g.collect(3, "c", None, 1.0));
+        assert!(g.collect(4, "a", None, 1.0));
+        assert_eq!(g.contexts(3), ["\u{0}red", "\u{0}blue"]);
+        assert!(g.contexts(4).is_empty() && g.contexts(5).is_empty());
     }
 
     #[test]
@@ -782,7 +1153,10 @@ mod tests {
                 text: "b".into(),
                 size: 3,
                 skip_duplicates: true,
-                options: opts.iter().map(|&(doc, t, score)| ShardOption { doc, text: t.into(), score }).collect(),
+                options: opts
+                    .iter()
+                    .map(|&(doc, t, score)| ShardOption { doc, text: t.into(), score, contexts: Vec::new() })
+                    .collect(),
             }]
         };
         let r = reduce(vec![shard(&[(0, "bar", 3.0), (1, "baz", 1.0)]), shard(&[(0, "bar", 3.0), (5, "bat", 2.0)])]);

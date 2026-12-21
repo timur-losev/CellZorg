@@ -318,6 +318,11 @@ struct Ctx<'a> {
     nested_docs: Vec<Vec<DocField>>,
     /// InternalDocumentParserContext.numNestedDocs
     nested_count: u64,
+    /// the context-enabled completion fields whose documents are not
+    /// complete yet
+    pending_contexts: Vec<PendingContexts>,
+    /// the next pending field's number
+    pending_seq: usize,
 }
 
 /// The array offsets of one field (FieldArrayContext.offsetsPerDoc) and
@@ -893,6 +898,8 @@ pub fn parse_request_document(
         parents: Vec::new(),
         nested_docs: Vec::new(),
         nested_count: 0,
+        pending_contexts: Vec::new(),
+        pending_seq: 0,
     };
 
     // preParse, metadata mappers sorted by name. A time_series index adds
@@ -946,6 +953,9 @@ pub fn parse_request_document(
     if let Some(reason) = ctx.unsupported.take() {
         return Err(DocError::new("feature_not_supported", reason));
     }
+    // the root document's TypedContextFields read it whole
+    let pending = std::mem::take(&mut ctx.pending_contexts);
+    resolve_contexts(ctx.mapping, &ctx.dynamic, &mut ctx.fields, pending)?;
 
     // CustomBinaryDocValuesField.binaryValue, when the document is indexed
     finish_binary_doc_values(&mut ctx.fields, std::mem::take(&mut ctx.binary_dv));
@@ -1344,6 +1354,12 @@ fn in_nested_doc(
     let binary_dv = std::mem::replace(&mut ctx.binary_dv, parent.binary_dv);
     ctx.vectors = parent.vectors;
     result?;
+    // the nested document's TypedContextFields read it (copies included
+    // in a parent keep what they read here)
+    let depth = ctx.parents.len() + 1;
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut ctx.pending_contexts).into_iter().partition(|p| p.depth == depth);
+    ctx.pending_contexts = rest;
+    resolve_contexts(ctx.mapping, &ctx.dynamic, &mut doc, mine)?;
     finish_binary_doc_values(&mut doc, binary_dv);
     let copies = || doc.iter().filter(|f| f.name != NESTED_PATH && f.name != "_id").cloned();
     if includes.include_in_parent {
@@ -2171,41 +2187,46 @@ fn remove_synthetic_vector_fields(node: &Node, path: &str, vectors: &HashSet<Str
     }
 }
 
-/// One input of a completion field and its weight
-/// (CompletionInputMetadata; without context mappings a container keeps
-/// one: the heaviest, the first of equal weights).
+/// One input's metadata (CompletionInputMetadata): its weight and, with
+/// context mappings, the contexts the document gave it by name. Without
+/// context mappings a container keeps one: the heaviest, the first of
+/// equal weights; with them, every one given.
 struct CompletionInput {
-    input: String,
     weight: i32,
+    contexts: Vec<(String, Vec<String>)>,
 }
 
 /// CompletionFieldMapper.parse (a parse of its own: its failures reach
 /// DocumentParser unwrapped): a string, an object of `input` (a string or
 /// an array of them), `weight` and `contexts`, or an array of those; the
-/// inputs deduplicated in a HashMap (each keeping the heaviest weight),
-/// then each one indexed in that map's order as a SuggestField (a blank
-/// input ignored, a long one truncated to max_input_length UTF-16 units),
-/// then the multi-fields parse each input.
+/// inputs gathered in a HashMap, then each one indexed in that map's order
+/// (a blank input ignored, a long one truncated to max_input_length UTF-16
+/// units): a SuggestField, or with context mappings one TypedContextField
+/// per metadata (its contexts read once the document is complete); then
+/// the multi-fields parse each input (each metadata's).
 fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::completion::Completion, node: &Node) -> Result<(), DocError> {
     let name = f.full_path.as_str();
     if matches!(node.val, JVal::Null) {
         return Ok(());
     }
+    let mappings = c.contexts.as_deref();
     // Maps.newMapWithExpectedSize(1): a HashMap of 2 buckets
     let mut order = core_codec_lucene::java_hash::JavaHashSet::with_capacity(2);
-    let mut inputs: HashMap<String, CompletionInput> = HashMap::new();
-    // `weight` None: a string's input, which replaces the input's
+    let mut inputs: HashMap<String, Vec<CompletionInput>> = HashMap::new();
+    // `metadata` None: a string's input, which replaces the input's
     // container; Some: an object's, added to it
-    let mut add = |order: &mut core_codec_lucene::java_hash::JavaHashSet, input: String, weight: Option<i32>| {
+    let mut add = |order: &mut core_codec_lucene::java_hash::JavaHashSet, input: String, metadata: Option<CompletionInput>| {
         order.insert(&input);
-        match (inputs.get_mut(&input), weight) {
-            (Some(existing), Some(weight)) => {
-                if existing.weight < weight {
-                    existing.weight = weight;
+        match (inputs.get_mut(&input), metadata) {
+            (Some(list), Some(m)) => {
+                if mappings.is_some() {
+                    list.push(m);
+                } else if list[0].weight < m.weight {
+                    list[0] = m;
                 }
             }
-            _ => {
-                inputs.insert(input.clone(), CompletionInput { input, weight: weight.unwrap_or(1) });
+            (_, m) => {
+                inputs.insert(input, vec![m.unwrap_or(CompletionInput { weight: 1, contexts: Vec::new() })]);
             }
         }
     };
@@ -2225,6 +2246,7 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
                 // a HashSet of the object's inputs
                 let mut input_order = core_codec_lucene::java_hash::JavaHashSet::new();
                 let mut weight: i32 = 1;
+                let mut contexts: Vec<(String, Vec<String>)> = Vec::new();
                 for (key, value) in entries {
                     match key.as_str() {
                         "input" => match &value.val {
@@ -2278,12 +2300,33 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
                             }
                             weight = long as i32;
                         }
-                        // no context mappings (refused when mapped)
                         "contexts" => {
-                            return Err(failed_to_parse(
-                                &value.location(),
-                                DocError::iae(format!("contexts field is not supported for field: [{name}]")),
-                            ))
+                            let Some(mappings) = mappings else {
+                                return Err(failed_to_parse(
+                                    &value.location(),
+                                    DocError::iae(format!("contexts field is not supported for field: [{name}]")),
+                                ));
+                            };
+                            let JVal::Obj(by_name) = &value.val else {
+                                return Err(failed_to_parse(
+                                    &value.location(),
+                                    DocError::iae(format!(
+                                        "contexts must be an object or an array , but was [{}]",
+                                        value.val.token_name()
+                                    )),
+                                ));
+                            };
+                            for (context_name, v) in by_name {
+                                // ContextMappings.get: the last mapping of the name
+                                let Some(m) = mappings.iter().rev().find(|m| &m.name == context_name) else {
+                                    return Err(failed_to_parse(&v.key_location(), DocError::iae(unknown_context(mappings, context_name))));
+                                };
+                                let values = match m.kind {
+                                    crate::mapping::completion::ContextKind::Category => category_contexts(v)?,
+                                    crate::mapping::completion::ContextKind::Geo { precision } => geo_contexts(v, precision)?,
+                                };
+                                contexts.push((context_name.clone(), values));
+                            }
                         }
                         other => {
                             return Err(failed_to_parse(
@@ -2297,7 +2340,7 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
                     }
                 }
                 for input in input_order.iter() {
-                    add(&mut order, input.to_string(), Some(weight));
+                    add(&mut order, input.to_string(), Some(CompletionInput { weight, contexts: contexts.clone() }));
                 }
                 Ok(())
             }
@@ -2317,16 +2360,18 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
         JVal::Arr(items) => items.iter().try_for_each(&mut parse_one)?,
         _ => parse_one(node)?,
     }
-    let ordered: Vec<CompletionInput> =
-        order.iter().map(|k| inputs.remove(k).expect("an input of the map")).collect();
+    let ordered: Vec<(String, Vec<CompletionInput>)> =
+        order.iter().map(|k| (k.to_string(), inputs.remove(k).expect("an input of the map"))).collect();
     let analyzer = ctx.mapping.analysis.analyzer(c.analyzer_name());
-    for item in &ordered {
+    let position_increment_gap = analyzer.position_increment_gap.max(0) as u32;
+    let offset_gap = analyzer.offset_gap.max(0) as u32;
+    for (raw, metadata) in &ordered {
         // String.trim: the UTF-16 units up to U+0020 at either end
-        if item.input.trim_matches(|ch: char| ch <= ' ').is_empty() {
+        if raw.trim_matches(|ch: char| ch <= ' ').is_empty() {
             ctx.add_ignored(name);
             continue;
         }
-        let units: Vec<u16> = item.input.encode_utf16().collect();
+        let units: Vec<u16> = raw.encode_utf16().collect();
         let input = if units.len() > c.max_input_length as usize {
             let mut len = c.max_input_length as usize;
             if (0xD800..0xDC00).contains(&units[len - 1]) {
@@ -2334,71 +2379,387 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
             }
             String::from_utf16_lossy(&units[..len])
         } else {
-            item.input.clone()
+            raw.clone()
         };
         core_codec_lucene::completion::check_reserved(&input)
             .map_err(|e| failed_to_parse(&node.end_location(), DocError::iae(e)))?;
         let analyzed = analyzer.analyze(&input);
-        let term = core_analysis_lucene::concatenate_graph::concatenate(
-            &analyzed,
-            c.preserve_separators,
-            c.preserve_position_increments,
-        )
-        .map_err(|e| DocError::new("feature_not_supported", e))?;
-        let payload = core_codec_lucene::completion::suggest_payload(&input, item.weight, core_codec_lucene::completion::SUGGEST_FIELD_TYPE);
-        // ConcatenateGraphFilter: the one token, offsets (0, the input's
-        // end offset); end() leaves no position increment
-        let tokens = term
-            .map(|term| InvertToken {
-                term,
-                position_increment: 1,
-                start_offset: 0,
-                end_offset: analyzed.final_offset,
-                payload: Some(payload),
-            })
-            .into_iter()
-            .collect();
-        let mut field = DocField::new(name);
-        field.invert = Some((
-            IndexOptions::DocsAndFreqsAndPositions,
-            false,
-            InvertValue::Tokens {
-                tokens,
-                final_offset: analyzed.final_offset,
-                final_position_increment: 0,
-                position_increment_gap: analyzer.position_increment_gap.max(0) as u32,
-                offset_gap: analyzer.offset_gap.max(0) as u32,
-            },
-        ));
-        ctx.fields.push(field);
+        let Some(mappings) = mappings else {
+            let term = core_analysis_lucene::concatenate_graph::concatenate(
+                &analyzed,
+                c.preserve_separators,
+                c.preserve_position_increments,
+            )
+            .map_err(|e| DocError::new("feature_not_supported", e))?;
+            let payload =
+                core_codec_lucene::completion::suggest_payload(&input, metadata[0].weight, core_codec_lucene::completion::SUGGEST_FIELD_TYPE);
+            // ConcatenateGraphFilter: the one token, offsets (0, the input's
+            // end offset); end() leaves no position increment
+            let tokens = term
+                .map(|term| InvertToken {
+                    term,
+                    position_increment: 1,
+                    start_offset: 0,
+                    end_offset: analyzed.final_offset,
+                    payload: Some(payload),
+                })
+                .into_iter()
+                .collect();
+            let mut field = DocField::new(name);
+            field.invert = Some((
+                IndexOptions::DocsAndFreqsAndPositions,
+                false,
+                InvertValue::Tokens {
+                    tokens,
+                    final_offset: analyzed.final_offset,
+                    final_position_increment: 0,
+                    position_increment_gap,
+                    offset_gap,
+                },
+            ));
+            ctx.fields.push(field);
+            continue;
+        };
+        // ContextMappings.addField: a TypedContextField per metadata,
+        // its tokens made once the document is complete
+        for m in metadata {
+            let id = ctx.pending_seq;
+            ctx.pending_seq += 1;
+            let mut field = DocField::new(name);
+            field.invert = Some((IndexOptions::DocsAndFreqsAndPositions, false, InvertValue::Failing(pending_marker(id))));
+            ctx.fields.push(field);
+            ctx.pending_contexts.push(PendingContexts {
+                id,
+                depth: ctx.parents.len(),
+                field: name.to_string(),
+                mappings: mappings.to_vec(),
+                explicit: m.contexts.clone(),
+                input: input.clone(),
+                weight: m.weight,
+                analyzed: analyzed.clone(),
+                preserve_separators: c.preserve_separators,
+                preserve_position_increments: c.preserve_position_increments,
+                position_increment_gap,
+                offset_gap,
+            });
+        }
     }
     ctx.add_to_field_names(name);
-    // the multi-fields parse each input as a string value
+    // the multi-fields parse each input (each metadata) as a string value
     if !f.multi_fields.is_empty() {
         let outer = ctx.in_multi_field;
         ctx.in_multi_field = true;
         let mut result = Ok(());
-        for item in &ordered {
-            let value = Node { val: JVal::Str(item.input.clone()), ..node.clone() };
-            for sub in &f.multi_fields {
-                if matches!(sub.kind, LeafKind::Completion(_) | LeafKind::GeoPoint { .. }) {
-                    result = Err(DocError::new(
-                        "feature_not_supported",
-                        format!("a multi-field [{}] of type [{}] under a completion field is not supported yet", sub.full_path, sub.kind.type_name()),
-                    ));
-                    break;
+        'inputs: for (raw, metadata) in &ordered {
+            for _ in 0..if mappings.is_some() { metadata.len() } else { 1 } {
+                let value = Node { val: JVal::Str(raw.clone()), ..node.clone() };
+                for sub in &f.multi_fields {
+                    if matches!(sub.kind, LeafKind::Completion(_) | LeafKind::GeoPoint { .. }) {
+                        result = Err(DocError::new(
+                            "feature_not_supported",
+                            format!("a multi-field [{}] of type [{}] under a completion field is not supported yet", sub.full_path, sub.kind.type_name()),
+                        ));
+                        break 'inputs;
+                    }
+                    result = parse_field(ctx, sub, &value);
+                    if result.is_err() {
+                        break 'inputs;
+                    }
                 }
-                result = parse_field(ctx, sub, &value);
-                if result.is_err() {
-                    break;
-                }
-            }
-            if result.is_err() {
-                break;
             }
         }
         ctx.in_multi_field = outer;
         result?;
+    }
+    Ok(())
+}
+
+/// ContextMappings.get's failure: the context names, sorted.
+fn unknown_context(mappings: &[crate::mapping::completion::ContextMapping], name: &str) -> String {
+    let mut keys: Vec<&str> = mappings.iter().map(|m| m.name.as_str()).collect();
+    keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    keys.dedup();
+    format!("Unknown context name [{name}], must be one of [{}]", keys.join(", "))
+}
+
+/// CategoryContextMapping.parseContext of a document's value: a string,
+/// number or boolean (its text), or an array of them.
+fn category_contexts(v: &Node) -> Result<Vec<String>, DocError> {
+    let scalar = |n: &Node| matches!(n.val, JVal::Str(_) | JVal::Num { .. } | JVal::Bool(_));
+    match &v.val {
+        JVal::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if !scalar(item) {
+                    return Err(failed_to_parse(
+                        &item.location(),
+                        DocError::new(
+                            "parse_exception",
+                            format!("context array must have string, number or boolean values, but was [{}]", item.val.token_name()),
+                        ),
+                    ));
+                }
+                out.push(item.val.text().expect("a scalar"));
+            }
+            Ok(out)
+        }
+        _ if scalar(v) => Ok(vec![v.val.text().expect("a scalar")]),
+        other => Err(failed_to_parse(
+            &v.location(),
+            DocError::new(
+                "parse_exception",
+                format!(
+                    "contexts must be a string, number or boolean or a list of string, number or boolean, but was [{}]",
+                    other.token_name()
+                ),
+            ),
+        )),
+    }
+}
+
+/// GeoContextMapping.parseContext of a document's value: [lon, lat], an
+/// array of points, a geohash (cut to the precision), or a point; each
+/// point's geohash at the precision. A failure is located where the
+/// parser stands: the token it read (for a point, after the point).
+fn geo_contexts(v: &Node, precision: i32) -> Result<Vec<String>, DocError> {
+    let fail = |n: &Node, e: DocError| failed_to_parse(&n.location(), e);
+    let point_fail = |n: &Node, e: DocError| failed_to_parse(&n.end_location(), e);
+    let encode = |p: crate::geo::GeoPoint| crate::geo::string_encode(p.lon, p.lat, precision);
+    match &v.val {
+        JVal::Arr(items) => match items.first().map(|n| &n.val) {
+            Some(JVal::Num { raw, .. }) => {
+                let lon: f64 = raw.parse().expect("a JSON number");
+                let Some(JVal::Num { raw, .. }) = items.get(1).map(|n| &n.val) else {
+                    let e = DocError::new("parse_exception", "latitude must be a numeric value");
+                    // the second value, or the array's end
+                    return Err(match items.get(1) {
+                        Some(n) => fail(n, e),
+                        None => point_fail(v, e),
+                    });
+                };
+                let lat: f64 = raw.parse().expect("a JSON number");
+                if let Some(extra) = items.get(2) {
+                    return Err(fail(extra, DocError::new("parse_exception", "only two values [lon, lat] expected")));
+                }
+                Ok(vec![crate::geo::string_encode(lon, lat, precision)])
+            }
+            _ => items
+                .iter()
+                .map(|item| crate::geo::parse_point(item, false).map(encode).map_err(|e| point_fail(item, e)))
+                .collect(),
+        },
+        // the geohash as given, cut to the precision (in UTF-16 units)
+        JVal::Str(geohash) => {
+            let units: Vec<u16> = geohash.encode_utf16().collect();
+            let len = units.len().min(precision.max(0) as usize);
+            Ok(vec![String::from_utf16_lossy(&units[..len])])
+        }
+        _ => Ok(vec![encode(crate::geo::parse_point(v, false).map_err(|e| point_fail(v, e))?)]),
+    }
+}
+
+/// A TypedContextField waiting for its document: the contexts it reads
+/// from the document's fields at indexing time (TypedContextField
+/// .contexts) need every field of the document.
+#[derive(Clone)]
+struct PendingContexts {
+    /// its placeholder's number (pending_marker)
+    id: usize,
+    /// the document it belongs to: the nesting depth (ctx.parents.len())
+    depth: usize,
+    field: String,
+    mappings: Vec<crate::mapping::completion::ContextMapping>,
+    explicit: Vec<(String, Vec<String>)>,
+    input: String,
+    weight: i32,
+    analyzed: core_analysis_lucene::standard::Analyzed,
+    preserve_separators: bool,
+    preserve_position_increments: bool,
+    position_increment_gap: u32,
+    offset_gap: u32,
+}
+
+/// The placeholder value of a pending TypedContextField (replaced before
+/// the document reaches the index).
+fn pending_marker(id: usize) -> String {
+    format!("\u{0}pending completion contexts {id}")
+}
+
+/// What CategoryContextMapping.parseContext(LuceneDocument) reads from a
+/// path field's Lucene fields, by the field's mapped type.
+enum PathValues {
+    /// KeywordField: binaryValue, the normalized term
+    Keyword,
+    /// a Field of a string: stringValue, the value as given
+    Text,
+    /// a numeric field: LongField, IntField, FloatField, DoubleField or a
+    /// SortedNumericDocValuesField hold a Number, the doc value (sortable
+    /// bits for the floating point types), whose toString is the
+    /// stringValue; a point alone holds bytes (stringValue null), as does
+    /// the HalfFloatPoint a half_float adds before its doc value
+    Numeric { half_float: bool },
+    /// a field whose first Lucene field holds neither (stringValue null)
+    Refused,
+    /// a field whose Lucene fields are all ignored (doc values of bytes)
+    Ignored,
+}
+
+fn path_values(mapping: &Mapping, dynamic: &DynamicMappers, path: &str) -> Result<Option<PathValues>, DocError> {
+    let found = mapping.lookup(path).cloned().or_else(|| {
+        dynamic.created.iter().find_map(|(_, m)| match m.as_ref() {
+            Mapper::Leaf(f) if f.full_path == path => Some(f.clone()),
+            Mapper::Leaf(f) => f.sub_fields().find(|s| s.full_path == path).cloned(),
+            _ => None,
+        })
+    });
+    let Some(f) = found else { return Ok(None) };
+    Ok(Some(match &f.kind {
+        LeafKind::Keyword { .. } => PathValues::Keyword,
+        LeafKind::Text { .. } | LeafKind::MatchOnlyText => PathValues::Text,
+        LeafKind::Number { .. } | LeafKind::Date { .. } => PathValues::Numeric { half_float: false },
+        LeafKind::FloatingPoint { ty, .. } => {
+            PathValues::Numeric { half_float: *ty == crate::mapping::FloatType::HalfFloat }
+        }
+        // StringField of a BytesRef ("T"/"F"), before the doc values
+        LeafKind::Boolean { .. } if f.index => PathValues::Refused,
+        LeafKind::Boolean { .. } => PathValues::Numeric { half_float: false },
+        // InetAddressPoint, before the SortedSetDocValuesField
+        LeafKind::Ip { .. } if f.index => PathValues::Refused,
+        LeafKind::Ip { .. } => PathValues::Ignored,
+        other => {
+            return Err(DocError::new(
+                "feature_not_supported",
+                format!("a context path field [{path}] of type [{}] is not supported yet", other.type_name()),
+            ))
+        }
+    }))
+}
+
+/// TypedContextField.contexts and ContextSuggestField.wrapTokenStream for
+/// each pending field of the document at `depth`: the typed contexts (the
+/// mapping's index as a char, then the value) of every mapping, from its
+/// path field in the document and the contexts given; then the field's
+/// tokens. A failure there is the field's: thrown when the document is
+/// indexed (after its sequence number was assigned).
+fn refused(path: &str) -> String {
+    format!("Failed to parse context field [{path}], only keyword and text fields are accepted")
+}
+
+fn resolve_contexts(
+    mapping: &Mapping,
+    dynamic: &DynamicMappers,
+    fields: &mut [DocField],
+    pending: Vec<PendingContexts>,
+) -> Result<(), DocError> {
+    use crate::mapping::completion::ContextKind;
+    for p in pending {
+        let value = (|| -> Result<InvertValue, String> {
+            let mut typed = core_codec_lucene::java_hash::JavaHashSet::new();
+            for (type_id, m) in p.mappings.iter().enumerate() {
+                let mut values: Vec<String> = Vec::new();
+                if let (ContextKind::Geo { precision }, Some(path)) = (&m.kind, &m.path) {
+                    // GeoContextMapping.parseContext(LuceneDocument): each
+                    // point's full geohash, cut to the precision
+                    for f in fields.iter().filter(|f| &f.name == path) {
+                        let geohash = match (&f.doc_value, &f.point) {
+                            // LatLonDocValuesField, LatLonPointWithDocValues
+                            (Some(DocValue::SortedNumeric(encoded)), _) => crate::geo::geohash_of_encoded(*encoded),
+                            // LatLonPoint: its two sortable ints taken as
+                            // degrees, as GeoPoint.reset(lat, lon) is called
+                            (None, Some(bytes)) if bytes.len() == 8 => {
+                                let int = |b: &[u8]| (i32::from_be_bytes(b.try_into().expect("4 bytes")) ^ i32::MIN) as f64;
+                                crate::geo::string_encode(int(&bytes[4..8]), int(&bytes[..4]), crate::geo::GEOHASH_PRECISION)
+                            }
+                            _ => continue,
+                        };
+                        let len = geohash.len().min((*precision).max(0) as usize);
+                        values.push(geohash[..len].to_string());
+                    }
+                } else if let (ContextKind::Category, Some(path)) = (&m.kind, &m.path) {
+                    // CategoryContextMapping.parseContext(LuceneDocument)
+                    let kind = path_values(mapping, dynamic, path).map_err(|e| format!("\u{1}{}", e.reason))?;
+                    for f in fields.iter().filter(|f| &f.name == path) {
+                        match kind {
+                            Some(PathValues::Keyword) => {
+                                let bytes = match (&f.invert, &f.doc_value) {
+                                    (Some((_, _, InvertValue::Term(t))), _) => Some(t),
+                                    (None, Some(DocValue::SortedSet(t) | DocValue::Sorted(t))) => Some(t),
+                                    _ => None,
+                                };
+                                values.extend(bytes.map(|b| String::from_utf8_lossy(b).into_owned()));
+                            }
+                            Some(PathValues::Text) => values.extend(f.text.clone()),
+                            Some(PathValues::Numeric { half_float }) => match (&f.point, &f.doc_value) {
+                                (Some(_), _) if half_float => return Err(refused(path)),
+                                (_, Some(DocValue::SortedNumeric(v))) => values.push(v.to_string()),
+                                (Some(_), _) => return Err(refused(path)),
+                                _ => {}
+                            },
+                            Some(PathValues::Refused) if f.invert.is_some() || f.point.is_some() => {
+                                return Err(refused(path))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                values.extend(p.explicit.iter().filter(|(n, _)| n == &m.name).flat_map(|(_, v)| v.iter().cloned()));
+                let type_char = char::from_u32(type_id as u32).expect("a context mapping index");
+                for v in values {
+                    typed.insert(&format!("{type_char}{v}"));
+                }
+            }
+            if typed.is_empty() {
+                return Err(format!("Contexts are mandatory in context enabled completion field [{}]", p.field));
+            }
+            // ContextSuggestField.wrapTokenStream: each context validated,
+            // then the concatenation's strings, one per context, stacked
+            // (ConcatenateGraphFilter's tokens), each with the payload
+            for context in typed.iter() {
+                core_codec_lucene::completion::validate_context(context)?;
+            }
+            let payload = core_codec_lucene::completion::suggest_payload(
+                &p.input,
+                p.weight,
+                core_codec_lucene::completion::CONTEXT_FIELD_TYPE,
+            );
+            let terms = core_analysis_lucene::concatenate_graph::concatenate_with_contexts(
+                typed.iter(),
+                &p.analyzed,
+                p.preserve_separators,
+                p.preserve_position_increments,
+            )
+            .map_err(|e| format!("\u{1}{e}"))?;
+            let mut tokens = Vec::with_capacity(terms.len());
+            for term in terms {
+                tokens.push(InvertToken {
+                    term,
+                    position_increment: if tokens.is_empty() { 1 } else { 0 },
+                    start_offset: 0,
+                    end_offset: p.analyzed.final_offset,
+                    payload: Some(payload.clone()),
+                });
+            }
+            Ok(InvertValue::Tokens {
+                tokens,
+                final_offset: p.analyzed.final_offset,
+                final_position_increment: 0,
+                position_increment_gap: p.position_increment_gap,
+                offset_gap: p.offset_gap,
+            })
+        })();
+        let value = match value {
+            Ok(v) => v,
+            // a failure that is this port's (not supported yet), not the
+            // index's
+            Err(e) if e.starts_with('\u{1}') => return Err(DocError::new("feature_not_supported", &e[1..])),
+            Err(e) => InvertValue::Failing(e),
+        };
+        let marker = pending_marker(p.id);
+        let slot = fields
+            .iter_mut()
+            .find(|f| matches!(&f.invert, Some((_, _, InvertValue::Failing(m))) if *m == marker))
+            .expect("the pending field");
+        slot.invert.as_mut().expect("inverted").2 = value;
     }
     Ok(())
 }
@@ -4845,6 +5206,34 @@ mod tests {
         assert!(doc.fields.iter().any(|f| f.name == "_field_names"));
         let e = parse_document(&m, "2", br#"{"s": {"input": "a", "weight": -1}}"#, &SEQ).unwrap_err();
         assert_eq!(e.reason, "[1:32] failed to parse: weight must be in the interval [0..2147483647], but was [-1]");
+    }
+
+    #[test]
+    fn completion_contexts_prefix_each_input() {
+        let m = mapping(json!({"properties": {
+            "color": {"type": "keyword"},
+            "s": {"type": "completion", "contexts": [{"name": "c", "type": "category", "path": "color"}, {"name": "t", "type": "category"}]}
+        }}));
+        // the path is read once the document is complete
+        let src = br#"{"s": {"input": "Ab", "weight": 3, "contexts": {"t": [7, true]}}, "color": "red"}"#;
+        let doc = parse_document(&m, "1", src, &SEQ).unwrap();
+        let s: Vec<&DocField> = doc.fields.iter().filter(|f| f.name == "s").collect();
+        assert_eq!(s.len(), 1);
+        let Some((_, _, InvertValue::Tokens { tokens, .. })) = &s[0].invert else { panic!("{:?}", s[0].invert) };
+        let mut terms: Vec<&[u8]> = tokens.iter().map(|t| &t.term[..]).collect();
+        terms.sort();
+        // type id, context, the context separator, the separator label
+        // before the first input token, then the input
+        assert_eq!(terms, vec![&b"\x00red\x1d\x1fab"[..], &b"\x017\x1d\x1fab"[..], &b"\x01true\x1d\x1fab"[..]]);
+        assert_eq!(tokens.iter().map(|t| t.position_increment).collect::<Vec<_>>(), vec![1, 0, 0]);
+        // ContextSuggestField.TYPE in the payload
+        assert_eq!(tokens[0].payload.as_deref(), Some(&[2, b'A', b'b', 4, 1][..]));
+        // no context: the field fails when indexed
+        let doc = parse_document(&m, "2", br#"{"s": "x"}"#, &SEQ).unwrap();
+        assert!(doc.fields.iter().any(|f| matches!(&f.invert,
+            Some((_, _, InvertValue::Failing(e))) if e == "Contexts are mandatory in context enabled completion field [s]")));
+        let e = parse_document(&m, "3", br#"{"s": {"input": "x", "contexts": {"x": "a"}}}"#, &SEQ).unwrap_err();
+        assert_eq!(e.reason, "[1:35] failed to parse: Unknown context name [x], must be one of [c, t]");
     }
 
     #[test]

@@ -1797,6 +1797,40 @@ impl Mapping {
         walk(self, &self.root)
     }
 
+    /// CompletionFieldMapper.doValidate: each geo context mapping's path
+    /// must be a mapped geo_point (GeoContextMapping.validateReferences,
+    /// an ElasticsearchParseException otherwise); the completion fields
+    /// walked as dimension_in_nested walks the fields.
+    pub fn geo_context_reference_error(&self) -> Option<String> {
+        fn check(m: &Mapping, f: &FieldMapping) -> Option<String> {
+            for sub in f.sub_fields() {
+                if let Some(e) = check(m, sub) {
+                    return Some(e);
+                }
+            }
+            let LeafKind::Completion(c) = &f.kind else { return None };
+            c.contexts.as_deref()?.iter().find_map(|ctx| {
+                let (completion::ContextKind::Geo { .. }, Some(path)) = (&ctx.kind, &ctx.path) else { return None };
+                match m.lookup(path) {
+                    None => Some(format!("field [{path}] referenced in context [{}] is not defined in the mapping", ctx.name)),
+                    Some(target) if target.kind.type_name() != "geo_point" => Some(format!(
+                        "field [{path}] referenced in context [{}] must be mapped to geo_point, found [{}]",
+                        ctx.name,
+                        target.kind.type_name()
+                    )),
+                    Some(_) => None,
+                }
+            })
+        }
+        fn walk(m: &Mapping, o: &ObjectMapping) -> Option<String> {
+            o.properties.values().find_map(|child| match child {
+                Mapper::Leaf(f) => check(m, f),
+                Mapper::Object(c) => walk(m, c),
+            })
+        }
+        walk(self, &self.root)
+    }
+
     /// MapperService.getEagerGlobalOrdinalsFields: the mapped fields,
     /// multi-fields included, with eager_global_ordinals (keyword, text and
     /// flattened fields), walked depth first in name order.
@@ -3715,6 +3749,29 @@ mod tests {
             LeafKind::Completion(c) => assert_eq!(c.analyzer_name(), "standard"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn completion_context_mappings() {
+        let m = Mapping::parse(&json!({"properties": {
+            "s": {"type": "completion", "contexts": {"name": 1, "type": "Category", "path": "p"}}
+        }}))
+        .unwrap();
+        let LeafKind::Completion(c) = &m.lookup("s").unwrap().kind else { panic!() };
+        let contexts = c.contexts.as_ref().unwrap();
+        assert_eq!((contexts[0].name.as_str(), contexts[0].path.as_deref()), ("1", Some("p")));
+        let reason = |contexts: serde_json::Value| {
+            Mapping::parse(&json!({"properties": {"s": {"type": "completion", "contexts": contexts}}})).unwrap_err().reason
+        };
+        assert_eq!(reason(json!([])), "Failed to parse mapping: expected at least one context mapping");
+        assert_eq!(reason(json!([{"type": "category"}])), "Failed to parse mapping: missing [name] in context mapping");
+        assert_eq!(reason(json!([{"name": "a", "type": "x"}])), "Failed to parse mapping: No context type for [x]");
+        assert_eq!(
+            reason(json!([{"name": "a", "type": "category", "z": 1}])),
+            "Failed to parse mapping: Mapping definition for [a] has unsupported parameters:  [z : 1]"
+        );
+        let many: Vec<_> = (0..11).map(|i| json!({"name": format!("c{i}"), "type": "category"})).collect();
+        assert_eq!(reason(json!(many)), "Failed to parse mapping: Limit of completion field contexts [10] has been exceeded");
     }
 
     #[test]

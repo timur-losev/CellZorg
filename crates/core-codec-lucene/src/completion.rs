@@ -3,7 +3,8 @@
 //   lucene/suggest/src/java/org/apache/lucene/search/suggest/document/: CompletionPostingsFormat,
 //   Completion104PostingsFormat, CompletionFieldsConsumer, CompletionFieldsProducer,
 //   CompletionsTermsReader, NRTSuggesterBuilder, NRTSuggester (load, encode, decode,
-//   PayLoadProcessor), SuggestField (buildSuggestPayload, the reserved characters)
+//   PayLoadProcessor), SuggestField (buildSuggestPayload, the reserved characters),
+//   ContextSuggestField (TYPE, validate), ContextQuery (addContext's check)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -46,6 +47,8 @@ pub const END_BYTE: u8 = 0x0;
 pub const PAYLOAD_SEP: u8 = SEP_LABEL;
 /// SuggestField.TYPE
 pub const SUGGEST_FIELD_TYPE: u8 = 0;
+/// ContextSuggestField.TYPE
+pub const CONTEXT_FIELD_TYPE: u8 = 1;
 
 pub type WeightPayloadOutputs = PairOutputs<PositiveIntOutputs, ByteSequenceOutputs>;
 
@@ -60,6 +63,15 @@ pub fn check_reserved(value: &str) -> std::result::Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// ContextSuggestField.validate (and ContextQuery.addContext's same
+/// check of a query context): the context separator is reserved.
+pub fn validate_context(context: &str) -> std::result::Result<(), String> {
+    match context.encode_utf16().position(|u| u == 0x1d) {
+        Some(i) => Err(format!("Illegal value [{context}] UTF-16 codepoint [0x1d] at position {i} is a reserved character")),
+        None => Ok(()),
+    }
 }
 
 /// SuggestField.buildSuggestPayload: the surface form, the weight + 1 and

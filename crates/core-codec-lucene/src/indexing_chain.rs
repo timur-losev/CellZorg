@@ -141,6 +141,10 @@ pub enum InvertValue {
         position_increment_gap: u32,
         offset_gap: u32,
     },
+    /// A value whose token stream fails when the field is inverted (such
+    /// as ContextSuggestField.wrapTokenStream's checks): the failure fails
+    /// the document.
+    Failing(String),
 }
 
 #[derive(Clone, Debug)]
@@ -1106,6 +1110,7 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
         }
     };
     match value {
+        InvertValue::Failing(e) => return Err(e.clone()),
         InvertValue::Term(term) => {
             if opts >= IndexOptions::DocsAndFreqsAndPositions {
                 return Err(format!(

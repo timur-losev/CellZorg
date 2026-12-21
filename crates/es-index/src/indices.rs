@@ -2690,12 +2690,15 @@ fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
 
 /// DocumentMapper.validate's walk of the field mappers (Mapping.validate:
 /// FieldMapper.doValidate): a time series dimension inside a nested object
-/// is refused.
+/// is refused, as is a geo context whose path is not a geo_point.
 pub(crate) fn check_field_mappers(mapping: &Mapping) -> Result<(), EsException> {
     // Mapping.validate: the metadata mappers', then the fields'
     crate::time_series::validate_timestamp_field(mapping)?;
-    match mapping.dimension_in_nested() {
-        Some(message) => Err(EsException::illegal_argument(message)),
+    if let Some(message) = mapping.dimension_in_nested() {
+        return Err(EsException::illegal_argument(message));
+    }
+    match mapping.geo_context_reference_error() {
+        Some(message) => Err(EsException::new("parse_exception", message, 400)),
         None => Ok(()),
     }
 }

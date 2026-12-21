@@ -6,10 +6,13 @@
 //   server/src/main/java/org/elasticsearch/common/geo/GenericPointParser.java
 //   server/src/main/java/org/elasticsearch/common/geo/GeoPoint.java
 //     (resetFromString, resetFromCoordinates, resetFromWKT, resetFromGeoHash, assertZValue, toString)
-//   server/src/main/java/org/elasticsearch/common/geo/GeoUtils.java (normalizePoint, centeredModulus)
+//   server/src/main/java/org/elasticsearch/common/geo/GeoUtils.java (normalizePoint, centeredModulus,
+//     geoHashCellWidth, geoHashCellHeight, geoHashCellSize, geoHashLevelsForPrecision)
+//   server/src/main/java/org/elasticsearch/common/unit/DistanceUnit.java (parse, Distance.parseDistance)
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (GeoPointParser.validate)
-//   libs/geo/src/main/java/org/elasticsearch/geometry/utils/Geohash.java (mortonEncode, decode*)
-//   libs/geo/src/main/java/org/elasticsearch/geometry/utils/BitUtil.java (deinterleave, flipFlop)
+//   libs/geo/src/main/java/org/elasticsearch/geometry/utils/Geohash.java (mortonEncode, decode*,
+//     stringEncode, encodeLatLon, encodeLatitude, encodeLongitude, addNeighbors, getNeighbor)
+//   libs/geo/src/main/java/org/elasticsearch/geometry/utils/BitUtil.java (interleave, deinterleave, flipFlop)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/WellKnownText.java (fromWKT parsing)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/{GeographyValidator,GeometryValidator}.java
 //   libs/geo/src/main/java/org/elasticsearch/geometry/{Point,Line,LinearRing,Polygon,GeometryCollection,
@@ -231,8 +234,8 @@ const LON_SCALE: f64 = (1u64 << 31) as f64 / 360.0;
 /// (BITS << 1) - (PRECISION * 5)
 const MORTON_OFFSET: u32 = 64 - 60;
 
-/// GeoPoint.resetFromGeoHash(String)
-fn reset_from_geohash(geohash: &str) -> Result<GeoPoint, DocError> {
+/// GeoPoint.fromGeohash / resetFromGeoHash(String)
+pub fn reset_from_geohash(geohash: &str) -> Result<GeoPoint, DocError> {
     let hash = morton_encode(geohash).map_err(|m| with_cause(parse_exception(m.clone()), DocError::iae(m)))?;
     Ok(GeoPoint { lat: decode_latitude(hash), lon: decode_longitude(hash) })
 }
@@ -263,6 +266,189 @@ fn decode_longitude(hash: i64) -> f64 {
 
 fn decode_latitude(hash: i64) -> f64 {
     deinterleave(((hash as u64) >> 1) as i64) as f64 / LAT_SCALE - 90.0
+}
+
+/// Geohash.PRECISION
+pub const GEOHASH_PRECISION: i32 = 12;
+
+/// Geohash.encodeLatitude
+fn encode_latitude(latitude: f64) -> i32 {
+    // the maximum possible value cannot be encoded without overflow
+    let latitude = if latitude == 90.0 { next_down(latitude) } else { latitude };
+    (latitude / (180.0 / (1u64 << 32) as f64)).floor() as i32
+}
+
+/// Geohash.encodeLongitude
+fn encode_longitude(longitude: f64) -> i32 {
+    let longitude = if longitude == 180.0 { next_down(longitude) } else { longitude };
+    (longitude / (360.0 / (1u64 << 32) as f64)).floor() as i32
+}
+
+/// Math.nextDown of a positive finite value
+fn next_down(v: f64) -> f64 {
+    f64::from_bits(v.to_bits() - 1)
+}
+
+/// BitUtil.interleave: `even`'s bits at the even positions, `odd`'s at
+/// the odd ones.
+fn interleave(even: i32, odd: i32) -> u64 {
+    let spread = |v: i32| {
+        let mut v = v as u32 as u64;
+        v = (v | (v << 16)) & 0x0000_FFFF_0000_FFFF;
+        v = (v | (v << 8)) & 0x00FF_00FF_00FF_00FF;
+        v = (v | (v << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+        v = (v | (v << 2)) & 0x3333_3333_3333_3333;
+        (v | (v << 1)) & 0x5555_5555_5555_5555
+    };
+    spread(even) | (spread(odd) << 1)
+}
+
+/// Geohash.stringEncode(lon, lat, level): the interleaved encoding (each
+/// value's sign bit flipped) shifted to the level, five bits a character.
+/// The shifts are Java's (the distance taken modulo 64), as is the level's
+/// four-bit field.
+pub fn string_encode(lon: f64, lat: f64, level: i32) -> String {
+    let lat_enc = encode_latitude(lat) ^ i32::MIN;
+    let lon_enc = encode_longitude(lon) ^ i32::MIN;
+    let mut interleaved = interleave(lat_enc, lon_enc) >> 2;
+    let shift = (GEOHASH_PRECISION - level) * 5 + (MORTON_OFFSET as i32 - 2);
+    interleaved = interleaved.wrapping_shr(shift as u32);
+    let geohash = (interleaved << 4) | level as u64;
+    // stringEncode(long): the level's characters, the last from the
+    // lowest bits
+    let level = (geohash & 15) as usize;
+    let mut bits = geohash >> 4;
+    let mut chars = vec![b'0'; level];
+    for c in chars.iter_mut().rev() {
+        *c = BASE_32[(bits & 31) as usize];
+        bits >>= 5;
+    }
+    String::from_utf8(chars).expect("base 32 characters")
+}
+
+/// Geohash.encodeBase32: the character at a grid coordinate
+fn encode_base32(x: i32, y: i32) -> u8 {
+    BASE_32[(((x & 1) + ((y & 1) * 2) + ((x & 2) * 2) + ((y & 2) * 4) + ((x & 4) * 4)) % 32) as usize]
+}
+
+/// Geohash.getNeighbor: the cell `dx`, `dy` away at `level` (None past a
+/// pole).
+fn neighbor(geohash: &str, level: usize, dx: i32, dy: i32) -> Option<String> {
+    let bytes = geohash.as_bytes();
+    let cell = BASE_32.iter().position(|&c| c == bytes[level - 1]).map_or(-1, |p| p as i32);
+    let x0 = cell & 1;
+    let y0 = cell & 2;
+    let x1 = cell & 4;
+    let y1 = cell & 8;
+    let x2 = cell & 16;
+    let x = x0 + (x1 / 2) + (x2 / 4);
+    let y = (y0 / 2) + (y1 / 4);
+    if level == 1 {
+        if (dy < 0 && y == 0) || (dy > 0 && y == 3) {
+            None
+        } else {
+            Some((encode_base32(x + dx, y + dy) as char).to_string())
+        }
+    } else {
+        let nx = if level % 2 == 1 { x + dx } else { x + dy };
+        let ny = if level % 2 == 1 { y + dy } else { y + dx };
+        if (0..=7).contains(&nx) && (0..=3).contains(&ny) {
+            Some(format!("{}{}", &geohash[..level - 1], encode_base32(nx, ny) as char))
+        } else {
+            neighbor(geohash, level - 1, dx, dy).map(|n| format!("{n}{}", encode_base32(nx, ny) as char))
+        }
+    }
+}
+
+/// Geohash.addNeighbors: the cells around `geohash` at its level, in
+/// Elasticsearch's order (north row, then west and east, then the south
+/// row; a row past a pole left out).
+pub fn neighbors(geohash: &str) -> Vec<String> {
+    let level = geohash.len();
+    let mut out = Vec::with_capacity(8);
+    let south = neighbor(geohash, level, 0, -1);
+    let north = neighbor(geohash, level, 0, 1);
+    let mut add = |n: Option<String>| out.push(n.expect("an east or west neighbour"));
+    if let Some(north) = &north {
+        add(neighbor(north, level, -1, 0));
+        add(Some(north.clone()));
+        add(neighbor(north, level, 1, 0));
+    }
+    add(neighbor(geohash, level, -1, 0));
+    add(neighbor(geohash, level, 1, 0));
+    if let Some(south) = &south {
+        add(neighbor(south, level, -1, 0));
+        add(Some(south.clone()));
+        add(neighbor(south, level, 1, 0));
+    }
+    out
+}
+
+/// GeoPoint.resetFromEncoded(long).geohash(): a LatLonDocValuesField's
+/// value as a full-precision geohash.
+pub fn geohash_of_encoded(encoded: i64) -> String {
+    let lat = core_codec_lucene::geo_encoding::decode_latitude((encoded as u64 >> 32) as i32);
+    let lon = core_codec_lucene::geo_encoding::decode_longitude(encoded as i32);
+    string_encode(lon, lat, GEOHASH_PRECISION)
+}
+
+/// GeoUtils.EARTH_EQUATOR and EARTH_POLAR_DISTANCE (WGS 84, meters)
+const EARTH_EQUATOR: f64 = 2.0 * std::f64::consts::PI * 6378137.0;
+const EARTH_POLAR_DISTANCE: f64 = std::f64::consts::PI * 6356752.314245;
+
+/// GeoUtils.geoHashCellSize: the cell's diagonal at `level`, in meters
+pub fn geohash_cell_size(level: i32) -> f64 {
+    let width = EARTH_EQUATOR / (1i64 << ((((level + 1) / 2) * 3) + ((level / 2) * 2))) as f64;
+    let height = EARTH_POLAR_DISTANCE / (1i64 << ((((level + 1) / 2) * 2) + ((level / 2) * 3))) as f64;
+    (width * width + height * height).sqrt()
+}
+
+/// GeoUtils.geoHashLevelsForPrecision(double): the levels whose cells do
+/// not exceed `meters` across (24 for 0).
+pub fn geohash_levels_for_precision(meters: f64) -> i32 {
+    if meters == 0.0 {
+        return 24;
+    }
+    let ratio = 1.0 + (EARTH_POLAR_DISTANCE / EARTH_EQUATOR);
+    let width = ((meters * meters) / (ratio * ratio)).sqrt();
+    let part = (EARTH_EQUATOR / width).ceil();
+    if part == 1.0 {
+        return 1;
+    }
+    let bits = (part.ln() / 2f64.ln()).ceil().round() as i32;
+    let full = bits / 5;
+    let left = bits - full * 5;
+    let even = full + i32::from(left > 0);
+    let odd = full + i32::from(left > 3);
+    even + odd
+}
+
+/// DistanceUnit.parse(distance, default unit, METERS): the first unit
+/// whose name ends the text (in the enum's order), the rest a double
+/// (Double.parseDouble, whose failure is returned).
+pub fn parse_distance_meters(distance: &str) -> Result<f64, crate::java_fmt::JavaNumberError> {
+    const UNITS: &[(f64, &[&str])] = &[
+        (0.0254, &["in", "inch"]),
+        (0.9144, &["yd", "yards"]),
+        (0.3048, &["ft", "feet"]),
+        (1000.0, &["km", "kilometers"]),
+        (1852.0, &["NM", "nmi", "nauticalmiles"]),
+        (0.001, &["mm", "millimeters"]),
+        (0.01, &["cm", "centimeters"]),
+        (1609.344, &["mi", "miles"]),
+        (1.0, &["m", "meters"]),
+    ];
+    let parse = crate::java_fmt::java_parse_double;
+    for (meters, names) in UNITS {
+        for name in *names {
+            if let Some(value) = distance.strip_suffix(name) {
+                let v = parse(value)?;
+                // DistanceUnit.convert: unchanged from meters to meters
+                return Ok(if *meters == 1.0 { v } else { v * meters / 1.0 });
+            }
+        }
+    }
+    parse(distance)
 }
 
 /// BitUtil.deinterleave: the even bits of a bit-interleaved value.

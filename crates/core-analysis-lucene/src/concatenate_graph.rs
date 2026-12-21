@@ -2,6 +2,8 @@
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/miscellaneous/ConcatenateGraphFilter.java
 //   lucene/core/src/java/org/apache/lucene/analysis/TokenStreamToAutomaton.java
+//   lucene/suggest/src/java/org/apache/lucene/search/suggest/document/ContextSuggestField.java
+//     (CONTEXT_SEPARATOR, PrefixTokenFilter)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -65,10 +67,54 @@ pub fn concatenate(analyzed: &Analyzed, preserve_sep: bool, preserve_position_in
     Ok(Some(out))
 }
 
+/// ContextSuggestField.CONTEXT_SEPARATOR
+pub const CONTEXT_SEPARATOR: char = '\u{1d}';
+
+/// ContextSuggestField.wrapTokenStream under the ConcatenateGraphFilter:
+/// PrefixTokenFilter puts each context, followed by the separator, as a
+/// token stacked at the first position before the input's tokens; the
+/// filter emits one string per context, the context's token followed by
+/// the input's (in the order the contexts are given; each string is a
+/// term of its own).
+pub fn concatenate_with_contexts<'a>(
+    contexts: impl IntoIterator<Item = &'a str>,
+    analyzed: &Analyzed,
+    preserve_sep: bool,
+    preserve_position_increments: bool,
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    for context in contexts {
+        let mut stream = analyzed.clone();
+        stream.tokens.insert(
+            0,
+            crate::standard::Token {
+                term: format!("{context}{CONTEXT_SEPARATOR}"),
+                start_offset: 0,
+                end_offset: 0,
+                position_increment: 1,
+                position_length: 1,
+                token_type: crate::standard::TokenType::Alphanum,
+                keyword: false,
+            },
+        );
+        out.push(concatenate(&stream, preserve_sep, preserve_position_increments)?.expect("the context's token"));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::standard::{Token, TokenType};
+
+    #[test]
+    fn contexts_prefix_the_input() {
+        let a = analyzed(&[("a", 1), ("b", 1)], 0);
+        let got = concatenate_with_contexts(["\u{0}red", "\u{0}x"], &a, true, true).unwrap();
+        assert_eq!(got, vec![b"\x00red\x1d\x1fa\x1fb".to_vec(), b"\x00x\x1d\x1fa\x1fb".to_vec()]);
+        let empty = analyzed(&[], 0);
+        assert_eq!(concatenate_with_contexts(["c"], &empty, true, true).unwrap(), vec![b"c\x1d".to_vec()]);
+    }
 
     fn analyzed(tokens: &[(&str, u32)], final_inc: u32) -> Analyzed {
         Analyzed {

@@ -267,6 +267,9 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::new("preserve_separators", Equal, c.preserve_separators.to_string()),
             Param::new("preserve_position_increments", Equal, c.preserve_position_increments.to_string()),
             Param::updateable("max_input_length"),
+            // ContextMappings.equals (each mapping's type, name and
+            // path), printed by Objects::toString
+            Param { name: "contexts", rule: Equal, key: format!("{:?}", c.contexts), shown: c.contexts_conflict_text() },
             Param::updateable("meta"),
         ],
         // FlattenedFieldMapper.Builder: Parameter.docValuesParam is a plain

@@ -3,7 +3,8 @@
 //   lucene/suggest/src/java/org/apache/lucene/search/suggest/document/: NRTSuggester (lookup,
 //   ScoringPathComparator, getMaxTopNSearcherQueueSize), CompletionScorer (accept, score),
 //   TopSuggestDocsCollector, SuggestScoreDocPriorityQueue, FuzzyCompletionQuery (automaton, boost),
-//   RegexCompletionQuery; lucene/suggest/.../analyzing/FSTUtil.java (intersectPrefixPaths);
+//   RegexCompletionQuery, ContextQuery (createWeight, toContextAutomaton, ContextCompletionWeight);
+//   lucene/suggest/.../analyzing/FSTUtil.java (intersectPrefixPaths);
 //   lucene/core/src/java/org/apache/lucene/util/fst/Util.java (TopNSearcher, FSTPath);
 //   lucene/suggest/.../Lookup.java (CHARSEQUENCE_COMPARATOR)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
@@ -20,7 +21,7 @@
 // of paths keeps its comparator semantics (an equal path is not added).
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::automaton::{self, Automaton, AutomatonError};
@@ -200,6 +201,8 @@ struct FstPath {
     output: Out,
     input: Vec<i32>,
     boost: f32,
+    /// the context the path's prefix matched (ContextQuery), if any
+    context: Option<Rc<str>>,
     /// the length of the surface form in the output, once seen (-1 before)
     payload: i32,
 }
@@ -269,13 +272,29 @@ fn key(p: &FstPath) -> PathKey {
 #[derive(Debug, PartialEq, Eq)]
 pub struct CollectionTerminated;
 
-/// A suggestion: the document (doc base included), its surface form and
-/// score (TopSuggestDocs.SuggestScoreDoc).
+/// A suggestion: the document (doc base included), its surface form, the
+/// context its path matched (ContextQuery), and its score
+/// (TopSuggestDocs.SuggestScoreDoc).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SuggestScoreDoc {
     pub doc: i32,
     pub key: String,
+    pub context: Option<String>,
     pub score: f32,
+}
+
+/// What a subclass overriding TopSuggestDocsCollector.collect decides:
+/// whether a suggestion of the document (doc base included) goes on to
+/// the queue. Every suggestion the lookup accepts is shown to it first.
+pub trait CollectHook {
+    fn collect(&mut self, doc: i32, key: &str, context: Option<&str>, score: f32) -> bool;
+}
+
+/// The collector itself: every suggestion goes to the queue.
+impl CollectHook for () {
+    fn collect(&mut self, _doc: i32, _key: &str, _context: Option<&str>, _score: f32) -> bool {
+        true
+    }
 }
 
 /// Lookup.CHARSEQUENCE_COMPARATOR: char by char (UTF-16 units)
@@ -292,23 +311,28 @@ fn suggest_less_than(a: &SuggestScoreDoc, b: &SuggestScoreDoc) -> bool {
     a.score < b.score
 }
 
-/// TopSuggestDocsCollector (with Elasticsearch's TopSuggestGroupDocsCollector
-/// on top when `group_docs`: a document is collected once, with its first
-/// suggestion).
-pub struct TopSuggestDocsCollector {
+/// TopSuggestDocsCollector, its collect overridable through the hook
+/// (JVM artifact: subclassing, replaced by a hook the collector owns).
+pub struct TopSuggestDocsCollector<H: CollectHook = ()> {
     num: usize,
     /// SuggestScoreDocPriorityQueue: a heap whose top is its least element
     heap: Vec<SuggestScoreDoc>,
     seen_surface_forms: Option<HashSet<String>>,
     pending: Vec<SuggestScoreDoc>,
     doc_base: i32,
-    group_docs: bool,
-    seen_docs: HashSet<i32>,
+    hook: H,
 }
 
 impl TopSuggestDocsCollector {
     /// `num` > 0
-    pub fn new(num: usize, skip_duplicates: bool, group_docs: bool) -> Self {
+    pub fn new(num: usize, skip_duplicates: bool) -> Self {
+        TopSuggestDocsCollector::with_hook(num, skip_duplicates, ())
+    }
+}
+
+impl<H: CollectHook> TopSuggestDocsCollector<H> {
+    /// `num` > 0
+    pub fn with_hook(num: usize, skip_duplicates: bool, hook: H) -> Self {
         assert!(num > 0, "'num' must be > 0");
         TopSuggestDocsCollector {
             num,
@@ -316,9 +340,12 @@ impl TopSuggestDocsCollector {
             seen_surface_forms: skip_duplicates.then(HashSet::new),
             pending: Vec::new(),
             doc_base: 0,
-            group_docs,
-            seen_docs: HashSet::new(),
+            hook,
         }
+    }
+
+    pub fn hook(&self) -> &H {
+        &self.hook
     }
 
     fn skip_duplicates(&self) -> bool {
@@ -330,15 +357,14 @@ impl TopSuggestDocsCollector {
         self.doc_base = doc_base;
     }
 
-    /// collect: TopSuggestGroupDocsCollector's first suggestion of a
-    /// document, then insertWithOverflow; a suggestion the full queue
-    /// rejects ends the segment's collection
-    fn collect(&mut self, doc: i32, key: String, score: f32) -> std::result::Result<(), CollectionTerminated> {
+    /// collect: what the hook lets through, then insertWithOverflow; a
+    /// suggestion the full queue rejects ends the segment's collection
+    fn collect(&mut self, doc: i32, key: String, context: Option<&str>, score: f32) -> std::result::Result<(), CollectionTerminated> {
         let global = doc + self.doc_base;
-        if self.group_docs && !self.seen_docs.insert(global) {
+        if !self.hook.collect(global, &key, context, score) {
             return Ok(());
         }
-        let current = SuggestScoreDoc { doc: global, key, score };
+        let current = SuggestScoreDoc { doc: global, key, context: context.map(str::to_string), score };
         if self.heap.len() < self.num {
             self.heap_push(current);
             return Ok(());
@@ -409,7 +435,7 @@ impl TopSuggestDocsCollector {
 
     /// get: the best suggestions, a surface form once with duplicates
     /// skipped
-    pub fn get(mut self) -> Vec<SuggestScoreDoc> {
+    pub fn get(&mut self) -> Vec<SuggestScoreDoc> {
         if self.skip_duplicates() {
             let mut pending = std::mem::take(&mut self.pending);
             pending.sort_by(|a, b| {
@@ -434,29 +460,118 @@ impl TopSuggestDocsCollector {
     }
 }
 
-/// How a query scores its matches (CompletionWeight.setNextMatch / boost).
+/// How a query scores its matches (CompletionWeight.setNextMatch / boost
+/// / context).
 pub enum CompletionWeight {
     /// PrefixCompletionQuery, RegexCompletionQuery: no boost
     Plain,
     /// FuzzyCompletionQuery: the boost is the longest common prefix of the
     /// matched path and an analyzed form of the query
     Fuzzy { refs: Vec<Vec<i32>> },
+    /// ContextQuery's ContextCompletionWeight: the boost of the longest
+    /// query context the path starts with (0 without one) plus the inner
+    /// query's over the rest of the path, after the context separator
+    /// (and the separator label after it)
+    Context {
+        /// each query context's bytes and boost
+        boosts: HashMap<Vec<i32>, f32>,
+        /// their distinct lengths, longest first
+        lengths: Vec<usize>,
+        inner: Box<CompletionWeight>,
+    },
 }
 
+/// ContextSuggestField.CONTEXT_SEPARATOR
+pub const CONTEXT_SEPARATOR: i32 = 0x1d;
+/// ConcatenateGraphFilter.SEP_LABEL
+const SEP_LABEL: i32 = 0x1f;
+
 impl CompletionWeight {
-    fn boost_for(&self, path_prefix: &[i32]) -> f32 {
+    /// setNextMatch, then boost() and context()
+    fn set_next_match(&self, path_prefix: &[i32]) -> (f32, Option<Rc<str>>) {
         match self {
-            CompletionWeight::Plain => 0.0,
+            CompletionWeight::Plain => (0.0, None),
             CompletionWeight::Fuzzy { refs } => {
                 let mut max_count = 0;
                 for r in refs {
                     let count = r.iter().zip(path_prefix).take_while(|(a, b)| a == b).count();
                     max_count = max_count.max(count);
                 }
-                max_count as f32
+                (max_count as f32, None)
+            }
+            CompletionWeight::Context { boosts, lengths, inner } => {
+                let (boost, offset) = lengths
+                    .iter()
+                    .filter(|&&len| len <= path_prefix.len())
+                    .find_map(|&len| boosts.get(&path_prefix[..len]).map(|&b| (b, len)))
+                    .unwrap_or((0.0, 0));
+                // setInnerWeight: the context up to the separator, the rest
+                // to the inner weight (a path without the separator leaves
+                // the weight as it was: none here reach it)
+                let Some(i) = path_prefix[offset..].iter().position(|&l| l == CONTEXT_SEPARATOR).map(|i| i + offset) else {
+                    return (boost, None);
+                };
+                let context = (i > 0).then(|| {
+                    let bytes: Vec<u8> = path_prefix[..i].iter().map(|&l| l as u8).collect();
+                    Rc::from(String::from_utf8_lossy(&bytes).as_ref())
+                });
+                let mut rest = i + 1;
+                if path_prefix.get(rest) == Some(&SEP_LABEL) {
+                    rest += 1;
+                }
+                let (inner_boost, _) = inner.set_next_match(&path_prefix[rest.min(path_prefix.len())..]);
+                (boost + inner_boost, context)
             }
         }
     }
+}
+
+/// ContextQuery.createWeight over an inner query's automaton and weight,
+/// with the query contexts (bytes, boost, exact) added in order (a context
+/// added again replaces the first): the union of each context (followed by
+/// any string unless exact) and the context separator, an optional
+/// separator label, then the inner automaton, determinized. An inner
+/// automaton that accepts nothing makes a weight that matches nothing.
+pub fn context_query(
+    inner_automaton: Automaton,
+    inner: CompletionWeight,
+    contexts: &[(Vec<u8>, f32, bool)],
+) -> std::result::Result<(Automaton, CompletionWeight), AutomatonError> {
+    if automaton::is_empty(&inner_automaton) {
+        return Ok((automaton::make_empty(), CompletionWeight::Plain));
+    }
+    let mut by_bytes: Vec<(Vec<i32>, f32, bool)> = Vec::with_capacity(contexts.len());
+    for (bytes, boost, exact) in contexts {
+        let key: Vec<i32> = bytes.iter().map(|&b| b as i32).collect();
+        match by_bytes.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(slot) => *slot = (key, *boost, *exact),
+            None => by_bytes.push((key, *boost, *exact)),
+        }
+    }
+    let sep = automaton::make_char(CONTEXT_SEPARATOR);
+    let match_all = automaton::repeat(automaton::make_any_string());
+    let context_automaton = if by_bytes.is_empty() {
+        automaton::concatenate(&[&match_all, &sep])?
+    } else {
+        let mut list = Vec::with_capacity(by_bytes.len());
+        for (key, _, exact) in &by_bytes {
+            let string = automaton::make_string(key);
+            list.push(if *exact {
+                automaton::concatenate(&[&string, &sep])?
+            } else {
+                automaton::concatenate(&[&string, &match_all, &sep])?
+            });
+        }
+        automaton::union(&list.iter().collect::<Vec<_>>())?
+    };
+    let optional_sep_label = automaton::optional(automaton::make_char(SEP_LABEL));
+    let a = automaton::concatenate(&[&context_automaton, &optional_sep_label, &inner_automaton])?;
+    let a = automaton::determinize(a, automaton::DEFAULT_DETERMINIZE_WORK_LIMIT)?;
+    let mut lengths: Vec<usize> = by_bytes.iter().map(|(k, _, _)| k.len()).collect();
+    lengths.sort_unstable_by(|a, b| b.cmp(a));
+    lengths.dedup();
+    let boosts = by_bytes.into_iter().map(|(k, b, _)| (k, b)).collect();
+    Ok((a, CompletionWeight::Context { boosts, lengths, inner: Box::new(inner) }))
 }
 
 /// One segment's leaf as the lookup reads it.
@@ -469,11 +584,11 @@ pub struct LeafSuggest<'a> {
 }
 
 /// NRTSuggester.lookup over one segment, collecting into `collector`.
-pub fn lookup(
+pub fn lookup<H: CollectHook>(
     leaf: &LeafSuggest,
     automaton: &Automaton,
     weight: &CompletionWeight,
-    collector: &mut TopSuggestDocsCollector,
+    collector: &mut TopSuggestDocsCollector<H>,
 ) -> Result<std::result::Result<(), CollectionTerminated>> {
     // calculateLiveDocRatio
     if leaf.num_docs <= 0 {
@@ -490,14 +605,14 @@ pub fn lookup(
     let payload_sep = leaf.suggester.payload_sep as u8;
     let mut searcher = TopNSearcher { fst, top_n, max_queue_depth: queue_size, queue: Some(BTreeMap::new()), scratch: None };
     for path in &prefix_paths {
-        let boost = weight.boost_for(&path.input);
+        let (boost, context) = weight.set_next_match(&path.input);
         let mut payload = -1;
         if collector.skip_duplicates() {
             if let Some(j) = path.output.1.iter().position(|&b| b == payload_sep) {
                 payload = j as i32;
             }
         }
-        searcher.add_start_paths(&path.arc, path.output.clone(), &path.input, boost, payload, collector, payload_sep)?;
+        searcher.add_start_paths(&path.arc, path.output.clone(), &path.input, boost, context, payload, collector, payload_sep)?;
     }
     searcher.search(collector, leaf.live_docs, payload_sep)
 }
@@ -513,7 +628,7 @@ struct TopNSearcher<'a> {
 
 /// NRTSuggester's acceptPartialPath: with duplicates skipped, a path
 /// whose surface form is complete and already collected is dropped.
-fn accept_partial_path(path: &mut FstPath, collector: &TopSuggestDocsCollector, payload_sep: u8) -> bool {
+fn accept_partial_path<H: CollectHook>(path: &mut FstPath, collector: &TopSuggestDocsCollector<H>, payload_sep: u8) -> bool {
     let Some(seen) = &collector.seen_surface_forms else {
         return true;
     };
@@ -536,7 +651,7 @@ fn accept_partial_path(path: &mut FstPath, collector: &TopSuggestDocsCollector, 
 impl TopNSearcher<'_> {
     /// Util.TopNSearcher.addIfCompetitive: compared as the path stands
     /// before the arc (its parent's output and input)
-    fn add_if_competitive(&mut self, path: &FstPath, collector: &TopSuggestDocsCollector, payload_sep: u8) {
+    fn add_if_competitive<H: CollectHook>(&mut self, path: &FstPath, collector: &TopSuggestDocsCollector<H>, payload_sep: u8) {
         let queue = self.queue.as_mut().expect("a queue");
         let output = add(&path.output, path.arc.output());
         if queue.len() == self.max_queue_depth {
@@ -555,7 +670,8 @@ impl TopNSearcher<'_> {
         }
         let mut input = path.input.clone();
         input.push(path.arc.label());
-        let mut new_path = FstPath { arc: path.arc.clone(), output, input, boost: path.boost, payload: path.payload };
+        let mut new_path =
+            FstPath { arc: path.arc.clone(), output, input, boost: path.boost, context: path.context.clone(), payload: path.payload };
         if accept_partial_path(&mut new_path, collector, payload_sep) {
             // TreeSet.add: an equal path is not added
             queue.entry(key(&new_path)).or_insert(new_path);
@@ -565,17 +681,19 @@ impl TopNSearcher<'_> {
         }
     }
 
-    fn add_start_paths(
+    fn add_start_paths<H: CollectHook>(
         &mut self,
         node: &Arc,
         start_output: Out,
         input: &[i32],
         boost: f32,
+        context: Option<Rc<str>>,
         payload: i32,
-        collector: &TopSuggestDocsCollector,
+        collector: &TopSuggestDocsCollector<H>,
         payload_sep: u8,
     ) -> Result<()> {
-        let mut path = FstPath { arc: self.fst.first_target_arc(node)?, output: start_output, input: input.to_vec(), boost, payload };
+        let mut path =
+            FstPath { arc: self.fst.first_target_arc(node)?, output: start_output, input: input.to_vec(), boost, context, payload };
         if path.arc.siblings.is_empty() {
             return Ok(());
         }
@@ -593,9 +711,9 @@ impl TopNSearcher<'_> {
     }
 
     /// Util.TopNSearcher.search with NRTSuggester's acceptResult
-    fn search(
+    fn search<H: CollectHook>(
         &mut self,
-        collector: &mut TopSuggestDocsCollector,
+        collector: &mut TopSuggestDocsCollector<H>,
         live_docs: Option<&[bool]>,
         payload_sep: u8,
     ) -> Result<std::result::Result<(), CollectionTerminated>> {
@@ -678,9 +796,9 @@ enum Accepted {
 
 /// NRTSuggester's acceptResult: the document after the surface form, if
 /// live; with duplicates skipped, a surface form once per segment.
-fn accept_result(
+fn accept_result<H: CollectHook>(
     path: &mut FstPath,
-    collector: &mut TopSuggestDocsCollector,
+    collector: &mut TopSuggestDocsCollector<H>,
     live_docs: Option<&[bool]>,
     payload_sep: u8,
 ) -> Result<Accepted> {
@@ -702,7 +820,7 @@ fn accept_result(
         }
     }
     let score = completion_score(decode(path.output.0) as f32, path.boost);
-    Ok(match collector.collect(doc, surface, score) {
+    Ok(match collector.collect(doc, surface, path.context.as_deref(), score) {
         Ok(()) => Accepted::Yes,
         Err(CollectionTerminated) => Accepted::Terminated,
     })
@@ -788,7 +906,7 @@ mod tests {
 
     fn run(s: &Suggester, a: &Automaton, w: &CompletionWeight, num: usize, skip: bool) -> Vec<(i32, String, f32)> {
         let leaf = LeafSuggest { suggester: s, live_docs: None, num_docs: 10, max_doc: 10 };
-        let mut c = TopSuggestDocsCollector::new(num, skip, true);
+        let mut c = TopSuggestDocsCollector::new(num, skip);
         let _ = lookup(&leaf, a, w, &mut c).unwrap();
         c.finish_leaf();
         c.get().into_iter().map(|d| (d.doc, d.key, d.score)).collect()
@@ -815,14 +933,50 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_are_skipped_and_documents_collected_once() {
+    fn duplicates_are_skipped_and_the_hook_decides() {
         let s = suggester(&[(b"abc", "abc", 5, 0), (b"abc", "abc", 4, 1), (b"abd", "abd", 3, 2), (b"abe", "abd", 2, 0)]);
         let a = prefix_automaton(Some(b"ab"));
         let plain = run(&s, &a, &CompletionWeight::Plain, 5, false);
-        // doc 0's second suggestion is not collected (grouped by doc)
-        assert_eq!(plain.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), vec![(0, 5.0), (1, 4.0), (2, 3.0)]);
+        assert_eq!(plain.iter().map(|d| (d.0, d.2)).collect::<Vec<_>>(), vec![(0, 5.0), (1, 4.0), (2, 3.0), (0, 2.0)]);
         let skip = run(&s, &a, &CompletionWeight::Plain, 5, true);
         assert_eq!(skip.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), vec!["abc", "abd"]);
+        // a hook sees every accepted suggestion and keeps what it refuses
+        // from the queue
+        struct NotDoc1(Vec<i32>);
+        impl CollectHook for NotDoc1 {
+            fn collect(&mut self, doc: i32, _key: &str, _context: Option<&str>, _score: f32) -> bool {
+                self.0.push(doc);
+                doc != 1
+            }
+        }
+        let leaf = LeafSuggest { suggester: &s, live_docs: None, num_docs: 10, max_doc: 10 };
+        let mut c = TopSuggestDocsCollector::with_hook(5, false, NotDoc1(Vec::new()));
+        let _ = lookup(&leaf, &a, &CompletionWeight::Plain, &mut c).unwrap();
+        c.finish_leaf();
+        assert_eq!(c.get().iter().map(|d| d.doc).collect::<Vec<_>>(), vec![0, 2, 0]);
+        assert_eq!(c.hook().0, vec![0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn context_weight_boosts_by_the_longest_context() {
+        let prefix_query = prefix_automaton(Some(b"ab"));
+        let (a, w) = context_query(
+            prefix_query,
+            CompletionWeight::Plain,
+            &[(b"\x00re".to_vec(), 2.0, false), (b"\x00red".to_vec(), 5.0, true), (b"\x00re".to_vec(), 3.0, false)],
+        )
+        .unwrap();
+        let path = |s: &[u8]| s.iter().map(|&b| b as i32).collect::<Vec<_>>();
+        assert!(a.run(path(b"\x00red\x1d\x1fab").into_iter()));
+        assert!(a.run(path(b"\x00rex\x1dab").into_iter()));
+        assert!(!a.run(path(b"\x00blue\x1dab").into_iter()));
+        // the longest query context the path starts with; the context up
+        // to the separator
+        let (boost, context) = w.set_next_match(&path(b"\x00red\x1d\x1fab"));
+        assert_eq!((boost, context.as_deref()), (5.0, Some("\u{0}red")));
+        // the prefix context added again replaces the first one's boost
+        let (boost, context) = w.set_next_match(&path(b"\x00rex\x1dab"));
+        assert_eq!((boost, context.as_deref()), (3.0, Some("\u{0}rex")));
     }
 
     #[test]
