@@ -5,7 +5,8 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   search/fetch/subphase/highlight/AbstractHighlighterBuilder.java,
 //   HighlightBuilder.java, SearchHighlightContext.java, HighlightPhase.java,
-//   DefaultHighlighter.java, HighlightUtils.java, HighlightField.java;
+//   DefaultHighlighter.java, HighlightUtils.java, HighlightField.java,
+//   PlainHighlighter.java, CustomQueryScorer.java;
 //   lucene/search/uhighlight/CustomUnifiedHighlighter.java,
 //   CustomFieldHighlighter.java, CustomPassageFormatter.java,
 //   BoundedBreakIteratorScanner.java, LimitedOffsetsEnum.java,
