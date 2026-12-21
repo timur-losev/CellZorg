@@ -249,6 +249,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | completion context mappings (fc58f14) | 1686 (65.0%): no regressions, 6 new passes (suggest/30_context: category, path, geo, multi contexts, duplicates, skip_duplicates); completion-contexts.json 170 of 170 |
 | 2026-12-21 | typed_keys and the term suggester (7826873) | 1687 (65.0%): no regressions, 1 new pass (suggest/10_basic); typed-keys.json 27 of 27, term-suggest.json 81 of 81 |
 | 2026-12-21 | shingle token filter (ed6c987) | 1687 (65.0%): no regressions, no new passes (the shingle suites are in modules/analysis-common, outside this set); shingle.json 262 of 262 |
+| 2026-12-21 | phrase suggester, allow_partial_search_results (3da7555) | 1691 (65.2%): no regressions, 4 new passes (suggest/30_context, suggest/40_typed_keys, search/500_date_range's two bad-dates tests); phrase.json 218 of 218 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
