@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 5ac94fc (YAML run 121), with snapshots listed, created, deleted, cloned, their status read and restored with the global state in the blob store repository format.*
+*Last updated 2026-12-21, at commit b8453a1 (YAML run 122), with snapshots restored with the global state and the cluster reroute API.*
 
-*Since then: the cluster reroute API (345ab6d): the allocation commands explained or refused as Elasticsearch decides them over this node's routing.*
+*Since then: the desired balance API in progress.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,808 of 2,595 (69.7%)**, run on df6fc9c against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,814 of 2,595 (69.9%)**, run on 345ab6d against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 215,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -139,6 +139,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | restoring snapshots | 1804 (69.5%) |
 | 2026-12-21 | snapshot status and clone | 1808 (69.7%) |
 | 2026-12-21 | restoring the global state of snapshots | 1808 (69.7%) |
+| 2026-12-21 | the cluster reroute API | 1814 (69.9%) |
 
 ## Milestones
 
