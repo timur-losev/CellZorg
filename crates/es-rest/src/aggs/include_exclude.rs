@@ -327,14 +327,23 @@ pub(super) fn long_filter(
     Ok(LongFilter::Set { valids: set(&ie.include_values)?, invalids: set(&ie.exclude_values)? })
 }
 
-/// DocValueFormat.parseLong(value, false, null) of a long or date source:
-/// RAW Long.parseLong, else Double.parseDouble floored; a date the field's
+/// DocValueFormat.parseLong(value, false, null) of a long, boolean or date
+/// source: RAW Long.parseLong, else Double.parseDouble floored; BOOLEAN
+/// true or false; a date the field's
 /// date math parser in milliseconds (a date_nanos field's too: the
 /// aggregation's format has the resolution of the milliseconds it
 /// collects), "now" not served (Elasticsearch gives it no clock).
 pub(super) fn long_value(format: Format, text: &str) -> Result<i64, DslError> {
     match format {
         Format::Date(f) => crate::dsl::parse_date_in(f, text, false, Resolution::Milliseconds),
+        Format::Boolean => match text {
+            "false" => Ok(0),
+            "true" => Ok(1),
+            _ => Err(iae(format!(
+                "Cannot parse boolean [{}], expected either [true] or [false]",
+                es_data::inet::truncate_for_error(text)
+            ))),
+        },
         Format::Raw => {
             if let Some(v) = crate::rest::java_parse_long(text) {
                 return Ok(v);

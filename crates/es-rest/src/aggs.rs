@@ -715,6 +715,9 @@ pub(crate) fn format_date_millis(ms: i64) -> String {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Format {
     Raw,
+    /// DocValueFormat.BOOLEAN: a value other than 0 prints as true (a
+    /// boolean field's terms only)
+    Boolean,
     /// DocValueFormat.DateTime: the field's formatter, at UTC
     Date(&'static DateFormatter),
 }
@@ -1056,7 +1059,12 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         });
     }
     if let Some(m) = types.mapped(&spec.field) {
-        if !m.doc_values && matches!(kind, FieldKind::Keyword | FieldKind::Ip | FieldKind::Number(_) | FieldKind::Date(..)) {
+        if !m.doc_values
+            && matches!(
+                kind,
+                FieldKind::Keyword | FieldKind::Ip | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean
+            )
+        {
             return Err(DslError {
                 kind: "illegal_argument_exception",
                 reason: format!(
@@ -1081,6 +1089,12 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         FieldKind::Number(t) => Some(Source::Double(t)),
         _ => None,
     };
+    // CoreValuesSourceType.BOOLEAN: terms read its 0 and 1 through the
+    // numeric supplier, value_count counts them (the other boolean metrics
+    // and the histograms are not served)
+    if kind == FieldKind::Boolean && matches!(spec.kind, AggKind::Terms { .. } | AggKind::ValueCount) {
+        return Ok(Source::Long { format: Format::Boolean, nanos: false });
+    }
     match (&spec.kind, bytes_source) {
         (AggKind::Terms { .. }, Some((_, format))) => Ok(Source::Bytes(format)),
         (AggKind::Terms { .. }, None) => numeric(kind).ok_or_else(|| {
@@ -1807,6 +1821,9 @@ fn reduce_terms(spec: &AggSpec, size: usize, order: &TermsOrder, opts: &TermsOpt
                 format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}"#, string(&date_value_string(f, *v)?))
             }
             (Key::Long(v), KeyType::Long(Format::Raw)) => format!(r#"{{"key":{v},"doc_count":{c}"#),
+            (Key::Long(v), KeyType::Long(Format::Boolean)) => {
+                format!(r#"{{"key":{v},"key_as_string":"{}","doc_count":{c}"#, *v != 0)
+            }
             (Key::Long(bits), KeyType::Double) => {
                 format!(r#"{{"key":{},"doc_count":{c}"#, java_double(sortable_long_to_double(*bits)))
             }
@@ -1890,7 +1907,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
     }
     let date = match format {
         Format::Date(f) => Some(f),
-        Format::Raw => None,
+        // (value_count, the only metric of a boolean source, prints no string)
+        Format::Raw | Format::Boolean => None,
     };
     let avg = (count > 0).then(|| sum.value / count as f64);
     let some = |x: f64| x.is_finite().then_some(x);
