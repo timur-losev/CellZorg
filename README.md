@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit fb24633 (YAML run 101), with scroll: the search `scroll` parameter, `_search/scroll`, clear_scroll, keep alives and their cluster settings, scroll statistics.*
-
-*Since then: sliced scroll (the search body's `slice`, by `_id` terms or a numeric doc-values field, and `index.max_slices_per_scroll`).*
+*Last updated 2026-12-21, at commit 63a06b1 (YAML run 102), with sliced scroll: the search body's `slice` by `_id` terms or a numeric doc-values field, and `index.max_slices_per_scroll`.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,664 of 2,595 (64.1%)**, run on cf9e602 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,667 of 2,595 (64.2%)**, run on 7aa6896 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -119,6 +117,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | global ordinals | 1647 (63.5%) |
 | 2026-12-21 | text field data aggregations | 1647 (63.5%) |
 | 2026-12-21 | scroll | 1664 (64.1%) |
+| 2026-12-21 | sliced scroll | 1667 (64.2%) |
 
 ## Milestones
 
