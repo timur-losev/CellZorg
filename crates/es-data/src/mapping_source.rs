@@ -259,6 +259,9 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(fields) = multi_fields(m, f) {
                 put("fields", fields);
             }
+            if !f.copy_to.is_empty() {
+                put("copy_to", f.copy_to.clone().into());
+            }
             if let Some(keep) = f.source_keep {
                 put("synthetic_source_keep", keep.as_str().into());
             }
@@ -521,7 +524,11 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         if let Some(fields) = multi_fields(m, f) {
             out.insert("fields".into(), fields);
         }
-        // FieldMapper.doXContentBody: copy_to, then synthetic_source_keep
+        // FieldMapper.doXContentBody: copy_to (CopyTo.toXContent: an
+        // array), then synthetic_source_keep
+        if !f.copy_to.is_empty() {
+            out.insert("copy_to".into(), f.copy_to.clone().into());
+        }
         if let Some(keep) = f.source_keep {
             out.insert("synthetic_source_keep".into(), keep.as_str().into());
         }

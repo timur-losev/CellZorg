@@ -38,6 +38,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (value, addIntFields, addLongFields,
 //   FLOAT and DOUBLE parse and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parseCreateField, indexValue)
+//   (copy_to: DocumentParser.parseCopyFields and its checks, DocumentParserContext.createCopyToContext,
+//   markFieldAsCopyTo, isCopyToDestinationField; FallbackPostMapper's COPY_TO_DESTINATION)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parseCreateField, CustomBinaryDocValuesField)
@@ -323,6 +325,18 @@ struct Ctx<'a> {
     pending_contexts: Vec<PendingContexts>,
     /// the next pending field's number
     pending_seq: usize,
+    /// the paths of the nested documents being parsed, outermost first
+    /// (LuceneDocument.getPrefix, less its dot: one per document in
+    /// `parents` past the root)
+    doc_paths: Vec<String>,
+    /// DocumentParserContext.isWithinCopyTo: the value being parsed is a
+    /// copy of another field's
+    in_copy_to: bool,
+    /// DocumentParserContext.copyToFields: the fields this document
+    /// copied values to
+    copied: HashSet<String>,
+    /// FieldTypeLookup.getCopyToDestinationFields, once asked for
+    copy_destinations: Option<HashSet<String>>,
 }
 
 /// The array offsets of one field (FieldArrayContext.offsetsPerDoc) and
@@ -662,6 +676,16 @@ impl Ctx<'_> {
         self.synthetic && !self.recorded
     }
 
+    /// DocumentParserContext.isCopyToDestinationField: the mapping copies
+    /// to the field, or this document did.
+    fn is_copy_to_destination(&mut self, name: &str) -> bool {
+        if self.copied.contains(name) {
+            return true;
+        }
+        let mapping = self.mapping;
+        self.copy_destinations.get_or_insert_with(|| mapping.copy_to_destinations()).contains(name)
+    }
+
     /// DocumentParserContext.addIgnoredField: a value for _ignored_source
     fn add_ignored_source(&mut self, name: &str, parent_offset: usize, value: Vec<u8>) {
         if self.can_add_ignored() {
@@ -900,6 +924,10 @@ pub fn parse_request_document(
         nested_count: 0,
         pending_contexts: Vec::new(),
         pending_seq: 0,
+        doc_paths: Vec::new(),
+        in_copy_to: false,
+        copied: HashSet::new(),
+        copy_destinations: None,
     };
 
     // preParse, metadata mappers sorted by name. A time_series index adds
@@ -1319,6 +1347,12 @@ fn in_nested_doc(
     parse: impl FnOnce(&mut Ctx) -> Result<(), DocError>,
 ) -> Result<(), DocError> {
     let includes = nested.nested.expect("a nested object");
+    // createNestedContext: a copy is parsed into the document its target
+    // belongs to, which is open already (copyNestedFields: nor is it
+    // included in its parents yet)
+    if ctx.in_copy_to {
+        return parse(ctx);
+    }
     ctx.nested_count += 1;
     if ctx.nested_count > NESTED_OBJECTS_LIMIT {
         return Err(DocError::parsing(
@@ -1345,10 +1379,12 @@ fn in_nested_doc(
         vectors: std::mem::take(&mut ctx.vectors),
     };
     ctx.parents.push(parent);
+    ctx.doc_paths.push(nested.full_path.clone());
     // createNestedContext: Scope.NESTED
     let scope = std::mem::replace(&mut ctx.array_scope, false);
     let result = parse(ctx);
     ctx.array_scope = scope;
+    ctx.doc_paths.pop();
     let parent = ctx.parents.pop().expect("the parent document");
     let mut doc = std::mem::replace(&mut ctx.fields, parent.fields);
     let binary_dv = std::mem::replace(&mut ctx.binary_dv, parent.binary_dv);
@@ -1874,7 +1910,14 @@ fn parse_object_contents(
 /// the elements of an unmapped array whose name does (parseArray).
 fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
     match (obj.properties.get(name), &node.val) {
-        (Some(Mapper::Leaf(f)), JVal::Obj(entries)) if !parses_object(f) => flatten_entries(ctx, obj, name, entries, dynamic),
+        (Some(Mapper::Leaf(f)), JVal::Obj(entries)) if !parses_object(f) => {
+            flatten_entries(ctx, obj, name, entries, dynamic)?;
+            // parseObjectOrField: the parser stands on the object's end
+            if !ctx.in_copy_to && !f.copy_to.is_empty() {
+                return Err(copy_of_object(f, node));
+            }
+            Ok(())
+        }
         (Some(m), _) => parse_mapped(ctx, m, &[], node, dynamic, false),
         (None, JVal::Obj(entries)) if has_mapped_prefix(obj, name) => flatten_entries(ctx, obj, name, entries, dynamic),
         (None, JVal::Arr(items)) if has_mapped_prefix(obj, name) => {
@@ -2047,7 +2090,7 @@ fn parse_unmapped(
             ctx.array_parent = parent;
             // DocumentParser.postProcessDynamicArrayMapping (not for a
             // field a template mapped)
-            if DENSE_VECTOR_DIMS.contains(&values) && !ctx.dynamic.from_template.contains(&full) {
+            if DENSE_VECTOR_DIMS.contains(&values) && !ctx.dynamic.from_template.contains(&full) && !ctx.is_copy_to_destination(&full) {
                 if let Some(Mapper::Leaf(FieldMapping { kind: LeafKind::FloatingPoint { ty: FloatType::Float, .. }, .. })) =
                     ctx.dynamic.get(&full).as_deref()
                 {
@@ -2125,6 +2168,13 @@ fn dynamic_object(
     let added = ctx.add_dynamic(full, mapper, location, parent, node, rest)?;
     if added.is_none() {
         ctx.fail_if_matches_routing_path(parent, full, location)?;
+    }
+    // DocumentParser.throwOnCreateDynamicNestedViaCopyTo
+    if ctx.in_copy_to && matches!(added.as_deref(), Some(Mapper::Object(o)) if o.is_nested()) {
+        return Err(DocError::parsing(
+            location,
+            format!("It is forbidden to create dynamic nested objects ([{full}]) through `copy_to`"),
+        ));
     }
     Ok(added)
 }
@@ -2944,9 +2994,112 @@ pub fn mapped_vector_schema(mapping: &crate::mapping::Mapping, path: &str) -> Op
 /// `captured` is the value as a capture copies it (see collapsed).
 fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node, captured: &Node) -> Result<(), DocError> {
     if ctx.can_add_ignored() && precaptures(ctx, f, node) {
-        return precaptured(ctx, &f.full_path, offset_of(ctx.mapping, &f.full_path), captured, |ctx| parse_leaf_values(ctx, f, node));
+        // FallbackPostMapper.parseField: the copies are parsed in the
+        // recorded context, adding no _ignored_source of their own
+        return precaptured(ctx, &f.full_path, offset_of(ctx.mapping, &f.full_path), captured, |ctx| {
+            parse_leaf_values(ctx, f, node)?;
+            copy_values(ctx, f, node)
+        });
     }
-    parse_leaf_values(ctx, f, node)
+    parse_leaf_values(ctx, f, node)?;
+    copy_values(ctx, f, node)
+}
+
+/// DocumentParser.parseObjectOrField after a field mapper parsed a value
+/// (an array of values reaches it one element at a time): outside a copy,
+/// a field with copy_to copies the value, which must be a single value or
+/// null (the parser stands on an object's or a whole array's end token
+/// otherwise).
+fn copy_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    if ctx.in_copy_to || f.copy_to.is_empty() {
+        return Ok(());
+    }
+    match &node.val {
+        // the elements were copied one by one
+        JVal::Arr(_) if !parses_leaf_arrays(f) => Ok(()),
+        JVal::Arr(_) | JVal::Obj(_) => Err(copy_of_object(f, node)),
+        _ => parse_copy_fields(ctx, f, node),
+    }
+}
+
+/// DocumentParser.throwOnCopyToOnObject
+fn copy_of_object(f: &FieldMapping, node: &Node) -> DocError {
+    DocError::parsing(
+        &node.end_location(),
+        format!(
+            "Cannot copy field [{}] to fields [{}]. Copy-to currently only works for value-type fields, not objects.",
+            f.full_path,
+            f.copy_to.join(", ")
+        ),
+    )
+}
+
+/// DocumentParser.parseCopyFields: the value is parsed again for each
+/// target, as `{"<target>": value}` from the root (dots expanded, the
+/// root's dynamic setting in force) into the innermost document being
+/// parsed whose path prefixes the target. A copy opens no nested document
+/// and copies nothing further.
+fn parse_copy_fields(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    for target in &f.copy_to {
+        // LuceneDocument.getPrefix of the current document and its parents
+        let level = (0..=ctx.doc_paths.len())
+            .rev()
+            .find(|&l| l == 0 || target.starts_with(&format!("{}.", ctx.doc_paths[l - 1])))
+            .expect("the root document");
+        let current = ctx.doc_paths.len();
+        if level < current {
+            swap_doc(ctx, level);
+        }
+        let result = parse_copy(ctx, target, node);
+        if level < current {
+            swap_doc(ctx, level);
+        }
+        result?;
+        ctx.copied.insert(target.clone());
+    }
+    Ok(())
+}
+
+/// Makes the open document at `level` (0: the root) the current one, or
+/// the current one again.
+fn swap_doc(ctx: &mut Ctx, level: usize) {
+    let frame = &mut ctx.parents[level];
+    std::mem::swap(&mut ctx.fields, &mut frame.fields);
+    std::mem::swap(&mut ctx.binary_dv, &mut frame.binary_dv);
+    std::mem::swap(&mut ctx.vectors, &mut frame.vectors);
+}
+
+/// DocumentParserContext.createCopyToContext, then innerParseObject.
+fn parse_copy(ctx: &mut Ctx, target: &str, node: &Node) -> Result<(), DocError> {
+    // under synthetic source a mapped target's own values are not read
+    // back (the copies would come back after a reindex): a void
+    // _ignored_source entry stands for it, unless a value of it is kept
+    // there already
+    if ctx.synthetic {
+        if let Some(parent) = ctx.mapping.root.find_parent_mapper(target) {
+            let offset = if parent.full_path.is_empty() { 0 } else { utf16_len(&parent.full_path) + 1 };
+            if !ctx.ignored_source.iter().any(|e| e.name == target && e.has_value()) {
+                ctx.ignored_source.push(NameValue { name: target.to_string(), parent_offset: offset, value: xcontent_data::void_value() });
+            }
+        }
+    }
+    let saved = (ctx.in_copy_to, ctx.recorded, ctx.array_parent, ctx.no_dots, ctx.in_multi_field);
+    ctx.in_copy_to = true;
+    // the source field's value was recorded (a field with copy_to keeps
+    // its source in _ignored_source)
+    ctx.recorded = ctx.synthetic;
+    ctx.in_multi_field = false;
+    // a new content path
+    ctx.no_dots = ctx.mapping.root.subobjects_disabled();
+    // CopyToParser: the field name and the made-up objects of its dots
+    // stand where the parser stands, on the value
+    let mut value = node.clone();
+    value.key = Some((node.line, node.column));
+    let entries = [(target.to_string(), value)];
+    let mapping = ctx.mapping;
+    let result = parse_object(ctx, &mapping.root, &entries, Dynamic::True);
+    (ctx.in_copy_to, ctx.recorded, ctx.array_parent, ctx.no_dots, ctx.in_multi_field) = saved;
+    result
 }
 
 /// FallbackPostMapper.resolvePrecaptureReason for a value of a leaf
@@ -2956,11 +3109,15 @@ fn parse_leaf(ctx: &mut Ctx, f: &FieldMapping, node: &Node, captured: &Node) -> 
 /// as a whole; one keeping arrays keeps an array it cannot rebuild in
 /// order from its doc values, and a value in the array scope
 /// (SOURCE_KEEP_ARRAYS_IN_ARRAY).
-fn precaptures(ctx: &Ctx, f: &FieldMapping, node: &Node) -> bool {
+fn precaptures(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> bool {
     let array = matches!(node.val, JVal::Arr(_)) && !parses_leaf_arrays(f);
     // storesArraysNatively
     if array && crate::synthetic::offsets_field(ctx.mapping, f).is_some() {
         return false;
+    }
+    // Reason.COPY_TO_DESTINATION: a value given to a field others copy to
+    if !ctx.in_copy_to && ctx.is_copy_to_destination(&f.full_path) {
+        return true;
     }
     let keep = keep_mode(f.source_keep, ctx);
     if crate::synthetic::is_fallback(f) || keep == SourceKeepMode::All {
@@ -4939,6 +5096,51 @@ mod tests {
         assert_eq!(block.len(), 7);
         assert_eq!(block[6][0].name, "_id");
         assert!(block[6][0].stored.is_some());
+    }
+
+    #[test]
+    fn copy_to_copies_each_value_into_the_targets_document() {
+        let m = mapping(json!({"properties": {
+            "k": {"type": "keyword", "copy_to": ["all", "made.up"]},
+            "all": {"type": "keyword"},
+            "n": {"type": "nested", "properties": {
+                "a": {"type": "keyword", "copy_to": ["n.b", "top"]},
+                "b": {"type": "keyword"}
+            }},
+            "top": {"type": "keyword"}
+        }}));
+        let src = br#"{"k": ["x", null, "y"], "n": [{"a": "p"}, {"a": "q"}]}"#;
+        let parsed = parse_document(&m, "1", src, &SEQ).unwrap();
+        let terms = |doc: &[DocField], name: &str| -> Vec<String> {
+            doc.iter()
+                .filter(|f| f.name == name)
+                .filter_map(|f| match &f.invert {
+                    Some((_, _, InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // each element is copied (a null too, which indexes nothing)
+        assert_eq!(terms(&parsed.fields, "all"), ["x", "y"]);
+        // a target nothing maps is mapped dynamically, from the root
+        assert_eq!(terms(&parsed.fields, "made.up.keyword"), ["x", "y"]);
+        assert!(parsed.dynamic_update.is_some());
+        // a target inside the nested object goes to its document, one
+        // outside it to the root
+        assert_eq!(terms(&parsed.nested[0], "n.b"), ["p"]);
+        assert_eq!(terms(&parsed.nested[1], "n.b"), ["q"]);
+        assert_eq!(terms(&parsed.fields, "top"), ["p", "q"]);
+    }
+
+    #[test]
+    fn copy_to_takes_single_values_only() {
+        let m = mapping(json!({"properties": {
+            "r": {"type": "long_range", "copy_to": "c"},
+            "c": {"type": "keyword"}
+        }}));
+        let e = parse_document(&m, "1", br#"{"r": {"gte": 10}}"#, &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "document_parsing_exception");
+        assert_eq!(e.reason, "[1:17] Cannot copy field [r] to fields [c]. Copy-to currently only works for value-type fields, not objects.");
     }
 
     #[test]

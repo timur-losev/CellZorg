@@ -36,7 +36,7 @@
 // es-data's java.time lacks (named time zones, locales other than ROOT and
 // ENGLISH), and the fields of read-only indices served from a directory
 // (they have no mapping), and include_unmapped on an index with nested
-// objects. The mapping model has no alias, copy_to or runtime fields.
+// objects. The mapping model has no alias or runtime fields.
 //
 // The fields of a nested object come grouped under its path: one map per
 // nested object of the hit's source, holding the values of the requested
@@ -226,12 +226,14 @@ enum SourceParse {
 
 #[derive(Debug)]
 enum ValueFetcher {
-    Source { path: String, null_value: Option<Value>, parse: SourceParse },
-    /// DenseVectorSourceValueFetcher
-    Vector { path: String, element: ElementType, binary: bool },
+    /// SourceValueFetcher: the values at each source path, in turn
+    Source { paths: Vec<String>, null_value: Option<Value>, parse: SourceParse },
+    /// DenseVectorSourceValueFetcher: one vector, from the field's own
+    /// path before a copy_to source's (the others ignored values)
+    Vector { field: String, paths: Vec<String>, element: ElementType, binary: bool },
     /// CompletionFieldType's ArraySourceValueFetcher: the source value as
-    /// read, a list's elements one by one
-    RawArray { path: String },
+    /// read, a list's elements one by one, at each source path in turn
+    RawArray { paths: Vec<String> },
     /// ValueFetcher.EMPTY
     Empty,
     /// StoredValueFetcher(_id)
@@ -290,6 +292,21 @@ pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
     let mut out = Vec::new();
     walk(&mapping.root, &mut out);
     out
+}
+
+/// FieldTypeLookup.sourcePaths of a field reading `resolved` (itself, or
+/// a multi-field's parent): the field and the fields copying to it, or
+/// just the field when nothing copies to it. Elasticsearch keeps them in
+/// a Set.copyOf, whose order is salted per JVM start: here the field
+/// comes first, then its sources in mapping order (DIVERGENCES D-0057).
+pub(crate) fn source_paths(mapping: &Mapping, resolved: &str) -> Vec<String> {
+    let mut paths = vec![resolved.to_string()];
+    for (fm, _) in mapped_fields(mapping) {
+        if fm.copy_to.iter().any(|t| t == resolved) && !paths.contains(&fm.full_path) {
+            paths.push(fm.full_path.clone());
+        }
+    }
+    paths
 }
 
 impl FieldFetcher {
@@ -425,10 +442,10 @@ impl FieldFetcher {
                     Some(_) => {
                         return Err(fetch_error(&field, None, format!("Field [{field}] of type [flattened] doesn't support formats.")))
                     }
-                    None => ValueFetcher::Source { path: field.clone(), null_value: None, parse: SourceParse::Identity },
+                    None => ValueFetcher::Source { paths: vec![field.clone()], null_value: None, parse: SourceParse::Identity },
                 },
                 Resolved::Mapped(fm, source_path) => {
-                    value_fetcher(fm, &mapping.analysis, source_path, format.as_deref()).map_err(|e| match e {
+                    value_fetcher(fm, mapping, source_path, format.as_deref()).map_err(|e| match e {
                         BuildError::Invalid(message) => fetch_error(&field, pattern.as_deref(), message),
                         BuildError::NotSupported(reason) => EsException::not_supported(reason),
                     })?
@@ -447,7 +464,7 @@ impl FieldFetcher {
     /// object reads every value along its path, without the nested
     /// grouping of the fields option.
     pub(crate) fn single(mapping: &Mapping, fm: &FieldMapping, source_path: &str) -> Result<FieldFetcher, EsException> {
-        let fetcher = value_fetcher(fm, &mapping.analysis, source_path, None).map_err(|e| match e {
+        let fetcher = value_fetcher(fm, mapping, source_path, None).map_err(|e| match e {
             BuildError::Invalid(message) => fetch_error(&fm.full_path, None, message),
             BuildError::NotSupported(reason) => EsException::not_supported(reason),
         })?;
@@ -541,10 +558,12 @@ fn metadata_fetcher(field: &str, format: Option<&str>, index: &str) -> Result<Va
 /// MappedFieldType.valueFetcher(context, format) of a mapped field.
 fn value_fetcher(
     fm: &FieldMapping,
-    analysis: &es_data::analysis::IndexAnalyzers,
+    mapping: &Mapping,
     source_path: &str,
     format: Option<&str>,
 ) -> Result<ValueFetcher, BuildError> {
+    let analysis = &*mapping.analysis;
+    let paths = source_paths(mapping, source_path);
     let name = fm.full_path.as_str();
     let ty = fm.kind.type_name();
     let no_format = |with_type: bool| -> Result<(), BuildError> {
@@ -555,7 +574,7 @@ fn value_fetcher(
             Some(_) => Err(BuildError::Invalid(format!("Field [{name}] doesn't support formats."))),
         }
     };
-    let source = |null_value: Option<Value>, parse: SourceParse| ValueFetcher::Source { path: source_path.to_string(), null_value, parse };
+    let source = |null_value: Option<Value>, parse: SourceParse| ValueFetcher::Source { paths: paths.clone(), null_value, parse };
     Ok(match &fm.kind {
         // MatchOnlyTextFieldType.valueFetcher: SourceValueFetcher.toString
         LeafKind::Text { .. } | LeafKind::MatchOnlyText => {
@@ -610,12 +629,12 @@ fn value_fetcher(
             match dv.dims {
                 // no value indexed yet
                 None => ValueFetcher::Empty,
-                Some(_) => ValueFetcher::Vector { path: source_path.to_string(), element: dv.element_type, binary },
+                Some(_) => ValueFetcher::Vector { field: name.to_string(), paths, element: dv.element_type, binary },
             }
         }
         LeafKind::Completion(_) => {
             no_format(true)?;
-            ValueFetcher::RawArray { path: source_path.to_string() }
+            ValueFetcher::RawArray { paths }
         }
         LeafKind::GeoPoint { .. } => {
             return Err(BuildError::NotSupported(format!(
@@ -672,43 +691,58 @@ impl From<es_data::document::DocError> for Bad {
 impl ValueFetcher {
     fn fetch_values(&self, source: &Value, hit: &HitData, ignored: &mut Vec<Value>) -> Result<Vec<Fetched>, EsException> {
         match self {
-            ValueFetcher::Source { path, null_value, parse } => {
+            ValueFetcher::Source { paths, null_value, parse } => {
                 let mut values = Vec::new();
-                let Some(found) = extract_value(path, source, null_value.as_ref()) else {
-                    return Ok(values);
-                };
-                // arrays may nest: `"field": [[1, 2]]`; nulls inside are skipped
-                let mut queue: std::collections::VecDeque<Value> = std::collections::VecDeque::from([found]);
-                while let Some(v) = queue.pop_front() {
-                    match v {
-                        Value::List(items) => queue.extend(items.into_iter().filter(|i| !matches!(i, Value::Null))),
-                        v => match parse.parse(&v) {
-                            Ok(Some(parsed)) => values.push(parsed),
-                            Ok(None) | Err(Bad::Ignore) => ignored.push(v),
-                            Err(Bad::NotSupported(reason)) => return Err(EsException::not_supported(reason)),
-                        },
+                for path in paths {
+                    let Some(found) = extract_value(path, source, null_value.as_ref()) else {
+                        continue;
+                    };
+                    // arrays may nest: `"field": [[1, 2]]`; nulls inside are skipped
+                    let mut queue: std::collections::VecDeque<Value> = std::collections::VecDeque::from([found]);
+                    while let Some(v) = queue.pop_front() {
+                        match v {
+                            Value::List(items) => queue.extend(items.into_iter().filter(|i| !matches!(i, Value::Null))),
+                            v => match parse.parse(&v) {
+                                Ok(Some(parsed)) => values.push(parsed),
+                                Ok(None) | Err(Bad::Ignore) => ignored.push(v),
+                                Err(Bad::NotSupported(reason)) => return Err(EsException::not_supported(reason)),
+                            },
+                        }
                     }
                 }
                 Ok(values)
             }
-            ValueFetcher::Vector { path, element, binary } => {
-                let Some(found) = extract_value(path, source, None) else {
-                    return Ok(Vec::new());
-                };
-                match vector_values(&found, *element, *binary) {
-                    Ok(values) => Ok(values),
-                    Err(Bad::Ignore) => {
+            ValueFetcher::Vector { field, paths, element, binary } => {
+                let mut values: Option<Vec<Fetched>> = None;
+                let mut winner: Option<Value> = None;
+                for path in paths {
+                    let Some(found) = extract_value(path, source, None) else {
+                        continue;
+                    };
+                    if values.is_some() && path != field {
                         ignored.push(found);
-                        Ok(Vec::new())
+                        continue;
                     }
-                    Err(Bad::NotSupported(reason)) => Err(EsException::not_supported(reason)),
+                    match vector_values(&found, *element, *binary) {
+                        Ok(parsed) => {
+                            ignored.extend(winner.take());
+                            values = Some(parsed);
+                            winner = Some(found);
+                        }
+                        Err(Bad::Ignore) => ignored.push(found),
+                        Err(Bad::NotSupported(reason)) => return Err(EsException::not_supported(reason)),
+                    }
                 }
+                Ok(values.unwrap_or_default())
             }
-            ValueFetcher::RawArray { path } => Ok(match extract_value(path, source, None) {
-                None => Vec::new(),
-                Some(Value::List(items)) => items.into_iter().map(Fetched::Source).collect(),
-                Some(one) => vec![Fetched::Source(one)],
-            }),
+            ValueFetcher::RawArray { paths } => Ok(paths
+                .iter()
+                .flat_map(|path| match extract_value(path, source, None) {
+                    None => Vec::new(),
+                    Some(Value::List(items)) => items.into_iter().map(Fetched::Source).collect(),
+                    Some(one) => vec![Fetched::Source(one)],
+                })
+                .collect()),
             ValueFetcher::Empty => Ok(Vec::new()),
             ValueFetcher::Id => Ok(vec![Fetched::Str(hit.id.to_string())]),
             ValueFetcher::Index(name) => Ok(vec![Fetched::Str(name.clone())]),

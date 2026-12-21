@@ -811,6 +811,11 @@ type OffsetsOf<'a> = &'a dyn Fn(&FieldMapping) -> Option<String>;
 /// cannot rebuild it yet; `offsets` names the offsets field of a mapper
 /// (none when only the support mode is asked).
 fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String> {
+    // FieldMapper.calculateSyntheticSourceMode: a field with copy_to keeps
+    // its source exactly (a reindex would copy the values again)
+    if !f.copy_to.is_empty() {
+        return Ok(Support::Fallback);
+    }
     let full = f.full_path.clone();
     let leaf = leaf_name(&full).to_string();
     let composite = |layers: Vec<Layer>| Ok(Support::Native(FieldLoader::Composite { leaf: leaf.clone(), full: full.clone(), layers }));
@@ -970,7 +975,7 @@ pub fn is_fallback(f: &FieldMapping) -> bool {
 /// number, date or boolean mapper records its array offsets in, under
 /// synthetic_source_keep: arrays (its own, else the index's) when it keeps
 /// its values in doc values only, outside nested objects, without
-/// multi-fields or copy_to (which this node does not take). The index
+/// multi-fields or copy_to. The index
 /// versions before the one that brought each mapper's offsets are not
 /// written here.
 pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
@@ -989,6 +994,7 @@ pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
         && f.doc_values
         && !f.store
         && mapping.nested_parent(&f.full_path).is_none()
+        && f.copy_to.is_empty()
         && f.multi_fields.is_empty())
     .then(|| field_array::offsets_field_name(&f.full_path))
 }

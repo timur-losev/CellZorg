@@ -525,7 +525,7 @@ pub(super) fn parse(
     let seq = pending.next_seq();
     let mut multi_fields = Vec::new();
     let mut source_keep = None;
-    let unsupported = |k: &str| format!("parameter [{k}] on field [{full}] of type [dense_vector] is not supported yet");
+    let mut copy_to = Vec::new();
     // given values (Parameter.isSet); similarity and index_options may be
     // set to null
     let mut element: Option<ElementType> = None;
@@ -535,7 +535,7 @@ pub(super) fn parse(
     let mut index_options: Option<Option<IndexOptions>> = None;
     let mut meta = None;
     for (k, v) in obj {
-        if builder_param(k, v, full, name, false, &mut multi_fields, &mut source_keep, pending, &unsupported)? {
+        if builder_param(k, v, full, name, false, &mut multi_fields, &mut source_keep, &mut copy_to, pending)? {
             continue;
         }
         let k = k.as_str();
@@ -619,6 +619,7 @@ pub(super) fn parse(
         multi_fields,
         echo: Echo { meta, ..Echo::default() },
         source_keep,
+        copy_to,
         seq,
     })
 }

@@ -2694,6 +2694,9 @@ fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
 pub(crate) fn check_field_mappers(mapping: &Mapping) -> Result<(), EsException> {
     // Mapping.validate: the metadata mappers', then the fields'
     crate::time_series::validate_timestamp_field(mapping)?;
+    if let Some(message) = mapping.copy_to_error() {
+        return Err(EsException::illegal_argument(message));
+    }
     if let Some(message) = mapping.dimension_in_nested() {
         return Err(EsException::illegal_argument(message));
     }

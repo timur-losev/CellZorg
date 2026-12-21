@@ -35,7 +35,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java (Builder parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (Builder parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java (Builder)
-//   (FieldMapper.java also: the non-columnar doc_values parameter)
+//   (FieldMapper.java also: the non-columnar doc_values parameter; CopyTo and validate's copy_to checks;
+//   ObjectMapper.findParentMapper; FieldTypeLookup.getCopyToDestinationFields)
 //   server/src/main/java/org/elasticsearch/index/analysis/AnalysisRegistry.java (built-in analyzers)
 //   server/src/main/java/org/elasticsearch/indices/analysis/PreBuiltAnalyzers.java
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/CommonAnalysisPlugin.java
@@ -353,6 +354,9 @@ pub struct FieldMapping {
     pub echo: Echo,
     /// synthetic_source_keep as given (FieldMapper.BuilderParams)
     pub source_keep: Option<SourceKeepMode>,
+    /// FieldMapper.CopyTo: the fields each value is copied to, in the order
+    /// given
+    pub copy_to: Vec<String>,
     /// Position among the mappers parsed from one mapping (MappingParser
     /// order). A put-mapping merge visits incoming siblings in the order a
     /// java.util.HashMap filled in this order iterates
@@ -596,6 +600,41 @@ impl ObjectMapping {
     }
 
     /// NestedObjectMapper.isNested
+    /// ObjectMapper.findParentMapper: the object below this one (or this
+    /// one) that maps the leaf at `leaf_path` under its own name (dots
+    /// and all), going down through the objects the path names.
+    pub fn find_parent_mapper(&self, leaf_path: &str) -> Option<&ObjectMapping> {
+        // String.split drops trailing empty strings
+        let mut parts: Vec<&str> = leaf_path.split('.').collect();
+        while parts.len() > 1 && parts.last() == Some(&"") {
+            parts.pop();
+        }
+        let mut start = 0;
+        let mut current = self;
+        let mut in_current = leaf_path;
+        loop {
+            if current.properties.contains_key(in_current) {
+                return Some(current);
+            }
+            let parent = current;
+            let mut next = None;
+            let mut name = String::new();
+            for (i, part) in parts.iter().enumerate().take(parts.len().saturating_sub(1)).skip(start) {
+                if !name.is_empty() {
+                    name.push('.');
+                }
+                name.push_str(part);
+                if let Some(Mapper::Object(o)) = parent.properties.get(&name) {
+                    next = Some(o);
+                    start = i + 1;
+                    in_current = &in_current[name.len() + 1..];
+                    break;
+                }
+            }
+            current = next?;
+        }
+    }
+
     pub fn is_nested(&self) -> bool {
         self.nested.is_some()
     }
@@ -1797,6 +1836,79 @@ impl Mapping {
         walk(self, &self.root)
     }
 
+    /// FieldTypeLookup.getCopyToDestinationFields: every field some field
+    /// mapper copies to.
+    pub fn copy_to_destinations(&self) -> std::collections::HashSet<String> {
+        fn add(f: &FieldMapping, out: &mut std::collections::HashSet<String>) {
+            out.extend(f.copy_to.iter().cloned());
+            f.sub_fields().for_each(|s| add(s, out));
+        }
+        fn walk(o: &ObjectMapping, out: &mut std::collections::HashSet<String>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) => add(f, out),
+                    Mapper::Object(c) => walk(c, out),
+                }
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        walk(&self.root, &mut out);
+        out
+    }
+
+    /// FieldMapper.validate's copy_to checks, the field mappers walked as
+    /// dimension_in_nested walks them (a field, then its multi-fields): a
+    /// multi-field copies nothing, a target is neither a multi-field nor
+    /// an object, and lies in the source's nested document or one of its
+    /// parents.
+    pub fn copy_to_error(&self) -> Option<String> {
+        fn is_multi_field(o: &ObjectMapping, path: &str) -> bool {
+            o.properties.values().any(|m| match m {
+                Mapper::Leaf(f) => f.multi_fields.iter().any(|s| s.full_path == path),
+                Mapper::Object(c) => is_multi_field(c, path),
+            })
+        }
+        fn check(m: &Mapping, f: &FieldMapping, multi_field: bool) -> Option<String> {
+            if !f.copy_to.is_empty() {
+                if multi_field {
+                    return Some(format!("[copy_to] may not be used to copy from a multi-field: [{}]", f.full_path));
+                }
+                let source = m.nested_parent(&f.full_path);
+                for target in &f.copy_to {
+                    if is_multi_field(&m.root, target) {
+                        return Some(format!("[copy_to] may not be used to copy to a multi-field: [{target}]"));
+                    }
+                    if !target.is_empty() && m.object(target).is_some() {
+                        return Some(format!("Cannot copy to field [{target}] since it is mapped as an object"));
+                    }
+                    // checkNestedScopeCompatibility
+                    let scope = m.nested_parent(target);
+                    let parent_of_source = match (source, scope) {
+                        (Some(s), Some(t)) => s == t || s.starts_with(&format!("{t}.")),
+                        (_, t) => t.is_none(),
+                    };
+                    if !parent_of_source {
+                        return Some(format!(
+                            "Illegal combination of [copy_to] and [nested] mappings: [copy_to] may only copy data to the current nested \
+                             document or any of its parents, however one [copy_to] directive is trying to copy data from nested object [{}] \
+                             to [{}]",
+                            source.unwrap_or("null"),
+                            scope.unwrap_or("null")
+                        ));
+                    }
+                }
+            }
+            f.multi_fields.iter().find_map(|sub| check(m, sub, true))
+        }
+        fn walk(m: &Mapping, o: &ObjectMapping) -> Option<String> {
+            o.properties.values().find_map(|child| match child {
+                Mapper::Leaf(f) => check(m, f, false),
+                Mapper::Object(c) => walk(m, c),
+            })
+        }
+        walk(self, &self.root)
+    }
+
     /// CompletionFieldMapper.doValidate: each geo context mapping's path
     /// must be a mapped geo_point (GeoContextMapping.validateReferences,
     /// an ElasticsearchParseException otherwise); the completion fields
@@ -2762,8 +2874,8 @@ fn builder_param(
     in_multi_field: bool,
     multi_fields: &mut Vec<FieldMapping>,
     source_keep: &mut Option<SourceKeepMode>,
+    copy_to: &mut Vec<String>,
     pending: &mut Pending,
-    unsupported: &dyn Fn(&str) -> String,
 ) -> Result<bool, MappingError> {
     match k {
         "type" => {}
@@ -2779,8 +2891,10 @@ fn builder_param(
             if has_null {
                 return Err(failed("null_pointer_exception", "null"));
             }
-            if !matches!(v, Value::Array(a) if a.is_empty()) {
-                pending.unsupported(unsupported(k));
+            // nodeStringValue: any value's toString
+            match v {
+                Value::Array(a) => copy_to.extend(a.iter().map(java_text)),
+                v => copy_to.push(java_text(v)),
             }
         }
         "boost" => return Err(mpe(format!("Unknown parameter [boost] on mapper [{name}]"))),
@@ -2878,6 +2992,7 @@ fn parse_leaf(
         multi_fields: Vec::new(),
         echo: Echo::default(),
         source_keep: None,
+        copy_to: Vec::new(),
         seq: pending.next_seq(),
     };
     let params: &[&str] = match ty {
@@ -2905,7 +3020,7 @@ fn parse_leaf(
     // flattened: passthrough's priority, when given
     let mut passthrough: Option<i32> = None;
     for (k, v) in obj {
-        if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, &mut f.source_keep, pending, &unsupported)? {
+        if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, &mut f.source_keep, &mut f.copy_to, pending)? {
             continue;
         }
         let k = k.as_str();
@@ -3259,6 +3374,9 @@ fn parse_leaf(
                 if ty == "geo_point" && !f.multi_fields.is_empty() {
                     return Err(mpe("Cannot define multifields on a field with a script"));
                 }
+                if !f.copy_to.is_empty() {
+                    return Err(mpe("Cannot define copy_to parameter on a field with a script"));
+                }
                 if let Some(q) = script_precludes.iter().find(|q| configured.contains(q)) {
                     return Err(iae(format!("Field [{q}] cannot be set in conjunction with field [script]")));
                 }
@@ -3305,12 +3423,7 @@ fn parse_leaf(
         if !f.multi_fields.is_empty() {
             pending.build(iae(format!("flattened field [{name}] does not support [fields]")));
         }
-        let copies = match obj.get("copy_to") {
-            Some(Value::Array(a)) => !a.is_empty(),
-            Some(Value::Null) | None => false,
-            Some(_) => true,
-        };
-        if copies {
+        if !f.copy_to.is_empty() {
             pending.build(iae(format!("flattened field [{name}] does not support [copy_to]")));
         }
         if in_multi_field {
@@ -3987,6 +4100,25 @@ mod tests {
         );
         assert_eq!(err(json!({"type": "keyword", "similarity": "x"})).reason, "Failed to parse mapping: Unknown Similarity type [x] for field [f]");
         assert_eq!(err(json!({"type": "text", "analyzer": "nope"})).reason, "Failed to parse mapping: analyzer [nope] has not been configured in mappings");
+        // copy_to: any value's text, in order; serialized as an array
+        let m = Mapping::parse(&json!({"properties": {"f": {"type": "keyword", "copy_to": ["a", 1, true]}, "g": {"type": "text", "copy_to": "b"}}}))
+            .unwrap();
+        assert_eq!(m.lookup("f").unwrap().copy_to, ["a", "1", "true"]);
+        let source = crate::mapping_source::mapping_source(&m);
+        assert_eq!(source["_doc"]["properties"]["g"], json!({"type": "text", "copy_to": ["b"]}));
+        let check = |props: Value| Mapping::parse(&json!({"properties": props})).unwrap().copy_to_error();
+        assert_eq!(
+            check(json!({"f": {"type": "keyword", "copy_to": "g.raw"}, "g": {"type": "text", "fields": {"raw": {"type": "keyword"}}}})).as_deref(),
+            Some("[copy_to] may not be used to copy to a multi-field: [g.raw]")
+        );
+        assert_eq!(
+            check(json!({"f": {"type": "keyword", "copy_to": "o"}, "o": {"type": "object"}})).as_deref(),
+            Some("Cannot copy to field [o] since it is mapped as an object")
+        );
+        assert!(check(json!({"n": {"type": "nested", "properties": {"f": {"type": "keyword", "copy_to": "m.t"}}}, "m": {"type": "nested"}}))
+            .unwrap()
+            .ends_with("trying to copy data from nested object [n] to [m]"));
+        assert_eq!(check(json!({"n": {"type": "nested", "properties": {"f": {"type": "keyword", "copy_to": "t"}}}})), None);
         let e = err(json!({"type": "keyword", "copy_to": [null]}));
         assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: null", "null_pointer_exception"));
         // multi-fields
