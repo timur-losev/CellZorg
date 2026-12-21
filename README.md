@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 472c30b (YAML run 105), with `missing` on terms aggregations, multi-search (`_msearch`), and indices options on search and count.*
-
-*Since then: point in time (`_pit`: open, search, close), and the `index.search.idle.after` setting.*
+*Last updated 2026-12-21, at commit 9318736 (YAML run 106), with point in time (`_pit`: open, search, close) and the `index.search.idle.after` setting.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,674 of 2,595 (64.5%)**, run on 27491fe against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,680 of 2,595 (64.7%)**, run on 9e25714 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 197,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -123,6 +121,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | terms options | 1667 (64.2%) |
 | 2026-12-21 | include/exclude, boolean terms | 1667 (64.2%) |
 | 2026-12-21 | multi-search | 1674 (64.5%) |
+| 2026-12-21 | point in time | 1680 (64.7%) |
 
 ## Milestones
 
