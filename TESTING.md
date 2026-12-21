@@ -246,6 +246,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | terms aggregations: include and exclude (patterns, values, partitions) and boolean fields (1cee430) | 1667 (64.2%): no regressions, no new passes (the runner covers the rest-api-spec suite, whose aggregation tests need other features); include-exclude.json 434 of 434, bool-terms.json 88 of 88 |
 | 2026-12-21 | `missing` on terms aggregations; multi-search, and indices options on search and count (27491fe) | 1674 (64.5%): no regressions, 7 new passes (msearch/10_basic, 11_status, 40_routing; search/80_indices_options closed and missing index); msearch.json 149 of 149 |
 | 2026-12-21 | point in time, and index.search.idle.after (9e25714) | 1680 (64.7%): no regressions, 6 new passes (search/350_point_in_time basic, wildcard, slicing, index filter, invalid id; indices.stats/100_search_idle); pit.json 100 of 100. The PIT msearch test fails on a `match` query over `_index` |
+| 2026-12-21 | completion context mappings (fc58f14) | 1686 (65.0%): no regressions, 6 new passes (suggest/30_context: category, path, geo, multi contexts, duplicates, skip_duplicates); completion-contexts.json 170 of 170 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
