@@ -231,6 +231,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | the plain highlighter (Lucene's highlight package: WeightedSpanTermExtractor over a one-document memory index, QueryScorer, the null, simple and span fragmenters; ES PlainHighlighter), fvh's term vector check (c3c1a55) | 1512 (58.3%): no regressions, 16 new passes (`search.highlight/30_max_analyzed_offset` 6 plain, `40_keyword_ignore` plain, `50_synthetic_source` 4 plain and 2 fvh errors, `70_number_of_fragments` 3); highlight-plain.json 38 of 38 |
 | 2026-12-21 | the fvh highlighter (Lucene's vectorhighlight package: FieldQuery, FieldTermStack, FieldPhraseList, the frag list and fragments builders, the simple and break-iterator boundary scanners; ES FastVectorHighlighter) (5bc590c) | 1518 (58.5%): no regressions, 6 new passes (`search.highlight/20_fvh` 2, `50_synthetic_source` 4 fvh); highlight-fvh.json 49 of 49 |
 | 2026-12-21 | n-gram tokenizers and filters (token_chars, index.max_ngram_diff), the english analyzer, the unified highlighter's matched_fields (630550f) | 1521 (58.6%): no regressions, 3 new passes (`search.highlight/60_unified_matched_fields` 3); analysis-ngram.json 116 of 116, highlight-matched-fields.json 23 of 23 |
+| 2026-12-21 | the unified highlighter's term extraction mode (8980f42) | 1525 (58.8%): no regressions, 4 new passes (`search.highlight/10_unified` 3, `search.highlight/40_keyword_ignore` 1); highlight-term-mode.json 150 of 150 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
