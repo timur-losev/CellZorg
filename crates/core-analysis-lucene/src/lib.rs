@@ -7,6 +7,7 @@
 //   lucene/core/src/java/org/apache/lucene/util/graph/ (graph.rs)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/en/ (en.rs)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/{ngram,reverse}/ (ngram.rs)
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/shingle/ (shingle.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -21,6 +22,7 @@ pub mod en;
 pub mod graph;
 mod java_char_tables;
 pub mod ngram;
+pub mod shingle;
 pub mod standard;
 mod standard_tables;
 pub mod string_distance;

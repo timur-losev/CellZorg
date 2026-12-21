@@ -212,6 +212,10 @@ pub struct MappedField {
     pub exists: ExistsVia,
     pub search_analyzer: Analyzer,
     pub search_quote_analyzer: Analyzer,
+    /// the search and search quote analyzers' streams carry a
+    /// DisableGraphAttribute
+    pub search_disables_graph: bool,
+    pub quote_disables_graph: bool,
     /// a keyword field's search and quote analyzers when they are not
     /// Lucene.KEYWORD_ANALYZER (a normalizer, or the whitespace analyzer
     /// of split_queries_on_whitespace)
@@ -241,6 +245,8 @@ impl MappedField {
             exists,
             search_analyzer: Analyzer::Standard,
             search_quote_analyzer: Analyzer::Standard,
+            search_disables_graph: false,
+            quote_disables_graph: false,
             keyword_search: None,
             keyword_quote: None,
             search_named: None,
@@ -776,6 +782,8 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
             (Resolved::Found(s), Resolved::Found(q)) => {
                 f.search_analyzer = s.analyzer.clone();
                 f.search_quote_analyzer = q.analyzer.clone();
+                f.search_disables_graph = s.disables_graph();
+                f.quote_disables_graph = q.disables_graph();
                 f.search_named = Some(s);
             }
             _ => f.kind = FieldKind::Unsupported,

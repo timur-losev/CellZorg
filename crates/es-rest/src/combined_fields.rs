@@ -353,7 +353,7 @@ impl CombinedFields {
         let builder = CombinedFieldsBuilder { fields: &fields };
         // the placeholder field: the first
         let analyzed = analyzer.analyze(&self.value);
-        Ok(match parser.create_boolean_query(&fields[0].0, &analyzed, Some(&builder))? {
+        Ok(match parser.create_boolean_query(&fields[0].0, &analyzed, Some(&builder), !analyzer.disables_graph())? {
             Some(q) => crate::queries::maybe_apply_minimum_should_match(q, self.minimum_should_match.as_deref())?,
             // none or all, which give a query
             None => self.zero_terms_query.as_query().expect("a query"),

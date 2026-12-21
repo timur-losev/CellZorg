@@ -45,6 +45,8 @@ pub enum TokenType {
     /// SynonymFilter.TYPE_SYNONYM and SynonymGraphFilter.TYPE_SYNONYM: a
     /// synonym filter's output
     Synonym,
+    /// ShingleFilter.DEFAULT_TOKEN_TYPE: a shingle of two tokens or more
+    Shingle,
 }
 
 impl TokenType {
@@ -61,6 +63,7 @@ impl TokenType {
             TokenType::Emoji => "<EMOJI>",
             TokenType::Word => "word",
             TokenType::Synonym => "SYNONYM",
+            TokenType::Shingle => "shingle",
         }
     }
 }

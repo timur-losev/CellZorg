@@ -1,0 +1,3301 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-sh1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh5",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+     "filter": {
+      "bi": {
+       "type": "shingle"
+      },
+      "bi_only": {
+       "type": "shingle",
+       "output_unigrams": false
+      },
+      "tri": {
+       "type": "shingle",
+       "min_shingle_size": 2,
+       "max_shingle_size": 3
+      },
+      "tri_only": {
+       "type": "shingle",
+       "min_shingle_size": 2,
+       "max_shingle_size": 3,
+       "output_unigrams": false
+      },
+      "three": {
+       "type": "shingle",
+       "min_shingle_size": 3,
+       "max_shingle_size": 3,
+       "output_unigrams": false
+      },
+      "if_none": {
+       "type": "shingle",
+       "output_unigrams": false,
+       "output_unigrams_if_no_shingles": true
+      },
+      "sep": {
+       "type": "shingle",
+       "token_separator": "+",
+       "filler_token": "-"
+      },
+      "nosep": {
+       "type": "shingle",
+       "token_separator": "",
+       "filler_token": ""
+      },
+      "stop_en": {
+       "type": "stop",
+       "stopwords": "_english_"
+      }
+     },
+     "analyzer": {
+      "a_bi": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "bi"
+       ]
+      },
+      "a_bi_only": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "bi_only"
+       ]
+      },
+      "a_tri": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "tri"
+       ]
+      },
+      "a_tri_only": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "tri_only"
+       ]
+      },
+      "a_three": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "three"
+       ]
+      },
+      "a_if_none": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "if_none"
+       ]
+      },
+      "a_sep": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "stop_en",
+        "sep"
+       ]
+      },
+      "a_nosep": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "nosep"
+       ]
+      },
+      "a_stop": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "stop_en",
+        "bi"
+       ]
+      },
+      "a_stop_tri": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "stop_en",
+        "tri_only"
+       ]
+      },
+      "a_pre": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "shingle"
+       ]
+      },
+      "a_after": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "bi",
+        "reverse",
+        "uppercase"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text"
+     },
+     "bi": {
+      "type": "text",
+      "analyzer": "a_bi"
+     },
+     "bi_only": {
+      "type": "text",
+      "analyzer": "a_bi_only"
+     },
+     "tri": {
+      "type": "text",
+      "analyzer": "a_tri"
+     },
+     "three": {
+      "type": "text",
+      "analyzer": "a_three"
+     },
+     "stop": {
+      "type": "text",
+      "analyzer": "a_stop"
+     },
+     "split": {
+      "type": "text",
+      "analyzer": "standard",
+      "search_analyzer": "a_bi"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi_only",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_tri_only",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_three",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_if_none",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_sep",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_nosep",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_stop_tri",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_pre",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "please divide this sentence into shingles"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "one"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": ""
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "to be or not to be"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "the quick brown fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "a b c d e"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds here"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "fox the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_after",
+   "text": "the"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "analyzer": "a_bi",
+   "text": [
+    "first value",
+    "second value here"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "field": "tri",
+   "text": "a b c d"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle"
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "max_shingle_size": 4
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "max_shingle_size": 4
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "max_shingle_size": 3,
+     "output_unigrams": false
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "max_shingle_size": 3,
+     "output_unigrams": false
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "min_shingle_size": 1
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "min_shingle_size": 1
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "max_shingle_size": 1
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "max_shingle_size": 1
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "min_shingle_size": 3
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "min_shingle_size": 3
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "min_shingle_size": "x"
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "min_shingle_size": "x"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "output_unigrams": "yes"
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "output_unigrams": "yes"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "max_shingle_size": 5
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "max_shingle_size": 5
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    {
+     "type": "shingle",
+     "token_separator": "_",
+     "filler_token": "FILL"
+    }
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "shingle",
+     "token_separator": "_",
+     "filler_token": "FILL"
+    }
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "stop",
+    "shingle"
+   ],
+   "text": "the quick and the dead fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "shingle"
+   ],
+   "text": "a b c"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle",
+       "max_shingle_size": 6
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    },
+    "index.max_shingle_diff": 5
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle",
+       "output_unigrams": false
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    },
+    "index.max_shingle_diff": 0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle"
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    },
+    "index.max_shingle_diff": 0
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle",
+       "max_shingle_size": 5
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle",
+       "min_shingle_size": 4,
+       "max_shingle_size": 3
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle",
+       "max_shingle_size": 1,
+       "output_unigrams": false
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle",
+       "max_shingle_size": "abc"
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle"
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    },
+    "index.max_shingle_diff": -1
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh2/_analyze",
+  "body": {
+   "analyzer": "a",
+   "text": "a b c d e f g"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh2/_settings/index.max_shingle_diff",
+  "compare": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh3",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "bad": {
+       "type": "shingle",
+       "min_shingle_size": 5,
+       "max_shingle_size": 6
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh3",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "sh": {
+       "type": "shingle"
+      },
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "a, b"
+       ]
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "sh",
+        "syn"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh3",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "syn": {
+       "type": "synonym",
+       "synonyms": [
+        "a, b"
+       ]
+      }
+     },
+     "analyzer": {
+      "a": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "shingle",
+        "syn"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh3",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "f": {
+       "type": "shingle"
+      }
+     },
+     "normalizer": {
+      "n": {
+       "type": "custom",
+       "filter": [
+        "f"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/0",
+  "body": {
+   "t": "please divide this sentence into shingles",
+   "bi": "please divide this sentence into shingles",
+   "bi_only": "please divide this sentence into shingles",
+   "tri": "please divide this sentence into shingles",
+   "three": "please divide this sentence into shingles",
+   "stop": "please divide this sentence into shingles",
+   "split": "please divide this sentence into shingles"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/1",
+  "body": {
+   "t": "the quick brown fox",
+   "bi": "the quick brown fox",
+   "bi_only": "the quick brown fox",
+   "tri": "the quick brown fox",
+   "three": "the quick brown fox",
+   "stop": "the quick brown fox",
+   "split": "the quick brown fox"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/2",
+  "body": {
+   "t": "quick brown dogs",
+   "bi": "quick brown dogs",
+   "bi_only": "quick brown dogs",
+   "tri": "quick brown dogs",
+   "three": "quick brown dogs",
+   "stop": "quick brown dogs",
+   "split": "quick brown dogs"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/3",
+  "body": {
+   "t": "to be or not to be",
+   "bi": "to be or not to be",
+   "bi_only": "to be or not to be",
+   "tri": "to be or not to be",
+   "three": "to be or not to be",
+   "stop": "to be or not to be",
+   "split": "to be or not to be"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/4",
+  "body": {
+   "t": "a quick fox jumps",
+   "bi": "a quick fox jumps",
+   "bi_only": "a quick fox jumps",
+   "tri": "a quick fox jumps",
+   "three": "a quick fox jumps",
+   "stop": "a quick fox jumps",
+   "split": "a quick fox jumps"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/5",
+  "body": {
+   "t": "brown fox quick",
+   "bi": "brown fox quick",
+   "bi_only": "brown fox quick",
+   "tri": "brown fox quick",
+   "three": "brown fox quick",
+   "stop": "brown fox quick",
+   "split": "brown fox quick"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/6",
+  "body": {
+   "t": "divide and rule",
+   "bi": "divide and rule",
+   "bi_only": "divide and rule",
+   "tri": "divide and rule",
+   "three": "divide and rule",
+   "stop": "divide and rule",
+   "split": "divide and rule"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sh1/_doc/7",
+  "body": {
+   "t": "sentence into pieces",
+   "bi": "sentence into pieces",
+   "bi_only": "sentence into pieces",
+   "tri": "sentence into pieces",
+   "three": "sentence into pieces",
+   "stop": "sentence into pieces",
+   "split": "sentence into pieces"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": {
+      "query": "quick brown fox",
+      "operator": "and"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "bi": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "bi": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "bi",
+      "t"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "bi",
+      "t"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "bi": "quick brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi_only": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi_only": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi_only": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi_only": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi_only": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi_only": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi_only": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi_only": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi_only": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "bi_only": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi_only": {
+      "query": "quick brown fox",
+      "operator": "and"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "bi_only": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "bi_only": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "bi_only",
+      "t"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "bi_only",
+      "t"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "bi_only": "quick brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tri": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tri": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tri": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tri": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tri": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "tri": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "tri": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "tri": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "tri": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "tri": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tri": {
+      "query": "quick brown fox",
+      "operator": "and"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "tri": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "tri": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "tri",
+      "t"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "tri",
+      "t"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "tri": "quick brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "three": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "three": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "three": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "three": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "three": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "three": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "three": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "three": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "three": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "three": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "three": {
+      "query": "quick brown fox",
+      "operator": "and"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "three": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "three": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "three",
+      "t"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "three",
+      "t"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "three": "quick brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "stop": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "stop": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "stop": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "stop": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "stop": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "stop": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "stop": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "stop": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "stop": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "stop": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "stop": {
+      "query": "quick brown fox",
+      "operator": "and"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "stop": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "stop": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "stop",
+      "t"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "stop",
+      "t"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "stop": "quick brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "split": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "split": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "split": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "split": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "split": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "split": "quick brown fox"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "split": "quick"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "split": "divide this sentence"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "split": "to be or not"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "split": "brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "split": {
+      "query": "quick brown fox",
+      "operator": "and"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_bool_prefix": {
+     "split": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase_prefix": {
+     "split": "quick bro"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "split",
+      "t"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "quick brown fox",
+     "fields": [
+      "split",
+      "t"
+     ],
+     "type": "cross_fields"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "term": {
+     "split": "quick brown"
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "combined_fields": {
+     "query": "quick brown fox",
+     "fields": [
+      "bi",
+      "bi"
+     ]
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "t": {
+      "query": "quick brown fox",
+      "analyzer": "a_tri"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "t": {
+      "query": "brown fox",
+      "analyzer": "a_bi_only"
+     }
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sh1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "bi": "quick brown"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "bi": {}
+    }
+   },
+   "_source": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/zz-sh1/_termvectors/1?fields=bi,tri,stop"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh4",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sh5",
+  "compare": false
+ }
+]

@@ -61,6 +61,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
+use core_analysis_lucene::shingle;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
 use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
@@ -241,13 +242,29 @@ const PRE_BUILT_ANALYZERS: &[&str] = &["standard", "default", "keyword", "stop",
 
 const PORTED_FILTERS: &[&str] = &[
     "lowercase", "uppercase", "asciifolding", "stop", "trim", "standard", "synonym", "synonym_graph", "edge_ngram",
-    "edgeNGram", "ngram", "nGram", "reverse", "porter_stem", "keyword_marker",
+    "edgeNGram", "ngram", "nGram", "reverse", "porter_stem", "keyword_marker", "shingle",
 ];
 const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram"];
 const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop", "english"];
 
 /// IndexSettings.MAX_NGRAM_DIFF_SETTING's default
 pub const DEFAULT_MAX_NGRAM_DIFF: i32 = 1;
+/// IndexSettings.MAX_SHINGLE_DIFF_SETTING's default
+pub const DEFAULT_MAX_SHINGLE_DIFF: i32 = 3;
+
+/// The IndexSettings limits the factories read: index.max_ngram_diff and
+/// index.max_shingle_diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_ngram_diff: i32,
+    pub max_shingle_diff: i32,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { max_ngram_diff: DEFAULT_MAX_NGRAM_DIFF, max_shingle_diff: DEFAULT_MAX_SHINGLE_DIFF }
+    }
+}
 
 fn registered(types: &[(&str, bool)], name: &str) -> Option<bool> {
     types.iter().find(|(n, _)| *n == name).map(|&(_, needs)| needs)
@@ -445,6 +462,11 @@ pub struct TokenFilterFactory {
     /// breaksFastVectorHighlighter: the filter breaks the offsets the fvh
     /// highlighter reads
     breaks_fvh: bool,
+    /// create() adds a DisableGraphAttribute to the stream: queries do not
+    /// build graphs of its tokens
+    disables_graph: bool,
+    /// a ShingleTokenFilterFactory: its inner factory's sizes
+    shingle: Option<ShingleSizes>,
     /// a synonym or synonym_graph factory, specialized for each chain it is
     /// in (getChainAwareTokenFilterFactory)
     synonyms: Option<Arc<SynonymFactory>>,
@@ -460,6 +482,8 @@ impl TokenFilterFactory {
             synonym_filter: None,
             rejects_synonyms: false,
             breaks_fvh: false,
+            disables_graph: false,
+            shingle: None,
             synonyms: None,
         }
     }
@@ -475,6 +499,15 @@ impl TokenFilterFactory {
     pub fn is_normalizing(&self) -> bool {
         self.normalize.is_some()
     }
+}
+
+/// ShingleTokenFilterFactory.Factory's getters, which the phrase
+/// suggester reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShingleSizes {
+    pub min_shingle_size: i32,
+    pub max_shingle_size: i32,
+    pub output_unigrams: bool,
 }
 
 /// Analysis.parseStopWords: `stopwords` (`_none_`, or a list whose
@@ -522,7 +555,7 @@ fn named_stop_words(word: &str) -> Result<Option<&'static [&'static str]>, Analy
 /// The factory of a token filter type with its settings (the providers'
 /// get), or the exception its constructor throws.
 fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenFilterFactory, AnalysisError> {
-    filter_factory_in(kind, name, s, DEFAULT_MAX_NGRAM_DIFF)
+    filter_factory_in(kind, name, s, Limits::default())
 }
 
 /// The grams of an n-gram factory (getAsInt of min_gram and max_gram,
@@ -547,13 +580,15 @@ fn no_synonyms(name: &str, create: Result<Vec<TokenFilter>, AnalysisError>) -> T
         synonym_filter: None,
         rejects_synonyms: true,
         breaks_fvh: false,
+        disables_graph: false,
+        shingle: None,
         synonyms: None,
     }
 }
 
-/// filter_factory in an index whose index.max_ngram_diff is
-/// `max_ngram_diff`.
-fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_diff: i32) -> Result<TokenFilterFactory, AnalysisError> {
+/// filter_factory in an index of these limits.
+fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limits) -> Result<TokenFilterFactory, AnalysisError> {
+    let max_ngram_diff = limits.max_ngram_diff;
     if !PORTED_FILTERS.contains(&kind) {
         return Err(not_supported(Component::Filter, kind));
     }
@@ -605,6 +640,42 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_di
         }
         "reverse" => TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false),
         "porter_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false),
+        // ShingleTokenFilterFactory: the sizes' spread bounded by the index
+        "shingle" => {
+            let max_shingle_size = get_as_int(s, "max_shingle_size", shingle::DEFAULT_MAX_SHINGLE_SIZE)?;
+            let min_shingle_size = get_as_int(s, "min_shingle_size", shingle::DEFAULT_MIN_SHINGLE_SIZE)?;
+            let output_unigrams = get_as_boolean(s, "output_unigrams", true)?;
+            let shingle_diff = max_shingle_size
+                .wrapping_sub(min_shingle_size)
+                .wrapping_add(if output_unigrams { 1 } else { 0 });
+            if shingle_diff > limits.max_shingle_diff {
+                return Err(AnalysisError::iae(format!(
+                    "In Shingle TokenFilter the difference between max_shingle_size and min_shingle_size (and +1 if \
+                     outputting unigrams) must be less than or equal to: [{}] but was [{shingle_diff}]. This limit can be \
+                     set by changing the [index.max_shingle_diff] index level setting.",
+                    limits.max_shingle_diff
+                )));
+            }
+            let output_unigrams_if_no_shingles = get_as_boolean(s, "output_unigrams_if_no_shingles", false)?;
+            let token_separator = get(s, "token_separator").map(|v| v.into_owned());
+            let filler_token = get(s, "filler_token").map(|v| v.into_owned());
+            // Factory.create: the filter's constructor checks the sizes
+            let create = shingle::ShingleConfig::new(min_shingle_size, max_shingle_size)
+                .map(|mut c| {
+                    c.output_unigrams = output_unigrams;
+                    c.output_unigrams_if_no_shingles = output_unigrams_if_no_shingles;
+                    c.token_separator = token_separator.unwrap_or_else(|| shingle::DEFAULT_TOKEN_SEPARATOR.into());
+                    c.filler_token = filler_token.unwrap_or_else(|| shingle::DEFAULT_FILLER_TOKEN.into());
+                    vec![TokenFilter::Shingle(Arc::new(c))]
+                })
+                .map_err(AnalysisError::IllegalArgument);
+            TokenFilterFactory {
+                // shingles of different sizes are not aligned in positions
+                disables_graph: output_unigrams || min_shingle_size != max_shingle_size,
+                shingle: Some(ShingleSizes { min_shingle_size, max_shingle_size, output_unigrams }),
+                ..no_synonyms(name, create)
+            }
+        }
         // KeywordMarkerTokenFilterFactory
         "keyword_marker" => {
             let ignore_case = get_as_boolean(s, "ignore_case", false)?;
@@ -651,6 +722,8 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_di
                 synonym_filter: None,
                 rejects_synonyms: false,
                 breaks_fvh: false,
+                disables_graph: false,
+                shingle: None,
                 synonyms: None,
             }
         }
@@ -668,6 +741,8 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_di
                 synonym_filter: preserve_original.then(|| vec![TokenFilter::AsciiFolding { preserve_original: false }]),
                 rejects_synonyms: false,
                 breaks_fvh: false,
+                disables_graph: false,
+                shingle: None,
                 synonyms: None,
             }
         }
@@ -718,6 +793,16 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
         "ngram" => Ok(no_synonyms(name, Ok(vec![TokenFilter::NGram { min_gram: 1, max_gram: 2, preserve_original: false }]))),
         "porter_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false)),
         "reverse" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false)),
+        // singleton("shingle", false, false, ...): new ShingleFilter(input)
+        // with a DisableGraphAttribute
+        "shingle" => {
+            let config = shingle::ShingleConfig::new(shingle::DEFAULT_MIN_SHINGLE_SIZE, shingle::DEFAULT_MAX_SHINGLE_SIZE)
+                .expect("the default sizes are valid");
+            Ok(TokenFilterFactory {
+                disables_graph: true,
+                ..no_synonyms(name, Ok(vec![TokenFilter::Shingle(Arc::new(config))]))
+            })
+        }
         "stop" => {
             let words = Arc::new(CharArraySet::new(ENGLISH_STOP_WORDS.iter().copied(), false));
             Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: words }], false))
@@ -731,6 +816,8 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             synonym_filter: None,
             rejects_synonyms: false,
             breaks_fvh: false,
+            disables_graph: false,
+            shingle: None,
             synonyms: None,
         }),
         other => Err(not_supported(Component::Filter, other)),
@@ -797,6 +884,8 @@ fn synonym_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Toke
         synonym_filter: None,
         rejects_synonyms: false,
         breaks_fvh: false,
+        disables_graph: false,
+        shingle: None,
         synonyms: Some(Arc::new(SynonymFactory {
             graph,
             source,
@@ -908,6 +997,8 @@ impl TokenFilterFactory {
             synonym_filter: Some(Vec::new()),
             rejects_synonyms: false,
             breaks_fvh: false,
+            disables_graph: false,
+            shingle: None,
             synonyms: None,
         })
     }
@@ -994,7 +1085,7 @@ impl SynonymFactory {
 }
 
 fn tokenizer_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenizerFactory, AnalysisError> {
-    tokenizer_factory_in(kind, name, s, DEFAULT_MAX_NGRAM_DIFF)
+    tokenizer_factory_in(kind, name, s, Limits::default())
 }
 
 /// NGramTokenizerFactory.MATCHERS: the token_chars classes CharMatcher
@@ -1071,9 +1162,9 @@ fn parse_token_chars(s: &ComponentSettings) -> Result<Option<Vec<CharClass>>, An
     Ok(Some(out))
 }
 
-/// tokenizer_factory in an index whose index.max_ngram_diff is
-/// `max_ngram_diff`.
-fn tokenizer_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_diff: i32) -> Result<TokenizerFactory, AnalysisError> {
+/// tokenizer_factory in an index of these limits.
+fn tokenizer_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limits) -> Result<TokenizerFactory, AnalysisError> {
+    let max_ngram_diff = limits.max_ngram_diff;
     if !PORTED_TOKENIZERS.contains(&kind) {
         return Err(not_supported(Component::Tokenizer, kind));
     }
@@ -1199,6 +1290,11 @@ pub struct AnalyzerComponents {
     /// a filter factory breaks the fvh highlighter
     /// (NamedAnalyzer.containsBrokenAnalysis)
     pub breaks_fvh: bool,
+    /// a filter adds a DisableGraphAttribute to the stream
+    pub disables_graph: bool,
+    /// the first ShingleTokenFilterFactory among the filters
+    /// (PhraseSuggestionBuilder.getShingleFilterFactory)
+    pub shingle: Option<ShingleSizes>,
 }
 
 impl NamedAnalyzer {
@@ -1214,6 +1310,12 @@ impl NamedAnalyzer {
             components: None,
             resources: Vec::new(),
         }
+    }
+
+    /// Its streams carry a DisableGraphAttribute (a filter added one):
+    /// MatchQueryParser and the combined_fields query build no graph query.
+    pub fn disables_graph(&self) -> bool {
+        self.components.as_ref().is_some_and(|c| c.disables_graph)
     }
 
     /// CustomAnalyzerProvider: a custom analyzer for search time only is a
@@ -1496,6 +1598,8 @@ fn custom_chain(
         position_increment_gap,
         offset_gap,
         breaks_fvh: previous.iter().any(|f| f.breaks_fvh),
+        disables_graph: previous.iter().any(|f| f.disables_graph),
+        shingle: previous.iter().find_map(|f| f.shingle),
     };
     Ok(NamedAnalyzer {
         name: name.to_string(),
@@ -1582,11 +1686,11 @@ fn analyze_component<T>(
     component: Component,
     types: &[(&str, bool)],
     pre_configured: fn(&str) -> Option<Result<T, AnalysisError>>,
-    from_type: fn(&str, &str, &ComponentSettings, i32) -> Result<T, AnalysisError>,
+    from_type: fn(&str, &str, &ComponentSettings, Limits) -> Result<T, AnalysisError>,
 ) -> Result<T, AnalysisError> {
-    // the index's IndexSettings (index.max_ngram_diff), else the defaults
-    let diff = index.and_then(|ix| ix.max_ngram_diff).unwrap_or(DEFAULT_MAX_NGRAM_DIFF);
-    let from_type = |kind: &str, name: &str, s: &ComponentSettings| from_type(kind, name, s, diff);
+    // the index's IndexSettings (its limits), else the defaults
+    let limits = index.map(|ix| ix.limits).unwrap_or_default();
+    let from_type = |kind: &str, name: &str, s: &ComponentSettings| from_type(kind, name, s, limits);
     let prefix = match component {
         Component::Tokenizer => INDEX_ANALYSIS_TOKENIZER,
         Component::Filter => INDEX_ANALYSIS_FILTER,
@@ -1639,7 +1743,7 @@ fn analyze_component<T>(
 }
 
 /// No char filter is ported: one that resolves is refused.
-fn char_filter_from_type(kind: &str, _name: &str, _s: &ComponentSettings, _max_ngram_diff: i32) -> Result<(), AnalysisError> {
+fn char_filter_from_type(kind: &str, _name: &str, _s: &ComponentSettings, _limits: Limits) -> Result<(), AnalysisError> {
     Err(not_supported(Component::CharFilter, kind))
 }
 
@@ -1700,6 +1804,8 @@ pub fn build_custom_analyzer(
         position_increment_gap: 0,
         offset_gap: DEFAULT_OFFSET_GAP,
         breaks_fvh: factories.iter().any(|f| f.breaks_fvh),
+        disables_graph: factories.iter().any(|f| f.disables_graph),
+        shingle: factories.iter().find_map(|f| f.shingle),
     };
     // produceAnalyzer: not a CustomAnalyzerProvider, so the NamedAnalyzer
     // takes TextFieldMapper's gap
@@ -1737,8 +1843,8 @@ pub struct IndexAnalyzers {
     whitespace_normalizers: HashMap<String, Arc<NamedAnalyzer>>,
     /// the index's `index.analysis.*` settings, as given
     settings: BTreeMap<String, SettingValue>,
-    /// index.max_ngram_diff (None: the default)
-    max_ngram_diff: Option<i32>,
+    /// index.max_ngram_diff and index.max_shingle_diff
+    limits: Limits,
 }
 
 /// What a name resolves to among an index's analyzers.
@@ -1765,11 +1871,15 @@ impl IndexAnalyzers {
         if analysis.is_empty() {
             return Ok(IndexAnalyzers::default());
         }
-        let max_ngram_diff = match settings.get("index.max_ngram_diff") {
+        let limit = |key: &str| match settings.get(key) {
             Some(SettingValue::Str(v)) => java_parse_int(v),
             _ => None,
         };
-        let factories = Self::factories(&analysis, max_ngram_diff.unwrap_or(DEFAULT_MAX_NGRAM_DIFF))?;
+        let limits = Limits {
+            max_ngram_diff: limit("index.max_ngram_diff").unwrap_or(DEFAULT_MAX_NGRAM_DIFF),
+            max_shingle_diff: limit("index.max_shingle_diff").unwrap_or(DEFAULT_MAX_SHINGLE_DIFF),
+        };
+        let factories = Self::factories(&analysis, limits)?;
         let context = BuildContext::CreateIndex;
 
         let analyzer_settings = java_order(get_groups(&analysis, INDEX_ANALYSIS_ANALYZER)?);
@@ -1838,12 +1948,12 @@ impl IndexAnalyzers {
         if let Some((name, _)) = analyzer_settings.iter().find(|(n, _)| n.starts_with('_')) {
             return Err(AnalysisError::iae(format!("analyzer name must not start with '_'. got \"{name}\"")));
         }
-        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis, max_ngram_diff })
+        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis, limits })
     }
 
     /// buildCharFilterFactories, buildTokenizerFactories,
     /// buildTokenFilterFactories: every definition is built.
-    fn factories(analysis: &BTreeMap<String, SettingValue>, max_ngram_diff: i32) -> Result<Factories, AnalysisError> {
+    fn factories(analysis: &BTreeMap<String, SettingValue>, limits: Limits) -> Result<Factories, AnalysisError> {
         // no char filter type is ported: a definition fails once its type
         // is known
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_CHAR_FILTER)?) {
@@ -1854,12 +1964,12 @@ impl IndexAnalyzers {
         let mut tokenizers = BTreeMap::new();
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_TOKENIZER)?) {
             let kind = component_type(Component::Tokenizer, &name, &s)?;
-            tokenizers.insert(name.clone(), tokenizer_factory_in(&kind, &name, &s, max_ngram_diff)?);
+            tokenizers.insert(name.clone(), tokenizer_factory_in(&kind, &name, &s, limits)?);
         }
         let mut filters = BTreeMap::new();
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_FILTER)?) {
             let kind = component_type(Component::Filter, &name, &s)?;
-            filters.insert(name.clone(), filter_factory_in(&kind, &name, &s, max_ngram_diff)?);
+            filters.insert(name.clone(), filter_factory_in(&kind, &name, &s, limits)?);
         }
         Ok(Factories { char_filters, tokenizers, filters })
     }
@@ -1884,7 +1994,7 @@ impl IndexAnalyzers {
         if out.names.is_empty() || preview {
             return out;
         }
-        let built = Self::factories(&self.settings, self.max_ngram_diff.unwrap_or(DEFAULT_MAX_NGRAM_DIFF))
+        let built = Self::factories(&self.settings, self.limits)
             .and_then(|f| Ok((f, get_groups(&self.settings, INDEX_ANALYSIS_ANALYZER)?)));
         let (factories, groups) = match built {
             Ok(b) => b,

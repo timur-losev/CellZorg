@@ -463,18 +463,26 @@ impl<'a> MappedType<'a> {
             return Analysis::NoText;
         }
         if let Some(a) = named {
-            return Analysis::Analyzed(a.analyze(value));
+            return Analysis::Analyzed(a.analyze(value), !a.disables_graph());
         }
         match self.kind {
             _ if self.unindexed_text => {
                 let m = self.types.mapped(self.field).expect("a text field is mapped");
-                let a = if kind.quoted() { &m.search_quote_analyzer } else { &m.search_analyzer };
-                Analysis::Analyzed(a.analyze(value))
+                let (a, disables) = if kind.quoted() {
+                    (&m.search_quote_analyzer, m.quote_disables_graph)
+                } else {
+                    (&m.search_analyzer, m.search_disables_graph)
+                };
+                Analysis::Analyzed(a.analyze(value), !disables)
             }
             FieldKind::Text => {
                 let m = self.types.mapped(self.field).expect("a text field is mapped");
-                let a = if kind.quoted() { &m.search_quote_analyzer } else { &m.search_analyzer };
-                Analysis::Analyzed(a.analyze(value))
+                let (a, disables) = if kind.quoted() {
+                    (&m.search_quote_analyzer, m.quote_disables_graph)
+                } else {
+                    (&m.search_analyzer, m.search_disables_graph)
+                };
+                Analysis::Analyzed(a.analyze(value), !disables)
             }
             // a keyword field's normalizer or whitespace analyzer; a key
             // searches with its root's
@@ -482,7 +490,7 @@ impl<'a> MappedType<'a> {
                 let m = self.types.mapped(self.field).or_else(|| self.types.flattened_key(self.field).and_then(|k| self.types.mapped(k.root)));
                 let a = m.and_then(|m| if kind.quoted() { m.keyword_quote.clone() } else { m.keyword_search.clone() });
                 match a {
-                    Some(a) => Analysis::Analyzed(a.analyze(value)),
+                    Some(a) => Analysis::Analyzed(a.analyze(value), !a.disables_graph()),
                     None => Analysis::KeywordAnalyzer,
                 }
             }

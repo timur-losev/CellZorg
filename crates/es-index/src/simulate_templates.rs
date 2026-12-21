@@ -184,7 +184,8 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
     // withTempIndexService: the simulated index builds its analyzers
     let analysis_settings = template_settings
         .iter()
-        .filter(|(k, _)| k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX) || *k == crate::settings::INDEX_MAX_NGRAM_DIFF)
+        .filter(|(k, _)| k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX) || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
+            || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF)
         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
         .collect();
     let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;

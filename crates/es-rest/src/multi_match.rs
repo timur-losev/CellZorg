@@ -728,20 +728,23 @@ impl<'a> MultiMatchQueryParser<'a> {
         let mut queries = Vec::new();
         for i in core_codec_lucene::java_hash::hash_code_order(&hashes) {
             let (analyzer, group) = &groups[i];
-            let analyzed = match analyzer {
-                SearchAnalyzer::Keyword => keyword_analyzed(&text),
-                SearchAnalyzer::Named(a) => a.analyze(&text),
-                SearchAnalyzer::Query => self.named.expect("the query's analyzer").analyze(&text),
+            let (analyzed, graph) = match analyzer {
+                SearchAnalyzer::Keyword => (keyword_analyzed(&text), true),
+                SearchAnalyzer::Named(a) => (a.analyze(&text), !a.disables_graph()),
+                SearchAnalyzer::Query => {
+                    let a = self.named.expect("the query's analyzer");
+                    (a.analyze(&text), !a.disables_graph())
+                }
                 // Analyzer.tokenStream: createComponents throws
                 SearchAnalyzer::Forbidden => return Err(err("unsupported_operation_exception", "null")),
             };
             // the representative field: the group's first
             let first = &group[0].field;
             let q = if group.len() == 1 {
-                self.parser.create_boolean_query(first, &analyzed, None)?
+                self.parser.create_boolean_query(first, &analyzed, None, graph)?
             } else {
                 let cross = CrossFieldsQueryBuilder { fields: group, tie_breaker, lenient: self.parser.lenient };
-                self.parser.create_boolean_query(first, &analyzed, Some(&cross))?
+                self.parser.create_boolean_query(first, &analyzed, Some(&cross), graph)?
             };
             let Some(q) = q.or_else(|| self.parser.zero_terms_query.as_query()) else {
                 continue;

@@ -187,6 +187,8 @@ pub enum TokenFilter {
     EnglishPossessive,
     /// SetKeywordMarkerFilter(input, keywordSet)
     KeywordMarker { keywords: Arc<CharArraySet> },
+    /// ShingleFilter with its setters
+    Shingle(Arc<crate::shingle::ShingleConfig>),
 }
 
 impl TokenFilter {
@@ -216,6 +218,7 @@ impl TokenFilter {
             TokenFilter::Reverse => crate::ngram::reverse_filter(input),
             TokenFilter::PorterStem => crate::en::porter_stem_filter(input),
             TokenFilter::EnglishPossessive => crate::en::english_possessive_filter(input),
+            TokenFilter::Shingle(config) => crate::shingle::shingle_filter(input, config),
             TokenFilter::KeywordMarker { keywords } => {
                 let mut input = input;
                 for t in &mut input.tokens {

@@ -41,8 +41,9 @@
 // each position the analysis skipped, the last term of a phrase prefix a
 // SpanMultiTermQueryWrapper over a PrefixQuery that
 // SpanBooleanQueryRewriteWithMaxClause rewrites (max_expansions terms at
-// most, a soft limit). Graph queries are never disabled here: the one
-// filter that disables them (shingle) is not ported. Text fields that
+// most, a soft limit). An analyzer whose stream carries a
+// DisableGraphAttribute (a shingle filter added one) builds no graph
+// query: its tokens are read as plain synonyms. Text fields that
 // answer from their values (strict columnar indices) are not served.
 
 use core_analysis_lucene::graph::TokenGraph;
@@ -129,8 +130,9 @@ pub enum Analysis {
     /// Lucene.KEYWORD_ANALYZER, the analyzer of the field's search info
     /// (no analyzer named by the query)
     KeywordAnalyzer,
-    /// any other analyzer's tokens of the value
-    Analyzed(Analyzed),
+    /// any other analyzer's tokens of the value, and whether graph
+    /// queries stay enabled (no DisableGraphAttribute on the stream)
+    Analyzed(Analyzed, bool),
 }
 
 /// The factories MultiMatchQueryParser.CrossFieldsQueryBuilder overrides:
@@ -259,31 +261,43 @@ impl MatchQueryParser {
             // KeywordTokenizer: the whole value as one token, even an
             // empty one
             Analysis::KeywordAnalyzer => keyword_analyzed(value),
-            Analysis::Analyzed(a) => a,
+            Analysis::Analyzed(a, graph) => return self.parse_analyzed(kind, field, &a, graph),
         };
-        let builder = self.builder(field, None);
-        match builder.create_field_query(&tokens, kind, self.must, self.phrase_slop)? {
+        self.parse_analyzed(kind, field, &tokens, true)
+    }
+
+    fn parse_analyzed(&self, kind: MatchType, field: &dyn MatchField, tokens: &Analyzed, graph: bool) -> Result<Option<Query>, DslError> {
+        let builder = self.builder(field, None, graph);
+        match builder.create_field_query(tokens, kind, self.must, self.phrase_slop)? {
             Some(q) => Ok(Some(q)),
             None => Ok(self.zero_terms_query.as_query()),
         }
     }
 
     /// MatchQueryBuilder.createBooleanQuery of the value's tokens, by the
-    /// builder of `field` (its factories replaced by `cross`'s when given):
-    /// None when the analysis gives no token.
+    /// builder of `field` (its factories replaced by `cross`'s when given),
+    /// graph queries enabled unless the analyzer disables them: None when
+    /// the analysis gives no token.
     pub(crate) fn create_boolean_query(
         &self,
         field: &dyn MatchField,
         analyzed: &Analyzed,
         cross: Option<&dyn CrossFields>,
+        graph: bool,
     ) -> Result<Option<Query>, DslError> {
-        self.builder(field, cross).create_field_query(analyzed, MatchType::Boolean, self.must, 0)
+        self.builder(field, cross, graph).create_field_query(analyzed, MatchType::Boolean, self.must, 0)
     }
 
     /// new MatchQueryBuilder(analyzer, fieldType, ...): multi-word
     /// synonyms make phrases only on a field with positions.
-    fn builder<'a>(&'a self, field: &'a dyn MatchField, cross: Option<&'a dyn CrossFields>) -> Builder<'a> {
-        Builder { parser: self, field, auto_phrase: self.auto_generate_synonyms_phrase_query && field.has_positions(), cross }
+    fn builder<'a>(&'a self, field: &'a dyn MatchField, cross: Option<&'a dyn CrossFields>, graph: bool) -> Builder<'a> {
+        Builder {
+            parser: self,
+            field,
+            auto_phrase: self.auto_generate_synonyms_phrase_query && field.has_positions(),
+            cross,
+            enable_graph_queries: graph,
+        }
     }
 
     /// MatchQueryBuilder.newTermQuery: the field's fuzzy query when the
@@ -312,6 +326,9 @@ struct Builder<'a> {
     auto_phrase: bool,
     /// CrossFieldsQueryBuilder's factories, in place of the field's
     cross: Option<&'a dyn CrossFields>,
+    /// enableGraphQueries: off while a stream carries a
+    /// DisableGraphAttribute (MatchQueryParser.createQuery)
+    enable_graph_queries: bool,
 }
 
 impl Builder<'_> {
@@ -329,7 +346,7 @@ impl Builder<'_> {
             } else {
                 has_synonyms = true;
             }
-            if t.position_length > 1 {
+            if self.enable_graph_queries && t.position_length > 1 {
                 is_graph = true;
             }
         }
@@ -841,7 +858,7 @@ mod tests {
 
     fn analyzed(tokens: Vec<Token>) -> Analysis {
         let final_offset = tokens.last().map_or(0, |t| t.end_offset);
-        Analysis::Analyzed(Analyzed { tokens, final_offset, final_position_increment: 0 })
+        Analysis::Analyzed(Analyzed { tokens, final_offset, final_position_increment: 0 }, true)
     }
 
     fn parse(p: &MatchQueryParser, kind: MatchType, f: &F, tokens: Vec<Token>) -> Result<Query, DslError> {
@@ -994,13 +1011,13 @@ mod tests {
         let tok = |term: &str, start: usize, end: usize| Token { start_offset: start, end_offset: end, ..t(term, 1, 1) };
         // "quick br": the last term a prefix
         let tokens = vec![tok("quick", 0, 5), tok("br", 6, 8)];
-        let a = Analysis::Analyzed(Analyzed { tokens: tokens.clone(), final_offset: 8, final_position_increment: 0 });
+        let a = Analysis::Analyzed(Analyzed { tokens: tokens.clone(), final_offset: 8, final_position_increment: 0 }, true);
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), bool_of(vec![], vec![tq("quick"), pq("br")]));
         // "quick br ": a term
-        let a = Analysis::Analyzed(Analyzed { tokens, final_offset: 9, final_position_increment: 0 });
+        let a = Analysis::Analyzed(Analyzed { tokens, final_offset: 9, final_position_increment: 0 }, true);
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), bool_of(vec![], vec![tq("quick"), tq("br")]));
         // one token
-        let a = Analysis::Analyzed(Analyzed { tokens: vec![tok("br", 0, 2)], final_offset: 2, final_position_increment: 0 });
+        let a = Analysis::Analyzed(Analyzed { tokens: vec![tok("br", 0, 2)], final_offset: 2, final_position_increment: 0 }, true);
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), pq("br"));
         // the whole value of a keyword field
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, Analysis::KeywordAnalyzer, "Br").unwrap().unwrap(), pq("Br"));
