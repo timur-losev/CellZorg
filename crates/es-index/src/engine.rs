@@ -29,6 +29,7 @@
 //     a synthetic source rebuilt from the operation indexed in memory)
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (resolveFieldContext,
 //     toPipelineDataType, toMetricRole, useBloomFilter: the codec asks the current mapping)
+//   server/src/main/java/org/elasticsearch/index/IndexWarmer.java (warm, FieldDataWarmer.warmReader)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -1498,14 +1499,16 @@ impl Engine {
         self.run_pending_merges();
         if scope == Scope::External {
             changed = !Arc::ptr_eq(&self.external_view, &self.internal_view);
-            if changed || !self.warmed_up {
-                // ExternalReaderManager hands a new reader (or the first
-                // one) to the warmer; no warmer listener has work for the
-                // mappings this node serves, so warming takes no time
-                self.warmed_up = true;
-                self.metrics.warmed(std::time::Duration::ZERO);
-            }
+            let warm = changed || !self.warmed_up;
             self.external_view = self.internal_view.clone();
+            if warm {
+                // ExternalReaderManager hands a new reader (or the first
+                // one) to the warmer before searches see it
+                self.warmed_up = true;
+                let started = Instant::now();
+                self.warm_global_ordinals();
+                self.metrics.warmed(started.elapsed());
+            }
             self.external_refreshed_checkpoint = self.external_refreshed_checkpoint.max(pending_checkpoint);
         }
         self.last_refreshed_checkpoint = self.last_refreshed_checkpoint.max(pending_checkpoint);
@@ -1553,7 +1556,8 @@ impl Engine {
         names.extend(self.external_view.segments.iter().map(|s| s.name.clone()));
         self.seg_cache.retain(|n, _| names.contains(n));
         // IndexFieldCache.onClose: the closed segments' field data
-        self.metrics.field_data.retain_segments(&names);
+        let open_reader: Arc<dyn std::any::Any + Send + Sync> = self.external_view.clone();
+        self.metrics.field_data.retain_open(&names, &open_reader);
         let current: HashSet<(String, i64, i64)> = self
             .external_view
             .segments
@@ -1562,6 +1566,48 @@ impl Engine {
             .map(|s| (s.name.clone(), s.del_gen, s.field_infos_gen))
             .collect();
         self.live_cache.retain(|k, _| current.contains(k));
+    }
+
+    /// IndexWarmer's FieldDataWarmer on the new external reader: the global
+    /// ordinals of every field with eager_global_ordinals, built into the
+    /// field data cache, then the first leaf's field data loaded through
+    /// them (which caches a text field's when the reader has one leaf). A
+    /// field whose field data cannot load (a keyword without doc values, a
+    /// text field without fielddata) is skipped: the warmer logs the
+    /// failure and goes on.
+    fn warm_global_ordinals(&self) {
+        let mapping = self.mapping.clone();
+        let fields = mapping.eager_global_ordinals_fields();
+        if fields.is_empty() {
+            return;
+        }
+        let Ok(mut reader) = self.open_reader(Scope::External) else {
+            return;
+        };
+        let cache = &self.metrics.field_data;
+        for f in fields {
+            let name = f.full_path.as_str();
+            let source = crate::fielddata::GlobalSource::of(&reader, name);
+            let _ = match &f.kind {
+                // SortedSetOrdinalsIndexFieldData: a flattened root reads
+                // its own doc values, as a keyword field does
+                LeafKind::Keyword { .. } | LeafKind::Flattened(_) if f.doc_values => cache
+                    .load_global(source, name, |i| Ok(reader.leaves[i].seg.ordinal_dv_by_doc(name)?.map(|(_, terms)| terms))),
+                LeafKind::Text { .. } if f.echo.fielddata => {
+                    let filter = match f.echo.fielddata_frequency_filter {
+                        Some((min, max, min_segment_size)) => crate::fielddata::FrequencyFilter { min, max, min_segment_size },
+                        None => crate::fielddata::FrequencyFilter::default(),
+                    };
+                    let leaves = &mut reader.leaves;
+                    match leaves.len() {
+                        0 => Ok(false),
+                        1 => cache.load(&mut leaves[0].seg, name, filter).map(|_| false),
+                        _ => cache.load_global(source, name, |i| Ok(Some(cache.load(&mut leaves[i].seg, name, filter)?.terms.clone()))),
+                    }
+                }
+                _ => Ok(false),
+            };
+        }
     }
 
     /// InternalEngine.refreshIfNeeded

@@ -27,7 +27,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (root parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/TypeParsers.java (multi-fields, copy_to, meta)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java ("Failed to parse mapping";
-//     doMerge: a mapping update's builders merge before they build), MappingParser.java (parseToBuilder)
+//     doMerge: a mapping update's builders merge before they build; getEagerGlobalOrdinalsFields),
+//     MappingParser.java (parseToBuilder)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapper.java (SourceKeepMode)
 //   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (config must be an object,
 //     Builder.parseMetadataField, FixedTypeParser)
@@ -1794,6 +1795,31 @@ impl Mapping {
             })
         }
         walk(self, &self.root)
+    }
+
+    /// MapperService.getEagerGlobalOrdinalsFields: the mapped fields,
+    /// multi-fields included, with eager_global_ordinals (keyword, text and
+    /// flattened fields), walked depth first in name order.
+    pub fn eager_global_ordinals_fields(&self) -> Vec<&FieldMapping> {
+        fn add<'m>(f: &'m FieldMapping, out: &mut Vec<&'m FieldMapping>) {
+            if f.echo.eager_global_ordinals {
+                out.push(f);
+            }
+            for sub in f.sub_fields() {
+                add(sub, out);
+            }
+        }
+        fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<&'m FieldMapping>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) => add(f, out),
+                    Mapper::Object(child) => walk(child, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
     }
 
     /// MappingLookup.syntheticVectorFields in its iteration order: the

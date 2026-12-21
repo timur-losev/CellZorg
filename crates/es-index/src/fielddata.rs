@@ -12,6 +12,9 @@
 //     the expire-after-access setting's default)
 //   index/fielddata/ShardFieldData.java (onCache, onRemoval, stats)
 //   index/fielddata/IndexFieldDataService.java (clear, clearField)
+//   index/fielddata/plain/AbstractIndexOrdinalsFieldData.java (loadGlobal, loadGlobalInternal)
+//   index/fielddata/ordinals/GlobalOrdinalsBuilder.java (build: the ordinal map, its size and build time)
+//   index/fielddata/ordinals/GlobalOrdinalsIndexFieldData.java (ramBytesUsed, getValueCount)
 //
 // Field data of text fields with `fielddata: true`, built by uninverting
 // the inverted index of a segment: every term in order gets the next
@@ -27,15 +30,20 @@
 // stats APIs show it): it is computed with the Lucene structures' layouts
 // (core_codec_lucene::packed_ram).
 
+use std::any::Any;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use core_codec_lucene::ordinal_map;
 use core_codec_lucene::packed_ram::{self, PackedKind, PackedLongValues, PagedBytes};
-use core_codec_lucene::reader::SegmentHandle;
+use core_codec_lucene::reader::{IndexReader, SegmentHandle};
 use es_data::glob::simple_match_any;
 
-use crate::stats::{FieldDataStats, FieldDataStatsGlobalOrdinalsStats, FieldMemoryStats, JavaHashMap};
+use crate::stats::{
+    FieldDataStats, FieldDataStatsGlobalOrdinalFieldStats, FieldDataStatsGlobalOrdinalsStats, FieldMemoryStats, JavaHashMap,
+    SharedFieldOrdinalStats,
+};
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
@@ -229,14 +237,60 @@ struct CacheState {
     evictions: i64,
     /// perFieldTotals: created on a field's first load, kept after removals
     per_field: JavaHashMap<i64>,
+    /// buildTime: the build times of all global ordinals cached, in millis
+    global_build_time: i64,
+    /// perFieldGlobalOrdinalStats: per field, the build times summed and
+    /// the largest value count
+    per_field_global: JavaHashMap<FieldDataStatsGlobalOrdinalFieldStats>,
+}
+
+/// What a cache entry is the field data of (IndicesFieldDataCache.Key's
+/// reader key): a segment's core, or a whole reader for global ordinals.
+#[derive(Debug)]
+enum EntryKey {
+    Segment(String),
+    Reader(Weak<dyn Any + Send + Sync>),
 }
 
 #[derive(Debug)]
 struct CacheEntry {
-    segment: String,
+    key: EntryKey,
     field: String,
-    data: Arc<LeafOrdinals>,
+    /// the segment's field data; none for global ordinals, whose ordinal
+    /// map is not kept (only what the statistics show of it)
+    data: Option<Arc<LeafOrdinals>>,
+    ram_bytes_used: i64,
     last_access: Instant,
+}
+
+impl CacheEntry {
+    fn is_segment(&self, name: &str) -> bool {
+        matches!(&self.key, EntryKey::Segment(s) if s == name)
+    }
+
+    fn is_reader(&self, key: &Arc<dyn Any + Send + Sync>) -> bool {
+        matches!(&self.key, EntryKey::Reader(w) if std::ptr::addr_eq(w.as_ptr(), Arc::as_ptr(key)))
+    }
+}
+
+/// What loading global ordinals needs to know of a reader up front: its
+/// cache key (the view it was opened on; none for a reader not over a
+/// view, a static index, which supports no caching), its leaf count, and
+/// whether any leaf has the field.
+pub struct GlobalSource {
+    key: Option<Arc<dyn Any + Send + Sync>>,
+    leaves: usize,
+    has_field: bool,
+}
+
+impl GlobalSource {
+    pub fn of(reader: &IndexReader, field: &str) -> GlobalSource {
+        GlobalSource {
+            key: reader.keep_alive.clone(),
+            leaves: reader.leaves.len(),
+            has_field: reader.leaves.iter().any(|l| l.seg.field(field).is_some()),
+        }
+    }
 }
 
 impl CacheState {
@@ -245,10 +299,21 @@ impl CacheState {
         if evicted {
             self.evictions += 1;
         }
-        self.total -= entry.data.ram_bytes_used;
+        self.total -= entry.ram_bytes_used;
         if let Some(v) = self.per_field.get_mut(&entry.field) {
-            *v -= entry.data.ram_bytes_used;
+            *v -= entry.ram_bytes_used;
         }
+    }
+
+    /// ShardFieldData.onCache(Accountable)
+    fn on_cache(&mut self, field: &str, ram_bytes_used: i64) {
+        self.total += ram_bytes_used;
+        self.per_field.merge(field, ram_bytes_used, i64::wrapping_add);
+    }
+
+    /// Cache: entries past their expiry are evicted on access.
+    fn expire(&mut self, now: Instant) {
+        self.remove_where(true, |e| now.duration_since(e.last_access) >= EXPIRE_AFTER_ACCESS);
     }
 
     /// Remove the entries `drop` selects, as invalidated or evicted.
@@ -271,23 +336,94 @@ impl FieldDataCache {
         }
         let mut state = self.state.lock().unwrap();
         let now = Instant::now();
-        // Cache: entries past their expiry are evicted on access
-        state.remove_where(true, |e| now.duration_since(e.last_access) >= EXPIRE_AFTER_ACCESS);
-        if let Some(e) = state.entries.iter_mut().find(|e| e.segment == seg.seg_name && e.field == field) {
+        state.expire(now);
+        if let Some(e) = state.entries.iter_mut().find(|e| e.is_segment(&seg.seg_name) && e.field == field) {
             e.last_access = now;
-            return Ok(e.data.clone());
+            return Ok(e.data.clone().expect("a segment entry holds its field data"));
         }
         let data = Arc::new(load_direct(seg, field, filter)?);
-        // ShardFieldData.onCache
-        state.total += data.ram_bytes_used;
-        state.per_field.merge(field, data.ram_bytes_used, i64::wrapping_add);
-        state.entries.push(CacheEntry { segment: seg.seg_name.clone(), field: field.to_string(), data: data.clone(), last_access: now });
+        state.on_cache(field, data.ram_bytes_used);
+        state.entries.push(CacheEntry {
+            key: EntryKey::Segment(seg.seg_name.clone()),
+            field: field.to_string(),
+            data: Some(data.clone()),
+            ram_bytes_used: data.ram_bytes_used,
+            last_access: now,
+        });
         Ok(data)
     }
 
-    /// IndexFieldCache.onClose: the entries of segments no longer open.
-    pub fn retain_segments(&self, open: &HashSet<String>) {
-        self.state.lock().unwrap().remove_where(false, |e| !open.contains(&e.segment));
+    /// AbstractIndexOrdinalsFieldData.loadGlobal: the global ordinals of
+    /// `field` over the reader's leaves, given each leaf's sorted distinct
+    /// terms of the field (`leaf_terms`: None for a leaf without the
+    /// field). With at most one leaf the segment ordinals serve as they
+    /// are; when no leaf has the field they are empty and not cached; else
+    /// they are built once per reader (GlobalOrdinalsBuilder.build) and
+    /// cached until the reader closes, which the statistics follow. Returns
+    /// whether they were built (and cached) or found cached.
+    pub fn load_global(
+        &self,
+        source: GlobalSource,
+        field: &str,
+        mut leaf_terms: impl FnMut(usize) -> Result<Option<Vec<Vec<u8>>>, BoxErr>,
+    ) -> Result<bool, BoxErr> {
+        if source.leaves <= 1 || !source.has_field {
+            // the segment's own ordinals, or GlobalOrdinalsBuilder.buildEmpty
+            return Ok(false);
+        }
+        let Some(key) = source.key.as_ref() else {
+            return Err(format!("Reader for [{field}] does not support caching").into());
+        };
+        let now = Instant::now();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.expire(now);
+            if let Some(e) = state.entries.iter_mut().find(|e| e.is_reader(key) && e.field == field) {
+                e.last_access = now;
+                return Ok(true);
+            }
+        }
+        // built without the lock: building loads the leaves' field data,
+        // which may itself be cached
+        let started = Instant::now();
+        let mut subs = Vec::with_capacity(source.leaves);
+        for i in 0..source.leaves {
+            subs.push(leaf_terms(i)?.unwrap_or_default());
+        }
+        let weights: Vec<i64> = subs.iter().map(|t| t.len() as i64).collect();
+        let refs: Vec<&[Vec<u8>]> = subs.iter().map(Vec::as_slice).collect();
+        let map = ordinal_map::build(&refs, &weights, packed_ram::DEFAULT);
+        let took_millis = started.elapsed().as_millis() as i64;
+        let mut state = self.state.lock().unwrap();
+        if state.entries.iter().any(|e| e.is_reader(key) && e.field == field) {
+            return Ok(true);
+        }
+        // ShardFieldData.onCache(Accountable), then
+        // onCache(GlobalOrdinalsAccounting)
+        state.on_cache(field, map.ram_bytes_used);
+        state.global_build_time += took_millis;
+        let mut stats = state.per_field_global.get(field).cloned().unwrap_or_default();
+        stats.total_building_time += took_millis;
+        stats.value_count = stats.value_count.max(map.value_count);
+        state.per_field_global.put(field, stats);
+        state.entries.push(CacheEntry {
+            key: EntryKey::Reader(Arc::downgrade(key)),
+            field: field.to_string(),
+            data: None,
+            ram_bytes_used: map.ram_bytes_used,
+            last_access: now,
+        });
+        Ok(true)
+    }
+
+    /// IndexFieldCache.onClose: the entries of segments no longer open,
+    /// and the global ordinals of readers other than `open_reader` (the
+    /// reader searches use: an older one closed when it was replaced).
+    pub fn retain_open(&self, open: &HashSet<String>, open_reader: &Arc<dyn Any + Send + Sync>) {
+        self.state.lock().unwrap().remove_where(false, |e| match &e.key {
+            EntryKey::Segment(s) => !open.contains(s),
+            EntryKey::Reader(_) => !e.is_reader(open_reader),
+        });
     }
 
     /// IndexFieldDataService.clear: every entry invalidated.
@@ -304,20 +440,34 @@ impl FieldDataCache {
     /// requested patterns (a HashMap) when some were named.
     pub fn stats(&self, fields: &[String]) -> FieldDataStats {
         let state = self.state.lock().unwrap();
-        let fields = (!fields.is_empty()).then(|| {
+        let requested = fields;
+        let fields = (!requested.is_empty()).then(|| {
             let mut totals: JavaHashMap<i64> = JavaHashMap::new();
             for (name, value) in state.per_field.iter() {
-                if simple_match_any(fields, name) {
+                if simple_match_any(requested, name) {
                     totals.put(name, *value);
                 }
             }
             FieldMemoryStats { stats: totals }
         });
+        // the per-field global ordinals stats only when fields were named
+        // and one of them matched
+        let mut field_global = None;
+        if !fields.is_none() {
+            for (name, value) in state.per_field_global.iter() {
+                if simple_match_any(requested, name) {
+                    field_global.get_or_insert_with(JavaHashMap::new).put(name, value.clone());
+                }
+            }
+        }
         FieldDataStats {
             memory_size: state.total,
             evictions: state.evictions,
             fields,
-            global_ordinals_stats: FieldDataStatsGlobalOrdinalsStats::default(),
+            global_ordinals_stats: FieldDataStatsGlobalOrdinalsStats {
+                build_time_millis: state.global_build_time,
+                field_global_ordinals_stats: field_global.map(SharedFieldOrdinalStats::new),
+            },
         }
     }
 }

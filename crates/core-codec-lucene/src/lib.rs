@@ -43,6 +43,7 @@ pub mod uh_terms;
 pub mod vector_highlight;
 pub mod memory_index;
 pub mod multi_term;
+pub mod ordinal_map;
 pub mod packed_ram;
 pub mod merge;
 pub mod multi_level_skip;

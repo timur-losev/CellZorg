@@ -11,6 +11,8 @@
 //   aggregations/bucket/BucketUtils.java
 //   aggregations/{InternalOrder,BucketOrder}.java (Parser.parseOrderParam, isKeyOrder, isCountDesc)
 //   aggregations/bucket/terms/TermsAggregator.java (BucketCountThresholds)
+//   aggregations/bucket/terms/SignificantTermsAggregatorFactory.java (matchNoDocs),
+//     aggregations/support/ValuesSource.java (WithOrdinals.globalMaxOrd)
 //   aggregations/{InternalAggregation,InternalAggregations,AggregatorsReducer,
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
@@ -69,6 +71,7 @@ use serde_json::Value;
 use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use es_data::date::DateFormatter;
+use es_index::fielddata::{FieldDataCache, GlobalSource};
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
 
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
@@ -923,17 +926,57 @@ fn double_to_sortable_long(d: f64) -> i64 {
 /// shard's matching docs, in request order.
 ///
 /// `match_all`: the shard's top-level query rewrites to MatchAllDocsQuery
-/// (AggregatorBase.pointReaderIfAvailable).
+/// (AggregatorBase.pointReaderIfAvailable); `match_none`: it is a
+/// MatchNoDocsQuery. `field_data`: the shard's field data cache, which
+/// keeps the global ordinals the terms aggregations load.
 pub fn collect(
     reader: &IndexReader,
     matching: &[Vec<i32>],
     specs: &[AggSpec],
     types: &FieldTypes,
     match_all: bool,
+    match_none: bool,
+    field_data: Option<&FieldDataCache>,
 ) -> Result<Vec<ShardAgg>, DslError> {
     let resolved = resolve_all(specs, types)?;
     histogram::creation_checks(specs)?;
+    if let Some(cache) = field_data {
+        load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
+    }
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
+}
+
+/// TermsAggregatorFactory's bytes supplier as each terms aggregation of
+/// the tree is created (once per shard, a parent before its
+/// sub-aggregations): the execution mode is global ordinals (the source
+/// has ordinals; no execution hint is accepted) unless the query matches
+/// no documents (SignificantTermsAggregatorFactory.matchNoDocs, with
+/// min_doc_count 1), and getMaxOrd then loads the field's global
+/// ordinals, which are built and cached on first use. A key of a
+/// flattened field loads those of the keyed field (KeyedFlattenedFieldData
+/// delegates loadGlobal).
+fn load_global_ordinals(
+    reader: &IndexReader,
+    specs: &[AggSpec],
+    resolved: &[Resolved],
+    types: &FieldTypes,
+    cache: &FieldDataCache,
+    match_none: bool,
+) -> Result<(), DslError> {
+    for (spec, r) in specs.iter().zip(resolved) {
+        if matches!((&spec.kind, r.source), (AggKind::Terms { .. }, Source::Bytes(_))) && !match_none {
+            let field = match types.flattened_key(&spec.field) {
+                Some(k) => format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX),
+                None => spec.field.clone(),
+            };
+            let source = GlobalSource::of(reader, &field);
+            cache
+                .load_global(source, &field, |i| Ok(reader.leaves[i].seg.ordinal_dv_by_doc(&field)?.map(|(_, terms)| terms)))
+                .map_err(internal)?;
+        }
+        load_global_ordinals(reader, &spec.subs, &r.subs, types, cache, match_none)?;
+    }
+    Ok(())
 }
 
 /// The aggregations of one level over `matching` (per leaf, in doc order):

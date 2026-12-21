@@ -1508,7 +1508,15 @@ impl Node {
                     let matching: Vec<Vec<i32>> =
                         collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
                     let types = dsl::FieldTypes::Mapping(kinds);
-                    Some(crate::aggs::collect(&reader, &matching, &specs, &types, query.rewrites_to_match_all()).map_err(dsl_exception)?)
+                    Some(crate::aggs::collect(
+                        &reader,
+                        &matching,
+                        &specs,
+                        &types,
+                        query.rewrites_to_match_all(),
+                        matches!(query, core_codec_lucene::search::Query::MatchNone),
+                        metrics[s].as_ref().map(|m| &m.field_data),
+                    ).map_err(dsl_exception)?)
                 };
                 if is_search && from + size > 0 {
                     let mut all: Vec<Hit> = Vec::with_capacity(total);
@@ -1536,7 +1544,15 @@ impl Node {
                 } else {
                     let matching = matching_docs(&mut reader, query).map_err(search_failure(query))?;
                     let types = dsl::FieldTypes::Mapping(kinds);
-                    Some(crate::aggs::collect(&reader, &matching, &specs, &types, query.rewrites_to_match_all()).map_err(dsl_exception)?)
+                    Some(crate::aggs::collect(
+                        &reader,
+                        &matching,
+                        &specs,
+                        &types,
+                        query.rewrites_to_match_all(),
+                        matches!(query, core_codec_lucene::search::Query::MatchNone),
+                        metrics[s].as_ref().map(|m| &m.field_data),
+                    ).map_err(dsl_exception)?)
                 };
                 if is_search && from + size > 0 {
                     match &translated.sort {

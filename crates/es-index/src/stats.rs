@@ -45,6 +45,7 @@
 // insertion-ordered or sorted maps.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_codec_lucene::java_math::round_f64;
@@ -1342,23 +1343,53 @@ pub struct FieldDataStatsGlobalOrdinalFieldStats {
     pub value_count: i64,
 }
 
+/// GlobalOrdinalsStats' per-field map (a HashMap: a shard fills it with
+/// `JavaHashMap::new()` and puts), shared the way Java shares it: `add`
+/// adopts the other side's map by reference when this side has none, so
+/// the merges later made into the adopting stats also change the stats it
+/// was taken from. A shard listed after the totals of a response were
+/// built shows them: the first shard's map, adopted by the totals, holds
+/// every shard's fields with the largest value counts. Equality compares
+/// the contents.
+#[derive(Debug, Clone)]
+pub struct SharedFieldOrdinalStats(Arc<Mutex<JavaHashMap<FieldDataStatsGlobalOrdinalFieldStats>>>);
+
+impl SharedFieldOrdinalStats {
+    pub fn new(map: JavaHashMap<FieldDataStatsGlobalOrdinalFieldStats>) -> Self {
+        SharedFieldOrdinalStats(Arc::new(Mutex::new(map)))
+    }
+
+    /// The map as it is now.
+    pub fn snapshot(&self) -> JavaHashMap<FieldDataStatsGlobalOrdinalFieldStats> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl PartialEq for SharedFieldOrdinalStats {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.snapshot() == other.snapshot()
+    }
+}
+
 /// FieldDataStats.GlobalOrdinalsStats
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FieldDataStatsGlobalOrdinalsStats {
     pub build_time_millis: i64,
-    /// A HashMap: a shard fills it with `JavaHashMap::new()` and puts.
-    pub field_global_ordinals_stats: Option<JavaHashMap<FieldDataStatsGlobalOrdinalFieldStats>>,
+    pub field_global_ordinals_stats: Option<SharedFieldOrdinalStats>,
 }
 
 impl FieldDataStatsGlobalOrdinalsStats {
     /// add: build times summed; per field the times summed and the value
-    /// counts maxed. (Java adopts the other side's map by reference when
-    /// this side has none, so later merges also write into that shard's
-    /// map; this takes a copy of it.)
+    /// counts maxed (HashMap.merge into this side's map, which may be
+    /// another stats' map adopted earlier); with no map of its own this
+    /// side adopts the other's.
     pub fn add(&mut self, other: &FieldDataStatsGlobalOrdinalsStats) {
         self.build_time_millis += other.build_time_millis;
-        match (&mut self.field_global_ordinals_stats, &other.field_global_ordinals_stats) {
+        match (&self.field_global_ordinals_stats, &other.field_global_ordinals_stats) {
             (Some(mine), Some(theirs)) => {
+                // (a map merged into itself: its entries as they were)
+                let theirs = theirs.snapshot();
+                let mut mine = mine.0.lock().unwrap_or_else(|e| e.into_inner());
                 for (field, value) in theirs.iter() {
                     mine.merge(field, *value, |v1, v2| FieldDataStatsGlobalOrdinalFieldStats {
                         total_building_time: v1.total_building_time + v2.total_building_time,
@@ -1405,6 +1436,7 @@ impl FieldDataStats {
         b.start_object(Some("global_ordinals"));
         b.human_readable_time_millis("build_time_in_millis", "build_time", self.global_ordinals_stats.build_time_millis);
         if let Some(per_field) = &self.global_ordinals_stats.field_global_ordinals_stats {
+            let per_field = per_field.snapshot();
             b.start_object(Some("fields"));
             for (field, value) in per_field.iter() {
                 b.start_object(Some(field));
@@ -2932,9 +2964,9 @@ mod tests {
             }),
             global_ordinals_stats: FieldDataStatsGlobalOrdinalsStats {
                 build_time_millis: 1,
-                field_global_ordinals_stats: Some(JavaHashMap::from_puts(pairs.iter().map(|(k, v)| {
-                    (k.to_string(), FieldDataStatsGlobalOrdinalFieldStats { total_building_time: 1, value_count: *v })
-                }))),
+                field_global_ordinals_stats: Some(SharedFieldOrdinalStats::new(JavaHashMap::from_puts(pairs.iter().map(
+                    |(k, v)| (k.to_string(), FieldDataStatsGlobalOrdinalFieldStats { total_building_time: 1, value_count: *v }),
+                )))),
             },
             ..Default::default()
         };
@@ -2943,12 +2975,22 @@ mod tests {
         assert_eq!(fd.memory_size, 20);
         let fields = fd.fields.as_ref().unwrap();
         assert_eq!((fields.get("f1"), fields.get("f2"), fields.get("nope")), (5, 10, 0));
-        let ords = fd.global_ordinals_stats.field_global_ordinals_stats.as_ref().unwrap();
+        let ords = fd.global_ordinals_stats.field_global_ordinals_stats.as_ref().unwrap().snapshot();
         assert_eq!(
             ords.get("f2"),
             Some(&FieldDataStatsGlobalOrdinalFieldStats { total_building_time: 2, value_count: 7 })
         );
         assert_eq!(fd.global_ordinals_stats.build_time_millis, 2);
+        // the first shard's map was adopted, not copied: the second
+        // shard's merge shows in it too (GlobalOrdinalsStats.add)
+        let first = shard_fd(&[("f1", 5)]);
+        let mut total = FieldDataStats::default();
+        total.add(&first);
+        total.add(&shard_fd(&[("f1", 9), ("f3", 1)]));
+        let shared = first.global_ordinals_stats.field_global_ordinals_stats.as_ref().unwrap().snapshot();
+        assert_eq!(shared.get("f1").map(|v| (v.total_building_time, v.value_count)), Some((2, 9)));
+        assert!(shared.get("f3").is_some());
+        assert_eq!(first.global_ordinals_stats.build_time_millis, 1);
         // hashCode "f1" 3211, "f2" 3212: the per-field sizes are a copy of
         // the first shard's map (new HashMap<>(m): 4 buckets, f2 in 0, f1
         // in 3); the global ordinals map is that shard's own (16 buckets,
