@@ -1509,13 +1509,14 @@ impl Node {
                         collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
                     let types = dsl::FieldTypes::Mapping(kinds);
                     Some(crate::aggs::collect(
-                        &reader,
+                        &mut reader,
                         &matching,
                         &specs,
                         &types,
                         query.rewrites_to_match_all(),
                         matches!(query, core_codec_lucene::search::Query::MatchNone),
                         metrics[s].as_ref().map(|m| &m.field_data),
+                        &targets[t].name,
                     ).map_err(dsl_exception)?)
                 };
                 if is_search && from + size > 0 {
@@ -1545,13 +1546,14 @@ impl Node {
                     let matching = matching_docs(&mut reader, query).map_err(search_failure(query))?;
                     let types = dsl::FieldTypes::Mapping(kinds);
                     Some(crate::aggs::collect(
-                        &reader,
+                        &mut reader,
                         &matching,
                         &specs,
                         &types,
                         query.rewrites_to_match_all(),
                         matches!(query, core_codec_lucene::search::Query::MatchNone),
                         metrics[s].as_ref().map(|m| &m.field_data),
+                        &targets[t].name,
                     ).map_err(dsl_exception)?)
                 };
                 if is_search && from + size > 0 {
@@ -1781,6 +1783,7 @@ impl Node {
                     named_scores: named_queries_score,
                     total_as_int: total_hits_as_int,
                     serialized,
+                    field_data: metrics[i].as_ref().map(|m| &m.field_data),
                 };
                 fetch_hit(&mut result.reader, &mut stored, i, doc, w.score, extra, index, plan, highlight, (&inner, &mut inner_state))
             });
@@ -2103,12 +2106,21 @@ fn matched_queries_in(
 /// The fetch phase's reads of one segment for one fetch plan: its stored
 /// fields, the _ignored doc values, and what the plan's source loader,
 /// fields and doc-value fields read.
-fn load_leaf(reader: &mut IndexReader, leaf_idx: usize, plan: &FetchPlan) -> Result<LeafFetch, EsException> {
+fn load_leaf(
+    reader: &mut IndexReader,
+    leaf_idx: usize,
+    plan: &FetchPlan,
+    field_data: Option<&es_index::fielddata::FieldDataCache>,
+) -> Result<LeafFetch, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
     // the nested documents a vector of a nested object is read from
     let nested = match plan.loader.has_nested() {
         true => es_data::vector_value::NestedDocs::load(&mut reader.leaves[leaf_idx].seg).map_err(internal)?,
         false => None,
+    };
+    let doc_columns = match &plan.doc_fields {
+        Some(p) => p.load_columns(&mut reader.leaves[leaf_idx].seg, field_data)?,
+        None => Vec::new(),
     };
     let leaf = &reader.leaves[leaf_idx];
     let docs = leaf.seg.stored_documents().map_err(internal)?;
@@ -2141,10 +2153,6 @@ fn load_leaf(reader: &mut IndexReader, leaf_idx: usize, plan: &FetchPlan) -> Res
         Some(synthetic) if plan.reads_source() => Some(SegmentColumns::load(synthetic, &leaf.seg).map_err(internal)?),
         _ => None,
     };
-    let doc_columns = match &plan.doc_fields {
-        Some(p) => p.load_columns(&leaf.seg)?,
-        None => Vec::new(),
-    };
     let synthetic_ids = match plan.synthetic_id {
         true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
         false => None,
@@ -2168,7 +2176,7 @@ fn fetch_hit(
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
     if !stored.contains_key(&(shard, leaf_idx)) {
-        let loaded = load_leaf(reader, leaf_idx, plan)?;
+        let loaded = load_leaf(reader, leaf_idx, plan, inner.field_data)?;
         stored.insert((shard, leaf_idx), loaded);
     }
     let leaf = &reader.leaves[leaf_idx];
@@ -2314,6 +2322,8 @@ struct InnerHitsCx<'a> {
     named_scores: bool,
     total_as_int: bool,
     serialized: bool,
+    /// the shard's field data cache (docvalue_fields on text field data)
+    field_data: Option<&'a es_index::fielddata::FieldDataCache>,
 }
 
 /// What the inner hits read once per shard: each definition's query
@@ -2444,7 +2454,7 @@ fn fetch_nested_hit(
             .ok_or_else(|| internal(format!("no nested identity for document [{doc}] of path [{}]", plan.path)))?
     };
     if !state.leaves.contains_key(&(shard, leaf_idx, plan.id)) {
-        let loaded = load_leaf(reader, leaf_idx, &plan.fetch)?;
+        let loaded = load_leaf(reader, leaf_idx, &plan.fetch, cx.field_data)?;
         state.leaves.insert((shard, leaf_idx, plan.id), loaded);
     }
     let fetch = &state.leaves[&(shard, leaf_idx, plan.id)];

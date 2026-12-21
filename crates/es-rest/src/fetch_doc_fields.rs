@@ -194,6 +194,9 @@ enum Display {
 enum DocValue {
     /// SORTED_SET terms (keyword: RAW, ip: IP)
     Terms { field: String, ip: bool },
+    /// a text field's uninverted field data (PagedBytesIndexFieldData,
+    /// through the shard's field data cache), as strings
+    TextFieldData { field: String, filter: es_index::fielddata::FrequencyFilter },
     /// SORTED_NUMERIC longs (RAW)
     Long(String),
     /// SORTED_NUMERIC sortable floats and doubles (RAW, as a double)
@@ -305,13 +308,25 @@ impl DocFieldsPlan {
         Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty()).then_some(plan))
     }
 
-    /// The leaf columns the doc-value fields read.
-    pub(crate) fn load_columns(&self, seg: &core_codec_lucene::reader::SegmentHandle) -> Result<Vec<LeafColumn>, EsException> {
+    /// The leaf columns the doc-value fields read; a text field's field
+    /// data through the shard's field data cache when there is one.
+    pub(crate) fn load_columns(
+        &self,
+        seg: &mut core_codec_lucene::reader::SegmentHandle,
+        field_data: Option<&es_index::fielddata::FieldDataCache>,
+    ) -> Result<Vec<LeafColumn>, EsException> {
         let internal = |e: core_codec_lucene::reader::BoxErr| EsException::internal(e.to_string());
         self.doc_values
             .iter()
             .map(|(_, dv)| {
                 Ok(match dv {
+                    DocValue::TextFieldData { field, filter } => {
+                        let data = match field_data {
+                            Some(cache) => cache.load(seg, field, *filter).map_err(internal)?,
+                            None => std::sync::Arc::new(es_index::fielddata::load_direct(seg, field, *filter).map_err(internal)?),
+                        };
+                        LeafColumn::Terms(Some((data.ords.clone(), data.terms.clone())))
+                    }
                     DocValue::Terms { field, .. }
                     | DocValue::Tsid(field)
                     | DocValue::RoutingHash(field)
@@ -485,17 +500,6 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     }
     let fm = mapping.lookup(name).ok_or_else(|| EsException::internal(format!("no mapping for [{name}]")))?;
     let ty = fm.kind.type_name();
-    // TextFieldType.fielddataBuilder: field data when enabled
-    if matches!(fm.kind, LeafKind::Text { .. }) && fm.echo.fielddata {
-        return Err(EsException::not_supported(format!(
-            "the field data of the text field [{name}] in [docvalue_fields] is not supported yet"
-        )));
-    }
-    if let LeafKind::Text { .. } = fm.kind {
-        return Err(EsException::illegal_argument(format!(
-            "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
-        )));
-    }
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
@@ -529,6 +533,20 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         (_, Some(_)) => return Err(no_custom_format(ty)),
         (_, None) => None,
     };
+    // TextFieldType.fielddataBuilder, after docValueFormat: field data
+    // when enabled
+    if let LeafKind::Text { .. } = fm.kind {
+        if !fm.echo.fielddata {
+            return Err(EsException::illegal_argument(format!(
+                "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
+            )));
+        }
+        let filter = match fm.echo.fielddata_frequency_filter {
+            Some((min, max, min_segment_size)) => es_index::fielddata::FrequencyFilter { min, max, min_segment_size },
+            None => es_index::fielddata::FrequencyFilter::default(),
+        };
+        return Ok(DocValue::TextFieldData { field: fm.full_path.clone(), filter });
+    }
     // MatchOnlyTextFieldType.fielddataBuilder (no doc values here), after
     // docValueFormat
     if let LeafKind::MatchOnlyText = fm.kind {
@@ -595,6 +613,10 @@ impl DocValue {
                 .iter()
                 .filter_map(|&o| terms[o as usize].strip_prefix(prefix.as_slice()))
                 .map(|v| Fetched::Str(String::from_utf8_lossy(v).into_owned()))
+                .collect(),
+            (DocValue::TextFieldData { .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
+                .iter()
+                .map(|&o| Fetched::Str(String::from_utf8_lossy(&terms[o as usize]).into_owned()))
                 .collect(),
             (DocValue::Terms { ip, .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()

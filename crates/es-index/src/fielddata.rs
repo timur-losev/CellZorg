@@ -305,10 +305,15 @@ impl CacheState {
         }
     }
 
-    /// ShardFieldData.onCache(Accountable)
+    /// ShardFieldData.onCache(Accountable): the field's counter, created
+    /// with ConcurrentHashMap.putIfAbsent (a new key goes to the tail of
+    /// its bucket, which decides the order the stats list the fields in)
     fn on_cache(&mut self, field: &str, ram_bytes_used: i64) {
         self.total += ram_bytes_used;
-        self.per_field.merge(field, ram_bytes_used, i64::wrapping_add);
+        match self.per_field.get_mut(field) {
+            Some(total) => *total += ram_bytes_used,
+            None => self.per_field.put_if_absent(field, ram_bytes_used),
+        }
     }
 
     /// Cache: entries past their expiry are evicted on access.

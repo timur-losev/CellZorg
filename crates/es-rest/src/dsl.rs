@@ -229,6 +229,9 @@ pub struct MappedField {
     /// TextSearchInfo.similarity: the mapping names a similarity for the
     /// field
     pub similarity: bool,
+    /// a text field with `fielddata: true`: its frequency filter
+    /// (TextFieldType.fielddataBuilder's PagedBytesIndexFieldData)
+    pub text_fielddata: Option<es_index::fielddata::FrequencyFilter>,
 }
 
 impl MappedField {
@@ -246,6 +249,7 @@ impl MappedField {
             type_name: "",
             has_positions: true,
             similarity: false,
+            text_fielddata: None,
         }
     }
 }
@@ -666,6 +670,10 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             if let es_data::mapping::LeafKind::Text { norms, .. } = m.kind {
                 let via_norms = m.index && norms;
                 f.exists = if m.doc_values || via_norms { ExistsVia::FieldExists } else { ExistsVia::FieldNames };
+                f.text_fielddata = m.echo.fielddata.then(|| match m.echo.fielddata_frequency_filter {
+                    Some((min, max, min_segment_size)) => es_index::fielddata::FrequencyFilter { min, max, min_segment_size },
+                    None => es_index::fielddata::FrequencyFilter::default(),
+                });
             }
             continue;
         }

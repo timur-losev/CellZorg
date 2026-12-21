@@ -13,6 +13,7 @@
 //   aggregations/bucket/terms/TermsAggregator.java (BucketCountThresholds)
 //   aggregations/bucket/terms/SignificantTermsAggregatorFactory.java (matchNoDocs),
 //     aggregations/support/ValuesSource.java (WithOrdinals.globalMaxOrd)
+// and server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (TextFieldType.fielddataBuilder)
 //   aggregations/{InternalAggregation,InternalAggregations,AggregatorsReducer,
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
@@ -62,6 +63,7 @@
 // gives the result its format.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_codec_lucene::priority_queue::PriorityQueue;
@@ -71,7 +73,7 @@ use serde_json::Value;
 use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use es_data::date::DateFormatter;
-use es_index::fielddata::{FieldDataCache, GlobalSource};
+use es_index::fielddata::{FieldDataCache, GlobalSource, LeafOrdinals};
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
 
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
@@ -759,23 +761,25 @@ struct Resolved {
     /// what a histogram's factory resolved
     histogram: Option<histogram::Built>,
     subs: Vec<Resolved>,
+    /// a text field's field data, per leaf (loaded before collection)
+    text: Option<Vec<Arc<LeafOrdinals>>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
 /// its source and makes its own checks (innerBuild), then builds its
 /// sub-aggregations' factories (depth first, in request order).
-fn resolve_all(specs: &[AggSpec], types: &FieldTypes) -> Result<Vec<Resolved>, DslError> {
+fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str) -> Result<Vec<Resolved>, DslError> {
     specs
         .iter()
         .map(|spec| {
-            let source = resolve(spec, types)?;
+            let source = resolve(spec, types, index)?;
             let histogram = histogram::build(spec, source, types)?;
-            Ok(Resolved { source, histogram, subs: resolve_all(&spec.subs, types)? })
+            Ok(Resolved { source, histogram, subs: resolve_all(&spec.subs, types, index)?, text: None })
         })
         .collect()
 }
 
-fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
+fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, DslError> {
     let kind = types.kind(&spec.field);
     // ValuesSourceConfig.resolve: the field type's fielddataBuilder
     // (TsidExtractingIdFieldMapper's in a time_series index, else
@@ -793,11 +797,27 @@ fn resolve(spec: &AggSpec, types: &FieldTypes) -> Result<Source, DslError> {
             caused_by: Vec::new(),
         });
     }
+    // TextFieldType.fielddataBuilder: a text field's field data only with
+    // fielddata=true
+    let text_fielddata = types.mapped(&spec.field).and_then(|m| m.text_fielddata);
+    if kind == FieldKind::Text && text_fielddata.is_none() {
+        return Err(DslError {
+            kind: "illegal_argument_exception",
+            reason: format!(
+                "Fielddata is disabled on [{field}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{field}] in order to load field data by uninverting the inverted index. Note that this can use significant memory.",
+                field = spec.field
+            ),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+        });
+    }
     // the ordinal doc values of a keyword or ip field, _tsid and
-    // _ts_routing_hash (CoreValuesSourceType.KEYWORD and IP), with the type
-    // name and the format of their keys
+    // _ts_routing_hash (CoreValuesSourceType.KEYWORD and IP), and a text
+    // field's uninverted field data (KEYWORD), with the type name and the
+    // format of their keys
     let bytes_source = match kind {
         FieldKind::Keyword => Some((types.mapped(&spec.field).map_or("keyword", |m| m.type_name), KeyFormat::Raw)),
+        FieldKind::Text => Some(("text", KeyFormat::Raw)),
         FieldKind::Ip => Some(("ip", KeyFormat::Ip)),
         // a key of a flattened field (KeyedFlattenedFieldData)
         FieldKind::FlattenedKeyed => Some(("flattened", KeyFormat::Raw)),
@@ -930,20 +950,66 @@ fn double_to_sortable_long(d: f64) -> i64 {
 /// MatchNoDocsQuery. `field_data`: the shard's field data cache, which
 /// keeps the global ordinals the terms aggregations load.
 pub fn collect(
-    reader: &IndexReader,
+    reader: &mut IndexReader,
     matching: &[Vec<i32>],
     specs: &[AggSpec],
     types: &FieldTypes,
     match_all: bool,
     match_none: bool,
     field_data: Option<&FieldDataCache>,
+    index: &str,
 ) -> Result<Vec<ShardAgg>, DslError> {
-    let resolved = resolve_all(specs, types)?;
+    let mut resolved = resolve_all(specs, types, index)?;
     histogram::creation_checks(specs)?;
+    load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
     if let Some(cache) = field_data {
         load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
     }
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
+}
+
+/// The field data of the text fields the aggregations read, per leaf:
+/// each aggregator's leaf collector loads it (AbstractIndexOrdinalsFieldData
+/// .load, through the shard's field data cache) for every leaf the
+/// searcher visits, whatever the documents matched; a static index
+/// without a cache uninverts directly.
+fn load_text_field_data(
+    reader: &mut IndexReader,
+    specs: &[AggSpec],
+    resolved: &mut [Resolved],
+    types: &FieldTypes,
+    cache: Option<&FieldDataCache>,
+) -> Result<(), DslError> {
+    for (spec, r) in specs.iter().zip(resolved.iter_mut()) {
+        if let (Source::Bytes(_), Some(filter)) = (r.source, types.mapped(&spec.field).and_then(|m| m.text_fielddata)) {
+            let mut per_leaf = Vec::with_capacity(reader.leaves.len());
+            for leaf in reader.leaves.iter_mut() {
+                per_leaf.push(match cache {
+                    Some(c) => c.load(&mut leaf.seg, &spec.field, filter).map_err(internal)?,
+                    None => Arc::new(es_index::fielddata::load_direct(&mut leaf.seg, &spec.field, filter).map_err(internal)?),
+                });
+            }
+            r.text = Some(per_leaf);
+        }
+        load_text_field_data(reader, &spec.subs, &mut r.subs, types, cache)?;
+    }
+    Ok(())
+}
+
+/// A leaf's ordinals and terms of an aggregation's field: a text field's
+/// loaded field data, else the field's ordinal doc values.
+#[allow(clippy::type_complexity)]
+fn leaf_ordinals(
+    i: usize,
+    leaf: &Leaf,
+    field: &str,
+    types: &FieldTypes,
+    text: Option<&Vec<Arc<LeafOrdinals>>>,
+) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, DslError> {
+    match text {
+        Some(t) => Ok(Some((t[i].ords.clone(), t[i].terms.clone()))),
+        None => ordinals_of(leaf, field, types),
+    }
 }
 
 /// TermsAggregatorFactory's bytes supplier as each terms aggregation of
@@ -970,9 +1036,14 @@ fn load_global_ordinals(
                 None => spec.field.clone(),
             };
             let source = GlobalSource::of(reader, &field);
-            cache
-                .load_global(source, &field, |i| Ok(reader.leaves[i].seg.ordinal_dv_by_doc(&field)?.map(|(_, terms)| terms)))
-                .map_err(internal)?;
+            match &r.text {
+                // PagedBytesIndexFieldData's global ordinals over the
+                // leaves' field data
+                Some(text) => cache.load_global(source, &field, |i| Ok(Some(text[i].terms.clone()))),
+                None => cache
+                    .load_global(source, &field, |i| Ok(reader.leaves[i].seg.ordinal_dv_by_doc(&field)?.map(|(_, terms)| terms))),
+            }
+            .map_err(internal)?;
         }
         load_global_ordinals(reader, &spec.subs, &r.subs, types, cache, match_none)?;
     }
@@ -995,7 +1066,7 @@ fn collect_level(
         out.push(match &spec.kind {
             AggKind::Terms { size, order } => collect_terms(reader, matching, spec, r, types, *size, order)?,
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::collect_histogram(reader, matching, spec, r, types)?,
-            _ => collect_metric(reader, matching, spec, r.source, types, top == Some(true))?,
+            _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
     Ok(out)
@@ -1070,9 +1141,9 @@ fn collect_terms(
         Source::Unmapped => (TermBuckets::Unmapped, 0),
         Source::Bytes(format) => {
             let mut keyed = Vec::with_capacity(matching.len());
-            for (leaf, docs) in reader.leaves.iter().zip(matching) {
+            for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
                 let mut pairs = Vec::new();
-                if let Some((ords, terms)) = ordinals_of(leaf, &spec.field, types)? {
+                if let Some((ords, terms)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? {
                     let doc_counts = DocCounts::load(leaf).map_err(internal)?;
                     for &d in docs {
                         for o in &ords[d as usize] {
@@ -1142,10 +1213,11 @@ fn collect_metric(
     reader: &IndexReader,
     matching: &[Vec<i32>],
     spec: &AggSpec,
-    source: Source,
+    r: &Resolved,
     types: &FieldTypes,
     top_match_all: bool,
 ) -> Result<ShardAgg, DslError> {
+    let source = r.source;
     let (format, nanos, floating) = match source {
         Source::Unmapped => {
             return Ok(ShardAgg::Metric {
@@ -1160,8 +1232,8 @@ fn collect_metric(
         // value_count over ordinals (resolve refuses the other metrics)
         Source::Bytes(_) => {
             let mut count = 0u64;
-            for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                let Some((ords, _)) = ordinals_of(leaf, &spec.field, types)? else {
+            for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
+                let Some((ords, _)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? else {
                     continue;
                 };
                 count += docs.iter().map(|d| ords[*d as usize].len() as u64).sum::<u64>();

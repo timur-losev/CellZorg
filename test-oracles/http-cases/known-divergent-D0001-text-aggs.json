@@ -1,0 +1,811 @@
+[
+ {
+  "method": "DELETE",
+  "path": "zz-ta",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-ta-3",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-ta-1",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "zz-ta",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "fielddata": true
+     },
+     "f": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 2,
+       "max": 1000
+      }
+     },
+     "r": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 0.1,
+       "max": 0.5,
+       "min_segment_size": 3
+      }
+     },
+     "n": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "x": {
+      "type": "keyword",
+      "fields": {
+       "txt": {
+        "type": "text",
+        "fielddata": true
+       }
+      }
+     },
+     "e": {
+      "type": "text",
+      "fielddata": true,
+      "analyzer": "english"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "raw": "{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"0\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"t\": \"mu zeta The\", \"f\": \"zeta\", \"r\": \"running mu\", \"n\": \"no field data\", \"e\": \"lambda iota alpha\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"1\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"The delta lambda alpha\", \"f\": \"beta\", \"r\": \"beta zeta\", \"n\": \"no field data\", \"e\": \"theta running delta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"2\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"f\": \"delta\", \"r\": \"iota beta\", \"n\": \"no field data\", \"e\": \"kappa delta alpha\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"3\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 0\", \"t\": \"eta epsilon\", \"f\": \"beta\", \"r\": \"runs running\", \"n\": \"no field data\", \"e\": \"The eta gamma\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"4\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 1\", \"t\": \"gamma\", \"f\": \"epsilon\", \"r\": \"kappa theta\", \"n\": \"no field data\", \"e\": \"gamma runs alpha\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"5\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 2\", \"t\": \"delta\", \"f\": \"beta\", \"r\": \"gamma running\", \"n\": \"no field data\", \"e\": \"gamma epsilon zeta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"6\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 0\", \"t\": \"iota lambda\", \"f\": \"zeta\", \"r\": \"delta gamma\", \"n\": \"no field data\", \"e\": \"mu delta eta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"7\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 1\", \"f\": \"gamma\", \"r\": \"alpha zeta\", \"n\": \"no field data\", \"e\": \"eta gamma running\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "raw": "{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"8\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 2\", \"t\": \"beta zeta epsilon\", \"f\": \"epsilon\", \"r\": \"kappa alpha\", \"n\": \"no field data\", \"e\": \"kappa lambda mu\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"9\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 0\", \"t\": \"beta epsilon zeta\", \"f\": \"gamma\", \"r\": \"theta mu\", \"n\": \"no field data\", \"e\": \"zeta gamma theta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"10\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 1\", \"t\": \"mu gamma alpha epsilon\", \"f\": \"alpha\", \"r\": \"mu zeta\", \"n\": \"no field data\", \"e\": \"running eta alpha\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"11\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 2\", \"t\": \"zeta eta kappa alpha\", \"f\": \"delta\", \"r\": \"alpha mu\", \"n\": \"no field data\", \"e\": \"gamma kappa delta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"12\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"f\": \"alpha\", \"r\": \"The delta\", \"n\": \"no field data\", \"e\": \"runs running theta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"13\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"iota zeta runs\", \"f\": \"gamma\", \"r\": \"The theta\", \"n\": \"no field data\", \"e\": \"beta kappa mu\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"14\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"t\": \"running epsilon alpha\", \"f\": \"delta\", \"r\": \"beta delta\", \"n\": \"no field data\", \"e\": \"zeta iota kappa\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"15\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 0\", \"t\": \"runs gamma zeta\", \"f\": \"gamma\", \"r\": \"runs mu\", \"n\": \"no field data\", \"e\": \"iota beta epsilon\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"16\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 1\", \"t\": \"epsilon gamma The\", \"f\": \"alpha\", \"r\": \"lambda gamma\", \"n\": \"no field data\", \"e\": \"mu runs epsilon\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"17\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 2\", \"f\": \"delta\", \"r\": \"gamma mu\", \"n\": \"no field data\", \"e\": \"alpha beta kappa\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"18\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 0\", \"t\": \"alpha delta mu kappa\", \"f\": \"gamma\", \"r\": \"running epsilon\", \"n\": \"no field data\", \"e\": \"theta lambda eta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"19\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 1\", \"t\": \"alpha lambda\", \"f\": \"alpha\", \"r\": \"The theta\", \"n\": \"no field data\", \"e\": \"zeta running delta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"20\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 2\", \"t\": \"mu kappa\", \"f\": \"beta\", \"r\": \"lambda The\", \"n\": \"no field data\", \"e\": \"eta beta gamma\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "raw": "{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"21\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 0\", \"t\": \"zeta gamma alpha eta\", \"f\": \"gamma\", \"r\": \"gamma theta\", \"n\": \"no field data\", \"e\": \"runs kappa gamma\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"22\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 1\", \"f\": \"epsilon\", \"r\": \"theta runs\", \"n\": \"no field data\", \"e\": \"mu runs zeta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"23\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 2\", \"t\": \"epsilon runs theta eta\", \"f\": \"beta\", \"r\": \"beta eta\", \"n\": \"no field data\", \"e\": \"running iota gamma\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"24\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"t\": \"running zeta gamma beta\", \"f\": \"delta\", \"r\": \"epsilon iota\", \"n\": \"no field data\", \"e\": \"The iota running\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"25\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"beta The running\", \"f\": \"gamma\", \"r\": \"mu kappa\", \"n\": \"no field data\", \"e\": \"lambda alpha The\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"26\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"t\": \"zeta iota mu\", \"f\": \"zeta\", \"r\": \"epsilon running\", \"n\": \"no field data\", \"e\": \"theta epsilon The\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"27\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 0\", \"f\": \"zeta\", \"r\": \"mu epsilon\", \"n\": \"no field data\", \"e\": \"zeta lambda gamma\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"28\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 1\", \"t\": \"theta\", \"f\": \"epsilon\", \"r\": \"The epsilon\", \"n\": \"no field data\", \"e\": \"zeta lambda epsilon\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"29\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 2\", \"t\": \"epsilon running iota lambda\", \"f\": \"zeta\", \"r\": \"The zeta\", \"n\": \"no field data\", \"e\": \"zeta epsilon lambda\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"30\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 0\", \"t\": \"mu running eta\", \"f\": \"gamma\", \"r\": \"runs running\", \"n\": \"no field data\", \"e\": \"gamma running mu\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"31\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 1\", \"t\": \"zeta runs iota gamma\", \"f\": \"epsilon\", \"r\": \"gamma delta\", \"n\": \"no field data\", \"e\": \"running zeta theta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"32\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 2\", \"f\": \"gamma\", \"r\": \"mu beta\", \"n\": \"no field data\", \"e\": \"mu lambda runs\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"33\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 0\", \"t\": \"gamma kappa The running\", \"f\": \"epsilon\", \"r\": \"lambda eta\", \"n\": \"no field data\", \"e\": \"epsilon kappa iota\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"34\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 1\", \"t\": \"mu alpha delta\", \"f\": \"beta\", \"r\": \"kappa theta\", \"n\": \"no field data\", \"e\": \"kappa lambda gamma\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"35\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 2\", \"t\": \"The lambda\", \"f\": \"beta\", \"r\": \"lambda mu\", \"n\": \"no field data\", \"e\": \"alpha theta delta\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"36\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"t\": \"alpha gamma\", \"f\": \"alpha\", \"r\": \"zeta gamma\", \"n\": \"no field data\", \"e\": \"theta delta iota\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"37\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"f\": \"alpha\", \"r\": \"eta theta\", \"n\": \"no field data\", \"e\": \"zeta eta lambda\"}\n{\"index\": {\"_index\": \"zz-ta\", \"_id\": \"38\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"t\": \"kappa\", \"f\": \"beta\", \"r\": \"delta mu\", \"n\": \"no field data\", \"e\": \"runs zeta alpha\"}\n"
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t",
+      "size": 3
+     }
+    },
+    "b": {
+     "terms": {
+      "field": "f",
+      "order": {
+       "_key": "asc"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "r",
+      "size": 20
+     }
+    },
+    "b": {
+     "terms": {
+      "field": "e",
+      "size": 20
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "x.txt"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "k"
+     },
+     "aggs": {
+      "s": {
+       "terms": {
+        "field": "t",
+        "size": 2
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t",
+      "size": 2
+     },
+     "aggs": {
+      "s": {
+       "terms": {
+        "field": "k"
+       }
+      },
+      "v": {
+       "value_count": {
+        "field": "e"
+       }
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "query": {
+    "term": {
+     "k": "k1"
+    }
+   },
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t"
+     }
+    },
+    "v": {
+     "value_count": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "query": {
+    "match_none": {}
+   },
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "e"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 2,
+   "query": {
+    "match": {
+     "t": "alpha"
+    }
+   },
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t",
+      "order": {
+       "_count": "asc"
+      }
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "n"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "min": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "value_count": {
+      "field": "n"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "_cat/fielddata/t,f,r,e,x.txt?v&h=field,size&s=field",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 5,
+   "sort": [
+    "_doc"
+   ],
+   "docvalue_fields": [
+    "t",
+    "f",
+    "r",
+    "e",
+    "x.txt",
+    "k"
+   ],
+   "_source": false
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 3,
+   "sort": [
+    "_doc"
+   ],
+   "query": {
+    "term": {
+     "k": "k2"
+    }
+   },
+   "docvalue_fields": [
+    {
+     "field": "t"
+    },
+    "e"
+   ]
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 1,
+   "docvalue_fields": [
+    {
+     "field": "t",
+     "format": "x"
+    }
+   ]
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 1,
+   "docvalue_fields": [
+    {
+     "field": "n",
+     "format": "x"
+    }
+   ]
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta/_search",
+  "body": {
+   "size": 1,
+   "docvalue_fields": [
+    "n"
+   ]
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-ta-1",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "fielddata": true
+     },
+     "f": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 2,
+       "max": 1000
+      }
+     },
+     "r": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 0.1,
+       "max": 0.5,
+       "min_segment_size": 3
+      }
+     },
+     "n": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "x": {
+      "type": "keyword",
+      "fields": {
+       "txt": {
+        "type": "text",
+        "fielddata": true
+       }
+      }
+     },
+     "e": {
+      "type": "text",
+      "fielddata": true,
+      "analyzer": "english"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "raw": "{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"0\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"t\": \"eta epsilon runs\", \"f\": \"alpha\", \"r\": \"mu running\", \"n\": \"no field data\", \"e\": \"iota zeta alpha\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"1\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"beta epsilon iota\", \"f\": \"epsilon\", \"r\": \"zeta kappa\", \"n\": \"no field data\", \"e\": \"epsilon zeta gamma\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"2\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"f\": \"delta\", \"r\": \"eta running\", \"n\": \"no field data\", \"e\": \"kappa lambda iota\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"3\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 0\", \"t\": \"theta gamma running\", \"f\": \"epsilon\", \"r\": \"eta kappa\", \"n\": \"no field data\", \"e\": \"theta delta gamma\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"4\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 1\", \"t\": \"zeta\", \"f\": \"zeta\", \"r\": \"alpha eta\", \"n\": \"no field data\", \"e\": \"beta zeta kappa\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"5\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 2\", \"t\": \"zeta lambda\", \"f\": \"epsilon\", \"r\": \"eta runs\", \"n\": \"no field data\", \"e\": \"eta delta theta\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"6\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 0\", \"t\": \"theta mu eta\", \"f\": \"delta\", \"r\": \"running gamma\", \"n\": \"no field data\", \"e\": \"kappa runs epsilon\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"7\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 1\", \"f\": \"zeta\", \"r\": \"epsilon theta\", \"n\": \"no field data\", \"e\": \"epsilon eta alpha\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"8\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 2\", \"t\": \"epsilon theta runs\", \"f\": \"beta\", \"r\": \"theta alpha\", \"n\": \"no field data\", \"e\": \"beta lambda kappa\"}\n{\"index\": {\"_index\": \"zz-ta-1\", \"_id\": \"9\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 0\", \"t\": \"delta epsilon alpha gamma\", \"f\": \"delta\", \"r\": \"alpha theta\", \"n\": \"no field data\", \"e\": \"iota runs epsilon\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta-1/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta-1/_search",
+  "body": {
+   "size": 3,
+   "sort": [
+    "_doc"
+   ],
+   "docvalue_fields": [
+    "f"
+   ]
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta-1/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-ta-3",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "fielddata": true
+     },
+     "f": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 2,
+       "max": 1000
+      }
+     },
+     "r": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 0.1,
+       "max": 0.5,
+       "min_segment_size": 3
+      }
+     },
+     "n": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "x": {
+      "type": "keyword",
+      "fields": {
+       "txt": {
+        "type": "text",
+        "fielddata": true
+       }
+      }
+     },
+     "e": {
+      "type": "text",
+      "fielddata": true,
+      "analyzer": "english"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "raw": "{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"0\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"t\": \"runs theta\", \"f\": \"alpha\", \"r\": \"delta theta\", \"n\": \"no field data\", \"e\": \"epsilon running gamma\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"1\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"epsilon theta kappa\", \"f\": \"delta\", \"r\": \"iota lambda\", \"n\": \"no field data\", \"e\": \"running kappa mu\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"2\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"f\": \"alpha\", \"r\": \"alpha The\", \"n\": \"no field data\", \"e\": \"gamma epsilon running\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"3\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 0\", \"t\": \"kappa epsilon mu\", \"f\": \"epsilon\", \"r\": \"alpha theta\", \"n\": \"no field data\", \"e\": \"zeta runs lambda\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"4\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 1\", \"t\": \"alpha runs\", \"f\": \"gamma\", \"r\": \"iota theta\", \"n\": \"no field data\", \"e\": \"lambda beta runs\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"5\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 2\", \"t\": \"alpha eta\", \"f\": \"delta\", \"r\": \"kappa runs\", \"n\": \"no field data\", \"e\": \"mu runs lambda\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"6\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 0\", \"t\": \"running runs eta theta\", \"f\": \"delta\", \"r\": \"lambda running\", \"n\": \"no field data\", \"e\": \"mu delta epsilon\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"7\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 1\", \"f\": \"delta\", \"r\": \"running The\", \"n\": \"no field data\", \"e\": \"beta epsilon alpha\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"8\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 2\", \"t\": \"kappa epsilon lambda theta\", \"f\": \"gamma\", \"r\": \"gamma runs\", \"n\": \"no field data\", \"e\": \"theta mu iota\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"9\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 0\", \"t\": \"zeta iota gamma eta\", \"f\": \"epsilon\", \"r\": \"iota The\", \"n\": \"no field data\", \"e\": \"alpha beta mu\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"10\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 1\", \"t\": \"epsilon running\", \"f\": \"alpha\", \"r\": \"The beta\", \"n\": \"no field data\", \"e\": \"lambda alpha zeta\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"11\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 2\", \"t\": \"beta eta mu theta\", \"f\": \"alpha\", \"r\": \"beta running\", \"n\": \"no field data\", \"e\": \"beta delta kappa\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"12\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"f\": \"zeta\", \"r\": \"running beta\", \"n\": \"no field data\", \"e\": \"mu gamma epsilon\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"13\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"gamma runs kappa running\", \"f\": \"delta\", \"r\": \"The gamma\", \"n\": \"no field data\", \"e\": \"beta kappa delta\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"14\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"t\": \"iota\", \"f\": \"alpha\", \"r\": \"lambda eta\", \"n\": \"no field data\", \"e\": \"mu beta epsilon\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "raw": "{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"100\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"t\": \"kappa\", \"f\": \"epsilon\", \"r\": \"beta mu\", \"n\": \"no field data\", \"e\": \"eta kappa gamma\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"101\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"eta\", \"f\": \"alpha\", \"r\": \"zeta lambda\", \"n\": \"no field data\", \"e\": \"kappa theta running\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"102\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"f\": \"gamma\", \"r\": \"lambda zeta\", \"n\": \"no field data\", \"e\": \"runs alpha gamma\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"103\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 0\", \"t\": \"gamma kappa lambda\", \"f\": \"zeta\", \"r\": \"iota epsilon\", \"n\": \"no field data\", \"e\": \"runs iota running\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"104\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 1\", \"t\": \"epsilon beta\", \"f\": \"epsilon\", \"r\": \"delta epsilon\", \"n\": \"no field data\", \"e\": \"running The epsilon\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"105\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 2\", \"t\": \"The delta\", \"f\": \"gamma\", \"r\": \"theta mu\", \"n\": \"no field data\", \"e\": \"eta gamma running\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"106\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 0\", \"t\": \"lambda\", \"f\": \"gamma\", \"r\": \"beta kappa\", \"n\": \"no field data\", \"e\": \"lambda alpha beta\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"107\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 1\", \"f\": \"alpha\", \"r\": \"iota kappa\", \"n\": \"no field data\", \"e\": \"theta delta eta\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"108\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 2\", \"t\": \"theta zeta beta iota\", \"f\": \"alpha\", \"r\": \"iota mu\", \"n\": \"no field data\", \"e\": \"eta alpha gamma\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"109\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 0\", \"t\": \"lambda The delta mu\", \"f\": \"alpha\", \"r\": \"beta lambda\", \"n\": \"no field data\", \"e\": \"theta running delta\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"110\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 1\", \"t\": \"mu kappa\", \"f\": \"delta\", \"r\": \"zeta running\", \"n\": \"no field data\", \"e\": \"delta epsilon zeta\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"111\"}}\n{\"k\": \"k3\", \"x\": \"Quick Brown 2\", \"t\": \"The eta running\", \"f\": \"beta\", \"r\": \"mu running\", \"n\": \"no field data\", \"e\": \"zeta lambda epsilon\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"112\"}}\n{\"k\": \"k0\", \"x\": \"Quick Brown 0\", \"f\": \"zeta\", \"r\": \"eta running\", \"n\": \"no field data\", \"e\": \"zeta iota alpha\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"113\"}}\n{\"k\": \"k1\", \"x\": \"Quick Brown 1\", \"t\": \"mu gamma\", \"f\": \"delta\", \"r\": \"beta runs\", \"n\": \"no field data\", \"e\": \"alpha runs gamma\"}\n{\"index\": {\"_index\": \"zz-ta-3\", \"_id\": \"114\"}}\n{\"k\": \"k2\", \"x\": \"Quick Brown 2\", \"t\": \"delta alpha\", \"f\": \"delta\", \"r\": \"runs theta\", \"n\": \"no field data\", \"e\": \"lambda The zeta\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "zz-ta-3/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t",
+      "size": 5
+     }
+    },
+    "b": {
+     "terms": {
+      "field": "f"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-ta-3/_stats/fielddata?fields=*",
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-ta",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-ta-3",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-ta-1",
+  "compare": false,
+  "mask": [
+   "\"build_time_in_millis\":\\d+",
+   "\"took\":\\d+"
+  ]
+ }
+]
