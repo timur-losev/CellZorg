@@ -480,9 +480,9 @@ fn bulk_stats(m: &ShardMetrics) -> BulkStats {
     }
 }
 
-/// FieldDataStats: no field data is loaded on heap here (doc values serve
-/// sorting and aggregations); the per-field map when fields were named.
-fn field_data_stats(flags: &CommonStatsFlags) -> FieldDataStats {
+/// FieldDataStats of a closed index's copy: a fresh ShardFieldData,
+/// nothing loaded; the per-field map when fields were named.
+fn closed_field_data_stats(flags: &CommonStatsFlags) -> FieldDataStats {
     FieldDataStats {
         fields: (!flags.field_data_fields.is_empty()).then(FieldMemoryStats::default),
         ..FieldDataStats::default()
@@ -566,7 +566,7 @@ pub fn shard_level_stats(
             Flag::Warmer => stats.warmer = Some(warmer_stats(m)),
             // no query cache: nothing cached, nothing looked up
             Flag::QueryCache => stats.query_cache = Some(QueryCacheStats::default()),
-            Flag::FieldData => stats.field_data = Some(field_data_stats(flags)),
+            Flag::FieldData => stats.field_data = Some(m.field_data.stats(&flags.field_data_fields)),
             // InternalEngine's CompletionStatsCache: acquireSearcher's
             // default (external) scope
             Flag::Completion => stats.completion = Some(completion_stats(&view_segments(index_dir, external)?, flags)?),
@@ -647,7 +647,7 @@ pub fn closed_shard_stats(
         match flag {
             Flag::Docs => stats.docs = Some(docs_stats(&index_dir, &readable)),
             Flag::Store => stats.store = Some(store_stats(store_size, &index_dir)),
-            Flag::FieldData => stats.field_data = Some(field_data_stats(flags)),
+            Flag::FieldData => stats.field_data = Some(closed_field_data_stats(flags)),
             Flag::Completion => {
                 let all = SegmentHandle::open_all(&index_dir).map_err(|e| EsException::internal(e.to_string()))?;
                 let open: Vec<SegmentHandle> =

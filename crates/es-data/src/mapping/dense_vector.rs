@@ -501,7 +501,7 @@ fn validate(s: &State) -> Result<(), Invalid> {
 }
 
 /// A ClassCastException of a cast to `target` (a java.base class).
-fn class_cast(v: &Value, target: &str) -> MappingError {
+pub(super) fn class_cast(v: &Value, target: &str) -> MappingError {
     let class = java_class_name(v);
     failed(
         "class_cast_exception",
@@ -649,7 +649,7 @@ fn node_int(v: Option<&Value>, default: i32) -> Result<i32, MappingError> {
 
 /// XContentMapValues.nodeDoubleValue: a number's double value, anything
 /// else through Double.parseDouble(toString()).
-fn node_double(v: &Value) -> Result<f64, MappingError> {
+pub(super) fn node_double(v: &Value) -> Result<f64, MappingError> {
     if let Value::Number(n) = v {
         return Ok(n.as_f64().unwrap_or(f64::NAN));
     }

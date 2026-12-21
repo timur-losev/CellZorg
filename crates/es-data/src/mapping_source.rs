@@ -85,6 +85,17 @@ pub fn mapping_source_bytes(m: &Mapping) -> Vec<u8> {
     serde_json::to_vec(&mapping_source(m)).expect("a JSON value always serializes")
 }
 
+/// A double as a JSON float (rendered with Double.toString); NaN and the
+/// infinities, which JSON numbers cannot hold, as Jackson's strings.
+fn float_value(d: f64) -> Value {
+    match serde_json::Number::from_f64(d) {
+        Some(n) => Value::Number(n),
+        None if d.is_nan() => "NaN".into(),
+        None if d > 0.0 => "Infinity".into(),
+        None => "-Infinity".into(),
+    }
+}
+
 fn dynamic_name(d: Dynamic) -> &'static str {
     match d {
         Dynamic::True => "true",
@@ -289,6 +300,18 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             if e.fielddata {
                 put("fielddata", true.into());
+            }
+            // FielddataFrequencyFilter.toXContent, when not the default
+            // (compared with Double.compare)
+            if let Some((min, max, segs)) = e.fielddata_frequency_filter {
+                let default = (0.0f64, i32::MAX as f64, 0);
+                if min.to_bits() != default.0.to_bits() || max.to_bits() != default.1.to_bits() || segs != default.2 {
+                    let mut filter = Map::new();
+                    filter.insert("min".into(), float_value(min));
+                    filter.insert("max".into(), float_value(max));
+                    filter.insert("min_segment_size".into(), segs.into());
+                    put("fielddata_frequency_filter", Value::Object(filter));
+                }
             }
         }
         LeafKind::Number { coerce, ignore_malformed, null_value, .. } => {

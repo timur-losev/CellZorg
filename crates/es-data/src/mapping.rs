@@ -462,7 +462,9 @@ pub struct Echo {
     /// text: position_increment_gap as given (default: the analyzer's gap)
     pub position_increment_gap: Option<u32>,
     pub fielddata: bool,
-    pub fielddata_frequency_filter: Option<Value>,
+    /// text: fielddata_frequency_filter as parsed (min, max,
+    /// min_segment_size); None: never given
+    pub fielddata_frequency_filter: Option<(f64, f64, i32)>,
     /// date: null_value as given (a string)
     pub null_value_text: Option<String>,
     /// coerce / ignore_malformed were given (Explicit<Boolean> parameters,
@@ -1021,6 +1023,26 @@ fn int_param(v: &Value) -> Result<i32, MappingError> {
         }
     };
     i32::try_from(long).map_err(|_| failed("arithmetic_exception", "integer overflow"))
+}
+
+/// TextFieldMapper.parseFrequencyFilter: min and max (doubles, defaults 0
+/// and Integer.MAX_VALUE) and min_segment_size (an int, default 0), each
+/// removed from the map once read (a null reads as absent), then
+/// checkNoRemainingFields under the field's name.
+fn frequency_filter(o: &serde_json::Map<String, Value>, name: &str) -> Result<(f64, f64, i32), MappingError> {
+    let mut entries: Vec<(&String, &Value)> = o.iter().collect();
+    let mut remove = |key: &str| {
+        let i = entries.iter().position(|(k, _)| k.as_str() == key)?;
+        let (_, v) = entries.remove(i);
+        (!v.is_null()).then_some(v)
+    };
+    let min = remove("min").map_or(Ok(0.0), dense_vector::node_double)?;
+    let max = remove("max").map_or(Ok(i32::MAX as f64), dense_vector::node_double)?;
+    let min_segment_size = remove("min_segment_size").map_or(Ok(0), int_param)?;
+    if !entries.is_empty() {
+        return Err(mpe(format!("Mapping definition for [{name}] has unsupported parameters: {}", remaining_fields(&entries))));
+    }
+    Ok((min, max, min_segment_size))
 }
 
 /// ObjectMapper.TypeParser.parseObjectOrDocumentTypeProperties: "strict" and
@@ -3039,7 +3061,11 @@ fn parse_leaf(
             }
             ("position_increment_gap", _) => gap = Some(int_param(v)?),
             ("fielddata", _) => f.echo.fielddata = bool_param(v, k)?,
-            ("fielddata_frequency_filter", _) => pending.unsupported(unsupported(k)),
+            ("fielddata_frequency_filter", _) => match v {
+                Value::Object(o) => f.echo.fielddata_frequency_filter = Some(frequency_filter(o, name)?),
+                // the (Map) cast of parseFrequencyFilter
+                other => return Err(dense_vector::class_cast(other, "java.util.Map")),
+            },
             ("index_prefixes", _) => {
                 if !v.is_null() {
                     pending.unsupported(unsupported(k));

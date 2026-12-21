@@ -9,6 +9,7 @@
 //   action/admin/indices/template/get/TransportGetIndexTemplatesAction.java (the lookup),
 //   action/admin/indices/template/get/TransportGetComposableIndexTemplateAction.java,
 //   action/admin/indices/template/get/GetComposableIndexTemplateAction.java (Request)
+//   rest/action/cat/RestFielddataAction.java
 //
 // The cat APIs over aliases, document counts, cluster health and
 // templates: each builds its table from the transport response the
@@ -122,6 +123,50 @@ pub fn count(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         table.start_row();
         table.add_cell(Value::Long(total));
         table.end_row();
+        build_response(&table, req)
+    })
+}
+
+// ---- fielddata
+
+fn fielddata_table(_: &RestRequest) -> Table {
+    let mut table = Table::new();
+    table.start_headers();
+    table.add_cell_attr("id", "desc:node id");
+    table.add_cell_attr("host", "alias:h;desc:host name");
+    table.add_cell_attr("ip", "desc:ip address");
+    table.add_cell_attr("node", "alias:n;desc:node name");
+    table.add_cell_attr("field", "alias:f;desc:field name");
+    table.add_cell_attr("size", "text-align:right;alias:s;desc:field data usage");
+    table.end_headers();
+    table
+}
+
+/// RestFielddataAction: GET /_cat/fielddata[/{fields}]. The node's
+/// indices statistics with the field data of the fields named (all of
+/// them by default), a row per field.
+pub fn fielddata(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    cat_request(req, fielddata_table, |req| {
+        let fields = req.param("fields").map(|v| crate::indices_options::split_string_by_comma(&v));
+        req.finish_prepare()?;
+        let mut flags = es_index::stats::CommonStatsFlags::none();
+        flags.set(es_index::stats::Flag::FieldData, true);
+        flags.field_data_fields = fields.unwrap_or_else(|| vec!["*".to_string()]);
+        let stats = node.indices_service()?.node_indices_stats(&flags)?;
+        let mut table = fielddata_table(req);
+        let local = &node.local;
+        if let Some(per_field) = stats.stats.field_data.as_ref().and_then(|f| f.fields.as_ref()) {
+            for (field, size) in per_field.stats.iter() {
+                table.start_row();
+                table.add_cell(local.id.as_str());
+                table.add_cell(local.host_name.as_str());
+                table.add_cell(local.host_address.as_str());
+                table.add_cell(local.name.as_str());
+                table.add_cell(field);
+                table.add_cell(Value::Bytes(*size));
+                table.end_row();
+            }
+        }
         build_response(&table, req)
     })
 }

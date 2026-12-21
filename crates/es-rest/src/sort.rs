@@ -52,6 +52,7 @@ use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle};
 use core_codec_lucene::search::Hit;
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
+use es_index::fielddata::{FieldDataCache, FrequencyFilter, LeafOrdinals};
 use es_data::date::{DateFormatter, Resolution};
 use es_data::java_time::Locale;
 use es_data::json::{JVal, Node as JNode};
@@ -704,6 +705,9 @@ enum Source {
         /// a flattened field's key: the keyed field's values of that key
         /// (KeyedFlattenedFieldData)
         key: Option<String>,
+        /// a text field's terms uninverted (PagedBytesIndexFieldData), with
+        /// its frequency filter, instead of doc values
+        uninvert: Option<FrequencyFilter>,
     },
 }
 
@@ -1010,11 +1014,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
             )))
         }
-        Kind::Text { fielddata: true } => {
-            return Err(EsException::not_supported(format!(
-                "sorting on text field [{name}] through fielddata (uninverting the index) is not supported yet"
-            )))
-        }
+        // TextFieldType.fielddataBuilder: PagedBytesIndexFieldData
+        Kind::Text { fielddata: true } => {}
         // MatchOnlyTextFieldType.fielddataBuilder
         Kind::MatchOnlyText => return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations")),
         Kind::Completion => {
@@ -1055,14 +1056,22 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         Kind::DenseVector => {
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
-        Kind::Text { .. } | Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
-        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash => {
+        Kind::Text { fielddata: false } | Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
+        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Text { fielddata: true } => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
                 _ => None,
             };
             let constant = matches!(resolved.kind, Kind::Index).then(|| index.as_bytes().to_vec());
-            (SortType::String, Source::Terms { field, max: mode == Mode::Max, missing, constant, key: flattened_key.clone() })
+            // BytesRefFieldComparatorSource over the field data, with the
+            // text field's frequency filter
+            let uninvert = matches!(resolved.kind, Kind::Text { .. }).then(|| {
+                match mapping.lookup(&name).and_then(|fm| fm.echo.fielddata_frequency_filter) {
+                    Some((min, max, min_segment_size)) => FrequencyFilter { min, max, min_segment_size },
+                    None => FrequencyFilter::default(),
+                }
+            });
+            (SortType::String, Source::Terms { field, max: mode == Mode::Max, missing, constant, key: flattened_key.clone(), uninvert })
         }
         Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
             let data = match &resolved.kind {
@@ -1315,6 +1324,8 @@ enum LeafData {
     Empty,
     Numeric(Vec<Vec<i64>>),
     Terms(Vec<Vec<u64>>, Vec<Vec<u8>>),
+    /// a text field's field data, as the shard's cache holds it
+    Uninverted(std::sync::Arc<LeafOrdinals>),
 }
 
 fn internal(e: impl std::fmt::Display) -> EsException {
@@ -1367,8 +1378,19 @@ fn pick_double(values: &[f64], mode: Mode) -> f64 {
 }
 
 impl SortField {
-    fn load(&self, seg: &SegmentHandle) -> Result<LeafData, EsException> {
+    /// The segment's values of the field: its doc values, or its field
+    /// data through the shard's cache (loaded directly for a read-only
+    /// index, which keeps no cache).
+    fn load(&self, seg: &mut SegmentHandle, cache: Option<&FieldDataCache>) -> Result<LeafData, EsException> {
         Ok(match &self.source {
+            Source::Terms { field: Some(f), uninvert: Some(filter), .. } => {
+                let data = match cache {
+                    Some(cache) => cache.load(seg, f, *filter),
+                    None if seg.field(f).is_none() => Ok(std::sync::Arc::new(LeafOrdinals::empty(seg.max_doc as usize))),
+                    None => es_index::fielddata::load_direct(seg, f, *filter).map(std::sync::Arc::new),
+                };
+                LeafData::Uninverted(data.map_err(internal)?)
+            }
             Source::Numeric { field: Some(f), .. } => match seg.numeric_dv_by_doc(f).map_err(internal)? {
                 Some(v) => LeafData::Numeric(v),
                 None => LeafData::Empty,
@@ -1441,6 +1463,11 @@ impl SortField {
                         let ord = if *max { doc_ords.last() } else { doc_ords.first() };
                         ord.map(|&o| terms[o as usize].clone())
                     }
+                    LeafData::Uninverted(data) => {
+                        let doc_ords = &data.ords[local];
+                        let ord = if *max { doc_ords.last() } else { doc_ords.first() };
+                        ord.map(|&o| data.terms[o as usize].clone())
+                    }
                     _ => None,
                 };
                 SortValue::Bytes(picked.or_else(|| missing.clone()))
@@ -1476,7 +1503,8 @@ impl ShardSort {
     /// (ties: doc id), the first `k`.
     pub fn top_docs(
         &self,
-        reader: &IndexReader,
+        reader: &mut IndexReader,
+        field_data: Option<&FieldDataCache>,
         hits: &[Hit],
         after: Option<&[SortValue]>,
         shard_index: usize,
@@ -1488,12 +1516,16 @@ impl ShardSort {
             by_leaf[li].push(h);
         }
         let mut out: Vec<SortedHit> = Vec::with_capacity(hits.len());
+        // IndexSearcher.searchLeaf takes the leaf collector, and with it
+        // each comparator's leaf values, of every segment: field data loads
+        // (and gets cached) even where no document matches
+        let uninverts = self.fields.iter().any(|f| matches!(f.source, Source::Terms { uninvert: Some(_), .. }));
         for (li, leaf_hits) in by_leaf.iter().enumerate() {
-            if leaf_hits.is_empty() {
+            if leaf_hits.is_empty() && !uninverts {
                 continue;
             }
-            let leaf = &reader.leaves[li];
-            let data = self.fields.iter().map(|f| f.load(&leaf.seg)).collect::<Result<Vec<_>, _>>()?;
+            let leaf = &mut reader.leaves[li];
+            let data = self.fields.iter().map(|f| f.load(&mut leaf.seg, field_data)).collect::<Result<Vec<_>, _>>()?;
             for h in leaf_hits {
                 let local = (h.doc - leaf.doc_base) as usize;
                 let mut values = Vec::with_capacity(self.fields.len());

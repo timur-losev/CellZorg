@@ -226,6 +226,8 @@ pub struct ShardMetrics {
     pub warmer_current: CounterMetric,
     pub warmer: MeanMetric,
     pub merges: MergeCounters,
+    /// The shard's field data cache and its ShardFieldData counters
+    pub field_data: crate::fielddata::FieldDataCache,
     started: Mutex<Option<ShardStart>>,
 }
 
@@ -263,6 +265,7 @@ impl Default for ShardMetrics {
             warmer_current: CounterMetric::default(),
             warmer: MeanMetric::default(),
             merges: MergeCounters::default(),
+            field_data: Default::default(),
             started: Mutex::new(None),
         }
     }

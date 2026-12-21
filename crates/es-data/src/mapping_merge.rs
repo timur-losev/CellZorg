@@ -179,6 +179,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::nullable("similarity", e.similarity.clone()),
             Param::new("position_increment_gap", Equal, e.position_increment_gap.unwrap_or(100).to_string()),
             Param::updateable("fielddata"),
+            Param::updateable("fielddata_frequency_filter"),
             Param::updateable("eager_global_ordinals"),
             Param::updateable("meta"),
         ],

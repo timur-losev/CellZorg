@@ -15,6 +15,7 @@ pub mod cluster_settings;
 pub mod desired_nodes;
 pub mod engine;
 pub mod errors;
+pub mod fielddata;
 pub mod gateway;
 pub use es_data::glob;
 pub mod index_sort;

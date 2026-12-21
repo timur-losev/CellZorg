@@ -24,6 +24,10 @@
 //   server/src/main/java/org/elasticsearch/action/admin/indices/forcemerge/{ForceMergeRequest,TransportForceMergeAction}.java
 //   server/src/main/java/org/elasticsearch/action/support/broadcast/node/TransportBroadcastByNodeAction.java
 //     (blocks after resolution)
+//   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestClearIndicesCacheAction.java
+//   server/src/main/java/org/elasticsearch/action/admin/indices/cache/clear/TransportClearIndicesCacheAction.java
+//   server/src/main/java/org/elasticsearch/indices/IndicesService.java (clearIndexShardCache)
+//   server/src/main/java/org/elasticsearch/index/IndexService.java (clearCaches)
 //
 // Index administration: create, delete, refresh, flush. Delete, refresh and
 // flush resolve index expressions (wildcards, exclusions) like
@@ -371,6 +375,62 @@ pub fn force_merge(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
             // indices served from their directories are read-only
             Resolved::Static(_) => {
                 return Err(EsException::not_supported("force merging an index served read-only is not supported"));
+            }
+        }
+    }
+    Ok(Response::json(200, shards_body(total, successful)))
+}
+
+/// RestClearIndicesCacheAction + TransportClearIndicesCacheAction: on
+/// every shard of each index, IndexService.clearCaches. Field data is
+/// cleared when asked for, or when no cache is named (of the named fields
+/// only, when fields are given). This node keeps no query cache and no
+/// request cache, so clearing them has nothing to do.
+pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let expr = req.param("index");
+    reject_indices_options(req)?;
+    let query = req.param_as_bool("query", false)?;
+    let request = req.param_as_bool("request", false)?;
+    let fielddata = req.param_as_bool("fielddata", false)?;
+    let fields = req.param("fields").map(|v| split_string_by_comma(&v)).unwrap_or_default();
+    req.finish_prepare()?;
+    let targets = resolve_names(node, expr.as_deref())?;
+    // TransportBroadcastByNodeAction: METADATA_WRITE blocks of the
+    // concrete indices
+    if node.indices.is_some() {
+        let names: Vec<String> = targets
+            .iter()
+            .filter_map(|t| match t {
+                Resolved::Managed(svc) => Some(svc.name().to_string()),
+                Resolved::Static(_) => None,
+            })
+            .collect();
+        Project::from_node(node)?.check_blocks(BlockLevel::MetadataWrite, &names)?;
+    }
+    let clear_field_data = fielddata || (!query && !request);
+    let (mut total, mut successful) = (0u32, 0u32);
+    for t in targets {
+        match t {
+            Resolved::Managed(svc) => {
+                if clear_field_data {
+                    for shard in 0..svc.number_of_shards() {
+                        let cache = &svc.shard_metrics(shard)?.field_data;
+                        if fields.is_empty() {
+                            cache.clear();
+                        } else {
+                            for f in &fields {
+                                cache.clear_field(f);
+                            }
+                        }
+                    }
+                }
+                total += svc.number_of_shards() * (1 + svc.number_of_replicas());
+                successful += svc.number_of_shards();
+            }
+            // read-only copies cache no field data
+            Resolved::Static(entry) => {
+                total += entry.number_of_shards * (1 + entry.replicas);
+                successful += entry.number_of_shards;
             }
         }
     }

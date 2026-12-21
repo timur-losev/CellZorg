@@ -1,0 +1,805 @@
+[
+ {
+  "method": "DELETE",
+  "path": "zz-fd",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-e",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-m",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "zzfd_t": {
+      "type": "text",
+      "fielddata": true
+     },
+     "zzfd_m": {
+      "type": "text",
+      "fielddata": true
+     },
+     "zzfd_f": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 2,
+       "max": 1000
+      }
+     },
+     "zzfd_r": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 0.1,
+       "max": 0.6,
+       "min_segment_size": 2
+      }
+     },
+     "zzfd_n": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "zzfd_x": {
+      "type": "text",
+      "fielddata": true,
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       },
+       "sub": {
+        "type": "text",
+        "fielddata": true
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-2",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "zzfd_t": {
+      "type": "text",
+      "fielddata": true
+     },
+     "zzfd_m": {
+      "type": "text",
+      "fielddata": true
+     },
+     "zzfd_f": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 2,
+       "max": 1000
+      }
+     },
+     "zzfd_r": {
+      "type": "text",
+      "fielddata": true,
+      "fielddata_frequency_filter": {
+       "min": 0.1,
+       "max": 0.6,
+       "min_segment_size": 2
+      }
+     },
+     "zzfd_n": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "zzfd_x": {
+      "type": "text",
+      "fielddata": true,
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       },
+       "sub": {
+        "type": "text",
+        "fielddata": true
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "raw": "{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"0\"}}\n{\"k\": \"k00\", \"zzfd_t\": \"gamma eta\", \"zzfd_m\": \"w037 w274 w048 w187\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"alpha iota\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"1\"}}\n{\"k\": \"k01\", \"zzfd_t\": \"alpha\", \"zzfd_m\": \"w222 w214 w035 w123 w046 w282\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"alpha kappa\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"2\"}}\n{\"k\": \"k02\", \"zzfd_t\": \"delta\", \"zzfd_m\": \"w031 w295 w299 w203 w025 w113 w023 w285 w068 w148 w214 w073 w276 w060 w292 w157 w286 w349 w092 w052 w297 w292 w327 w096 w190 w049 w280 w364 w032 w288 w030 w316 w105 w254 w348 w272 w218 w397\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"theta kappa\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"3\"}}\n{\"k\": \"k03\", \"zzfd_m\": \"w185 w153 w127 w092 w357 w399 w124 w041 w294 w153 w268 w253 w175 w373 w229 w147 w311 w037 w060 w262 w214 w084 w387 w175 w077 w250 w215 w020 w342 w039\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"kappa zeta\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"4\"}}\n{\"k\": \"k04\", \"zzfd_t\": \"mu zeta\", \"zzfd_m\": \"w254 w296 w233 w035 w047 w138 w242 w356 w340 w033 w031 w374 w359 w158 w331 w295 w348 w228 w145 w366 w197 w342 w177 w011 w236 w181 w086 w312 w059 w252 w030 w111 w393 w147 w066 w378 w126 w203 w200\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta gamma\", \"zzfd_n\": \"plain epsilon\", \"zzfd_x\": \"epsilon short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"5\"}}\n{\"k\": \"k05\", \"zzfd_t\": \"eta iota\", \"zzfd_m\": \"big0000 big0001 big0002 big0003 big0004 big0005 big0006 big0007 big0008 big0009 big0010 big0011 big0012 big0013 big0014 big0015 big0016 big0017 big0018 big0019 big0020 big0021 big0022 big0023 big0024 big0025 big0026 big0027 big0028 big0029 big0030 big0031 big0032 big0033 big0034 big0035 big0036 big0037 big0038 big0039 big0040 big0041 big0042 big0043 big0044 big0045 big0046 big0047 big0048 big0049 big0050 big0051 big0052 big0053 big0054 big0055 big0056 big0057 big0058 big0059 big0060 big0061 big0062 big0063 big0064 big0065 big0066 big0067 big0068 big0069 big0070 big0071 big0072 big0073 big0074 big0075 big0076 big0077 big0078 big0079 big0080 big0081 big0082 big0083 big0084 big0085 big0086 big0087 big0088 big0089 big0090 big0091 big0092 big0093 big0094 big0095 big0096 big0097 big0098 big0099 big0100 big0101 big0102 big0103 big0104 big0105 big0106 big0107 big0108 big0109 big0110 big0111 big0112 big0113 big0114 big0115 big0116 big0117 big0118 big0119 big0120 big0121 big0122 big0123 big0124 big0125 big0126 big0127 big0128 big0129 big0130 big0131 big0132 big0133 big0134 big0135 big0136 big0137 big0138 big0139 big0140 big0141 big0142 big0143 big0144 big0145 big0146 big0147 big0148 big0149 big0150 big0151 big0152 big0153 big0154 big0155 big0156 big0157 big0158 big0159 big0160 big0161 big0162 big0163 big0164 big0165 big0166 big0167 big0168 big0169 big0170 big0171 big0172 big0173 big0174 big0175 big0176 big0177 big0178 big0179 big0180 big0181 big0182 big0183 big0184 big0185 big0186 big0187 big0188 big0189 big0190 big0191 big0192 big0193 big0194 big0195 big0196 big0197 big0198 big0199 big0200 big0201 big0202 big0203 big0204 big0205 big0206 big0207 big0208 big0209 big0210 big0211 big0212 big0213 big0214 big0215 big0216 big0217 big0218 big0219 big0220 big0221 big0222 big0223 big0224 big0225 big0226 big0227 big0228 big0229 big0230 big0231 big0232 big0233 big0234 big0235 big0236 big0237 big0238 big0239 big0240 big0241 big0242 big0243 big0244 big0245 big0246 big0247 big0248 big0249 big0250 big0251 big0252 big0253 big0254 big0255 big0256 big0257 big0258 big0259 big0260 big0261 big0262 big0263 big0264 big0265 big0266 big0267 big0268 big0269 big0270 big0271 big0272 big0273 big0274 big0275 big0276 big0277 big0278 big0279 big0280 big0281 big0282 big0283 big0284 big0285 big0286 big0287 big0288 big0289 big0290 big0291 big0292 big0293 big0294 big0295 big0296 big0297 big0298 big0299\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"kappa gamma\", \"zzfd_n\": \"plain zeta\", \"zzfd_x\": \"zeta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"6\"}}\n{\"k\": \"k06\", \"zzfd_t\": \"epsilon alpha\", \"zzfd_m\": \"w214 w273 w189 w312 w289 w163 w064 w353 w263 w316\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"theta lambda\", \"zzfd_n\": \"plain eta\", \"zzfd_x\": \"eta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"7\"}}\n{\"k\": \"k07\", \"zzfd_t\": \"eta mu lambda\", \"zzfd_m\": \"w053 w246 w324 w205 w031 w097 w034 w106 w225 w083 w056 w174 w307 w026 w052 w000 w290 w077 w274 w051 w186 w314 w013 w036 w106 w314\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"gamma lambda\", \"zzfd_n\": \"plain theta\", \"zzfd_x\": \"theta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"8\"}}\n{\"k\": \"k08\", \"zzfd_t\": \"zeta kappa\", \"zzfd_m\": \"w242 w062 w059 w249 w238 w245 w247 w159 w043 w073 w052 w383 w175 w379 w135 w245 w354 w082 w264 w011 w105 w270 w185 w075\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"alpha iota\", \"zzfd_n\": \"plain iota\", \"zzfd_x\": \"iota short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"9\"}}\n{\"k\": \"k09\", \"zzfd_t\": \"lambda beta\", \"zzfd_m\": \"w265 w187 w085 w182 w395 w114 w272 w277 w398 w257 w168 w325 w114 w313 w388 w099 w122\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"mu delta\", \"zzfd_n\": \"plain kappa\", \"zzfd_x\": \"kappa short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"10\"}}\n{\"k\": \"k10\", \"zzfd_m\": \"w265 w252 w182 w374 w014 w014 w143 w241 w132 w099 w354 w309 w176\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"mu zeta\", \"zzfd_n\": \"plain lambda\", \"zzfd_x\": \"lambda xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"11\"}}\n{\"k\": \"k11\", \"zzfd_t\": \"beta delta\", \"zzfd_m\": \"w116 w240 w100 w172 w104 w247 w319\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"alpha theta\", \"zzfd_n\": \"plain mu\", \"zzfd_x\": \"mu short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"12\"}}\n{\"k\": \"k12\", \"zzfd_t\": \"zeta lambda beta\", \"zzfd_m\": \"w198 w400 w364 w384 w102 w244 w091 w222\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"beta eta\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"13\"}}\n{\"k\": \"k13\", \"zzfd_t\": \"eta beta\", \"zzfd_m\": \"w087 w065 w014 w077 w302 w238 w335 w074 w313 w305 w242\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"gamma iota\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"14\"}}\n{\"k\": \"k14\", \"zzfd_t\": \"gamma alpha lambda\", \"zzfd_m\": \"w269 w383 w071 w222 w099 w108 w014\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"delta epsilon\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"15\"}}\n{\"k\": \"k15\", \"zzfd_t\": \"delta kappa zeta\", \"zzfd_m\": \"w278 w214 w067 w031 w378 w181 w234 w339 w298 w264 w215 w256 w066 w272 w077 w268 w261\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"theta gamma\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"16\"}}\n{\"k\": \"k16\", \"zzfd_t\": \"alpha gamma lambda\", \"zzfd_m\": \"w242 w316 w371 w061 w284 w031 w166 w349 w265 w271\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"theta beta\", \"zzfd_n\": \"plain epsilon\", \"zzfd_x\": \"epsilon short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"17\"}}\n{\"k\": \"k17\", \"zzfd_m\": \"w029 w127 w097 w141 w021 w395 w050 w259 w231 w287 w014 w389 w032 w226 w166 w313 w258 w310 w262 w102 w354 w141 w231 w260 w273 w244 w259 w126 w357 w267 w132 w286 w103 w229 w070 w213\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"eta theta\", \"zzfd_n\": \"plain zeta\", \"zzfd_x\": \"zeta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"18\"}}\n{\"k\": \"k18\", \"zzfd_t\": \"beta lambda\", \"zzfd_m\": \"w219 w037 w108 w342 w155 w062 w397 w079 w366 w329 w338 w187 w073 w129 w070 w239\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"mu beta\", \"zzfd_n\": \"plain eta\", \"zzfd_x\": \"eta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"19\"}}\n{\"k\": \"k19\", \"zzfd_t\": \"theta gamma\", \"zzfd_m\": \"w082 w361 w220 w263 w206 w173 w215 w100 w182 w163 w047 w369 w187 w009 w173\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"theta mu\", \"zzfd_n\": \"plain theta\", \"zzfd_x\": \"theta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"20\"}}\n{\"k\": \"k20\", \"zzfd_t\": \"alpha eta zeta\", \"zzfd_m\": \"w319 w151 w262 w032 w057 w117 w053 w043 w135 w139 w020 w398 w092 w138 w386 w066 w216 w346 w132 w207 w076 w274 w263 w292 w253 w358 w167 w045 w142 w029 w352 w093 w217 w037\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"alpha lambda\", \"zzfd_n\": \"plain iota\", \"zzfd_x\": \"iota xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"21\"}}\n{\"k\": \"k21\", \"zzfd_t\": \"epsilon\", \"zzfd_m\": \"w311 w113 w034 w135 w062 w232\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"zeta iota\", \"zzfd_n\": \"plain kappa\", \"zzfd_x\": \"kappa short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"22\"}}\n{\"k\": \"k22\", \"zzfd_t\": \"epsilon kappa\", \"zzfd_m\": \"w022 w269 w363 w122 w056 w082 w134 w025 w092\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"epsilon lambda\", \"zzfd_n\": \"plain lambda\", \"zzfd_x\": \"lambda short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"23\"}}\n{\"k\": \"k23\", \"zzfd_t\": \"iota delta\", \"zzfd_m\": \"w228 w256 w344 w091 w138 w177 w009 w128 w018 w007 w009 w375 w258 w282 w097 w263 w243 w125 w228\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"lambda mu\", \"zzfd_n\": \"plain mu\", \"zzfd_x\": \"mu short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"24\"}}\n{\"k\": \"k24\", \"zzfd_m\": \"w336 w253 w279 w201 w259 w157 w352 w110 w117 w175 w101 w361 w373 w325 w071 w207 w177 w027 w066 w007 w036 w320 w379 w130 w220 w083 w028 w043\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"iota lambda\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha short\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "raw": "{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"25\"}}\n{\"k\": \"k25\", \"zzfd_t\": \"kappa delta\", \"zzfd_m\": \"w023 w235 w094 w080 w137 w228 w001 w134 w186 w168 w280 w165 w125 w017 w158 w111 w182 w093 w000\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"eta beta\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"26\"}}\n{\"k\": \"k26\", \"zzfd_t\": \"epsilon iota\", \"zzfd_m\": \"w127 w258 w397 w002 w046 w135 w045 w073 w204 w300 w021 w201 w011\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"epsilon lambda\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"27\"}}\n{\"k\": \"k27\", \"zzfd_t\": \"beta\", \"zzfd_m\": \"w270 w384 w079 w336 w366 w305 w199 w391 w166 w368 w253 w076 w145 w370 w316 w329 w074 w022 w366 w262 w321 w219 w375 w358 w258 w071 w268 w385 w258 w291 w008 w351 w299 w364 w349 w354 w329 w117\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"alpha mu\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"28\"}}\n{\"k\": \"k28\", \"zzfd_t\": \"lambda\", \"zzfd_m\": \"w053 w192 w231 w285 w025 w321 w009 w320 w272 w348 w125 w250 w135 w001 w233 w035 w383 w257 w274 w047 w337 w269 w033 w381\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"epsilon beta\", \"zzfd_n\": \"plain epsilon\", \"zzfd_x\": \"epsilon short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"29\"}}\n{\"k\": \"k29\", \"zzfd_t\": \"delta mu\", \"zzfd_m\": \"w378 w332 w235 w252 w195 w039 w245 w350 w147 w392 w023 w315 w323 w329 w101\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"kappa gamma\", \"zzfd_n\": \"plain zeta\", \"zzfd_x\": \"zeta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"30\"}}\n{\"k\": \"k30\", \"zzfd_t\": \"epsilon lambda\", \"zzfd_m\": \"w318 w290 w068 w006 w246 w031 w248 w137 w344 w050 w354 w111 w345 w250 w148 w362 w264 w146 w237 w238\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta iota\", \"zzfd_n\": \"plain eta\", \"zzfd_x\": \"eta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"31\"}}\n{\"k\": \"k31\", \"zzfd_m\": \"w159 w043 w242 w008 w148 w234 w039 w259 w230 w137 w198 w107 w107\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"kappa beta\", \"zzfd_n\": \"plain theta\", \"zzfd_x\": \"theta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"32\"}}\n{\"k\": \"k32\", \"zzfd_t\": \"mu\", \"zzfd_m\": \"w134 w184 w067 w308 w323 w260 w143 w057 w360 w186 w118 w254 w248 w201 w012 w081 w001 w251 w348 w230 w207 w154 w372 w072 w213 w176 w192 w161 w061 w169 w000 w166 w384 w173\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta delta\", \"zzfd_n\": \"plain iota\", \"zzfd_x\": \"iota short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"33\"}}\n{\"k\": \"k33\", \"zzfd_t\": \"alpha epsilon lambda\", \"zzfd_m\": \"w033 w201 w199 w301 w039 w184 w219 w386 w140 w024 w143 w052 w026 w338 w146 w325 w076 w127 w136 w223 w261 w161 w097 w395\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"eta alpha\", \"zzfd_n\": \"plain kappa\", \"zzfd_x\": \"kappa short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"34\"}}\n{\"k\": \"k34\", \"zzfd_t\": \"eta iota lambda\", \"zzfd_m\": \"w368 w041 w025 w374 w210 w230 w314 w385 w070 w329 w146 w248 w025 w281\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"gamma theta\", \"zzfd_n\": \"plain lambda\", \"zzfd_x\": \"lambda short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"35\"}}\n{\"k\": \"k35\", \"zzfd_t\": \"zeta epsilon\", \"zzfd_m\": \"w130 w378 w378 w334 w133 w207 w335 w122 w154 w247 w285 w342 w201 w061 w085 w329 w082 w038 w106 w256\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"iota delta\", \"zzfd_n\": \"plain mu\", \"zzfd_x\": \"mu xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"36\"}}\n{\"k\": \"k36\", \"zzfd_t\": \"zeta theta\", \"zzfd_m\": \"w071 w280 w098 w124 w046 w089 w175 w284 w046 w163 w122 w188 w132 w291 w103 w010 w383 w211 w196 w211 w381 w268 w107 w192 w138 w173 w385 w031\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"epsilon kappa\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"37\"}}\n{\"k\": \"k37\", \"zzfd_t\": \"gamma lambda\", \"zzfd_m\": \"w270 w322 w110 w047 w138 w127 w196 w204 w330 w228 w221 w159 w011 w065 w016 w217 w363 w391 w242 w300 w250 w000 w037 w200 w270 w239 w229 w127 w400 w055 w114 w079 w077\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"lambda beta\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"38\"}}\n{\"k\": \"k38\", \"zzfd_m\": \"w043 w282 w397 w020 w000 w400 w064 w119 w291 w019 w330 w366 w155 w065 w320 w128 w270 w325 w223 w357 w391 w057 w050 w036 w153 w268 w298 w098 w198 w133\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"kappa alpha\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd\", \"_id\": \"39\"}}\n{\"k\": \"k39\", \"zzfd_t\": \"iota\", \"zzfd_m\": \"w235 w142 w161 w330 w124 w243 w269 w120 w280 w126 w014 w210 w360 w332 w157 w028 w011 w099 w255 w345\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta epsilon\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta short\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "raw": "{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"0\"}}\n{\"k\": \"k00\", \"zzfd_t\": \"gamma eta\", \"zzfd_m\": \"w037 w274 w048 w187\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"alpha iota\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"1\"}}\n{\"k\": \"k01\", \"zzfd_t\": \"alpha\", \"zzfd_m\": \"w222 w214 w035 w123 w046 w282\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"alpha kappa\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"2\"}}\n{\"k\": \"k02\", \"zzfd_t\": \"delta\", \"zzfd_m\": \"w031 w295 w299 w203 w025 w113 w023 w285 w068 w148 w214 w073 w276 w060 w292 w157 w286 w349 w092 w052 w297 w292 w327 w096 w190 w049 w280 w364 w032 w288 w030 w316 w105 w254 w348 w272 w218 w397\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"theta kappa\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"3\"}}\n{\"k\": \"k03\", \"zzfd_m\": \"w185 w153 w127 w092 w357 w399 w124 w041 w294 w153 w268 w253 w175 w373 w229 w147 w311 w037 w060 w262 w214 w084 w387 w175 w077 w250 w215 w020 w342 w039\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"kappa zeta\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"4\"}}\n{\"k\": \"k04\", \"zzfd_t\": \"mu zeta\", \"zzfd_m\": \"w254 w296 w233 w035 w047 w138 w242 w356 w340 w033 w031 w374 w359 w158 w331 w295 w348 w228 w145 w366 w197 w342 w177 w011 w236 w181 w086 w312 w059 w252 w030 w111 w393 w147 w066 w378 w126 w203 w200\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta gamma\", \"zzfd_n\": \"plain epsilon\", \"zzfd_x\": \"epsilon short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"5\"}}\n{\"k\": \"k05\", \"zzfd_t\": \"eta iota\", \"zzfd_m\": \"big0000 big0001 big0002 big0003 big0004 big0005 big0006 big0007 big0008 big0009 big0010 big0011 big0012 big0013 big0014 big0015 big0016 big0017 big0018 big0019 big0020 big0021 big0022 big0023 big0024 big0025 big0026 big0027 big0028 big0029 big0030 big0031 big0032 big0033 big0034 big0035 big0036 big0037 big0038 big0039 big0040 big0041 big0042 big0043 big0044 big0045 big0046 big0047 big0048 big0049 big0050 big0051 big0052 big0053 big0054 big0055 big0056 big0057 big0058 big0059 big0060 big0061 big0062 big0063 big0064 big0065 big0066 big0067 big0068 big0069 big0070 big0071 big0072 big0073 big0074 big0075 big0076 big0077 big0078 big0079 big0080 big0081 big0082 big0083 big0084 big0085 big0086 big0087 big0088 big0089 big0090 big0091 big0092 big0093 big0094 big0095 big0096 big0097 big0098 big0099 big0100 big0101 big0102 big0103 big0104 big0105 big0106 big0107 big0108 big0109 big0110 big0111 big0112 big0113 big0114 big0115 big0116 big0117 big0118 big0119 big0120 big0121 big0122 big0123 big0124 big0125 big0126 big0127 big0128 big0129 big0130 big0131 big0132 big0133 big0134 big0135 big0136 big0137 big0138 big0139 big0140 big0141 big0142 big0143 big0144 big0145 big0146 big0147 big0148 big0149 big0150 big0151 big0152 big0153 big0154 big0155 big0156 big0157 big0158 big0159 big0160 big0161 big0162 big0163 big0164 big0165 big0166 big0167 big0168 big0169 big0170 big0171 big0172 big0173 big0174 big0175 big0176 big0177 big0178 big0179 big0180 big0181 big0182 big0183 big0184 big0185 big0186 big0187 big0188 big0189 big0190 big0191 big0192 big0193 big0194 big0195 big0196 big0197 big0198 big0199 big0200 big0201 big0202 big0203 big0204 big0205 big0206 big0207 big0208 big0209 big0210 big0211 big0212 big0213 big0214 big0215 big0216 big0217 big0218 big0219 big0220 big0221 big0222 big0223 big0224 big0225 big0226 big0227 big0228 big0229 big0230 big0231 big0232 big0233 big0234 big0235 big0236 big0237 big0238 big0239 big0240 big0241 big0242 big0243 big0244 big0245 big0246 big0247 big0248 big0249 big0250 big0251 big0252 big0253 big0254 big0255 big0256 big0257 big0258 big0259 big0260 big0261 big0262 big0263 big0264 big0265 big0266 big0267 big0268 big0269 big0270 big0271 big0272 big0273 big0274 big0275 big0276 big0277 big0278 big0279 big0280 big0281 big0282 big0283 big0284 big0285 big0286 big0287 big0288 big0289 big0290 big0291 big0292 big0293 big0294 big0295 big0296 big0297 big0298 big0299\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"kappa gamma\", \"zzfd_n\": \"plain zeta\", \"zzfd_x\": \"zeta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"6\"}}\n{\"k\": \"k06\", \"zzfd_t\": \"epsilon alpha\", \"zzfd_m\": \"w214 w273 w189 w312 w289 w163 w064 w353 w263 w316\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"theta lambda\", \"zzfd_n\": \"plain eta\", \"zzfd_x\": \"eta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"7\"}}\n{\"k\": \"k07\", \"zzfd_t\": \"eta mu lambda\", \"zzfd_m\": \"w053 w246 w324 w205 w031 w097 w034 w106 w225 w083 w056 w174 w307 w026 w052 w000 w290 w077 w274 w051 w186 w314 w013 w036 w106 w314\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"gamma lambda\", \"zzfd_n\": \"plain theta\", \"zzfd_x\": \"theta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"8\"}}\n{\"k\": \"k08\", \"zzfd_t\": \"zeta kappa\", \"zzfd_m\": \"w242 w062 w059 w249 w238 w245 w247 w159 w043 w073 w052 w383 w175 w379 w135 w245 w354 w082 w264 w011 w105 w270 w185 w075\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"alpha iota\", \"zzfd_n\": \"plain iota\", \"zzfd_x\": \"iota short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"9\"}}\n{\"k\": \"k09\", \"zzfd_t\": \"lambda beta\", \"zzfd_m\": \"w265 w187 w085 w182 w395 w114 w272 w277 w398 w257 w168 w325 w114 w313 w388 w099 w122\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"mu delta\", \"zzfd_n\": \"plain kappa\", \"zzfd_x\": \"kappa short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"10\"}}\n{\"k\": \"k10\", \"zzfd_m\": \"w265 w252 w182 w374 w014 w014 w143 w241 w132 w099 w354 w309 w176\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"mu zeta\", \"zzfd_n\": \"plain lambda\", \"zzfd_x\": \"lambda xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"11\"}}\n{\"k\": \"k11\", \"zzfd_t\": \"beta delta\", \"zzfd_m\": \"w116 w240 w100 w172 w104 w247 w319\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"alpha theta\", \"zzfd_n\": \"plain mu\", \"zzfd_x\": \"mu short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"12\"}}\n{\"k\": \"k12\", \"zzfd_t\": \"zeta lambda beta\", \"zzfd_m\": \"w198 w400 w364 w384 w102 w244 w091 w222\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"beta eta\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"13\"}}\n{\"k\": \"k13\", \"zzfd_t\": \"eta beta\", \"zzfd_m\": \"w087 w065 w014 w077 w302 w238 w335 w074 w313 w305 w242\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"gamma iota\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"14\"}}\n{\"k\": \"k14\", \"zzfd_t\": \"gamma alpha lambda\", \"zzfd_m\": \"w269 w383 w071 w222 w099 w108 w014\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"delta epsilon\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"15\"}}\n{\"k\": \"k15\", \"zzfd_t\": \"delta kappa zeta\", \"zzfd_m\": \"w278 w214 w067 w031 w378 w181 w234 w339 w298 w264 w215 w256 w066 w272 w077 w268 w261\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"theta gamma\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"16\"}}\n{\"k\": \"k16\", \"zzfd_t\": \"alpha gamma lambda\", \"zzfd_m\": \"w242 w316 w371 w061 w284 w031 w166 w349 w265 w271\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"theta beta\", \"zzfd_n\": \"plain epsilon\", \"zzfd_x\": \"epsilon short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"17\"}}\n{\"k\": \"k17\", \"zzfd_m\": \"w029 w127 w097 w141 w021 w395 w050 w259 w231 w287 w014 w389 w032 w226 w166 w313 w258 w310 w262 w102 w354 w141 w231 w260 w273 w244 w259 w126 w357 w267 w132 w286 w103 w229 w070 w213\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"eta theta\", \"zzfd_n\": \"plain zeta\", \"zzfd_x\": \"zeta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"18\"}}\n{\"k\": \"k18\", \"zzfd_t\": \"beta lambda\", \"zzfd_m\": \"w219 w037 w108 w342 w155 w062 w397 w079 w366 w329 w338 w187 w073 w129 w070 w239\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"mu beta\", \"zzfd_n\": \"plain eta\", \"zzfd_x\": \"eta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"19\"}}\n{\"k\": \"k19\", \"zzfd_t\": \"theta gamma\", \"zzfd_m\": \"w082 w361 w220 w263 w206 w173 w215 w100 w182 w163 w047 w369 w187 w009 w173\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"theta mu\", \"zzfd_n\": \"plain theta\", \"zzfd_x\": \"theta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"20\"}}\n{\"k\": \"k20\", \"zzfd_t\": \"alpha eta zeta\", \"zzfd_m\": \"w319 w151 w262 w032 w057 w117 w053 w043 w135 w139 w020 w398 w092 w138 w386 w066 w216 w346 w132 w207 w076 w274 w263 w292 w253 w358 w167 w045 w142 w029 w352 w093 w217 w037\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"alpha lambda\", \"zzfd_n\": \"plain iota\", \"zzfd_x\": \"iota xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"21\"}}\n{\"k\": \"k21\", \"zzfd_t\": \"epsilon\", \"zzfd_m\": \"w311 w113 w034 w135 w062 w232\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"zeta iota\", \"zzfd_n\": \"plain kappa\", \"zzfd_x\": \"kappa short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"22\"}}\n{\"k\": \"k22\", \"zzfd_t\": \"epsilon kappa\", \"zzfd_m\": \"w022 w269 w363 w122 w056 w082 w134 w025 w092\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"epsilon lambda\", \"zzfd_n\": \"plain lambda\", \"zzfd_x\": \"lambda short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"23\"}}\n{\"k\": \"k23\", \"zzfd_t\": \"iota delta\", \"zzfd_m\": \"w228 w256 w344 w091 w138 w177 w009 w128 w018 w007 w009 w375 w258 w282 w097 w263 w243 w125 w228\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"lambda mu\", \"zzfd_n\": \"plain mu\", \"zzfd_x\": \"mu short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"24\"}}\n{\"k\": \"k24\", \"zzfd_m\": \"w336 w253 w279 w201 w259 w157 w352 w110 w117 w175 w101 w361 w373 w325 w071 w207 w177 w027 w066 w007 w036 w320 w379 w130 w220 w083 w028 w043\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"iota lambda\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha short\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "raw": "{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"25\"}}\n{\"k\": \"k25\", \"zzfd_t\": \"kappa delta\", \"zzfd_m\": \"w023 w235 w094 w080 w137 w228 w001 w134 w186 w168 w280 w165 w125 w017 w158 w111 w182 w093 w000\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"eta beta\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"26\"}}\n{\"k\": \"k26\", \"zzfd_t\": \"epsilon iota\", \"zzfd_m\": \"w127 w258 w397 w002 w046 w135 w045 w073 w204 w300 w021 w201 w011\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"epsilon lambda\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"27\"}}\n{\"k\": \"k27\", \"zzfd_t\": \"beta\", \"zzfd_m\": \"w270 w384 w079 w336 w366 w305 w199 w391 w166 w368 w253 w076 w145 w370 w316 w329 w074 w022 w366 w262 w321 w219 w375 w358 w258 w071 w268 w385 w258 w291 w008 w351 w299 w364 w349 w354 w329 w117\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"alpha mu\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"28\"}}\n{\"k\": \"k28\", \"zzfd_t\": \"lambda\", \"zzfd_m\": \"w053 w192 w231 w285 w025 w321 w009 w320 w272 w348 w125 w250 w135 w001 w233 w035 w383 w257 w274 w047 w337 w269 w033 w381\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"epsilon beta\", \"zzfd_n\": \"plain epsilon\", \"zzfd_x\": \"epsilon short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"29\"}}\n{\"k\": \"k29\", \"zzfd_t\": \"delta mu\", \"zzfd_m\": \"w378 w332 w235 w252 w195 w039 w245 w350 w147 w392 w023 w315 w323 w329 w101\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"kappa gamma\", \"zzfd_n\": \"plain zeta\", \"zzfd_x\": \"zeta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"30\"}}\n{\"k\": \"k30\", \"zzfd_t\": \"epsilon lambda\", \"zzfd_m\": \"w318 w290 w068 w006 w246 w031 w248 w137 w344 w050 w354 w111 w345 w250 w148 w362 w264 w146 w237 w238\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta iota\", \"zzfd_n\": \"plain eta\", \"zzfd_x\": \"eta xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"31\"}}\n{\"k\": \"k31\", \"zzfd_m\": \"w159 w043 w242 w008 w148 w234 w039 w259 w230 w137 w198 w107 w107\", \"zzfd_f\": \"alpha\", \"zzfd_r\": \"kappa beta\", \"zzfd_n\": \"plain theta\", \"zzfd_x\": \"theta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"32\"}}\n{\"k\": \"k32\", \"zzfd_t\": \"mu\", \"zzfd_m\": \"w134 w184 w067 w308 w323 w260 w143 w057 w360 w186 w118 w254 w248 w201 w012 w081 w001 w251 w348 w230 w207 w154 w372 w072 w213 w176 w192 w161 w061 w169 w000 w166 w384 w173\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta delta\", \"zzfd_n\": \"plain iota\", \"zzfd_x\": \"iota short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"33\"}}\n{\"k\": \"k33\", \"zzfd_t\": \"alpha epsilon lambda\", \"zzfd_m\": \"w033 w201 w199 w301 w039 w184 w219 w386 w140 w024 w143 w052 w026 w338 w146 w325 w076 w127 w136 w223 w261 w161 w097 w395\", \"zzfd_f\": \"gamma\", \"zzfd_r\": \"eta alpha\", \"zzfd_n\": \"plain kappa\", \"zzfd_x\": \"kappa short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"34\"}}\n{\"k\": \"k34\", \"zzfd_t\": \"eta iota lambda\", \"zzfd_m\": \"w368 w041 w025 w374 w210 w230 w314 w385 w070 w329 w146 w248 w025 w281\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"gamma theta\", \"zzfd_n\": \"plain lambda\", \"zzfd_x\": \"lambda short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"35\"}}\n{\"k\": \"k35\", \"zzfd_t\": \"zeta epsilon\", \"zzfd_m\": \"w130 w378 w378 w334 w133 w207 w335 w122 w154 w247 w285 w342 w201 w061 w085 w329 w082 w038 w106 w256\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"iota delta\", \"zzfd_n\": \"plain mu\", \"zzfd_x\": \"mu xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"36\"}}\n{\"k\": \"k36\", \"zzfd_t\": \"zeta theta\", \"zzfd_m\": \"w071 w280 w098 w124 w046 w089 w175 w284 w046 w163 w122 w188 w132 w291 w103 w010 w383 w211 w196 w211 w381 w268 w107 w192 w138 w173 w385 w031\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"epsilon kappa\", \"zzfd_n\": \"plain alpha\", \"zzfd_x\": \"alpha short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"37\"}}\n{\"k\": \"k37\", \"zzfd_t\": \"gamma lambda\", \"zzfd_m\": \"w270 w322 w110 w047 w138 w127 w196 w204 w330 w228 w221 w159 w011 w065 w016 w217 w363 w391 w242 w300 w250 w000 w037 w200 w270 w239 w229 w127 w400 w055 w114 w079 w077\", \"zzfd_f\": \"epsilon\", \"zzfd_r\": \"lambda beta\", \"zzfd_n\": \"plain beta\", \"zzfd_x\": \"beta short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"38\"}}\n{\"k\": \"k38\", \"zzfd_m\": \"w043 w282 w397 w020 w000 w400 w064 w119 w291 w019 w330 w366 w155 w065 w320 w128 w270 w325 w223 w357 w391 w057 w050 w036 w153 w268 w298 w098 w198 w133\", \"zzfd_f\": \"beta\", \"zzfd_r\": \"kappa alpha\", \"zzfd_n\": \"plain gamma\", \"zzfd_x\": \"gamma short\"}\n{\"index\": {\"_index\": \"zz-fd-2\", \"_id\": \"39\"}}\n{\"k\": \"k39\", \"zzfd_t\": \"iota\", \"zzfd_m\": \"w235 w142 w161 w330 w124 w243 w269 w120 w280 w126 w014 w210 w360 w332 w157 w028 w011 w099 w255 w345\", \"zzfd_f\": \"delta\", \"zzfd_r\": \"beta epsilon\", \"zzfd_n\": \"plain delta\", \"zzfd_x\": \"delta short\"}\n"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "size": 0,
+   "sort": [
+    "zzfd_t"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    "zzfd_t",
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=zzfd_t"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_t": "desc"
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_t": {
+      "order": "asc",
+      "mode": "max"
+     }
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_t": {
+      "order": "desc",
+      "mode": "min",
+      "missing": "_first"
+     }
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_t": {
+      "missing": "beta"
+     }
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_t": {
+      "missing": "_last"
+     }
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 10,
+   "from": 5
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    "zzfd_t",
+    "k"
+   ],
+   "_source": false,
+   "search_after": [
+    "delta",
+    "k10"
+   ],
+   "size": 5
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_m": "desc"
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    "zzfd_f",
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    "zzfd_r",
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    "zzfd_x",
+    "zzfd_x.sub",
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "query": {
+    "term": {
+     "k": "nope"
+    }
+   },
+   "sort": [
+    "zzfd_r"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "GET",
+  "path": "_cat/fielddata?v&h=field,size&bytes=b&fields=zzfd_*",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd-2/_search",
+  "body": {
+   "sort": [
+    "zzfd_t",
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd-2/_search",
+  "body": {
+   "sort": [
+    {
+     "zzfd_m": "desc"
+    },
+    "k"
+   ],
+   "_source": false,
+   "size": 50
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-2/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_cache/clear?query=true"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_cache/clear?request=true"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_cache/clear?fields=zzfd_t"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_cache/clear?fielddata=true&fields=zzfd_m,zzfd_x.sub"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_cache/clear?fielddata=true"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd/_search",
+  "body": {
+   "sort": [
+    "zzfd_t",
+    "k"
+   ],
+   "_source": false,
+   "size": 3
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd*/_cache/clear"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-2/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd-missing/_cache/clear"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd-missing*/_cache/clear"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-s",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "fielddata": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "_bulk?refresh=true",
+  "compare": false,
+  "raw": "{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"0\"}}\n{\"t\": \"v000\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"1\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"2\"}}\n{\"t\": \"v014\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"3\"}}\n{\"t\": \"v021\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"4\"}}\n{\"t\": \"v005\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"5\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"6\"}}\n{\"t\": \"v019\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"7\"}}\n{\"t\": \"v003\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"8\"}}\n{\"t\": \"v010\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"9\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"10\"}}\n{\"t\": \"v001\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"11\"}}\n{\"t\": \"v008\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"12\"}}\n{\"t\": \"v015\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"13\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"14\"}}\n{\"t\": \"v006\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"15\"}}\n{\"t\": \"v013\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"16\"}}\n{\"t\": \"v020\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"17\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"18\"}}\n{\"t\": \"v011\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"19\"}}\n{\"t\": \"v018\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"20\"}}\n{\"t\": \"v002\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"21\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"22\"}}\n{\"t\": \"v016\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"23\"}}\n{\"t\": \"v000\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"24\"}}\n{\"t\": \"v007\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"25\"}}\n{\"other\": 1}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"26\"}}\n{\"t\": \"v021\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"27\"}}\n{\"t\": \"v005\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"28\"}}\n{\"t\": \"v012\"}\n{\"index\": {\"_index\": \"zz-fd-s\", \"_id\": \"29\"}}\n{\"other\": 1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "zz-fd-s/_search",
+  "body": {
+   "sort": [
+    "t"
+   ],
+   "_source": false,
+   "size": 30
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-s/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-e",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "e": {
+      "type": "text",
+      "fielddata": true
+     },
+     "t": {
+      "type": "text",
+      "fielddata": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-e/_doc/1?refresh=true",
+  "body": {
+   "e": "",
+   "t": "a"
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-e/_stats/fielddata?fields=*"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "a": {
+      "type": "text",
+      "fielddata_frequency_filter": {
+       "min": 0.001
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-m/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "fielddata_frequency_filter": {
+      "max": 5,
+      "min_segment_size": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-m/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "a": {
+     "type": "text",
+     "fielddata_frequency_filter": {
+      "min": 0,
+      "max": 2147483647,
+      "min_segment_size": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-m/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "b": {
+     "type": "text",
+     "fielddata_frequency_filter": {
+      "min": "0.5",
+      "max": null
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-m/_mapping/field/b?include_defaults=false"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": {
+      "min": 1,
+      "bogus": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": {
+      "min": "x"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": {
+      "min_segment_size": 1.5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": "x"
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": 5
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": [
+      1
+     ]
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": true
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": null
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "c": {
+     "type": "text",
+     "fielddata_frequency_filter": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "zz-fd-m/_mapping"
+ },
+ {
+  "method": "PUT",
+  "path": "zz-fd-m/_mapping",
+  "body": {
+   "properties": {
+    "d": {
+     "type": "keyword",
+     "fielddata_frequency_filter": {}
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-s",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-e",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-fd-m",
+  "compare": false
+ }
+]

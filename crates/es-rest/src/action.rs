@@ -277,7 +277,7 @@ const SERVED_APIS: &[&str] = &[
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
-    "cat.health", "cat.templates", "cat.component_templates", "cat.indices",
+    "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
     "cat.recovery", "indices.reload_search_analyzers",
@@ -621,6 +621,11 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("indices.refresh", Box::new(|r| crate::admin::refresh_or_flush(self, r, false)))
             }
+            ("POST", ["_cache", "clear"]) => ("indices.clear_cache", Box::new(|r| crate::admin::clear_cache(self, r))),
+            ("POST", [index, "_cache", "clear"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.clear_cache", Box::new(|r| crate::admin::clear_cache(self, r)))
+            }
             ("POST", ["_forcemerge"]) => ("indices.forcemerge", Box::new(|r| crate::admin::force_merge(self, r))),
             ("POST", [index, "_forcemerge"]) => {
                 bind(r, &[("index", index)]);
@@ -840,6 +845,11 @@ impl Node {
                 ("cat.segments", Box::new(|r| crate::cat_segments::cat_segments(self, r)))
             }
             ("GET", ["_cat", "health"]) => ("cat.health", Box::new(|r| crate::cat_actions::health(self, r))),
+            ("GET", ["_cat", "fielddata"]) => ("cat.fielddata", Box::new(|r| crate::cat_actions::fielddata(self, r))),
+            ("GET", ["_cat", "fielddata", fields]) => {
+                bind(r, &[("fields", fields)]);
+                ("cat.fielddata", Box::new(|r| crate::cat_actions::fielddata(self, r)))
+            }
             ("GET", ["_cat", "recovery"]) => ("cat.recovery", Box::new(|r| crate::recovery::cat_recovery(self, r))),
             ("GET", ["_cat", "recovery", index]) => {
                 bind(r, &[("index", index)]);

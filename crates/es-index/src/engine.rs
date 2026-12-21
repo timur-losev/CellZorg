@@ -1552,6 +1552,8 @@ impl Engine {
         let mut names: HashSet<String> = self.writer.segments().iter().map(|s| s.name.clone()).collect();
         names.extend(self.external_view.segments.iter().map(|s| s.name.clone()));
         self.seg_cache.retain(|n, _| names.contains(n));
+        // IndexFieldCache.onClose: the closed segments' field data
+        self.metrics.field_data.retain_segments(&names);
         let current: HashSet<(String, i64, i64)> = self
             .external_view
             .segments

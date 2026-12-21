@@ -1475,6 +1475,9 @@ impl Node {
 
         // the query phase, shard by shard
         let up_to = track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO);
+        // each shard's statistics counters and field data cache
+        let metrics: Vec<Option<std::sync::Arc<ShardMetrics>>> =
+            shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect();
         let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
             let translated = tr(t);
             let kinds = &translated.kinds;
@@ -1517,7 +1520,8 @@ impl Node {
                         Some(sort) => {
                             sort.check_missing()?;
                             max_score = all.first().map(|h| h.score);
-                            sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
+                            let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                            sorted = sort.top_docs(&mut reader, fd, &all, translated.search_after.as_deref(), s, from + size)?;
                         }
                         None => {
                             all.truncate(from + size);
@@ -1541,7 +1545,8 @@ impl Node {
                             sort.check_missing()?;
                             let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
                             max_score = all.first().map(|h| h.score);
-                            sorted = sort.top_docs(&reader, &all, translated.search_after.as_deref(), s, from + size)?;
+                            let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                            sorted = sort.top_docs(&mut reader, fd, &all, translated.search_after.as_deref(), s, from + size)?;
                         }
                         None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
                     }
@@ -1569,8 +1574,6 @@ impl Node {
         // SearchOperationListener (ShardSearchStats) around each shard's
         // query phase, for the shard and the request's stats groups
         let groups = request.url_stats.clone().unwrap_or_else(|| body_stats_groups(&request.body));
-        let metrics: Vec<Option<std::sync::Arc<ShardMetrics>>> =
-            shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect();
         for (s, (&(_, t), reader)) in shards.iter().zip(readers).enumerate() {
             if let Some(m) = &metrics[s] {
                 m.pre_query(&groups, tr(t).suggest_only);
