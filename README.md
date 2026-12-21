@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit a079794 (YAML run 87), with search highlighting by the unified highlighter for whole values and keyword fields. Since then, text fields index offsets in their postings (`index_options: offsets`), which the highlighter reads, and the highlighter splits passages into sentences and words exactly as the JDK's break iterators do (a clean-room crate).*
+*Last updated 2026-12-21, at commit c3ea1e4 (YAML run 88), with highlighting passages split into sentences and words exactly as the JDK's break iterators do (a clean-room crate), fields indexing offsets in their postings, and nested fields highlighted.*
 
 
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,480 of 2,595 (57.0%)**, run on 0fe1f43 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,496 of 2,595 (57.6%)**, run on fbb51be against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 180,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -105,6 +105,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | range field types and date math | 1460 (56.3%) |
 | 2026-12-21 | cluster statistics and search usage | 1474 (56.8%) |
 | 2026-12-21 | search highlighting | 1480 (57.0%) |
+| 2026-12-21 | sentence and word fragments | 1496 (57.6%) |
 
 ## Milestones
 
