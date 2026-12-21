@@ -256,6 +256,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | field collapsing (a15794d) | 1723 (66.4%): no regressions, 17 new passes (search/110_field_collapsing's eleven, 111_field_collapsing_with_max_score's four, 115_multiple_field_collapsing, search.retrievers/10_standard_retriever's collapse); collapse.json 313 of 313 |
 | 2026-12-21 | version and seq_no_primary_term (d15b807) | 1728 (66.6%): no regressions, 5 new passes (search/110_field_collapsing's inner_hits version and seq_no, search/300_sequence_numbers' two, search.inner_hits/10_basic's nested doc version); version.json 98 of 98 |
 | 2026-12-21 | knn rescore_vector (bef574b) | 1737 (66.9%): no regressions, 9 new passes (search.vectors' 40_knn_search, 40_knn_search_bfloat16, 42_knn_search_flat, 42_knn_search_flat_bfloat16, 45_knn_search_bit, 45_knn_search_bit_flat and 45_knn_search_byte: rescoring non-quantized vectors, and searching without data dimensions); rescore-vector.json 594 of 594 |
+| 2026-12-21 | cluster allocation explain (5411531) | 1762 (67.9%): no regressions, 25 new passes (all of cluster.allocation_explain/10_basic: the request in the URL and the body, its errors, an unassigned replica, a started primary and a closed index); alloc-explain.json 156 of 156 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
