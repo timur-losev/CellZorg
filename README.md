@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 736a495 (YAML run 94), with knn searches on `dense_vector` fields inside nested objects (with their inner hits) and filtered knn searches on hnsw fields.*
-
-*Since then: the `dense_vector` query, and flat knn queries inside compound queries.*
+*Last updated 2026-12-21, at commit 8580738 (YAML run 95), with the `dense_vector` query and flat knn queries inside compound queries.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,582 of 2,595 (61.0%)**, run on b1859d3 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,605 of 2,595 (61.8%)**, run on bcdea73 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -112,6 +110,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | the unified highlighter's term extraction mode | 1525 (58.8%) |
 | 2026-12-21 | nested vectors, nested fields and inner hits | 1541 (59.4%) |
 | 2026-12-21 | nested and filtered knn searches | 1582 (61.0%) |
+| 2026-12-21 | the dense_vector query | 1605 (61.8%) |
 
 ## Milestones
 
@@ -152,13 +151,15 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. The shard request cache.
-2. The remaining cat APIs (nodes, thread pools, field data, circuit
+1. Completion fields and the completion suggester (about 48 failing
+   YAML tests: field stats, `suggest/*`, typed keys in msearch).
+2. The shard request cache.
+3. The remaining cat APIs (nodes, thread pools, field data, circuit
    breakers, tasks), as far as this node can report them truthfully.
-3. Passthrough aliases in the remaining queries and aggregations.
-4. HNSW graphs: writing and searching segments of more than 1,042
+4. Passthrough aliases in the remaining queries and aggregations.
+5. HNSW graphs: writing and searching segments of more than 1,042
    vectors.
-5. The columnar and logsdb_columnar index modes (about 110 failing YAML
+6. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
    done.
