@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit a721c3f (YAML run 99), with global ordinals (built by terms aggregations and by `eager_global_ordinals` at refresh, cached per searcher, with their memory, build times and value counts in the field data statistics).*
-
-*Since then: terms and value_count aggregations and `docvalue_fields` on `fielddata: true` text fields.*
+*Last updated 2026-12-21, at commit f6ac33b (YAML run 100), with terms and value_count aggregations and `docvalue_fields` on `fielddata: true` text fields.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,647 of 2,595 (63.5%)**, run on ec28cef against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,647 of 2,595 (63.5%)**, run on c35e1eb against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 190,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -117,6 +115,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | the completion suggester | 1615 (62.2%) |
 | 2026-12-21 | text field data | 1643 (63.3%) |
 | 2026-12-21 | global ordinals | 1647 (63.5%) |
+| 2026-12-21 | text field data aggregations | 1647 (63.5%) |
 
 ## Milestones
 
