@@ -97,6 +97,9 @@ pub struct NodeSettings {
     pub given: crate::settings_xcontent::Settings,
     /// the HTTP address the node serves (its first argument)
     pub http_address: String,
+    /// cluster.routing.allocation.disk.watermark.{low,high,flood_stage}
+    /// (DiskThresholdSettings; dynamic cluster settings in Elasticsearch)
+    pub disk_watermarks: crate::disk_watermarks::DiskWatermarks,
 }
 
 impl NodeSettings {
@@ -110,6 +113,7 @@ impl NodeSettings {
         let mut attributes = BTreeMap::new();
         let mut external_id = None;
         let mut given = crate::settings_xcontent::Settings::new();
+        let mut disk_watermarks = crate::disk_watermarks::DiskWatermarks::default();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
@@ -128,9 +132,13 @@ impl NodeSettings {
                     })?
                 }
                 "action.auto_create_index" => auto_create_index = crate::auto_create::AutoCreate::parse(v)?,
+                crate::disk_watermarks::LOW_KEY | crate::disk_watermarks::HIGH_KEY | crate::disk_watermarks::FLOOD_STAGE_KEY => {
+                    disk_watermarks.set(k, v)?
+                }
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
+        disk_watermarks.validate()?;
         let host = || std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME")).unwrap_or_else(|_| "unknown".into());
         Ok(NodeSettings {
             node_name: node_name.unwrap_or_else(host),
@@ -141,6 +149,7 @@ impl NodeSettings {
             external_id,
             given,
             http_address: "127.0.0.1:9200".into(),
+            disk_watermarks,
         })
     }
 }
@@ -285,7 +294,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
     "cat.recovery", "indices.reload_search_analyzers", "msearch",
-    "open_point_in_time", "close_point_in_time",
+    "open_point_in_time", "close_point_in_time", "cluster.allocation_explain",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -604,6 +613,9 @@ impl Node {
                 ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))
             }
             ("GET", ["_cluster", "health"]) => ("cluster.health", Box::new(|r| crate::health::cluster_health(self, r))),
+            ("GET" | "POST", ["_cluster", "allocation", "explain"]) => {
+                ("cluster.allocation_explain", Box::new(|r| crate::allocation_explain::allocation_explain(self, r)))
+            }
             ("GET", ["_cluster", "pending_tasks"]) => {
                 ("cluster.pending_tasks", Box::new(|r| crate::cat_cluster::pending_tasks(self, r)))
             }

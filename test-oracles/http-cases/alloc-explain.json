@@ -1,0 +1,4634 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ae1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae2",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae3",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 3
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1/_doc/1?refresh=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "f": "x"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2/_doc/1?refresh=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "f": "y"
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_disk_info=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_disk_info",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_disk_info=true&human",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false&include_disk_info=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?master_timeout=10s",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_disk_info=maybe",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=nope",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?master_timeout=bogus",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?bogus=1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {}
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": "1",
+   "primary": "true"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": "1",
+   "primary": "true"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0.9,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0.9,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "current_node": "_local"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "current_node": "_local"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "current_node": "_master"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "current_node": "_master"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "current_node": "nope"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "current_node": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false,
+   "current_node": "_local"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false,
+   "current_node": "_local"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false,
+   "current_node": "nope"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false,
+   "current_node": "nope"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "shard": 0
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "shard": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "current_node": "_local"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "current_node": "_local"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-nope",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-nope",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 2,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 2,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 2147483647,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 2147483647,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": -1,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": -1,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 2147483648,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 2147483648,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": "x",
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": "x",
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": "yes"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": "yes"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": 5,
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": 5,
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": [
+    "zz-ae1"
+   ],
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": [
+    "zz-ae1"
+   ],
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": true,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": true,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "bogus": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "bogus": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "primry": 1
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true,
+   "primry": 1
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": null
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": null
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": null,
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": null,
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "raw": "[]",
+  "headers": {
+   "content-type": "application/json"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?",
+   "\"caused_by\":\\{\"type\":\"json_e_o_f_exception\".*\\}\\},\"status\""
+  ],
+  "raw": "{\"index\":",
+  "headers": {
+   "content-type": "application/json"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "raw": "\"x\"",
+  "headers": {
+   "content-type": "application/json"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true&include_disk_info=true&human",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true&include_disk_info=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?index=zz-ae1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?source=%7B%22index%22%3A%22zz-ae1%22%2C%22shard%22%3A0%2C%22primary%22%3Atrue%7D&source_content_type=application/json",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=1&primary=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae2&shard=0&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae2&shard=0&primary=false",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?shard=0",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?shard=0&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?current_node=_local",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0&primary=true&current_node=_local",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0&primary=false&current_node=_local",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=abc&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0&primary=maybe",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0&primary=",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=&shard=0&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-nope&shard=0&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=9&primary=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?index=zz-ae1&shard=0&primary=true&include_disk_info=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": "none"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": "primaries"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": "replicas"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": "all"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae2",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae2/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": null
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": "none"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.routing.rebalance.enable": null
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "primaries"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "new_primaries"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "none"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": "all"
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 1,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "persistent": {
+    "cluster.routing.allocation.enable": null
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.number_of_replicas": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.number_of_replicas": 0
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae1/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.number_of_replicas": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": false
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae1",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae3",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ae3/_close",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae2",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae3",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae3",
+   "shard": 0,
+   "primary": false
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ae3/_settings",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index.number_of_replicas": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae3",
+   "shard": 0,
+   "primary": true
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/allocation/explain?include_yes_decisions=true",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "body": {
+   "index": "zz-ae3",
+   "shard": 0,
+   "primary": true
+  },
+  "strip": [
+   ",\\{\"decider\":\"(data_tier|ccr_primary_follower|searchable_snapshots|searchable_snapshot_repository_exists|searchable_snapshots_enable|dedicated_frozen_node|archive)\",\"decision\":\"[A-Z_]+\",\"explanation\":\"(?:[^\"\\\\]|\\\\.)*\"\\}"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae1",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae2",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ae3",
+  "mask": [
+   "\"at\":\"[^\"]*\"",
+   "\"(id|node_id)\":\"[^\"]*\"",
+   "\"(name|node_name)\":\"[^\"]*\"",
+   "\"transport_address\":\"[^\"]*\"",
+   "\"(attributes|node_attributes)\":\\{[^}]*\\}",
+   "node\\[[^\\]]*\\]",
+   "a\\[id=[^\\]]*\\]",
+   "\"nodes\":\\{\"[^\"]*\":",
+   "\"(path|total_bytes|used_bytes|free_bytes|free_disk_percent|used_disk_percent|total|used|free)\":(\"[^\"]*\"|[0-9.]+)",
+   "\"(shard_sizes|shard_data_set_sizes|shard_paths)\":\\{[^}]*\\}",
+   "\"reserved_sizes\":\\[(\\{.*?\\]\\})?(,\\{.*?\\]\\})*\\]",
+   "this shard is not allocated on the most utilized disk and can remain",
+   "there is enough disk on this node for the shard to remain, [^\"]*",
+   "(free|used|shard size|free after allocating shard): \\[[^\\]]*\\]",
+   "out of range of int \\([^)]*\\)(\\\\n at \\[Source: .*?; line: [0-9]+, column: [0-9]+\\])?"
+  ],
+  "compare": false
+ }
+]

@@ -29,15 +29,16 @@
 // selection and no indexing pressure accounting, and keeps no HTTP
 // connection or cluster coordination statistics (DIVERGENCES D-0034).
 //
-// The disk watermarks of the fs section are DiskThresholdSettings'
-// defaults: the disk threshold settings cannot be set on this node (node
-// settings it does not know stop its start; the cluster settings API
-// refuses them).
+// The disk watermarks of the fs section are the node's (its `-E`
+// watermark settings, else DiskThresholdSettings' defaults; the cluster
+// settings API refuses them).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use crate::disk_watermarks::DiskWatermarks;
 
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use es_index::errors::EsException;
@@ -76,14 +77,6 @@ pub const METRICS: [&str; 16] = [
 /// monitor.fs.refresh_interval default (FsService's cache)
 const FS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
-const GB: i64 = 1024 * 1024 * 1024;
-
-/// DiskThresholdSettings defaults: each stage's watermark (a percentage of
-/// the disk used) and its max headroom (the free space past which the
-/// percentage no longer applies).
-const LOW_STAGE: (f64, i64) = (85.0, 200 * GB);
-const HIGH_STAGE: (f64, i64) = (90.0, 150 * GB);
-const FLOOD_STAGE: (f64, i64) = (95.0, 100 * GB);
 
 /// NodeStatsLevel
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,14 +280,6 @@ fn fs_stats(data_path: Option<&Path>) -> FsStats {
     stats
 }
 
-/// DiskThresholdSettings.getFreeBytesThreshold for a percentage watermark:
-/// the free space left when the disk is used up to the watermark, or to
-/// within the max headroom of its total, whichever uses more.
-fn free_bytes_threshold(total: i64, (percent, max_headroom): (f64, i64)) -> i64 {
-    // RelativeByteSizeValue.calculateValue
-    let ratio_bytes = (total as f64 * percent / 100.0).ceil() as i64;
-    total - ratio_bytes.max(total - max_headroom)
-}
 
 /// The statistics of the node, gathered before any of them is rendered.
 struct NodeStatsData {
@@ -377,7 +362,7 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
         render_process(b, process);
     }
     if let Some(fs) = &data.fs {
-        render_fs(b, fs);
+        render_fs(b, fs, &node.settings.disk_watermarks);
     }
     if r.metrics.contains("repositories") {
         // RepositoriesStats: one entry per registered repository
@@ -517,7 +502,7 @@ fn render_process(b: &mut XContentBuilder, p: &ProcessStats) {
 /// FsInfo.Path.toXContent: the figures the probe knows, then the free
 /// space each watermark leaves (for the data paths, from the master's
 /// disk threshold settings).
-fn render_fs_path(b: &mut XContentBuilder, p: &FsDataPath, watermarks: bool) {
+fn render_fs_path(b: &mut XContentBuilder, p: &FsDataPath, watermarks: Option<&DiskWatermarks>) {
     b.start_object(None);
     if !p.path.is_empty() {
         b.field_str("path", &p.path);
@@ -537,13 +522,13 @@ fn render_fs_path(b: &mut XContentBuilder, p: &FsDataPath, watermarks: bool) {
     if p.available != -1 {
         b.human_readable_bytes("available_in_bytes", "available", p.available);
     }
-    if watermarks && p.total != -1 {
+    if let Some(w) = watermarks.filter(|_| p.total != -1) {
         for (raw, readable, stage) in [
-            ("low_watermark_free_space_in_bytes", "low_watermark_free_space", LOW_STAGE),
-            ("high_watermark_free_space_in_bytes", "high_watermark_free_space", HIGH_STAGE),
-            ("flood_stage_free_space_in_bytes", "flood_stage_free_space", FLOOD_STAGE),
+            ("low_watermark_free_space_in_bytes", "low_watermark_free_space", &w.low),
+            ("high_watermark_free_space_in_bytes", "high_watermark_free_space", &w.high),
+            ("flood_stage_free_space_in_bytes", "flood_stage_free_space", &w.flood_stage),
         ] {
-            b.human_readable_bytes(raw, readable, free_bytes_threshold(p.total, stage));
+            b.human_readable_bytes(raw, readable, stage.free_bytes_threshold(p.total));
         }
     }
     b.end_object();
@@ -588,18 +573,18 @@ pub(crate) fn render_cluster_fs_total(b: &mut XContentBuilder, data_path: Option
     } else {
         FsDataPath { path: String::new(), mount: None, fs_type: None, total: -1, free: -1, available: -1 }
     };
-    render_fs_path(b, &total, false);
+    render_fs_path(b, &total, None);
 }
 
-fn render_fs(b: &mut XContentBuilder, fs: &FsStats) {
+fn render_fs(b: &mut XContentBuilder, fs: &FsStats, watermarks: &DiskWatermarks) {
     let total = fs_total(fs);
     b.start_object(Some("fs"));
     b.field_i64("timestamp", fs.timestamp);
     b.field_name("total");
-    render_fs_path(b, &total, false);
+    render_fs_path(b, &total, None);
     b.start_array("data");
     for p in &fs.paths {
-        render_fs_path(b, p, true);
+        render_fs_path(b, p, Some(watermarks));
     }
     b.end_array();
     b.end_object();
@@ -613,14 +598,16 @@ mod tests {
     fn watermarks_follow_the_headroom_on_large_disks() {
         // a 1.8tb disk: the low and high headrooms bound the free space;
         // 5% of it is less than the flood stage's 100gb headroom
+        const GB: i64 = 1024 * 1024 * 1024;
+        let w = DiskWatermarks::default();
         let total = 2_000_381_014_016;
-        assert_eq!(free_bytes_threshold(total, LOW_STAGE), 200 * GB);
-        assert_eq!(free_bytes_threshold(total, HIGH_STAGE), 150 * GB);
-        assert_eq!(free_bytes_threshold(total, FLOOD_STAGE), 100_019_050_700);
+        assert_eq!(w.low.free_bytes_threshold(total), 200 * GB);
+        assert_eq!(w.high.free_bytes_threshold(total), 150 * GB);
+        assert_eq!(w.flood_stage.free_bytes_threshold(total), 100_019_050_700);
         // a 100gb disk: the percentages do (ceil of the used share)
         let small = 100 * GB + 1;
-        assert_eq!(free_bytes_threshold(small, LOW_STAGE), small - (small as f64 * 0.85).ceil() as i64);
-        assert_eq!(free_bytes_threshold(100, FLOOD_STAGE), 5);
+        assert_eq!(w.low.free_bytes_threshold(small), small - (small as f64 * 0.85).ceil() as i64);
+        assert_eq!(w.flood_stage.free_bytes_threshold(100), 5);
     }
 
     #[test]

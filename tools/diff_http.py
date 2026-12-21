@@ -62,6 +62,12 @@ A case is an object:
                          node: for effects ES applies asynchronously after
                          acknowledging the previous request (the refresh
                          after a refresh_interval change)
+  mask                   regexes: each match, on either side, is compared
+                         as "<masked>" (text ES prints differently from one
+                         JVM or moment to the next, DIVERGENCES)
+  strip                  regexes: each match is removed from ES's response
+                         before comparing (output only the default
+                         distribution's x-pack code adds, DIVERGENCES)
 
 A connection closed without any response (ES does this when encoding the
 first chunk of a response fails) is recorded as status 0.
@@ -428,6 +434,8 @@ def run(path):
             es_body, cz_body = root_causes(es_body), root_causes(cz_body)
         # text Elasticsearch prints differently from one JVM to the next
         # (DIVERGENCES): each regex match is compared as "<masked>"
+        for pattern in c.get("strip", []):
+            es_body = re.sub(pattern, "", es_body)
         for pattern in c.get("mask", []):
             es_body, cz_body = re.sub(pattern, "<masked>", es_body), re.sub(pattern, "<masked>", cz_body)
         same = (es[0] == cz[0] and norm_location(es[1]) == norm_location(cz[1])
@@ -437,6 +445,9 @@ def run(path):
             print(f"MATCH {es[0]} {label(c)}")
         else:
             print(f"DIFF  {label(c)}")
+            if es_body != cz_body:
+                at = next((i for i, (x, y) in enumerate(zip(es_body, cz_body)) if x != y), min(len(es_body), len(cz_body)))
+                print(f"   first difference at {at}:\n     es: ...{es_body[max(0, at - 150):at + 250]}\n     cz: ...{cz_body[max(0, at - 150):at + 250]}")
             for name, r in (("es", es), ("cz", cz)):
                 loc = (f" Location: {r[1]}" if r[1] else "") + (f" Allow: {r[3]}" if r[3] else "") + f" Content-Type: {r[4]}"
                 print(f"   {name}[{r[0]}]{loc}: {norm(r[2])[:600]}")
