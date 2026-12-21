@@ -87,6 +87,7 @@ pub mod root;
 pub mod script;
 pub mod router;
 pub mod scroll;
+pub mod slice;
 pub mod search;
 pub mod search_params;
 pub mod search_usage;

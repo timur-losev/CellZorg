@@ -77,6 +77,9 @@ pub(crate) struct ScrollTarget {
 pub(crate) struct ScrollSearch {
     pub params: SearchParams,
     pub targets: Vec<ScrollTarget>,
+    /// the number of shards the opening search targeted
+    /// (ShardSearchRequest.numberOfShards)
+    pub num_shards: usize,
 }
 
 /// ScrollContext.lastEmittedDoc: the last document a shard returned, a
@@ -94,6 +97,9 @@ pub(crate) struct ShardScroll {
     /// the index of its target in the search's targets
     pub target: usize,
     pub shard: u32,
+    /// the shard's place among the opening search's shards
+    /// (ShardSearchRequest.shardRequestIndex)
+    pub slot: usize,
     /// the searcher the scroll reads (None while a round reads it)
     pub reader: Option<IndexReader>,
     pub metrics: Option<Arc<ShardMetrics>>,

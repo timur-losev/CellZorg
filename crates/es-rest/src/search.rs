@@ -121,6 +121,7 @@ const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
 const SEARCH_BODY_KEYS: &[&str] = &[
     "query",
+    "slice",
     "size",
     "from",
     "aggs",
@@ -524,6 +525,10 @@ impl Target<'_> {
                         as i32,
                     highlight_max_fragments: search_limit(&get, es_index::settings::INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS) as i32,
                     highlight_weight_matches: es_index::settings::highlight_weight_matches(&get),
+                    max_slices_per_scroll: search_limit(&get, crate::slice::INDEX_MAX_SLICES_PER_SCROLL) as usize,
+                    version_created: get("index.version.created")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT),
                 };
                 Ok(kinds)
             }
@@ -628,6 +633,9 @@ struct Translated {
     /// the number of knn queries in the query (the section's entries
     /// number on from it)
     knn_in_query: usize,
+    /// the slice, what it hashes, and whether it may give whole shards to
+    /// a slice (SliceBuilder.optimizeByShard)
+    slice: Option<(crate::slice::SliceSpec, crate::slice::Hashing, bool)>,
 }
 
 /// One inner hits definition as an index runs it
@@ -700,16 +708,22 @@ impl Translated {
     /// as itself, none: match_all), filtered by the aliases; with the
     /// named queries as this shard runs them (MatchedQueriesPhase: the
     /// queries the builders registered, without the aliases' filter).
+    /// `slot`: the shard's place among the request's shards and their
+    /// number (ShardSearchRequest.shardRequestIndex, numberOfShards).
     fn shard_queries(
         &self,
         reader: &mut IndexReader,
         knn_hits: &[Vec<Vec<LeafHit>>],
         shard: usize,
+        slot: (usize, usize),
     ) -> Result<(Query, Vec<(String, Query)>), EsException> {
-        // the whole of what the shard runs: no alias filter and, on an index
-        // with nested objects, no non-nested filter (a knn query might
-        // match nested documents) wraps it
-        let top_level = self.alias_filter.is_none() && self.knn.is_empty() && self.kinds.nested.is_empty();
+        // the whole of what the shard runs: no alias or slice filter and, on
+        // an index with nested objects, no non-nested filter (a knn query
+        // might match nested documents) wraps it
+        let top_level = self.alias_filter.is_none()
+            && self.slice.is_none()
+            && self.knn.is_empty()
+            && self.kinds.nested.is_empty();
         let mut clauses: Vec<Query> = Vec::with_capacity(1 + self.knn.len());
         // the knn queries inside the query, each rewritten to its hits on
         // the shard (AbstractKnnVectorQuery.rewrite)
@@ -774,7 +788,9 @@ impl Translated {
                 (name.clone(), q)
             })
             .collect();
-        Ok((crate::nested_helper::build_filtered_query(combined, self.alias_filter.clone(), &types), named))
+        let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
+        let filtered = crate::nested_helper::build_filtered_query_sliced(combined, self.alias_filter.clone(), slice, &types);
+        Ok((filtered, named))
     }
 
     /// The request's query scores with term statistics, which a DFS phase
@@ -1031,6 +1047,10 @@ impl ShardRequest {
                 errors.push("[search_after] cannot be used in a scroll context".to_string());
             }
         }
+        // a point in time search is never served here
+        if parsed.slice.is_some() && !self.scroll {
+            errors.push("[slice] can only be used with [scroll] or [point-in-time] requests".to_string());
+        }
         if parsed.from > 0 && parsed.search_after.is_some() {
             errors.push("[from] parameter must be set to 0 when [search_after] is used".to_string());
         }
@@ -1115,6 +1135,12 @@ impl ShardRequest {
             Some(h) => Some(crate::highlight::build(h, &types, &kinds.limits).map_err(|e| shard_exception_of(e, target))?),
             None => None,
         };
+        // the slice, rebuilt with or without its shard optimization: an
+        // index created before SHARD_OBLIVIOUS_SLICING, or a search other
+        // than a scroll, may give whole shards to a slice
+        if let Some(slice) = &parsed.slice {
+            slice.rebuilt()?;
+        }
         // DefaultSearchContext.preProcess (a count asks for no hits)
         let max_result_window = kinds.limits.max_result_window;
         let result_window = parsed.from + parsed.size;
@@ -1131,6 +1157,9 @@ impl ShardRequest {
                  [{result_window}]. See the scroll api for a more efficient way to request large data sets. This limit \
                  can be set by changing the [{INDEX_MAX_RESULT_WINDOW}] index level setting."
             )));
+        }
+        if let (Some(slice), true) = (&parsed.slice, self.scroll) {
+            slice.check_limit(kinds.limits.max_slices_per_scroll)?;
         }
         // SearchService.parseSource: the inner hits extracted from the
         // query, then built
@@ -1183,7 +1212,18 @@ impl ShardRequest {
                 knn_exact.push((plan, request.boost));
             }
         }
+        // DefaultSearchContext.buildFilteredQuery (SliceBuilder.toFilter):
+        // what the slice hashes
+        let slice = match &parsed.slice {
+            Some(spec) => {
+                let hashing = spec.hashing(&types, self.scroll)?;
+                let by_shard = kinds.limits.version_created < crate::slice::SHARD_OBLIVIOUS_SLICING || !self.scroll;
+                Some((spec.clone(), hashing, by_shard))
+            }
+            None => None,
+        };
         Ok(Translated {
+            slice,
             main,
             alias_filter,
             knn,
@@ -1488,17 +1528,26 @@ impl Node {
         // the shards, in ShardId order: shard number, then index name (a
         // round: its contexts, in the scroll id's order)
         let mut shards: Vec<(u32, usize)> = Vec::new();
+        // each shard's place in that order (its shardRequestIndex: a round's
+        // as its opening search numbered them), and their number
+        let mut slots: Vec<usize> = Vec::new();
         match (&phase, &round_targets) {
             (ScrollPhase::Round(round), Some(of_context)) => {
                 shards.extend(round.contexts.iter().zip(of_context).map(|((_, ctx), &t)| (ctx.shard, t)));
+                slots.extend(round.contexts.iter().map(|(_, ctx)| ctx.slot));
             }
             _ => {
                 for (t, target) in targets.iter().enumerate() {
                     shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
                 }
                 shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
+                slots.extend(0..shards.len());
             }
         }
+        let num_shards = match &phase {
+            ScrollPhase::Round(round) => round.search.num_shards,
+            _ => shards.len(),
+        };
 
         // shouldPreFilterSearchShards (a knn section makes the search
         // DFS_QUERY_THEN_FETCH, which never pre-filters), then the
@@ -1538,6 +1587,8 @@ impl Node {
                 keep[0] = true;
             }
             skipped = keep.iter().filter(|k| !**k).count();
+            let mut kept = keep.iter();
+            slots.retain(|_| *kept.next().expect("one per shard"));
             let mut keep = keep.into_iter();
             shards.retain(|_| keep.next().expect("one per shard"));
         }
@@ -1656,7 +1707,7 @@ impl Node {
         let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
             let translated = tr(t);
             let kinds = &translated.kinds;
-            let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s)?;
+            let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
             let query = &query;
             let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
             let mut terminated_early = None;
@@ -2045,6 +2096,7 @@ impl Node {
                             },
                         })
                         .collect(),
+                    num_shards,
                 });
                 let now = Instant::now();
                 let contexts: Vec<ShardScroll> = results
@@ -2055,6 +2107,7 @@ impl Node {
                         search: search.clone(),
                         target: t,
                         shard,
+                        slot: slots[s],
                         reader: Some(take_reader(r)),
                         metrics: metrics[s].clone(),
                         keep_alive_ms: *keep_alive,
@@ -2916,6 +2969,8 @@ struct Parsed {
     highlight: Option<crate::highlight::HighlightRequest>,
     /// the suggest section
     suggest: Option<crate::suggest::SuggestSection>,
+    /// the slice section (SliceBuilder)
+    slice: Option<crate::slice::SliceSpec>,
 }
 
 /// The URL parameters applied on top of the body's.
@@ -2955,6 +3010,7 @@ fn parse_request(
     let mut limits = Limits::default();
     let mut highlight = None;
     let mut suggest = None;
+    let mut slice = None;
     let mut has_aggs = false;
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
@@ -3022,6 +3078,7 @@ fn parse_request(
                 "min_score" => limits.min_score = Some(float_value(node)?),
                 "highlight" => highlight = Some(crate::highlight::parse(node)?),
                 "suggest" => suggest = Some(crate::suggest::parse(node)?),
+                "slice" => slice = Some(crate::slice::parse(node)?),
                 "size" | "from" => {
                     // XContentParser.intValue of a value token (any other
                     // token is a key the builder does not know for it)
@@ -3119,6 +3176,7 @@ fn parse_request(
         limits,
         highlight,
         suggest,
+        slice,
     })
 }
 

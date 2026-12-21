@@ -1,0 +1,33 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-sl3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-sl3",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-sl3/_search?scroll=1m",
+  "body": {
+   "slice": {
+    "id": 0,
+    "max": 3000000000
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-sl3",
+  "compare": false
+ }
+]
