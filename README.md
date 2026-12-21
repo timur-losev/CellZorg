@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit b92722d (YAML run 109), with the shingle token filter.*
-
-*Since then: the phrase suggester, and `allow_partial_search_results=false`.*
+*Last updated 2026-12-21, at commit 41d682f (YAML run 110), with the phrase suggester.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,687 of 2,595 (65.0%)**, run on ed6c987 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,691 of 2,595 (65.2%)**, run on 3da7555 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 202,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -127,6 +125,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | completion context mappings | 1686 (65.0%) |
 | 2026-12-21 | typed_keys and the term suggester | 1687 (65.0%) |
 | 2026-12-21 | shingle token filter | 1687 (65.0%) |
+| 2026-12-21 | the phrase suggester | 1691 (65.2%) |
 
 ## Milestones
 
