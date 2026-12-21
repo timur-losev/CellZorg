@@ -389,7 +389,7 @@ pub(crate) struct IndexRouting {
     pub(crate) name: String,
     pub(crate) uuid: String,
     /// IndexMetadata.getNumberOfReplicas
-    replicas: u32,
+    pub(crate) replicas: u32,
     /// each shard's primary allocation id
     pub(crate) primaries: Vec<String>,
     /// the unassigned replica copies of every shard
@@ -439,6 +439,14 @@ pub(crate) struct ClusterInfo {
     shard_paths: BTreeMap<String, String>,
     /// the reserved space by data path: (total, shard ids)
     reserved: BTreeMap<String, (i64, Vec<String>)>,
+}
+
+impl ClusterInfo {
+    /// ClusterInfo.getShardSize(shardId, true): the primary's store size,
+    /// if known
+    pub(crate) fn primary_size(&self, index: &str, shard: u32) -> Option<i64> {
+        self.shard_sizes.get(&format!("[{index}][{shard}][p]")).copied()
+    }
 }
 
 /// DiskUsage
@@ -1038,7 +1046,7 @@ fn node_xcontent(b: &mut XContentBuilder, node: &LocalNode, outer_object_written
 }
 
 /// ClusterInfo.toXContentChunked
-fn cluster_info_xcontent(b: &mut XContentBuilder, info: &ClusterInfo, node: &LocalNode) {
+pub(crate) fn cluster_info_xcontent(b: &mut XContentBuilder, info: &ClusterInfo, node: &LocalNode) {
     b.start_object(Some("cluster_info"));
     b.start_object(Some("nodes"));
     if let Some(usage) = &info.usage {

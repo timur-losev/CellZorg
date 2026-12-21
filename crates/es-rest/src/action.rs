@@ -298,6 +298,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "nodes.stats", "cluster.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
+    "_internal.get_desired_balance", "_internal.delete_desired_balance",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
@@ -584,6 +585,13 @@ impl Node {
             }
             ("DELETE", ["_internal", "desired_nodes"]) if route.api == "_internal.delete_desired_nodes" => {
                 ("_internal.delete_desired_nodes", Box::new(|r| crate::desired_nodes::delete_desired_nodes(self, r)))
+            }
+            // RestGetDesiredBalanceAction, RestDeleteDesiredBalanceAction
+            ("GET", ["_internal", "desired_balance"]) if route.api == "_internal.get_desired_balance" => {
+                ("_internal.get_desired_balance", Box::new(|r| crate::desired_balance::get_desired_balance(self, r)))
+            }
+            ("DELETE", ["_internal", "desired_balance"]) if route.api == "_internal.delete_desired_balance" => {
+                ("_internal.delete_desired_balance", Box::new(|r| crate::desired_balance::delete_desired_balance(self, r)))
             }
             // RestClusterStatsAction
             ("GET", ["_cluster", "stats"]) if route.api == "cluster.stats" => {

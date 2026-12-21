@@ -1562,8 +1562,23 @@ impl IndicesService {
             gateway.set_persistent_settings(&update.settings.persistent).map_err(publish_failed)?;
             gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
             *self.cluster_settings.write().unwrap() = update.settings.clone();
+            // TransportClusterUpdateSettingsAction reroutes after an update
+            // that changed the state, acknowledged or not
+            gateway.balance.submit();
         }
         Ok(update)
+    }
+
+    /// DesiredBalanceShardsAllocator.getStats: the computations counted
+    pub fn desired_balance_computations(&self) -> crate::desired_balance::ComputationStats {
+        self.gateway.lock().unwrap().balance.stats()
+    }
+
+    /// TransportDeleteDesiredBalanceAction: the desired balance starts
+    /// again from nothing and a reroute computes it (over one node, the
+    /// same balance)
+    pub fn reset_desired_balance(&self) {
+        self.gateway.lock().unwrap().balance.submit();
     }
 
     /// AllocationService.reroute after the reroute API's commands: the

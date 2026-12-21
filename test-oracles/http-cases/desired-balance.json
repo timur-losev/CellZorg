@@ -1,0 +1,685 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-db1",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-db2",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dbm",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dby",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dbz",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dbc",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)",
+   "\"(unassigned_shards|total_allocations)\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance?human",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)",
+   "\"(unassigned_shards|total_allocations)\":\\d+"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-db1",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-db2",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-db2/_doc/1?refresh",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "a": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-db1,zz-db2?wait_for_status=yellow",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance?human",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance?master_timeout=10s",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance?master_timeout=x",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance?nope=1",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_balance?master_timeout=1m",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_balance?master_timeout=x",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_internal/desired_balance?nope=1",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-db1/_settings",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "number_of_replicas": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-db1,zz-db2?wait_for_status=yellow",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dbm",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 18,
+    "number_of_replicas": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dby",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dbz",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-dbc",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-dbm,zz-dby,zz-dbz,zz-dbc?wait_for_status=yellow",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-dbm/_close",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-db1/_close",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-db1?wait_for_status=green",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-db1/_open",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/health/zz-db1?wait_for_status=green",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-db1",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-db2",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dbm",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dby",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dbz",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-dbc",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_internal/desired_balance",
+  "mask": [
+   "\"computation_(converged_index|submitted|executed|converged|iterations)\":\\d+",
+   "\"(computation|reconciliation)_time(_in_millis)?\":(\"[^\"]*\"|\\d+)",
+   "\"nodes\":\\{\"[^\"]*\":\\{\"node_id\":\"[^\"]*\"",
+   "\"node(_ids)?\":(\\[\"[^\"]*\"\\]|\"[^\"]*\")",
+   "\"(forecast|actual)_disk_usage\":\\{[^}]*\\}",
+   "\"(forecast|actual)_disk_usage(_bytes)?\":(\"[^\"]*\"|\\d+)",
+   "\"cluster_info\":.*(?=\\}$)"
+  ]
+ }
+]

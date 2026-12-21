@@ -222,6 +222,8 @@ pub struct GatewayState {
     /// ByteSizeValue.toString writes them) does not keep. None until they
     /// change in this process: a loaded state reads them from the custom.
     pub(crate) desired_nodes: Option<Option<crate::desired_nodes::DesiredNodes>>,
+    /// the desired balance computations this node ran (desired_balance)
+    pub(crate) balance: crate::desired_balance::Computations,
 }
 
 impl GatewayState {
@@ -249,6 +251,7 @@ impl GatewayState {
                 component_order: JavaHashSet::new(),
                 index_template_order: JavaHashSet::new(),
                 desired_nodes: None,
+                balance: Default::default(),
             };
             return Ok((gw, Vec::new()));
         };
@@ -353,6 +356,7 @@ impl GatewayState {
             component_order: JavaHashSet::new(),
             index_template_order: JavaHashSet::new(),
             desired_nodes: None,
+            balance: Default::default(),
         };
         gw.component_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::COMPONENT_TEMPLATE_CUSTOM);
         gw.index_template_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::INDEX_TEMPLATE_CUSTOM);
@@ -585,6 +589,9 @@ impl GatewayState {
     }
 
     fn publish_state(&mut self, owned: &[IndexMetadata], deleted: &[(String, String)], metadata_changed: bool) -> Result<(), BoxErr> {
+        // the reroute that follows a state whose routing table changes (or
+        // the reroute API's, which publishes the routing alone)
+        self.balance.on_publish(owned, self.foreign.len(), !metadata_changed);
         self.version += 1;
         self.state_uuid = random_base64_uuid();
         let md = meta_data(&mut self.global)?;

@@ -28,6 +28,7 @@ pub(crate) mod collapse;
 pub mod cluster_reroute;
 pub mod cluster_settings;
 pub mod cluster_state;
+pub mod desired_balance;
 pub mod desired_nodes;
 pub mod disk_watermarks;
 pub mod documents;
