@@ -10,7 +10,7 @@
 //     DisjunctionMaxQuery,TermInSetQuery,PointInSetQuery}.java (rewrite, equals)
 //   lucene/core/src/java/org/apache/lucene/search/{PhraseQuery,
 //     MultiPhraseQuery}.java (rewrite)
-//   lucene/join/src/java/org/apache/lucene/search/join/ToParentBlockJoinQuery.java (rewrite)
+//   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ToChildBlockJoinQuery}.java (rewrite)
 //   lucene/core/src/java/org/apache/lucene/search/MultiTermQuery.java (rewrite: multi_term.rs)
 //   lucene/core/src/java/org/apache/lucene/search/BooleanQuery.java (Builder.add: the
 //     maxClauseCount check), TermQuery.java (equals)
@@ -134,6 +134,9 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
         Query::ToParentBlockJoin { child, parents, score_mode } => rewrite_once(child, cx)?.map(|child| {
             Query::ToParentBlockJoin { child: Box::new(child), parents: parents.clone(), score_mode: *score_mode }
         }),
+        // ToChildBlockJoinQuery.rewrite: the parent query's
+        Query::ToChildBlockJoin { parent, parents } => rewrite_once(parent, cx)?
+            .map(|parent| Query::ToChildBlockJoin { parent: Box::new(parent), parents: parents.clone() }),
         Query::MultiTerm { field, terms, method } => cx.rewrite_multi_term(field, terms, *method)?,
         Query::Custom(c) => cx.rewrite_custom(c)?,
         Query::Span { query } => cx.rewrite_span(query)?.map(|q| Query::Span { query: std::sync::Arc::new(q) }),
@@ -739,6 +742,9 @@ pub fn same(a: &Query, b: &Query) -> bool {
             Query::ToParentBlockJoin { child: c1, parents: p1, score_mode: s1 },
             Query::ToParentBlockJoin { child: c2, parents: p2, score_mode: s2 },
         ) => s1 == s2 && same(p1, p2) && same(c1, c2),
+        (Query::ToChildBlockJoin { parent: c1, parents: p1 }, Query::ToChildBlockJoin { parent: c2, parents: p2 }) => {
+            same(p1, p2) && same(c1, c2)
+        }
         // TermQuery.equals compares the terms, not the TermStates
         (
             Query::Term { field: f1, term: t1 } | Query::TermWithStates { field: f1, term: t1, .. },

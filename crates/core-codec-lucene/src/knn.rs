@@ -7,7 +7,8 @@
 //     (DEFAULT_BULK_BATCH_SIZE, Bulk.fromRandomScorerDense / fromRandomScorerSparse)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsReader.java
 //     (search: the exhaustive branch, EXHAUSTIVE_BULK_SCORE_ORDS)
-//   lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java (rewrite)
+//   lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java (rewrite,
+//     getLeafResults, perLeafTopKCalculation, OptimisticKnnCollectorManager)
 //   lucene/core/src/java/org/apache/lucene/search/TopKnnCollector.java
 //   lucene/core/src/java/org/apache/lucene/search/TopDocs.java (merge, DEFAULT_TIE_BREAKER)
 //
@@ -63,10 +64,110 @@ pub fn next_bulk_batch(docs: &[(i32, usize)], live: Option<&[bool]>, pos: &mut u
     batch
 }
 
+/// AbstractKnnVectorQuery.LAMBDA
+const LAMBDA: i32 = 16;
+
+/// AbstractKnnVectorQuery.perLeafTopKCalculation: the expected share of
+/// the k hits in a leaf holding `leaf_proportion` of the documents, plus
+/// three standard deviations of a binomial distribution.
+pub fn per_leaf_top_k(k: usize, leaf_proportion: f32) -> usize {
+    let share = k as f32 * leaf_proportion;
+    let variance = k as f32 * leaf_proportion * (1.0 - leaf_proportion);
+    let v = (share as f64 + LAMBDA as f64 * (variance as f64).sqrt()).max(1.0);
+    v as usize
+}
+
+/// How a leaf of a kNN search is searched (AbstractKnnVectorQuery).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeafSearch {
+    /// approximateSearch with a collector of this k (on a segment without
+    /// a graph: every accepted vector scored in batches)
+    Approximate(usize),
+    /// exactSearch: the best k of the accepted documents
+    Exact(usize),
+}
+
+/// AbstractKnnVectorQuery.rewrite over segments without a graph, with the
+/// query's (Lucene) `k` and the k its mergeLeafResults keeps (`merge_k`):
+/// each leaf's results, best first, as the last pass left them.
+/// `filter_costs`: the accepted documents of each leaf when the query is
+/// filtered (filter, field and live documents: AcceptDocs.cost). Each leaf
+/// is searched by getLeafResults with an optimistic collector of the
+/// leaf's share of k; when there is more than one leaf, the leaves whose
+/// last hit reaches the merged k-th score are searched again with k.
+pub fn knn_leaf_results(
+    max_docs: &[i32],
+    filter_costs: Option<&[usize]>,
+    k: usize,
+    merge_k: usize,
+    search: &mut dyn FnMut(usize, LeafSearch) -> Vec<(i32, f32)>,
+) -> Vec<Vec<(i32, f32)>> {
+    let total: i32 = max_docs.iter().sum();
+    let leaf_k = |leaf: usize| per_leaf_top_k(k, max_docs[leaf] as f32 / total as f32);
+    // getLeafResults: unfiltered, the approximate search; filtered, the
+    // exact search when no more documents are accepted than the leaf's
+    // share, else the approximate search, falling back to the exact one
+    // when it finds fewer than the share
+    let leaf_results = |leaf: usize, collector_k: usize, search: &mut dyn FnMut(usize, LeafSearch) -> Vec<(i32, f32)>| {
+        match filter_costs {
+            None => search(leaf, LeafSearch::Approximate(collector_k)),
+            Some(costs) => {
+                let share = leaf_k(leaf);
+                if costs[leaf] <= share {
+                    return search(leaf, LeafSearch::Exact(k));
+                }
+                let results = search(leaf, LeafSearch::Approximate(collector_k));
+                if results.len() >= share {
+                    results
+                } else {
+                    search(leaf, LeafSearch::Exact(k))
+                }
+            }
+        }
+    };
+    let mut per_leaf: Vec<Vec<(i32, f32)>> = (0..max_docs.len()).map(|leaf| leaf_results(leaf, leaf_k(leaf), search)).collect();
+    let top = merge_top_docs(&per_leaf, merge_k);
+    if let (Some(&(_, _, min_top_score)), true) = (top.last(), per_leaf.len() > 1) {
+        for leaf in 0..per_leaf.len() {
+            if per_leaf[leaf].last().is_some_and(|&(_, score)| score >= min_top_score) {
+                per_leaf[leaf] = leaf_results(leaf, k, search);
+            }
+        }
+    }
+    per_leaf
+}
+
 /// The order of TopDocs.merge and of the kNN collectors: score descending,
 /// then the tie breaker (shard index, then doc).
 fn by_score_then(a: &(f32, usize, i32), b: &(f32, usize, i32)) -> Ordering {
     b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+}
+
+/// Lucene99HnswVectorsReader.search on a field without a graph, before any
+/// collector: every accepted ordinal in order, scored in batches of 64, as
+/// (doc, score) in ordinal order (a collector of the caller's own keeps
+/// what it keeps of them).
+pub fn exhaustive_scores(scorer: &dyn OrdScorer, accepted: &dyn Fn(usize) -> bool) -> Vec<(i32, f32)> {
+    let mut out = Vec::new();
+    let mut ords: Vec<usize> = Vec::with_capacity(EXHAUSTIVE_BULK_SCORE_ORDS);
+    let mut flush = |ords: &mut Vec<usize>| {
+        for (&ord, score) in ords.iter().zip(scorer.bulk_score(ords)) {
+            out.push((scorer.ord_to_doc(ord), score));
+        }
+        ords.clear();
+    };
+    for ord in 0..scorer.max_ord() {
+        if accepted(ord) {
+            ords.push(ord);
+            if ords.len() == EXHAUSTIVE_BULK_SCORE_ORDS {
+                flush(&mut ords);
+            }
+        }
+    }
+    if !ords.is_empty() {
+        flush(&mut ords);
+    }
+    out
 }
 
 /// Lucene99HnswVectorsReader.search on a field without a graph, collected
@@ -117,6 +218,13 @@ pub fn merge_top_docs(lists: &[Vec<(i32, f32)>], top_n: usize) -> Vec<(usize, i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_leaf_share_of_k() {
+        assert_eq!(per_leaf_top_k(10, 1.0), 10);
+        assert_eq!(per_leaf_top_k(10, 0.5), 30); // 5 + 16 * sqrt(2.5)
+        assert_eq!(per_leaf_top_k(1, 0.0), 1);
+    }
 
     struct Fixed(Vec<f32>);
 

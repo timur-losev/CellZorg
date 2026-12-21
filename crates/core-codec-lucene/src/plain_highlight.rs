@@ -321,6 +321,7 @@ impl Extractor<'_> {
             | Query::PointSet { .. }
             | Query::FieldExists { .. }
             | Query::DocScores(_)
+            | Query::ToChildBlockJoin { .. }
             | Query::DocValues { .. }
             | Query::SortedNumericRange { .. } => {}
             Query::Intervals { .. } => {

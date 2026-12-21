@@ -23,6 +23,11 @@
 //   lucene/core/src/java/org/apache/lucene/document/{SortedNumericDocValuesField,
 //   SortedNumericDocValuesRangeQuery}.java (newSlowRangeQuery, newSlowExactQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
+//   lucene/join/src/java/org/apache/lucene/search/join/ToChildBlockJoinQuery.java
+//   lucene/core/src/java/org/apache/lucene/search/{BooleanScorerSupplier (computeCost),
+//     ScorerUtil (costWithMinShouldMatch),AbstractMultiTermQueryConstantScoreWrapper
+//     (collectTerms, estimateCost),PointRangeQuery (scorerSupplier)}.java, and the
+//     ScorerSupplier.cost of the queries scorer_costs serves
 //   lucene/core/src/java/org/apache/lucene/util/QueryBuilder.java (newGraphSynonymQuery)
 //   lucene/core/src/java/org/apache/lucene/search/IndexSearcher.java (search:
 //     the leaves in order, each collected in docID order)
@@ -233,6 +238,10 @@ pub enum Query {
     /// bit set: deleted documents included) that follow a match of `child`
     /// in their block, scored from those matches by `score_mode`
     ToParentBlockJoin { child: Box<Query>, parents: Box<Query>, score_mode: ScoreMode },
+    /// ToChildBlockJoinQuery: the documents of the blocks whose parent (a
+    /// document of the `parents` filter) matches `parent`, other than the
+    /// parents, each scored with its parent's score
+    ToChildBlockJoin { parent: Box<Query>, parents: Box<Query> },
     /// BoostQuery: the query's matches, its weight built with `boost` times
     /// the boost handed down. Build it with `Query::boosted`, which
     /// rewrites as BoostQuery.rewrite does.
@@ -738,6 +747,10 @@ fn build_scorers(
             build_scorers(reader, child, sim, boost, out)?;
             build_scorers(reader, parents, sim, boost, out)?;
         }
+        Query::ToChildBlockJoin { parent, parents } => {
+            build_scorers(reader, parent, sim, boost, out)?;
+            build_scorers(reader, parents, sim, boost, out)?;
+        }
         Query::Boost { query, boost: b } => build_scorers(reader, query, sim, b * boost, out)?,
         Query::DisMax { disjuncts, .. } => {
             for sub in disjuncts {
@@ -1171,6 +1184,27 @@ fn eval_leaf(
             }
             Ok(out)
         }
+        Query::ToChildBlockJoin { parent, parents } => {
+            // ToChildBlockJoinScorer: each matching parent's block, from
+            // the document after the previous parent; a parent match that
+            // is no parent fails
+            let parents: Vec<i32> = eval_leaf(seg, parents, scorers, boost)?.into_keys().collect();
+            let mut out = Matches::new();
+            for (doc, score) in eval_leaf(seg, parent, scorers, boost)? {
+                let at = parents.partition_point(|&p| p < doc);
+                if parents.get(at) != Some(&doc) {
+                    return Err(format!(
+                        "Parent query must not match any docs besides parent filter. Combine them as must (+) and must-not (-) clauses to find a problem doc. docID={doc}"
+                    )
+                    .into());
+                }
+                let first = if at == 0 { 0 } else { parents[at - 1] + 1 };
+                for child in first..doc {
+                    out.insert(child, score);
+                }
+            }
+            Ok(out)
+        }
         Query::TermSet { field, terms } => {
             let mut out = Matches::new();
             let states: Vec<_> = match seg.field_data(field)? {
@@ -1479,6 +1513,187 @@ pub fn matching_docs_with_deleted(reader: &mut IndexReader, q: &Query) -> Result
         out.push(eval_leaf(&mut leaf.seg, q, &scorers, 1.0)?.into_keys().collect());
     }
     Ok(out)
+}
+
+/// PointRangeQuery's ScorerSupplier on one leaf: none without points or
+/// for a range missing the leaf's [min, max]; every doc when all docs
+/// have a point and the range covers [min, max]; else the BKD estimate.
+fn point_range_cost(
+    seg: &crate::reader::SegmentHandle,
+    field: &str,
+    lower: &[u8],
+    upper: &[u8],
+) -> Result<Result<Option<u64>, &'static str>, BoxErr> {
+    let Some(meta) = seg.point_meta(field)? else { return Ok(Ok(None)) };
+    if meta.doc_count == 0 {
+        return Ok(Ok(None));
+    }
+    check_point_width(seg, field, lower.len())?;
+    let bpd = meta.bytes_per_dim as usize;
+    let dims = lower.len() / bpd;
+    let mut all = meta.doc_count as usize == seg.max_doc as usize;
+    for d in 0..dims {
+        let r = d * bpd..(d + 1) * bpd;
+        if lower[r.clone()] > meta.max_packed[r.clone()] || upper[r.clone()] < meta.min_packed[r.clone()] {
+            return Ok(Ok(None));
+        }
+        all &= lower[r.clone()] <= meta.min_packed[r.clone()] && upper[r.clone()] >= meta.max_packed[r];
+    }
+    if all {
+        return Ok(Ok(Some(seg.max_doc as u64)));
+    }
+    Ok(match crate::points::estimate_range_doc_count(&meta, lower, upper)? {
+        Some(cost) => Ok(Some(cost)),
+        None => Err("point range on a pre-8.6 BKD tree"),
+    })
+}
+
+/// AbstractMultiTermQueryConstantScoreWrapper.BOOLEAN_REWRITE_TERM_COUNT_THRESHOLD
+const BOOLEAN_REWRITE_TERM_COUNT_THRESHOLD: usize = 16;
+
+/// What ScorerSupplier.cost estimates for one leaf of a query the search
+/// rewrote: None when the leaf has no scorer (a required clause without
+/// one, a term the leaf lacks); Err names a query whose estimate is not
+/// modelled here.
+fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result<Option<u64>, &'static str>, BoxErr> {
+    Ok(Ok(match q {
+        // TermWeight: the term's docFreq in the leaf
+        Query::Term { field, term } | Query::TermWithStates { field, term, .. } => match seg.field_data(field)? {
+            Some(data) => data.terms.get(term).map(|s| s.doc_freq as u64),
+            None => None,
+        },
+        // FieldExistsQuery: the docs-with-field iterator (norms, vectors or
+        // doc values) of the field: the documents holding it
+        Query::FieldExists { field } => match seg.field_exists_docs(field)? {
+            Some(docs) if !docs.is_empty() => Some(docs.len() as u64),
+            _ => None,
+        },
+        Query::MatchAll => (seg.max_doc > 0).then_some(seg.max_doc as u64),
+        Query::MatchNone => None,
+        // KnnScoreDocQuery: its documents of the leaf
+        Query::DocScores(by_segment) => by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()).map(|d| d.len() as u64),
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => match leaf_cost(seg, inner)? {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(e)),
+        },
+        // ToChildBlockJoinScorer: the parent iterator's cost;
+        // ToParentBlockJoinQuery: the child supplier's
+        Query::ToChildBlockJoin { parent: inner, .. } | Query::ToParentBlockJoin { child: inner, .. } => {
+            match leaf_cost(seg, inner)? {
+                Ok(c) => c,
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        // BooleanWeight.scorerSupplier, then BooleanScorerSupplier.computeCost:
+        // the least costly required clause; with a minimum of SHOULD
+        // clauses (or none required) the n - msm + 1 least costly SHOULD
+        // clauses summed (ScorerUtil.costWithMinShouldMatch)
+        Query::Bool { must, should, filter, minimum_should_match, .. } => {
+            let mut required = Vec::new();
+            for c in must.iter().chain(filter) {
+                match leaf_cost(seg, c)? {
+                    Ok(Some(cost)) => required.push(cost),
+                    Ok(None) => return Ok(Ok(None)),
+                    Err(e) => return Ok(Err(e)),
+                }
+            }
+            let mut optional = Vec::new();
+            for c in should {
+                match leaf_cost(seg, c)? {
+                    Ok(Some(cost)) => optional.push(cost),
+                    Ok(None) => {}
+                    Err(e) => return Ok(Err(e)),
+                }
+            }
+            let msm = (*minimum_should_match).max(0) as usize;
+            if optional.len() < msm || (required.is_empty() && optional.is_empty()) {
+                return Ok(Ok(None));
+            }
+            let min_required = required.iter().copied().min();
+            match min_required {
+                Some(cost) if msm == 0 => Some(cost),
+                _ => {
+                    optional.sort_unstable();
+                    let take = (optional.len() + 1).saturating_sub(msm).min(optional.len());
+                    let should_cost: u64 = optional[..take].iter().sum();
+                    Some(min_required.unwrap_or(u64::MAX).min(should_cost))
+                }
+            }
+        }
+        Query::Phrase { .. } => return Ok(Err("phrase")),
+        Query::LongRange { field, lo, hi } => return point_range_cost(seg, field, &sortable(*lo), &sortable(*hi)),
+        Query::IntRange { field, lo, hi } => {
+            return point_range_cost(seg, field, &sortable_int(*lo), &sortable_int(*hi))
+        }
+        Query::PointRange { field, lower, upper } => return point_range_cost(seg, field, lower, upper),
+        Query::PointSet { .. } => return Ok(Err("point set")),
+        Query::RangeField { .. } => return Ok(Err("range field")),
+        Query::Synonym { .. } => return Ok(Err("synonym")),
+        Query::MultiPhrase { .. } => return Ok(Err("multi-phrase")),
+        Query::CombinedField { .. } => return Ok(Err("combined field")),
+        // TermInSetQuery under MultiTermQueryConstantScoreBlendedWrapper
+        // (AbstractMultiTermQueryConstantScoreWrapper.scorerSupplier): the
+        // query's terms the leaf holds, collected in order up to 16 (or the
+        // max clause count): their docFreqs summed, or the one holding
+        // every document of the field; past 16, estimateCost
+        Query::TermSet { field, terms } => match seg.field_data(field)? {
+            None => None,
+            Some(data) => {
+                let mut unique: Vec<&Vec<u8>> = terms.iter().collect();
+                unique.sort();
+                unique.dedup();
+                let mut present = unique.iter().filter_map(|t| data.terms.get(*t)).map(|s| s.doc_freq as u64);
+                let threshold = BOOLEAN_REWRITE_TERM_COUNT_THRESHOLD.min(crate::intervals::max_clause_count());
+                let mut collected: Vec<u64> = Vec::new();
+                let mut complete = false;
+                for _ in 0..threshold {
+                    match present.next() {
+                        None => {
+                            complete = true;
+                            break;
+                        }
+                        Some(df) if df == data.doc_count => {
+                            collected = vec![df];
+                            complete = true;
+                            break;
+                        }
+                        Some(df) => collected.push(df),
+                    }
+                }
+                if !complete {
+                    complete = present.next().is_none();
+                }
+                if complete {
+                    (!collected.is_empty()).then(|| collected.iter().sum())
+                } else {
+                    // estimateCost with the query's term count
+                    let extra = data.sum_doc_freq.saturating_sub(data.terms.len() as u64);
+                    Some(unique.len() as u64 + extra)
+                }
+            }
+        },
+        Query::Automaton { .. } | Query::MultiTerm { .. } => return Ok(Err("multi-term")),
+        Query::DocValues { .. } | Query::SortedNumericRange { .. } => return Ok(Err("doc values")),
+        Query::DisMax { .. } => return Ok(Err("dis_max")),
+        Query::Intervals { .. } => return Ok(Err("intervals")),
+        Query::Span { .. } => return Ok(Err("span")),
+        Query::Rewrite(_) | Query::Custom(_) => return Err(not_rewritten()),
+    }))
+}
+
+/// ScorerSupplier.cost of the query on each leaf (0 where it has no
+/// scorer), after IndexSearcher.rewrite; Ok(Err(kind)): the query holds a
+/// kind of query whose estimate is not modelled.
+pub fn scorer_costs(reader: &mut IndexReader, q: &Query) -> Result<Result<Vec<u64>, &'static str>, BoxErr> {
+    let q = &searcher_rewrite(reader, q)?;
+    let mut out = Vec::with_capacity(reader.leaves.len());
+    for leaf in reader.leaves.iter_mut() {
+        match leaf_cost(&mut leaf.seg, q)? {
+            Ok(cost) => out.push(cost.unwrap_or(0)),
+            Err(kind) => return Ok(Err(kind)),
+        }
+    }
+    Ok(Ok(out))
 }
 
 /// Each leaf's live matches with their scores, in docID order: what a

@@ -3,7 +3,8 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90PointsFormat.java
 //   lucene/core/src/java/org/apache/lucene/util/bkd/BKDWriter.java (format spec)
 //   lucene/core/src/java/org/apache/lucene/util/bkd/DocIdsWriter.java
-//   lucene/core/src/java/org/apache/lucene/util/bkd/BKDReader.java (leaf decoding, readNodeData)
+//   lucene/core/src/java/org/apache/lucene/util/bkd/BKDReader.java (leaf decoding, readNodeData, size)
+//   lucene/core/src/java/org/apache/lucene/index/PointValues.java (estimatePointCount, estimateDocCount)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -273,6 +274,68 @@ fn walk_cells(
         max_packed,
         cells,
     )
+}
+
+/// PointValues.estimateDocCount of PointRangeQuery's visitor for the
+/// inclusive range [lower, upper] (packed, index dims): None for a tree
+/// written balanced (before Lucene 8.6) with more than one leaf, whose
+/// node sizes are not modelled.
+///
+/// estimatePointCount recurses from the root: a cell inside the range
+/// counts all its points, one outside none, a crossing leaf half of its
+/// points rounded up. A leaf cell lies within its ancestors' cells, so
+/// an inner cell inside (outside) the range has every leaf inside
+/// (outside): the recursion's count is the sum over the leaf cells.
+/// Since 8.6 every leaf holds maxPointsInLeafNode points but the last,
+/// which holds the remainder (BKDPointTree.size).
+pub fn estimate_range_doc_count(meta: &PointsFieldMeta, lower: &[u8], upper: &[u8]) -> Result<Option<u64>> {
+    const VERSION_META_FILE: i32 = 9;
+    if meta.bkd_version < VERSION_META_FILE && meta.num_leaves > 1 {
+        return Ok(None);
+    }
+    let bpd = meta.bytes_per_dim as usize;
+    let dims = meta.num_index_dims as usize;
+    if lower.len() != dims * bpd || upper.len() != dims * bpd {
+        return Err(CorruptIndex::msg(0, "range bounds do not match the points' index dimensions"));
+    }
+    let max_in_leaf = meta.max_points_in_leaf as u64;
+    let last = match meta.point_count % max_in_leaf {
+        0 => max_in_leaf,
+        n => n,
+    };
+    let cells = leaf_cells(meta)?;
+    let mut points = 0u64;
+    for (i, cell) in cells.iter().enumerate() {
+        let size = if i + 1 == cells.len() { last } else { max_in_leaf };
+        let mut crosses = false;
+        let mut outside = false;
+        for d in 0..dims {
+            let r = d * bpd..(d + 1) * bpd;
+            if lower[r.clone()] > cell.max_packed[r.clone()] || upper[r.clone()] < cell.min_packed[r.clone()] {
+                outside = true;
+                break;
+            }
+            crosses |= lower[r.clone()] > cell.min_packed[r.clone()] || upper[r.clone()] < cell.max_packed[r];
+        }
+        points += match (outside, crosses) {
+            (true, _) => 0,
+            (false, true) => (size + 1) / 2,
+            (false, false) => size,
+        };
+    }
+    let doc_count = meta.doc_count as u64;
+    let size = meta.point_count;
+    Ok(Some(if points >= size {
+        doc_count
+    } else if size == doc_count || points == 0 {
+        points
+    } else {
+        // the urn estimate of the docs among n of N points over D docs:
+        // D * (1 - ((N - n) / N)^(N / D))
+        let (d, n, total) = (doc_count as f64, points as f64, size as f64);
+        let docs = (d * (1.0 - ((total - n) / total).powf(total / d))) as u64;
+        docs.max(1)
+    }))
 }
 
 /// One decoded point: packed value bytes + docID.

@@ -332,7 +332,8 @@ impl Walker<'_> {
                     v.visit_leaf(LeafKind::Other);
                 }
             }
-            Query::DocScores(_) => v.visit_leaf(LeafKind::Other),
+            // ToChildBlockJoinQuery: Query.visit's default, a leaf
+            Query::DocScores(_) | Query::ToChildBlockJoin { .. } => v.visit_leaf(LeafKind::Other),
             Query::Automaton { field, automaton, binary } => visit_compiled(v, &label_of(q), field, automaton, *binary),
             Query::MultiTerm { field, terms, .. } => {
                 if v.accept_field(field) {

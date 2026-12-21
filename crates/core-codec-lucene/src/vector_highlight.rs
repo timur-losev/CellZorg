@@ -205,6 +205,7 @@ impl<'a> Flattener<'a> {
             | Query::MultiPhrase { .. }
             | Query::CombinedField { .. }
             | Query::ToParentBlockJoin { .. }
+            | Query::ToChildBlockJoin { .. }
             | Query::Intervals { .. }
             | Query::MatchAll
             | Query::MatchNone

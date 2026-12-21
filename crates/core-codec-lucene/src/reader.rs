@@ -836,6 +836,12 @@ impl SegmentHandle {
     /// points of a field (the BKD tree's metadata, deleted documents
     /// included); None if the segment has no points for it.
     pub fn point_bounds(&self, name: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>, BoxErr> {
+        Ok(self.point_meta(name)?.map(|meta| (meta.min_packed, meta.max_packed)))
+    }
+
+    /// The BKD metadata of this segment's points of a field (None if the
+    /// segment has none).
+    pub fn point_meta(&self, name: &str) -> Result<Option<points::PointsFieldMeta>, BoxErr> {
         let Some(info) = self.field(name) else {
             return Ok(None);
         };
@@ -846,7 +852,7 @@ impl SegmentHandle {
         let kdi = self.load(".kdi")?;
         for meta in points::read_meta(&kdm, &kdi, &self.seg_id, "")? {
             if meta.field_number == info.number {
-                return Ok(Some((meta.min_packed, meta.max_packed)));
+                return Ok(Some(meta));
             }
         }
         Ok(None)

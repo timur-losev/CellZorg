@@ -230,6 +230,7 @@ pub fn reads_field(q: &Query, field: &str) -> bool {
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => reads_field(inner, field),
         Query::DisMax { disjuncts, .. } => disjuncts.iter().any(|c| reads_field(c, field)),
         Query::ToParentBlockJoin { child, parents, .. } => reads_field(child, field) || reads_field(parents, field),
+        Query::ToChildBlockJoin { parent, parents } => reads_field(parent, field) || reads_field(parents, field),
         // a query defined outside Lucene may read anything
         Query::Custom(_) | Query::Rewrite(_) => true,
         _ => false,
