@@ -626,6 +626,11 @@ pub fn kinds_from_mapping_with(mapping: &Value, analysis: &IndexAnalyzers) -> Fi
 /// points index no terms, so no norms either.
 fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     let flag = |k: &str, default: bool| def.get(k).and_then(Value::as_bool).unwrap_or(default);
+    // a completion field has neither doc values nor (in its
+    // TextSearchInfo) norms
+    if ty == "completion" {
+        return ExistsVia::FieldNames;
+    }
     let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text"));
     let indexed = ty != "binary" && flag("index", true);
     let norms = match ty {

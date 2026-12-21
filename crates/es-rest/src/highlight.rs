@@ -1290,6 +1290,7 @@ impl HighlightPlan {
                     position_increment: t.position_increment,
                     start_offset: t.start_offset as usize,
                     end_offset: t.end_offset as usize,
+                    payload: None,
                 })
                 .collect(),
             final_offset: content.len(),

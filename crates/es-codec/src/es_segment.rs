@@ -86,13 +86,13 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
                 (
                     t.clone(),
                     docs.iter()
-                        .map(|d| Posting { doc: *d, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1 })
+                        .map(|d| Posting { doc: *d, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1, payloads: Vec::new() })
                         .collect(),
                 )
             })
             .collect()
     };
-    let id_postings = vec![(0, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(&id_terms) })];
+    let id_postings = vec![(0, FieldPostingsIn { opts: IndexOpts::Docs, payloads: false, terms: to_docs_input(&id_terms) })];
     let delegate = build_postings_group(&seg_id, "0", &id_postings, false, false);
     files.push((format!("{seg}_0.doc"), delegate.doc));
     files.push((format!("{seg}_0.psm"), delegate.psm));
@@ -129,7 +129,7 @@ pub fn build_es_segment(docs: &[EsDoc], commit: &CommitInfo) -> Vec<(String, Vec
     // written in field-name order (PerFieldPostingsFormat's TreeSet)
     let mut kw_input: Vec<(i32, FieldPostingsIn)> = kw_postings
         .iter()
-        .map(|(f, terms)| (*f, FieldPostingsIn { opts: IndexOpts::Docs, terms: to_docs_input(terms) }))
+        .map(|(f, terms)| (*f, FieldPostingsIn { opts: IndexOpts::Docs, payloads: false, terms: to_docs_input(terms) }))
         .collect();
     sort_by_field_name(&mut kw_input, |num| keyword_names[(num - kw_base) as usize].clone());
     let group = build_postings_group(&seg_id, "Lucene104_0", &kw_input, false, false);

@@ -229,6 +229,9 @@ enum ValueFetcher {
     Source { path: String, null_value: Option<Value>, parse: SourceParse },
     /// DenseVectorSourceValueFetcher
     Vector { path: String, element: ElementType, binary: bool },
+    /// CompletionFieldType's ArraySourceValueFetcher: the source value as
+    /// read, a list's elements one by one
+    RawArray { path: String },
     /// ValueFetcher.EMPTY
     Empty,
     /// StoredValueFetcher(_id)
@@ -457,7 +460,7 @@ impl FieldFetcher {
     /// FetchSourcePhase then filters that map (SourceFilter.filterMap,
     /// keys in HashMap order) instead of the bytes.
     pub(crate) fn reads_source(&self) -> bool {
-        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Source { .. } | ValueFetcher::Vector { .. } | ValueFetcher::Nested { .. }))
+        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Source { .. } | ValueFetcher::Vector { .. } | ValueFetcher::RawArray { .. } | ValueFetcher::Nested { .. }))
             || !self.unmapped.wildcards.is_empty()
             || !self.unmapped.concrete.is_empty()
     }
@@ -610,6 +613,10 @@ fn value_fetcher(
                 Some(_) => ValueFetcher::Vector { path: source_path.to_string(), element: dv.element_type, binary },
             }
         }
+        LeafKind::Completion(_) => {
+            no_format(true)?;
+            ValueFetcher::RawArray { path: source_path.to_string() }
+        }
         LeafKind::GeoPoint { .. } => {
             return Err(BuildError::NotSupported(format!(
                 "fetching the geo_point field [{name}] through the [fields] option is not supported yet"
@@ -697,6 +704,11 @@ impl ValueFetcher {
                     Err(Bad::NotSupported(reason)) => Err(EsException::not_supported(reason)),
                 }
             }
+            ValueFetcher::RawArray { path } => Ok(match extract_value(path, source, None) {
+                None => Vec::new(),
+                Some(Value::List(items)) => items.into_iter().map(Fetched::Source).collect(),
+                Some(one) => vec![Fetched::Source(one)],
+            }),
             ValueFetcher::Empty => Ok(Vec::new()),
             ValueFetcher::Id => Ok(vec![Fetched::Str(hit.id.to_string())]),
             ValueFetcher::Index(name) => Ok(vec![Fetched::Str(name.clone())]),

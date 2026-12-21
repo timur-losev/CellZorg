@@ -167,7 +167,7 @@ impl BlockTreeTermsWriter {
         meta.write_vint(last_term.len() as u32);
         meta.write_bytes(&last_term);
         meta.write_vlong(self.index_out.len());
-        fst.save(&mut meta, &mut self.index_out);
+        fst.save::<core_codec_lucene::fst::ByteSequenceOutputs>(&mut meta, &mut self.index_out);
         self.fields.push(meta);
     }
 

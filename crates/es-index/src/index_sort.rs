@@ -430,6 +430,8 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                     "an index sort on the binary field [{field}] is not supported yet"
                 )))
             }
+            // without doc values: refused above
+            LeafKind::Completion(_) => unreachable!("a completion field has no doc values"),
         };
         sort.push(sort_field);
     }

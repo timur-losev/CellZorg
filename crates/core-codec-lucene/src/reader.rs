@@ -441,7 +441,9 @@ impl SegmentHandle {
             .ok_or_else(|| format!("field {} has no postings format", info.name))?;
         let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
         match fmt.as_str() {
-            "Lucene104" => Ok(Some(PostingsSource::Lucene104(format!("{fmt}_{sfx}")))),
+            // CompletionPostingsFormat delegates the postings to Lucene104
+            // under its own segment suffix
+            "Lucene104" | "Completion104" => Ok(Some(PostingsSource::Lucene104(format!("{fmt}_{sfx}")))),
             other => match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
                 Some(ResolvedPostings::Lucene104(suffix)) => Ok(Some(PostingsSource::Lucene104(suffix))),
                 Some(ResolvedPostings::Codec(suffix, codec)) => Ok(Some(PostingsSource::Codec(suffix, codec))),
@@ -454,7 +456,7 @@ impl SegmentHandle {
     /// The deriver of a field whose postings format derives its terms.
     fn terms_deriver(&self, info: &FieldInfo) -> Result<Option<TermsDeriver>, BoxErr> {
         let fmt = info.attributes.get("PerFieldPostingsFormat.format").map(String::as_str);
-        if fmt.is_none() || fmt == Some("Lucene104") {
+        if fmt.is_none() || fmt == Some("Lucene104") || fmt == Some("Completion104") {
             return Ok(None);
         }
         Ok(match self.postings_resolver.map(|r| r(self, info)).transpose()?.flatten() {
@@ -699,6 +701,18 @@ impl SegmentHandle {
         state: &IntBlockTermState,
         plist: &[(i32, i32)],
     ) -> Result<(Vec<Vec<i32>>, Vec<Vec<(i32, i32)>>), BoxErr> {
+        let p = self.term_positions(name, state, plist)?;
+        Ok((p.positions, p.offsets))
+    }
+
+    /// The positions of each posting of a term with their payloads and
+    /// offsets (empty lists for a field without them).
+    pub fn term_positions(
+        &mut self,
+        name: &str,
+        state: &IntBlockTermState,
+        plist: &[(i32, i32)],
+    ) -> Result<positions::TermPositions, BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
         let (suffix, codec) = match self.terms_source(&info)? {
             PostingsSource::Lucene104(suffix) => (suffix, None),
@@ -719,16 +733,16 @@ impl SegmentHandle {
             Some(c) => {
                 let positions = c.positions(&self.pos_file_cache[&suffix], &info, state, plist)?;
                 let none = vec![Vec::new(); positions.len()];
-                Ok((positions, none))
+                Ok(positions::TermPositions { positions, payloads: none.clone(), offsets: none.into_iter().map(|_| Vec::new()).collect() })
             }
             None => {
-                if offsets && !self.pay_file_cache.contains_key(&suffix) {
+                if (offsets || info.store_payloads) && !self.pay_file_cache.contains_key(&suffix) {
                     let pay = self.load(&format!("_{suffix}.pay"))?;
                     positions::check_pay_file(&pay, &self.seg_id, &suffix)?;
                     self.pay_file_cache.insert(suffix.clone(), pay);
                 }
                 let pay = self.pay_file_cache.get(&suffix).map(Vec::as_slice);
-                Ok(positions::read_positions_offsets(&self.pos_file_cache[&suffix], pay, &info, state, plist)?)
+                Ok(positions::read_positions_full(&self.pos_file_cache[&suffix], pay, &info, state, plist)?)
             }
         }
     }
@@ -757,8 +771,19 @@ impl SegmentHandle {
     /// segment holds no postings for the field (the field is not among the
     /// postings format's fields).
     #[allow(clippy::type_complexity)]
-    #[allow(clippy::type_complexity)]
     pub fn all_postings(&mut self, name: &str) -> Result<Option<Vec<(Vec<u8>, Vec<(i32, i32, Vec<i32>, Vec<(i32, i32)>)>)>>, BoxErr> {
+        Ok(self.all_postings_full(name)?.map(|terms| {
+            terms
+                .into_iter()
+                .map(|(t, ps)| (t, ps.into_iter().map(|p| (p.doc, p.freq, p.positions, p.offsets)).collect()))
+                .collect()
+        }))
+    }
+
+    /// Every term of a field with its postings as a merge reads them:
+    /// positions, payloads and offsets, norms left at 1.
+    #[allow(clippy::type_complexity)]
+    pub fn all_postings_full(&mut self, name: &str) -> Result<Option<Vec<(Vec<u8>, Vec<crate::postings_writer::Posting>)>>, BoxErr> {
         let Some(info) = self.field(name).cloned() else {
             return Ok(None);
         };
@@ -777,12 +802,29 @@ impl SegmentHandle {
         let mut out = Vec::with_capacity(states.len());
         for (term, state) in states {
             let plist = self.postings(name, &state)?;
-            let (positions, offsets) = if positional {
-                self.positions_offsets(name, &state, &plist)?
+            let tp = if positional {
+                self.term_positions(name, &state, &plist)?
             } else {
-                (vec![Vec::new(); plist.len()], vec![Vec::new(); plist.len()])
+                positions::TermPositions {
+                    positions: vec![Vec::new(); plist.len()],
+                    payloads: vec![Vec::new(); plist.len()],
+                    offsets: vec![Vec::new(); plist.len()],
+                }
             };
-            let entries = plist.into_iter().zip(positions).zip(offsets).map(|(((d, f), p), o)| (d, f, p, o)).collect();
+            let entries = plist
+                .into_iter()
+                .zip(tp.positions)
+                .zip(tp.payloads)
+                .zip(tp.offsets)
+                .map(|((((doc, freq), positions), payloads), offsets)| crate::postings_writer::Posting {
+                    doc,
+                    freq,
+                    positions,
+                    offsets,
+                    norm: 1,
+                    payloads,
+                })
+                .collect();
             out.push((term, entries));
         }
         Ok(Some(out))
@@ -1090,6 +1132,29 @@ impl SegmentHandle {
 
     pub fn load(&self, ext: &str) -> Result<Vec<u8>, BoxErr> {
         load_virtual(&self.dir, &self.seg_name, ext, self.is_compound, &self.seg_id)
+    }
+
+    /// The fields of the Completion104 postings format that have terms
+    /// (CompletionFieldsProducer.terms: a CompletionTerms), in field-info
+    /// order, each with its entry in the format's index (.cmp), None when
+    /// no suggester was stored for it.
+    pub fn completion_fields(&self) -> Result<Vec<(String, Option<crate::completion::CompletionFieldMeta>)>, BoxErr> {
+        let mut by_suffix: BTreeMap<String, Vec<crate::completion::CompletionFieldMeta>> = BTreeMap::new();
+        let mut out = Vec::new();
+        for info in &self.fields {
+            if info.attributes.get("PerFieldPostingsFormat.format").map(String::as_str) != Some(crate::completion::FORMAT_NAME) {
+                continue;
+            }
+            let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
+            let suffix = format!("{}_{sfx}", crate::completion::FORMAT_NAME);
+            if !by_suffix.contains_key(&suffix) {
+                let cmp = self.load(&format!("_{suffix}.{}", crate::completion::INDEX_EXTENSION))?;
+                by_suffix.insert(suffix.clone(), crate::completion::read_index(&cmp, &self.seg_id, &suffix)?);
+            }
+            let meta = by_suffix[&suffix].iter().find(|m| m.number == info.number).cloned();
+            out.push((info.name.clone(), meta));
+        }
+        Ok(out)
     }
 }
 

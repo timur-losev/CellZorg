@@ -1877,7 +1877,7 @@ fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynam
 /// FieldMapper.supportsParsingObject: the field types that take an object
 /// as a value.
 fn parses_object(f: &FieldMapping) -> bool {
-    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::Flattened(_) | LeafKind::Range { .. })
+    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::Flattened(_) | LeafKind::Range { .. } | LeafKind::Completion(_))
 }
 
 /// ObjectMapper.hasMappedFieldsWithPrefix: a field of the object is named
@@ -2116,7 +2116,7 @@ fn dynamic_object(
 /// FieldMapper.parsesArrayValue: the mappers that take an array as one
 /// value (geo points as [lon, lat], vectors).
 fn parses_array_value(m: &Mapper) -> bool {
-    matches!(m, Mapper::Leaf(FieldMapping { kind: LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_), .. }))
+    matches!(m, Mapper::Leaf(FieldMapping { kind: LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_), .. }))
 }
 
 /// The _source SourceFieldMapper.preParse stores for a document: the source
@@ -2169,6 +2169,252 @@ fn remove_synthetic_vector_fields(node: &Node, path: &str, vectors: &HashSet<Str
         }
         scalar => out.push_str(&json::copy_scalar(scalar)),
     }
+}
+
+/// One input of a completion field and its weight
+/// (CompletionInputMetadata; without context mappings a container keeps
+/// one: the heaviest, the first of equal weights).
+struct CompletionInput {
+    input: String,
+    weight: i32,
+}
+
+/// CompletionFieldMapper.parse (a parse of its own: its failures reach
+/// DocumentParser unwrapped): a string, an object of `input` (a string or
+/// an array of them), `weight` and `contexts`, or an array of those; the
+/// inputs deduplicated in a HashMap (each keeping the heaviest weight),
+/// then each one indexed in that map's order as a SuggestField (a blank
+/// input ignored, a long one truncated to max_input_length UTF-16 units),
+/// then the multi-fields parse each input.
+fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::completion::Completion, node: &Node) -> Result<(), DocError> {
+    let name = f.full_path.as_str();
+    if matches!(node.val, JVal::Null) {
+        return Ok(());
+    }
+    // Maps.newMapWithExpectedSize(1): a HashMap of 2 buckets
+    let mut order = core_codec_lucene::java_hash::JavaHashSet::with_capacity(2);
+    let mut inputs: HashMap<String, CompletionInput> = HashMap::new();
+    // `weight` None: a string's input, which replaces the input's
+    // container; Some: an object's, added to it
+    let mut add = |order: &mut core_codec_lucene::java_hash::JavaHashSet, input: String, weight: Option<i32>| {
+        order.insert(&input);
+        match (inputs.get_mut(&input), weight) {
+            (Some(existing), Some(weight)) => {
+                if existing.weight < weight {
+                    existing.weight = weight;
+                }
+            }
+            _ => {
+                inputs.insert(input.clone(), CompletionInput { input, weight: weight.unwrap_or(1) });
+            }
+        }
+    };
+    // XContentParser.currentName: the value's field name, none for an
+    // array's element
+    let leaf_name = name.rsplit('.').next().unwrap_or(name);
+    let in_array = matches!(node.val, JVal::Arr(_));
+    let mut parse_one = |item: &Node| -> Result<(), DocError> {
+        match &item.val {
+            // inputMap.put: a container of its own (weight 1) in the
+            // entry's place
+            JVal::Str(s) => {
+                add(&mut order, s.clone(), None);
+                Ok(())
+            }
+            JVal::Obj(entries) => {
+                // a HashSet of the object's inputs
+                let mut input_order = core_codec_lucene::java_hash::JavaHashSet::new();
+                let mut weight: i32 = 1;
+                for (key, value) in entries {
+                    match key.as_str() {
+                        "input" => match &value.val {
+                            JVal::Str(s) => input_order.insert(s),
+                            JVal::Arr(items) => {
+                                for i in items {
+                                    match &i.val {
+                                        JVal::Str(s) => input_order.insert(s),
+                                        other => {
+                                            return Err(failed_to_parse(
+                                                &i.location(),
+                                                DocError::iae(format!(
+                                                    "input array must have string values, but was [{}]",
+                                                    other.token_name()
+                                                )),
+                                            ))
+                                        }
+                                    }
+                                }
+                            }
+                            other => {
+                                return Err(failed_to_parse(
+                                    &value.location(),
+                                    DocError::iae(format!("input must be a string or array, but was [{}]", other.token_name())),
+                                ))
+                            }
+                        },
+                        "weight" => {
+                            let fail = |shown: String| {
+                                failed_to_parse(&value.location(), DocError::iae(format!("weight must be an integer, but was [{shown}]")))
+                            };
+                            let long: i64 = match &value.val {
+                                // Long.parseLong
+                                JVal::Str(s) => parse_java_long(s).ok_or_else(|| fail(s.clone()))?,
+                                JVal::Num { raw, is_int: true } => {
+                                    raw.parse::<i64>().map_err(|_| fail(java_number_string(raw, true)))?
+                                }
+                                JVal::Num { raw, is_int: false } => return Err(fail(java_number_string(raw, false))),
+                                other => {
+                                    return Err(failed_to_parse(
+                                        &value.location(),
+                                        DocError::iae(format!("weight must be a number or string, but was [{}]", other.token_name())),
+                                    ))
+                                }
+                            };
+                            if !(0..=i32::MAX as i64).contains(&long) {
+                                return Err(failed_to_parse(
+                                    &value.location(),
+                                    DocError::iae(format!("weight must be in the interval [0..2147483647], but was [{long}]")),
+                                ));
+                            }
+                            weight = long as i32;
+                        }
+                        // no context mappings (refused when mapped)
+                        "contexts" => {
+                            return Err(failed_to_parse(
+                                &value.location(),
+                                DocError::iae(format!("contexts field is not supported for field: [{name}]")),
+                            ))
+                        }
+                        other => {
+                            return Err(failed_to_parse(
+                                &value.key_location(),
+                                DocError::iae(format!(
+                                    "unknown field name [{other}], must be one of {}",
+                                    COMPLETION_CONTENT_FIELD_NAMES
+                                )),
+                            ))
+                        }
+                    }
+                }
+                for input in input_order.iter() {
+                    add(&mut order, input.to_string(), Some(weight));
+                }
+                Ok(())
+            }
+            other => {
+                let current = if in_array { "null" } else { leaf_name };
+                Err(failed_to_parse(
+                    &item.location(),
+                    DocError::parsing_at(
+                        item,
+                        format!("failed to parse [{current}]: expected text or object, but got {}", other.token_name()),
+                    ),
+                ))
+            }
+        }
+    };
+    match &node.val {
+        JVal::Arr(items) => items.iter().try_for_each(&mut parse_one)?,
+        _ => parse_one(node)?,
+    }
+    let ordered: Vec<CompletionInput> =
+        order.iter().map(|k| inputs.remove(k).expect("an input of the map")).collect();
+    let analyzer = ctx.mapping.analysis.analyzer(c.analyzer_name());
+    for item in &ordered {
+        // String.trim: the UTF-16 units up to U+0020 at either end
+        if item.input.trim_matches(|ch: char| ch <= ' ').is_empty() {
+            ctx.add_ignored(name);
+            continue;
+        }
+        let units: Vec<u16> = item.input.encode_utf16().collect();
+        let input = if units.len() > c.max_input_length as usize {
+            let mut len = c.max_input_length as usize;
+            if (0xD800..0xDC00).contains(&units[len - 1]) {
+                len += 1;
+            }
+            String::from_utf16_lossy(&units[..len])
+        } else {
+            item.input.clone()
+        };
+        core_codec_lucene::completion::check_reserved(&input)
+            .map_err(|e| failed_to_parse(&node.end_location(), DocError::iae(e)))?;
+        let analyzed = analyzer.analyze(&input);
+        let term = core_analysis_lucene::concatenate_graph::concatenate(
+            &analyzed,
+            c.preserve_separators,
+            c.preserve_position_increments,
+        )
+        .map_err(|e| DocError::new("feature_not_supported", e))?;
+        let payload = core_codec_lucene::completion::suggest_payload(&input, item.weight, core_codec_lucene::completion::SUGGEST_FIELD_TYPE);
+        // ConcatenateGraphFilter: the one token, offsets (0, the input's
+        // end offset); end() leaves no position increment
+        let tokens = term
+            .map(|term| InvertToken {
+                term,
+                position_increment: 1,
+                start_offset: 0,
+                end_offset: analyzed.final_offset,
+                payload: Some(payload),
+            })
+            .into_iter()
+            .collect();
+        let mut field = DocField::new(name);
+        field.invert = Some((
+            IndexOptions::DocsAndFreqsAndPositions,
+            false,
+            InvertValue::Tokens {
+                tokens,
+                final_offset: analyzed.final_offset,
+                final_position_increment: 0,
+                position_increment_gap: analyzer.position_increment_gap.max(0) as u32,
+                offset_gap: analyzer.offset_gap.max(0) as u32,
+            },
+        ));
+        ctx.fields.push(field);
+    }
+    ctx.add_to_field_names(name);
+    // the multi-fields parse each input as a string value
+    if !f.multi_fields.is_empty() {
+        let outer = ctx.in_multi_field;
+        ctx.in_multi_field = true;
+        let mut result = Ok(());
+        for item in &ordered {
+            let value = Node { val: JVal::Str(item.input.clone()), ..node.clone() };
+            for sub in &f.multi_fields {
+                if matches!(sub.kind, LeafKind::Completion(_) | LeafKind::GeoPoint { .. }) {
+                    result = Err(DocError::new(
+                        "feature_not_supported",
+                        format!("a multi-field [{}] of type [{}] under a completion field is not supported yet", sub.full_path, sub.kind.type_name()),
+                    ));
+                    break;
+                }
+                result = parse_field(ctx, sub, &value);
+                if result.is_err() {
+                    break;
+                }
+            }
+            if result.is_err() {
+                break;
+            }
+        }
+        ctx.in_multi_field = outer;
+        result?;
+    }
+    Ok(())
+}
+
+/// CompletionFieldMapper.ALLOWED_CONTENT_FIELD_NAMES as a 9.6.0 node
+/// printed it: a Set.of, whose iteration order is salted per JVM
+/// (DIVERGENCES D-0021)
+const COMPLETION_CONTENT_FIELD_NAMES: &str = "[input, weight, contexts]";
+
+/// Long.parseLong: an optional sign and decimal digits, within a long.
+fn parse_java_long(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok()
 }
 
 /// DenseVectorFieldMapper.parse (a parse of its own: its failures reach
@@ -2364,12 +2610,15 @@ fn precaptures(ctx: &Ctx, f: &FieldMapping, node: &Node) -> bool {
 
 /// FieldMapper.parsesArrayValue of a leaf mapper
 fn parses_leaf_arrays(f: &FieldMapping) -> bool {
-    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_))
+    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_))
 }
 
 fn parse_leaf_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
     if let LeafKind::DenseVector(dv) = &f.kind {
         return parse_dense_vector(ctx, f, dv, node);
+    }
+    if let LeafKind::Completion(c) = &f.kind {
+        return parse_completion(ctx, f, c, node);
     }
     if let LeafKind::GeoPoint { ignore_malformed, ignore_z_value } = f.kind {
         return parse_geo_point(ctx, f, node, ignore_malformed, ignore_z_value);
@@ -2535,6 +2784,8 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     // nothing ("null")
     let mut at_end = false;
     let result = match &f.kind {
+        // a parse of its own: unwrapped failures
+        LeafKind::Completion(c) => return parse_completion(ctx, f, c, node),
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, at)| {
             match at {
                 Some(n) => node = n,
@@ -3612,6 +3863,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                             position_increment: t.position_increment,
                             start_offset: t.start_offset,
                             end_offset: t.end_offset,
+                            payload: None,
                         })
                         .collect();
                     let opts = match index_options {
@@ -3689,6 +3941,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         position_increment: t.position_increment,
                         start_offset: t.start_offset,
                         end_offset: t.end_offset,
+                        payload: None,
                     })
                     .collect();
                 field.invert = Some((
@@ -3972,6 +4225,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         // parsed by parse_geo_point, never through parseCreateField
         LeafKind::GeoPoint { .. } => unreachable!("geo_point values go through parse_geo_point"),
         LeafKind::DenseVector(_) => unreachable!("dense_vector values are refused in parse_leaf"),
+        LeafKind::Completion(_) => unreachable!("completion values are parsed by parse_completion"),
         LeafKind::Binary => {
             // BinaryFieldMapper.parseCreateField
             if !f.store && !f.doc_values {
@@ -4565,6 +4819,35 @@ mod tests {
     }
 
     #[test]
+    fn completion_inputs_index_as_suggest_fields() {
+        let m = mapping(json!({"properties": {"s": {"type": "completion", "max_input_length": 3}}}));
+        // a string replaces an object's input (weight 1 again), an object
+        // keeps the heavier of its inputs' weights; blank inputs are ignored
+        let src = br#"{"s": [{"input": ["Ab Cd", "x"], "weight": 5}, {"input": "x", "weight": 2}, "Ab Cd", " "]}"#;
+        let doc = parse_document(&m, "1", src, &SEQ).unwrap();
+        let tokens: Vec<(Vec<u8>, Vec<u8>)> = doc
+            .fields
+            .iter()
+            .filter(|f| f.name == "s")
+            .map(|f| match &f.invert {
+                Some((IndexOptions::DocsAndFreqsAndPositions, false, InvertValue::Tokens { tokens, final_position_increment: 0, .. })) => {
+                    (tokens[0].term.clone(), tokens[0].payload.clone().unwrap())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        // HashMap(2) order: "x" then "Ab Cd" (truncated to "Ab "), " "
+        // ignored; the simple analyzer's tokens joined by the separator
+        assert_eq!(
+            tokens,
+            vec![(b"x".to_vec(), vec![1, b'x', 6, 0]), (b"ab".to_vec(), vec![3, b'A', b'b', b' ', 2, 0])]
+        );
+        assert!(doc.fields.iter().any(|f| f.name == "_field_names"));
+        let e = parse_document(&m, "2", br#"{"s": {"input": "a", "weight": -1}}"#, &SEQ).unwrap_err();
+        assert_eq!(e.reason, "[1:32] failed to parse: weight must be in the interval [0..2147483647], but was [-1]");
+    }
+
+    #[test]
     fn geo_points_index_like_es() {
         use core_codec_lucene::geo_encoding as enc;
         let m = mapping(json!({"properties": {
@@ -4794,14 +5077,14 @@ mod tests {
         let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "match_pattern": "regex", "mapping": {}}}]}))
             .unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
-        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "completion"}}}]}));
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "search_as_you_type"}}}]}));
         assert!(e.is_ok(), "a type Elasticsearch builds is valid");
         let e = Mapping::parse(&json!({"dynamic_templates": {"t": {}}})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: Dynamic template syntax error. An array of named objects is expected.");
         let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"mapping": {}}, "u": {"mapping": {}}}]})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: A dynamic template must be defined with a name");
         // the document parse fails once a template that cannot be built applies
-        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "completion"}}}]}));
+        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "search_as_you_type"}}}]}));
         let e = parse_document(&m, "x", br#"{"a": "v"}"#, &SEQ).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
     }

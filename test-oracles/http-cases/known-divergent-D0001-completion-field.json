@@ -1,0 +1,59 @@
+[
+ {
+  "method": "DELETE",
+  "path": "zz-cf-d",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-cf-d",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "s": {
+      "type": "completion"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-cf-d/_doc/1?refresh=true",
+  "body": {
+   "s": "a"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-cf-d/_search",
+  "body": {
+   "_source": false,
+   "fields": [
+    {
+     "field": "s",
+     "format": "x"
+    }
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cf-d/_search",
+  "body": {
+   "sort": [
+    "s"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-cf-d",
+  "compare": false
+ }
+]

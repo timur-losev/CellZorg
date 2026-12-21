@@ -830,6 +830,9 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         composite(layers)
     };
     match &f.kind {
+        // FieldMapper.syntheticSourceSupport's default: the value kept as
+        // ignored source
+        LeafKind::Completion(_) => Ok(Support::Fallback),
         LeafKind::Keyword { .. } => match keyword_layers(f, offsets) {
             Some(layers) => composite(layers),
             None => Ok(Support::Fallback),

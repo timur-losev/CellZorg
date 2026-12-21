@@ -810,15 +810,15 @@ mod tests {
         let frequent: Vec<Posting> = (0..400)
             .map(|d| {
                 let freq = 1 + (d % 3);
-                Posting { doc: d * 2, freq, positions: (0..freq).map(|k| k * 5 + d % 7).collect(), offsets: Vec::new(), norm: 1 + (d % 4) as i64 }
+                Posting { doc: d * 2, freq, positions: (0..freq).map(|k| k * 5 + d % 7).collect(), offsets: Vec::new(), norm: 1 + (d % 4) as i64, payloads: Vec::new() }
             })
             .collect();
         terms.insert(b"common".to_vec(), frequent.clone());
         for t in 0..90 {
             let doc = 3 + t * 5;
-            terms.insert(format!("rare{t:03}").into_bytes(), vec![Posting { doc, freq: 1, positions: vec![t % 4], offsets: Vec::new(), norm: 2 }]);
+            terms.insert(format!("rare{t:03}").into_bytes(), vec![Posting { doc, freq: 1, positions: vec![t % 4], offsets: Vec::new(), norm: 2, payloads: Vec::new() }]);
         }
-        let fields = vec![(0, FieldPostingsIn { opts: IndexOpts::Positions, terms: terms.clone() })];
+        let fields = vec![(0, FieldPostingsIn { opts: IndexOpts::Positions, payloads: false, terms: terms.clone() })];
         let g = write_group(&id, "ES812Postings_0", 1000, &fields, true);
         let fi = info("body", 0, IndexOptions::DocsAndFreqsAndPositions);
         let lookup = |_: i32| Some(IndexOptions::DocsAndFreqsAndPositions);
@@ -847,9 +847,9 @@ mod tests {
     fn docs_only_fields_round_trip() {
         let id = [3u8; ID_LENGTH];
         let mut terms: BTreeMap<Vec<u8>, Vec<Posting>> = BTreeMap::new();
-        terms.insert(b"a".to_vec(), (0..300).map(|d| Posting { doc: d, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1 }).collect());
-        terms.insert(b"b".to_vec(), vec![Posting { doc: 5, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1 }]);
-        let fields = vec![(2, FieldPostingsIn { opts: IndexOpts::Docs, terms: terms.clone() })];
+        terms.insert(b"a".to_vec(), (0..300).map(|d| Posting { doc: d, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1, payloads: Vec::new() }).collect());
+        terms.insert(b"b".to_vec(), vec![Posting { doc: 5, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1, payloads: Vec::new() }]);
+        let fields = vec![(2, FieldPostingsIn { opts: IndexOpts::Docs, payloads: false, terms: terms.clone() })];
         let g = write_group(&id, "s", 300, &fields, false);
         assert!(g.pos.is_none());
         let fi = info("id", 2, IndexOptions::Docs);

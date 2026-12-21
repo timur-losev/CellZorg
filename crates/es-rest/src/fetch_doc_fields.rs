@@ -407,7 +407,7 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         LeafKind::Boolean { .. } => Display::Boolean,
         LeafKind::Ip { .. } => Display::Ip,
         LeafKind::Binary => Display::Binary,
-        LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) => {
+        LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_) => {
             return Err(EsException::not_supported(format!(
                 "the stored values of the [{}] field [{}] are not supported yet",
                 fm.kind.type_name(),

@@ -652,11 +652,12 @@ fn dump_es812_group(
                     // ES812 offsets are refused by es812_postings::read_positions
                     offsets: Vec::new(),
                     norm: norms.get(d).copied().unwrap_or(1),
+                    payloads: Vec::new(),
                 })
                 .collect();
             terms.insert(e.term.clone(), postings);
         }
-        rebuilt.push((info.number, FieldPostingsIn { opts, terms }));
+        rebuilt.push((info.number, FieldPostingsIn { opts, payloads: info.store_payloads, terms }));
     }
     let group = es812_postings::write_group(id, suffix, max_doc, &rebuilt, has_prox);
     let mut files: Vec<(&str, &[u8], &[u8])> = vec![("doc", &doc, &group.doc), ("tim", &tim, &group.tim), ("tip", &tip, &group.tip), ("tmd", &tmd, &group.tmd)];

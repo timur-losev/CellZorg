@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use core_codec_lucene::index_writer::{SegmentFigures, View};
-use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::reader::{IndexReader, SegmentHandle};
 use core_codec_lucene::segment_infos;
 use es_data::glob::simple_match_any;
 
@@ -489,10 +489,52 @@ fn field_data_stats(flags: &CommonStatsFlags) -> FieldDataStats {
     }
 }
 
-/// CompletionStats: completion fields are not mapped here, so no
-/// completion postings exist; the per-field map when fields were named.
-fn completion_stats(flags: &CommonStatsFlags) -> CompletionStats {
-    CompletionStats { size_in_bytes: 0, fields: (!flags.completion_data_fields.is_empty()).then(FieldMemoryStats::default) }
+/// CompletionStatsCache.get: over the searcher's segments, the RAM each
+/// completion field's suggester takes once loaded (summed by field in a
+/// HashMap), then the fields matching the requested patterns (a HashMap
+/// sized by their count; no map when none were named).
+fn completion_stats(segments: &[SegmentHandle], flags: &CommonStatsFlags) -> Result<CompletionStats, EsException> {
+    let mut size_in_bytes = 0i64;
+    let mut fields: JavaHashMap<i64> = JavaHashMap::new();
+    for seg in segments {
+        for (name, meta) in seg.completion_fields().map_err(|e| EsException::internal(e.to_string()))? {
+            let Some(_) = meta else {
+                // CompletionTerms.suggester() without a stored suggester
+                return Err(EsException::not_supported(format!(
+                    "completion stats of field [{name}], which has no suggester in segment [{}], are not supported yet",
+                    seg.seg_name
+                )));
+            };
+            fields.merge(&name, SUGGESTER_RAM_BYTES_USED, i64::wrapping_add);
+            size_in_bytes += SUGGESTER_RAM_BYTES_USED;
+        }
+    }
+    let patterns = &flags.completion_data_fields;
+    let fields = (!patterns.is_empty()).then(|| {
+        let mut filtered: JavaHashMap<i64> = JavaHashMap::with_capacity(patterns.len());
+        for (name, value) in fields.iter() {
+            if simple_match_any(patterns, name) {
+                filtered.merge(name, *value, i64::wrapping_add);
+            }
+        }
+        FieldMemoryStats { stats: filtered }
+    });
+    Ok(CompletionStats { size_in_bytes, fields })
+}
+
+/// NRTSuggester.ramBytesUsed of a loaded suggester: its FST's
+/// (FST.ramBytesUsed: the shallow size of an FST, 3 references, plus its
+/// OffHeapFSTStore's, a reference and 2 longs, under a 64-bit JVM with
+/// compressed oops), whatever the FST holds.
+const SUGGESTER_RAM_BYTES_USED: i64 = 24 + 32;
+
+/// The segments of a writer's view as a searcher opens them.
+fn view_segments(index_dir: &Path, view: &View) -> Result<Vec<SegmentHandle>, EsException> {
+    view.segments
+        .iter()
+        .map(|s| SegmentHandle::open(index_dir, &s.name, &s.id, s.del_gen, s.field_infos_gen))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| EsException::internal(e.to_string()))
 }
 
 // ------------------------------------------------------------ the shards
@@ -525,7 +567,9 @@ pub fn shard_level_stats(
             // no query cache: nothing cached, nothing looked up
             Flag::QueryCache => stats.query_cache = Some(QueryCacheStats::default()),
             Flag::FieldData => stats.field_data = Some(field_data_stats(flags)),
-            Flag::Completion => stats.completion = Some(completion_stats(flags)),
+            // InternalEngine's CompletionStatsCache: acquireSearcher's
+            // default (external) scope
+            Flag::Completion => stats.completion = Some(completion_stats(&view_segments(index_dir, external)?, flags)?),
             Flag::Segments => {
                 stats.segments = Some(segments_stats(
                     index_dir,
@@ -604,7 +648,12 @@ pub fn closed_shard_stats(
             Flag::Docs => stats.docs = Some(docs_stats(&index_dir, &readable)),
             Flag::Store => stats.store = Some(store_stats(store_size, &index_dir)),
             Flag::FieldData => stats.field_data = Some(field_data_stats(flags)),
-            Flag::Completion => stats.completion = Some(completion_stats(flags)),
+            Flag::Completion => {
+                let all = SegmentHandle::open_all(&index_dir).map_err(|e| EsException::internal(e.to_string()))?;
+                let open: Vec<SegmentHandle> =
+                    all.into_iter().filter(|h| readable.iter().any(|s| s.name == h.seg_name)).collect();
+                stats.completion = Some(completion_stats(&open, flags)?)
+            }
             Flag::Segments => {
                 let mut segments = SegmentsStats::default();
                 if flags.include_unloaded_segments {

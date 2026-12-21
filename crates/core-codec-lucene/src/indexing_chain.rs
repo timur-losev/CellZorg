@@ -116,13 +116,16 @@ impl DocValuesKind {
     }
 }
 
-/// One analyzed token: term bytes, position increment, offsets.
+/// One analyzed token: term bytes, position increment, offsets, payload.
 #[derive(Clone, Debug)]
 pub struct InvertToken {
     pub term: Vec<u8>,
     pub position_increment: u32,
     pub start_offset: usize,
     pub end_offset: usize,
+    /// PayloadAttribute (None or empty: no payload); kept by a field
+    /// indexing positions
+    pub payload: Option<Vec<u8>>,
 }
 
 /// The indexed part of a field.
@@ -270,6 +273,9 @@ pub struct FieldData {
     pub omit_norms: bool,
     /// FieldInfo.hasTermVectors
     pub store_term_vector: bool,
+    /// FieldInfo.hasPayloads: a document indexed a non-empty payload
+    /// (FreqProxTermsWriterPerField.sawPayloads)
+    pub store_payloads: bool,
     /// the writer's soft-deletes field (FieldInfo.isSoftDeletesField)
     pub soft_deletes: bool,
     /// the writer's parent field (FieldInfo.isParentField)
@@ -315,6 +321,7 @@ impl FieldData {
             index_options: IndexOptions::None,
             omit_norms: false,
             store_term_vector: false,
+            store_payloads: false,
             soft_deletes: false,
             parent_field: false,
             dv_kind: DocValuesKind::None,
@@ -348,6 +355,9 @@ impl FieldData {
         }
         if self.index_options != IndexOptions::None && self.omit_norms {
             bits |= 0x02;
+        }
+        if self.store_payloads {
+            bits |= 0x04;
         }
         if self.soft_deletes {
             bits |= 0x08;
@@ -391,6 +401,10 @@ struct DocFieldState {
     /// term -> (start, end) offsets of its occurrences, for a field
     /// indexing offsets in its postings
     offsets: HashMap<Vec<u8>, Vec<(i32, i32)>>,
+    /// term -> the payload of each of its occurrences, for a term one of
+    /// whose occurrences carried one (a positional field)
+    payloads: HashMap<Vec<u8>, Vec<Vec<u8>>>,
+    saw_payloads: bool,
     dv_numbers: Vec<i64>,
     dv_terms: Vec<Vec<u8>>,
     dv_binary: Option<Vec<u8>>,
@@ -923,6 +937,9 @@ impl IndexingChain {
             let st = states.remove(&fi).expect("state");
             let fd = &mut self.fields[fi];
             if st.indexed {
+                if st.saw_payloads {
+                    fd.store_payloads = true;
+                }
                 let norm_value = if fd.omit_norms {
                     1
                 } else if st.invert.length == 0 {
@@ -941,12 +958,17 @@ impl IndexingChain {
                         IndexOptions::DocsAndFreqsAndPositionsAndOffsets => st.offsets.get(&term).cloned().unwrap_or_default(),
                         _ => Vec::new(),
                     };
+                    let mut payloads = if with_pos { st.payloads.get(&term).cloned().unwrap_or_default() } else { Vec::new() };
+                    if !payloads.is_empty() {
+                        payloads.resize(positions.len(), Vec::new());
+                    }
                     fd.postings.entry(term.clone()).or_default().push(Posting {
                         doc: doc_id,
                         freq: positions.len() as i32,
                         positions: if with_pos { positions.clone() } else { Vec::new() },
                         offsets,
                         norm: posting_norm,
+                        payloads,
                     });
                 }
             }
@@ -1143,6 +1165,25 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
                 }
                 let pos = st.invert.position;
                 add_term(st, &t.term, pos);
+                if opts >= IndexOptions::DocsAndFreqsAndPositions {
+                    // FreqProxTermsWriterPerField.writeProx: an empty
+                    // payload is none
+                    let payload = t.payload.as_deref().filter(|p| !p.is_empty());
+                    let occurrences = st.terms[&t.term].len();
+                    match (payload, st.payloads.get_mut(&t.term)) {
+                        (Some(p), Some(list)) => list.push(p.to_vec()),
+                        (Some(p), None) => {
+                            let mut list = vec![Vec::new(); occurrences - 1];
+                            list.push(p.to_vec());
+                            st.payloads.insert(t.term.clone(), list);
+                        }
+                        (None, Some(list)) => list.push(Vec::new()),
+                        (None, None) => {}
+                    }
+                    if payload.is_some() {
+                        st.saw_payloads = true;
+                    }
+                }
             }
             st.invert.position += *final_position_increment as i64;
             st.invert.offset += *final_offset as i64;
@@ -1161,7 +1202,7 @@ mod tests {
         let mut f = DocField::new(name);
         let tokens = terms
             .iter()
-            .map(|t| InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: 0, end_offset: 0 })
+            .map(|t| InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: 0, end_offset: 0, payload: None })
             .collect();
         f.invert = Some((
             IndexOptions::DocsAndFreqsAndPositions,

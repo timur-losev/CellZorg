@@ -258,6 +258,16 @@ fn params(f: &FieldMapping) -> Vec<Param> {
         ],
         // merged by dense_vector::merge
         LeafKind::DenseVector(_) => Vec::new(),
+        // CompletionFieldMapper.Builder: the search analyzer and the input
+        // length are updateable
+        LeafKind::Completion(c) => vec![
+            Param::new("analyzer", Equal, c.analyzer_name()),
+            Param::updateable("search_analyzer"),
+            Param::new("preserve_separators", Equal, c.preserve_separators.to_string()),
+            Param::new("preserve_position_increments", Equal, c.preserve_position_increments.to_string()),
+            Param::updateable("max_input_length"),
+            Param::updateable("meta"),
+        ],
         // FlattenedFieldMapper.Builder: Parameter.docValuesParam is a plain
         // boolean; preserve_leaf_arrays compares the enum (its default
         // when not given)

@@ -117,6 +117,10 @@ pub enum MetricRole {
 pub struct FieldContext {
     pub data_type: Option<DataType>,
     pub metric_role: Option<MetricRole>,
+    /// PerFieldFormatSupplier.internalGetPostingsFormatForField: the
+    /// field's mapper is a CompletionFieldMapper (postings format
+    /// Completion104)
+    pub completion: bool,
 }
 
 /// StageSpec
@@ -1196,7 +1200,7 @@ mod tests {
 
     #[test]
     fn resolver_picks_pipelines_by_name_type_and_role() {
-        let ctx = |t, r| FieldContext { data_type: t, metric_role: r };
+        let ctx = |t, r| FieldContext { data_type: t, metric_role: r, completion: false };
         assert_eq!(resolve_pipeline("@timestamp", ctx(None, None), 128).describe_stages(), "splitDelta>delta>offset>gcd>bitPack");
         assert_eq!(
             resolve_pipeline("c", ctx(Some(DataType::Long), Some(MetricRole::Counter)), 128).describe_stages(),
@@ -1277,7 +1281,7 @@ mod tests {
 
     #[test]
     fn alp_turns_decimal_doubles_into_small_integers() {
-        let config = resolve_pipeline("g", FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Gauge) }, 128);
+        let config = resolve_pipeline("g", FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Gauge), completion: false }, 128);
         let block: Vec<i64> = (0..128).map(|i| sortable(12.5 + (i % 7) as f64 * 0.25 + (i * 37 % 11) as f64)).collect();
         let bytes = round_trip(&config, std::slice::from_ref(&block));
         assert_eq!(bytes[0] & 1, 1, "ALP applied");
@@ -1293,7 +1297,7 @@ mod tests {
         let near_constant: Vec<i64> = (0..128).map(|i| sortable(1.0) + i).collect();
         round_trip(&config, &[block, odd, constant, near_constant]);
         // a counter: ALP, then split delta
-        let counter = resolve_pipeline("c", FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Counter) }, 128);
+        let counter = resolve_pipeline("c", FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Counter), completion: false }, 128);
         let mut c: Vec<i64> = (0..64).map(|i| sortable(i as f64 * 1.5)).collect();
         c.extend((0..64).map(|i| sortable(i as f64 * 0.5)));
         round_trip(&counter, &[c]);

@@ -79,12 +79,12 @@ pub fn write_segment(
     let mut group: Vec<(i32, FieldPostingsIn)> = fields
         .iter()
         .filter(|f| f.index_options != IndexOptions::None && !f.postings.is_empty())
-        .map(|f| (f.number, FieldPostingsIn { opts: opts(f.index_options), terms: f.postings.clone() }))
+        .map(|f| (f.number, FieldPostingsIn { opts: opts(f.index_options), payloads: f.store_payloads, terms: f.postings.clone() }))
         .collect();
     sort_by_field_name(&mut group, |n| by_number[&n].name.clone());
     if !group.is_empty() {
         let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
-        let has_offsets = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets);
+        let has_offsets = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets || f.store_payloads);
         let g = build_postings_group(seg_id, POSTINGS_SUFFIX, &group, has_prox, has_offsets);
         files.push((format!("{seg}_{POSTINGS_SUFFIX}.doc"), g.doc));
         if let Some(pos) = g.pos {

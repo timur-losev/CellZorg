@@ -771,6 +771,8 @@ enum Kind {
     MatchOnlyText,
     GeoPoint,
     DenseVector,
+    /// CompletionFieldType: MappedFieldType's fielddataBuilder
+    Completion,
     SeqNo,
     Index,
     /// TimeSeriesIdFieldType (sorted doc values)
@@ -796,6 +798,7 @@ impl Kind {
             LeafKind::MatchOnlyText => Kind::MatchOnlyText,
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
+            LeafKind::Completion(_) => Kind::Completion,
             // RootFlattenedFieldType.fielddataBuilder with root doc values:
             // SortedSetOrdinalsIndexFieldData, as a keyword's
             LeafKind::Flattened(_) => Kind::Keyword,
@@ -1014,6 +1017,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         }
         // MatchOnlyTextFieldType.fielddataBuilder
         Kind::MatchOnlyText => return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations")),
+        Kind::Completion => {
+            return Err(EsException::illegal_argument(format!("Fielddata is not supported on field [{name}] of type [completion]")))
+        }
         Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
         _ if !resolved.doc_values => return Err(no_doc_values()),
         _ => {}
@@ -1049,7 +1055,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         Kind::DenseVector => {
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
-        Kind::Text { .. } | Kind::MatchOnlyText => unreachable!("refused above"),
+        Kind::Text { .. } | Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
         Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),

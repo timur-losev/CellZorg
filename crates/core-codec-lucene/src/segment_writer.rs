@@ -103,6 +103,8 @@ pub struct PostingsGroup {
 
 pub struct FieldPostingsIn {
     pub opts: crate::postings_writer::IndexOpts,
+    /// FieldInfo.hasPayloads
+    pub payloads: bool,
     /// term -> postings (docs ascending; positions required for Positions)
     pub terms: BTreeMap<Vec<u8>, Vec<crate::postings_writer::Posting>>,
 }
@@ -113,15 +115,15 @@ pub struct FieldPostingsIn {
 /// TreeSet; see `sort_by_field_name`). `segment_has_prox`: whether ANY field
 /// of the SEGMENT (not just this group) has positions — it gates .pos file
 /// creation and the .psm pos-length slot, exactly like Lucene's
-/// fieldInfos.hasProx(). `segment_has_offsets` likewise gates the .pay
-/// file and its .psm slot (fieldInfos.hasOffsets(); no field stores
-/// payloads): a group without offset fields still gets one.
+/// fieldInfos.hasProx(). `segment_has_pay` likewise gates the .pay file
+/// and its .psm slot (fieldInfos.hasOffsets() || hasPayloads()): a group
+/// without offset or payload fields still gets one.
 pub fn build_postings_group(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
     fields: &[(i32, FieldPostingsIn)],
     segment_has_prox: bool,
-    segment_has_offsets: bool,
+    segment_has_pay: bool,
 ) -> PostingsGroup {
     use crate::postings_writer::{IndexOpts, PostingsWriter};
 
@@ -134,8 +136,8 @@ pub fn build_postings_group(
     } else {
         None
     };
-    // .pay: a segment whose fields have offsets
-    let mut pay_out = if segment_has_offsets {
+    // .pay: a segment whose fields have offsets or payloads
+    let mut pay_out = if segment_has_prox && segment_has_pay {
         let mut p = Output::new();
         p.write_index_header("Lucene104PostingsWriterPay", 0, seg_id, suffix);
         Some(p)
@@ -160,7 +162,7 @@ pub fn build_postings_group(
     for (field, input) in fields.iter().filter(|(_, input)| !input.terms.is_empty()) {
         let mut metas = Vec::new();
         {
-            let mut pw = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), pay_out.as_mut(), input.opts);
+            let mut pw = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), pay_out.as_mut(), input.opts).with_payloads(input.payloads);
             for (term, postings) in &input.terms {
                 let state = pw.write_term(postings);
                 metas.push(TermMeta { term: term.clone(), state });
@@ -205,7 +207,7 @@ pub fn build_postings_group(
     let mut tmd_fields = Output::new();
 
     for (field, input, metas) in &field_terms {
-        let mut tw = terms_writer::TermsWriter::new(&mut tim, input.opts);
+        let mut tw = terms_writer::TermsWriter::new(&mut tim, input.opts).with_payloads(input.payloads);
         for m in metas {
             tw.write_term(m.term.clone(), m.state.clone());
         }
@@ -1078,6 +1080,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                         positions,
                         offsets: Vec::new(),
                         norm,
+                        payloads: Vec::new(),
                     },
                 );
             }
@@ -1102,6 +1105,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                             positions: vec![],
                             offsets: Vec::new(),
                             norm: 1,
+                            payloads: Vec::new(),
                         })
                         .collect();
                     (t.clone(), ps)
@@ -1109,7 +1113,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                 .collect();
             (
                 *field,
-                FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Docs, terms },
+                FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Docs, payloads: false, terms },
             )
         })
         .collect();
@@ -1117,7 +1121,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     for (field, terms) in text_postings {
         group_input.insert(
             field,
-            FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Positions, terms },
+            FieldPostingsIn { opts: crate::postings_writer::IndexOpts::Positions, payloads: false, terms },
         );
     }
     let mut group_input: Vec<(i32, FieldPostingsIn)> = group_input.into_iter().collect();
@@ -1382,10 +1386,11 @@ mod tests {
 
     fn field(terms: &[&str]) -> FieldPostingsIn {
         FieldPostingsIn {
+            payloads: false,
             opts: IndexOpts::Positions,
             terms: terms
                 .iter()
-                .map(|t| (t.as_bytes().to_vec(), vec![Posting { doc: 0, freq: 1, positions: vec![0], offsets: Vec::new(), norm: 1 }]))
+                .map(|t| (t.as_bytes().to_vec(), vec![Posting { doc: 0, freq: 1, positions: vec![0], offsets: Vec::new(), norm: 1, payloads: Vec::new() }]))
                 .collect(),
         }
     }

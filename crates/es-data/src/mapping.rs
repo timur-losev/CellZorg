@@ -81,6 +81,7 @@ use crate::date::{DateFormatter, FormatError};
 use crate::java_time::Locale;
 
 /// Lucene IndexWriter.MAX_TERM_LENGTH, the keyword preflight limit.
+pub mod completion;
 pub mod dense_vector;
 pub mod dynamic_template;
 
@@ -230,6 +231,9 @@ pub enum LeafKind {
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
     GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
     DenseVector(Box<dense_vector::DenseVector>),
+    /// CompletionFieldMapper: each input analyzed into one concatenated
+    /// term whose payload holds the input and its weight
+    Completion(Box<completion::Completion>),
     /// RangeFieldMapper: `coerce` (explicit, else index.mapping.coerce);
     /// `format` and `locale` as given (a date_range's formatter built from
     /// both; other range types only refuse a format other than the
@@ -313,6 +317,7 @@ impl LeafKind {
             LeafKind::GeoPoint { .. } => "geo_point",
             LeafKind::Range { ty, .. } => ty.name(),
             LeafKind::DenseVector(_) => "dense_vector",
+            LeafKind::Completion(_) => "completion",
             LeafKind::Flattened(_) => "flattened",
         }
     }
@@ -2380,7 +2385,7 @@ pub(crate) fn template_mapper(
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened", "integer_range", "long_range",
-    "float_range", "double_range", "date_range", "ip_range",
+    "float_range", "double_range", "date_range", "ip_range", "completion",
 ];
 
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
@@ -2414,6 +2419,9 @@ fn parse_mapper(
     }
     if ty == "dense_vector" {
         return dense_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
+    }
+    if ty == "completion" {
+        return completion::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));

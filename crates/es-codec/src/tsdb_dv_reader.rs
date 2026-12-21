@@ -684,11 +684,11 @@ mod tests {
         }
         let format = TsdbFormat { variant: TsdbVariant::Es95, numeric_block_shift: 9, large_binary_block: true, prefix_partitions: true };
         let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, 0);
-        let gauge = FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Gauge) };
-        let counter = FieldContext { data_type: Some(DataType::Long), metric_role: Some(MetricRole::Counter) };
+        let gauge = FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Gauge), completion: false };
+        let counter = FieldContext { data_type: Some(DataType::Long), metric_role: Some(MetricRole::Counter), completion: false };
         w.add_field(&seq, FieldContext::default());
         w.add_field(&tsid, FieldContext::default());
-        w.add_field(&ts, FieldContext { data_type: Some(DataType::Long), metric_role: None });
+        w.add_field(&ts, FieldContext { data_type: Some(DataType::Long), metric_role: None, completion: false });
         w.add_field(&cpu, gauge);
         w.add_field(&bytes, counter);
         let (dvm, dvd, dvs) = w.finish();

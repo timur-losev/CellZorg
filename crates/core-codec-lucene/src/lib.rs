@@ -12,6 +12,7 @@ pub mod automaton;
 pub mod classic_query_parser;
 pub mod codec_util;
 pub mod combined_field;
+pub mod completion;
 pub mod compound;
 pub mod doc_values;
 pub mod dv_updates;

@@ -429,6 +429,10 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             dv.write_params(f.index, &mut put);
             meta(e, &mut put);
         }
+        LeafKind::Completion(c) => {
+            c.write_params(&mut put);
+            meta(e, &mut put);
+        }
         // FieldMapper.Builder.toXContent: the configured parameters in
         // getParameters order
         LeafKind::Flattened(fl) => {

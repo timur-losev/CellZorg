@@ -90,7 +90,7 @@ mod tests {
         MemoryValue {
             tokens: tokens
                 .iter()
-                .map(|&(t, s, e)| InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: s, end_offset: e })
+                .map(|&(t, s, e)| InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: s, end_offset: e, payload: None })
                 .collect(),
             final_offset,
         }

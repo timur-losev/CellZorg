@@ -255,6 +255,47 @@ def _text_bulk():
     return "\n".join(lines) + "\n"
 
 
+# completion fields (Completion104: Lucene104 postings with payloads under
+# the format's suffix, the suggester FSTs in .lkp, their index in .cmp):
+# strings, arrays, objects with weights (as numbers and strings), the same
+# input twice (the heavier weight kept), inputs analyzing alike (dedup
+# bytes), blank inputs (_ignored), truncation at max_input_length (a
+# surrogate pair kept whole), separators and position increments dropped
+def _completion_bulk(start, n):
+    words = ["Nirvana", "Nevermind", "nevermind", "NEVERMIND!", "the fox", "Fox the", "a b c", "\u00e9cole", "\U0001F600 smile"]
+    lines = []
+    for i in range(start, start + n):
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        w = words[i % len(words)]
+        doc = {
+            "c": w if i % 3 == 0 else [w, words[(i + 1) % len(words)]] if i % 3 == 1 else {"input": [w, w + " %d" % i], "weight": i * 7 % 100},
+            "cs": {"input": w, "weight": str(i % 13)},
+            "cp": [w, "the " + w],
+            "cm": w + "\U0001F600" * 3,
+        }
+        if i % 5 == 0:
+            doc["c"] = [{"input": w, "weight": 3}, {"input": w, "weight": 9}, w, "  "]
+        lines.append(json.dumps(doc))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["completion"] = [
+    ("index 0..39", "POST", "/_bulk", None, _completion_bulk(0, 40)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 40..59", "POST", "/_bulk", None, _completion_bulk(40, 20)),
+    ("blank only", "PUT", "/_doc/b", {"c": ["", " "], "cs": "x"}, None),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("one more", "PUT", "/_doc/z", {"c": "zebra", "cm": "abcdefghij"}, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["completion"] = {"properties": {
+    "c": {"type": "completion", "fields": {"k": {"type": "keyword"}}},
+    "cs": {"type": "completion", "analyzer": "standard", "preserve_separators": False},
+    "cp": {"type": "completion", "analyzer": "stop", "preserve_position_increments": False},
+    "cm": {"type": "completion", "analyzer": "keyword", "max_input_length": 9},
+}}
+
 SCENARIOS["analyzers"] = [
     ("index 0..7", "POST", "/_bulk", None, _text_bulk()),
     ("refresh", "POST", "/_refresh", None, None),

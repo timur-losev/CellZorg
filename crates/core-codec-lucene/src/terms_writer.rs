@@ -296,6 +296,8 @@ pub struct TermsWriter<'a> {
     last_term: Vec<u8>,
     /// TermsWriter.compressionHashTable: created lazily, kept for the field
     compression_hash_table: Option<crate::lz4::HighHashTable>,
+    /// FieldInfo.hasPayloads
+    payloads: bool,
 }
 
 impl<'a> TermsWriter<'a> {
@@ -307,7 +309,14 @@ impl<'a> TermsWriter<'a> {
             prefix_starts: Vec::new(),
             last_term: Vec::new(),
             compression_hash_table: None,
+            payloads: false,
         }
+    }
+
+    /// A field storing payloads: its terms carry a .pay pointer.
+    pub fn with_payloads(mut self, payloads: bool) -> Self {
+        self.payloads = payloads;
+        self
     }
 
     /// Terms must arrive in sorted order.
@@ -495,7 +504,7 @@ impl<'a> TermsWriter<'a> {
                     // StatsWriter
                     let docs_only = self.opts == crate::postings_writer::IndexOpts::Docs;
                     let has_pos = self.opts >= crate::postings_writer::IndexOpts::Positions;
-                    let has_offsets = self.opts == crate::postings_writer::IndexOpts::Offsets;
+                    let has_offsets = self.opts == crate::postings_writer::IndexOpts::Offsets || self.payloads;
                     let df = t.state.doc_freq;
                     let ttf = t.state.total_term_freq;
                     if df == 1 && (docs_only || ttf == 1) {

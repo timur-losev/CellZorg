@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/Elasticsearch96Codec.java
-//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (incl. useBloomFilter)
+//   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (incl. useBloomFilter;
+//     a completion field's postings go to Completion104)
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesFormatSelector.java
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (default, best_compression)
 //   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES87BloomFilterPostingsFormat.java
@@ -177,7 +178,7 @@ fn has_terms(f: &FieldData) -> bool {
 }
 
 fn postings_input(f: &FieldData) -> FieldPostingsIn {
-    FieldPostingsIn { opts: opts(f.index_options), terms: f.postings.clone() }
+    FieldPostingsIn { opts: opts(f.index_options), payloads: f.store_payloads, terms: f.postings.clone() }
 }
 
 /// The files of one postings group of `format` (Lucene104 or
@@ -308,7 +309,8 @@ fn write_segment(
     let by_number: std::collections::HashMap<i32, &FieldData> = fields.iter().map(|f| (f.number, f)).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let has_prox = fields.iter().any(|f| f.index_options >= IndexOptions::DocsAndFreqsAndPositions);
-    let has_offsets = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets);
+    // fieldInfos.hasOffsets() || hasPayloads(): the .pay file
+    let has_offsets = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets || f.store_payloads);
 
     // ---- postings: _id through the bloom filter, the rest the default
     // format (Lucene104 or ES812Postings).
@@ -318,12 +320,18 @@ fn write_segment(
     // writes it: tools/diff_disk.py scenario `empty`)
     let mut id_group: Vec<(i32, FieldPostingsIn)> = Vec::new();
     let mut group: Vec<(i32, FieldPostingsIn)> = Vec::new();
+    // Completion104: Lucene104 postings under the format's suffix, then
+    // the suggesters (CompletionFieldsConsumer)
+    let mut completion_group: Vec<(i32, FieldPostingsIn)> = Vec::new();
+    let completion_field = |f: &FieldData| field_context(&f.name).completion;
     // PerFieldFormatSupplier.useTSDBSyntheticId: TSDBSyntheticId's
     // consumer writes nothing
     let synthetic_id = |f: &FieldData| options.synthetic_id.is_some() && f.name == ID_FIELD;
     for f in fields.iter().filter(|f| in_postings(f) && !synthetic_id(f)) {
         if f.name == ID_FIELD && !options.plain_id_postings {
             id_group.push((f.number, postings_input(f)));
+        } else if completion_field(f) {
+            completion_group.push((f.number, postings_input(f)));
         } else {
             group.push((f.number, postings_input(f)));
         }
@@ -347,6 +355,22 @@ fn write_segment(
     if !group.is_empty() {
         let suffix = format!("{postings_format}_0");
         push_group(&mut files, seg, seg_id, postings_format, &suffix, &group, has_prox, has_offsets, max_doc);
+    }
+    if !completion_group.is_empty() {
+        use core_codec_lucene::completion;
+        sort_by_field_name(&mut completion_group, |n| by_number[&n].name.clone());
+        let suffix = format!("{}_0", completion::FORMAT_NAME);
+        let delegate = completion::DELEGATE_FORMAT_NAME;
+        push_group(&mut files, seg, seg_id, delegate, &suffix, &completion_group, has_prox, has_offsets, max_doc);
+        let inputs: Vec<completion::CompletionFieldIn> = completion_group
+            .iter()
+            .map(|(number, input)| completion::CompletionFieldIn { number: *number, name: &by_number[number].name, terms: &input.terms })
+            .collect();
+        // the suggester's suffix table outgrowing what Lucene would keep
+        // is refused when it is built (see completion::write_files)
+        let (cmp, lkp) = completion::write_files(seg_id, &suffix, &inputs).expect("a completion suggester");
+        files.push((format!("{seg}_{suffix}.cmp"), cmp));
+        files.push((format!("{seg}_{suffix}.lkp"), lkp));
     }
 
     // ---- stored fields
@@ -573,8 +597,13 @@ fn write_segment(
                 attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
             }
             if in_postings(f) && !synthetic_id(f) {
-                let format =
-                    if f.name == ID_FIELD && !options.plain_id_postings { "ES87BloomFilter" } else { options.postings_format() };
+                let format = if f.name == ID_FIELD && !options.plain_id_postings {
+                    "ES87BloomFilter"
+                } else if completion_field(f) {
+                    core_codec_lucene::completion::FORMAT_NAME
+                } else {
+                    options.postings_format()
+                };
                 attrs.push(("PerFieldPostingsFormat.format".into(), format.into()));
                 attrs.push(("PerFieldPostingsFormat.suffix".into(), "0".into()));
             }
@@ -649,7 +678,7 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
 /// points, the vector formats' files (`vector_files`, field number
 /// order), term vectors (.tvx when they finish), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 42] = [
+    const ORDER: [&str; 51] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -676,6 +705,15 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_0.tip",
         "_0.tmd",
         "_ES87BloomFilter_0.bfm",
+        "_Completion104_0.psm",
+        "_Completion104_0.doc",
+        "_Completion104_0.pos",
+        "_Completion104_0.pay",
+        "_Completion104_0.tim",
+        "_Completion104_0.tip",
+        "_Completion104_0.tmd",
+        "_Completion104_0.lkp",
+        "_Completion104_0.cmp",
         "_DV0.0",
         "_DV0.1",
         "_DV0.2",
@@ -723,8 +761,10 @@ fn merge_diagnostics(details: &[(String, String)]) -> Vec<(String, String)> {
 /// points, finishes stored fields (.fdx), postings, field infos. Postings
 /// formats are flushed in the order of an identity-keyed HashMap in
 /// PerFieldPostingsFormat, which differs between JVM runs; the default
-/// format (Lucene104 or ES812Postings) is placed first here. Within the bloom format: .bfi, the delegate's files,
-/// then .bfm on close. The vector formats' files are created while the
+/// format (Lucene104 or ES812Postings) is placed first here, Completion104
+/// last. Within the bloom format: .bfi, the delegate's files, then .bfm on
+/// close; within Completion104: the delegate's files, the .lkp its consumer
+/// opens, then the .cmp on close. The vector formats' files are created while the
 /// documents are indexed, as each vector field is first met: after the
 /// stored fields' .fdm/.fdt (`vector_files`, in that order). The term
 /// vectors writer creates its .tvm/.tvd with the first document that
@@ -744,7 +784,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 42] = [
+        const SORTED_ORDER: [&str; 51] = [
             ".nvd",
             ".nvm",
             "_DV0.0",
@@ -786,6 +826,15 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
             "_0.tip",
             "_0.tmd",
             "_ES87BloomFilter_0.bfm",
+            "_Completion104_0.psm",
+            "_Completion104_0.doc",
+            "_Completion104_0.pos",
+            "_Completion104_0.pay",
+            "_Completion104_0.tim",
+            "_Completion104_0.tip",
+            "_Completion104_0.tmd",
+            "_Completion104_0.lkp",
+            "_Completion104_0.cmp",
             ".fnm",
         ];
         return vector_files.len()
@@ -807,7 +856,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
     }
     let skip = |rank: usize| rank + indexing.len();
     // then those the flush writes
-    const ORDER: [&str; 38] = [
+    const ORDER: [&str; 47] = [
         ".nvd",
         ".nvm",
         "_DV0.0",
@@ -845,6 +894,15 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         "_0.tip",
         "_0.tmd",
         "_ES87BloomFilter_0.bfm",
+        "_Completion104_0.psm",
+        "_Completion104_0.doc",
+        "_Completion104_0.pos",
+        "_Completion104_0.pay",
+        "_Completion104_0.tim",
+        "_Completion104_0.tip",
+        "_Completion104_0.tmd",
+        "_Completion104_0.lkp",
+        "_Completion104_0.cmp",
         ".fnm",
     ];
     skip(ORDER.iter().position(|s| *s == file_suffix).unwrap_or_else(|| panic!("unexpected segment file {file_suffix}")))

@@ -931,6 +931,7 @@ fn memory_vectors(
                             position_increment: t.position_increment,
                             start_offset: t.start_offset,
                             end_offset: t.end_offset,
+                            payload: None,
                         })
                         .collect(),
                     final_offset: a.final_offset,

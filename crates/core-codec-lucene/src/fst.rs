@@ -3,17 +3,30 @@
 //   lucene/core/src/java/org/apache/lucene/util/fst/FSTCompiler.java
 //   lucene/core/src/java/org/apache/lucene/util/fst/FST.java (FSTMetadata.save, readMetadata, arc reading)
 //   lucene/core/src/java/org/apache/lucene/util/fst/ByteSequenceOutputs.java
+//   lucene/core/src/java/org/apache/lucene/util/fst/PositiveIntOutputs.java
+//   lucene/core/src/java/org/apache/lucene/util/fst/PairOutputs.java
+//   lucene/core/src/java/org/apache/lucene/util/fst/NodeHash.java (add, nodesEqual, the RAM estimate)
 //   lucene/core/src/java/org/apache/lucene/util/fst/GrowableByteArrayDataOutput.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// Finite state transducers with byte-sequence outputs over BYTE1 inputs, as
-// the Lucene 9.0 BlockTree terms index builds them (Lucene90BlockTreeTermsWriter
-// and the copy Elasticsearch ships for ES812Postings): a compiler without
-// suffix sharing (suffixRAMLimitMB(0): no NodeHash), fixed-length arcs on
-// busy nodes (binary search, direct addressing, continuous labels), the
-// metadata and the node bytes as FST.save writes them, and a reader that
-// enumerates every (input, output) pair.
+// Finite state transducers over BYTE1 inputs: with byte-sequence outputs
+// and no suffix sharing as the Lucene 9.0 BlockTree terms index builds them
+// (Lucene90BlockTreeTermsWriter and the copy Elasticsearch ships for
+// ES812Postings: suffixRAMLimitMB(0), no NodeHash), and with any outputs
+// and suffix sharing as FSTCompiler.Builder's defaults build them (the
+// completion suggester's pairs of weights and payloads); fixed-length arcs
+// on busy nodes (binary search, direct addressing, continuous labels), the
+// metadata and the node bytes as FST.save writes them, and a reader of the
+// arcs of a node and of every (input, output) pair.
+//
+// NodeHash finds an equal frozen node by probing a hash table of node
+// addresses and comparing arcs (label, output, target, final output,
+// finality): the table's layout and hash function decide nothing written,
+// so the port keys a map by the arcs. Lucene keeps that table exact until
+// its RAM estimate reaches half of suffixRAMLimitMB (16 MB by default), and
+// then starts dropping the least recently used suffixes: past that point
+// the compiler reports an overflow, and its callers refuse to write.
 //
 // The bytes of a node are written forward into a scratch buffer, reversed,
 // and appended; a node's address is the position of its last byte, read
@@ -60,32 +73,142 @@ fn num_presence_bytes(label_range: usize) -> usize {
     (label_range + 7) >> 3
 }
 
-// ---------------- ByteSequenceOutputs (an empty output is NO_OUTPUT) ----------------
+// ---------------- outputs ----------------
 
-/// ByteSequenceOutputs.common: the longest common prefix.
-fn common(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let n = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    a[..n].to_vec()
+/// Where outputs are written (the compiler's scratch, an Output).
+pub trait FstSink {
+    fn write_u8(&mut self, b: u8);
+    fn write_bytes(&mut self, b: &[u8]);
+    fn write_vint(&mut self, mut v: u32) {
+        while v & !0x7F != 0 {
+            self.write_u8(((v & 0x7F) | 0x80) as u8);
+            v >>= 7;
+        }
+        self.write_u8(v as u8);
+    }
+    fn write_vlong(&mut self, mut v: u64) {
+        while v & !0x7F != 0 {
+            self.write_u8(((v & 0x7F) | 0x80) as u8);
+            v >>= 7;
+        }
+        self.write_u8(v as u8);
+    }
 }
 
-/// ByteSequenceOutputs.subtract: `output` without its prefix `inc`.
-fn subtract(output: &[u8], inc: &[u8]) -> Vec<u8> {
-    debug_assert!(output.starts_with(inc));
-    output[inc.len()..].to_vec()
+impl FstSink for Output {
+    fn write_u8(&mut self, b: u8) {
+        Output::write_u8(self, b)
+    }
+    fn write_bytes(&mut self, b: &[u8]) {
+        Output::write_bytes(self, b)
+    }
 }
 
-/// ByteSequenceOutputs.add
-fn add(prefix: &[u8], output: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(prefix.len() + output.len());
-    v.extend_from_slice(prefix);
-    v.extend_from_slice(output);
-    v
+/// The algebra of an FST's outputs (Outputs). An output equal to
+/// `no_output()` is NO_OUTPUT: Lucene's identity comparisons with it hold
+/// for equal values, as every implementation canonicalizes to it.
+pub trait Outputs {
+    type T: Clone + Eq + std::hash::Hash + std::fmt::Debug;
+    fn no_output() -> Self::T;
+    fn common(a: &Self::T, b: &Self::T) -> Self::T;
+    /// `output` without `inc`
+    fn subtract(output: &Self::T, inc: &Self::T) -> Self::T;
+    fn add(prefix: &Self::T, output: &Self::T) -> Self::T;
+    /// write and writeFinalOutput, the same for every outputs here
+    fn write(o: &Self::T, out: &mut dyn FstSink);
+    fn read(r: &mut ReverseReader) -> Result<Self::T>;
 }
 
-/// ByteSequenceOutputs.write (writeFinalOutput is the same)
-fn write_output(out: &[u8], scratch: &mut Scratch) {
-    scratch.write_vint(out.len() as u32);
-    scratch.write_bytes(out);
+/// ByteSequenceOutputs: an empty sequence is NO_OUTPUT.
+pub struct ByteSequenceOutputs;
+
+impl Outputs for ByteSequenceOutputs {
+    type T = Vec<u8>;
+    fn no_output() -> Vec<u8> {
+        Vec::new()
+    }
+    /// the longest common prefix
+    fn common(a: &Vec<u8>, b: &Vec<u8>) -> Vec<u8> {
+        let n = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        a[..n].to_vec()
+    }
+    fn subtract(output: &Vec<u8>, inc: &Vec<u8>) -> Vec<u8> {
+        debug_assert!(output.starts_with(inc));
+        output[inc.len()..].to_vec()
+    }
+    fn add(prefix: &Vec<u8>, output: &Vec<u8>) -> Vec<u8> {
+        let mut v = Vec::with_capacity(prefix.len() + output.len());
+        v.extend_from_slice(prefix);
+        v.extend_from_slice(output);
+        v
+    }
+    fn write(o: &Vec<u8>, out: &mut dyn FstSink) {
+        out.write_vint(o.len() as u32);
+        out.write_bytes(o);
+    }
+    fn read(r: &mut ReverseReader) -> Result<Vec<u8>> {
+        let len = r.read_vint()? as usize;
+        r.read_bytes(len)
+    }
+}
+
+/// PositiveIntOutputs: non-negative longs, 0 is NO_OUTPUT.
+pub struct PositiveIntOutputs;
+
+impl Outputs for PositiveIntOutputs {
+    type T = i64;
+    fn no_output() -> i64 {
+        0
+    }
+    fn common(a: &i64, b: &i64) -> i64 {
+        if *a == 0 || *b == 0 {
+            0
+        } else {
+            (*a).min(*b)
+        }
+    }
+    fn subtract(output: &i64, inc: &i64) -> i64 {
+        debug_assert!(output >= inc);
+        output - inc
+    }
+    fn add(prefix: &i64, output: &i64) -> i64 {
+        prefix + output
+    }
+    fn write(o: &i64, out: &mut dyn FstSink) {
+        out.write_vlong(*o as u64);
+    }
+    fn read(r: &mut ReverseReader) -> Result<i64> {
+        r.read_vlong()
+    }
+}
+
+/// PairOutputs: both halves, each with its own algebra; the pair of two
+/// NO_OUTPUTs is NO_OUTPUT.
+pub struct PairOutputs<A, B>(std::marker::PhantomData<(A, B)>);
+
+impl<A: Outputs, B: Outputs> Outputs for PairOutputs<A, B> {
+    type T = (A::T, B::T);
+    fn no_output() -> Self::T {
+        (A::no_output(), B::no_output())
+    }
+    fn common(a: &Self::T, b: &Self::T) -> Self::T {
+        (A::common(&a.0, &b.0), B::common(&a.1, &b.1))
+    }
+    fn subtract(output: &Self::T, inc: &Self::T) -> Self::T {
+        (A::subtract(&output.0, &inc.0), B::subtract(&output.1, &inc.1))
+    }
+    fn add(prefix: &Self::T, output: &Self::T) -> Self::T {
+        (A::add(&prefix.0, &output.0), B::add(&prefix.1, &output.1))
+    }
+    fn write(o: &Self::T, out: &mut dyn FstSink) {
+        A::write(&o.0, out);
+        B::write(&o.1, out);
+    }
+    fn read(r: &mut ReverseReader) -> Result<Self::T> {
+        let a = A::read(r)?;
+        let b = B::read(r)?;
+        Ok((a, b))
+    }
 }
 
 // ---------------- the reused buffers ----------------
@@ -97,17 +220,7 @@ struct Scratch {
     pos: usize,
 }
 
-impl Scratch {
-    fn new() -> Self {
-        Self { bytes: vec![0; 1 << 8], pos: 0 }
-    }
-
-    fn ensure(&mut self, len: usize) {
-        if self.bytes.len() < len {
-            self.bytes.resize(len, 0);
-        }
-    }
-
+impl FstSink for Scratch {
     fn write_u8(&mut self, b: u8) {
         self.ensure(self.pos + 1);
         self.bytes[self.pos] = b;
@@ -122,21 +235,17 @@ impl Scratch {
         self.bytes[self.pos..self.pos + b.len()].copy_from_slice(b);
         self.pos += b.len();
     }
+}
 
-    fn write_vint(&mut self, mut v: u32) {
-        while v & !0x7F != 0 {
-            self.write_u8(((v & 0x7F) | 0x80) as u8);
-            v >>= 7;
-        }
-        self.write_u8(v as u8);
+impl Scratch {
+    fn new() -> Self {
+        Self { bytes: vec![0; 1 << 8], pos: 0 }
     }
 
-    fn write_vlong(&mut self, mut v: u64) {
-        while v & !0x7F != 0 {
-            self.write_u8(((v & 0x7F) | 0x80) as u8);
-            v >>= 7;
+    fn ensure(&mut self, len: usize) {
+        if self.bytes.len() < len {
+            self.bytes.resize(len, 0);
         }
-        self.write_u8(v as u8);
     }
 
     fn set_position(&mut self, new_len: usize) {
@@ -186,39 +295,47 @@ impl FixedLengthArcsBuffer {
 
 // ---------------- the compiler ----------------
 
-struct Arc {
+struct Arc<T> {
     label: i32,
     /// the compiled target node; None while it is the next frontier node
     target: Option<i64>,
     is_final: bool,
-    output: Vec<u8>,
-    next_final_output: Vec<u8>,
+    output: T,
+    next_final_output: T,
 }
 
-struct UnCompiledNode {
-    arcs: Vec<Arc>,
-    output: Vec<u8>,
+struct UnCompiledNode<O: Outputs> {
+    arcs: Vec<Arc<O::T>>,
+    output: O::T,
     is_final: bool,
     depth: usize,
 }
 
-impl UnCompiledNode {
+impl<O: Outputs> UnCompiledNode<O> {
     fn new(depth: usize) -> Self {
-        Self { arcs: Vec::new(), output: Vec::new(), is_final: false, depth }
+        Self { arcs: Vec::new(), output: O::no_output(), is_final: false, depth }
     }
 
     fn clear(&mut self) {
         self.arcs.clear();
         self.is_final = false;
-        self.output.clear();
+        self.output = O::no_output();
     }
 
     fn add_arc(&mut self, label: i32) {
         debug_assert!(self.arcs.last().map_or(true, |a| label > a.label));
-        self.arcs.push(Arc { label, target: None, is_final: false, output: Vec::new(), next_final_output: Vec::new() });
+        self.arcs.push(Arc { label, target: None, is_final: false, output: O::no_output(), next_final_output: O::no_output() });
     }
 
-    fn replace_last(&mut self, label: i32, target: i64, next_final_output: Vec<u8>, is_final: bool) {
+    /// NodeHash's view of the node: its arcs
+    fn key(&self) -> Vec<(i32, i64, bool, O::T, O::T)> {
+        self.arcs
+            .iter()
+            .map(|a| (a.label, a.target.expect("compiled"), a.is_final, a.output.clone(), a.next_final_output.clone()))
+            .collect()
+    }
+
+    fn replace_last(&mut self, label: i32, target: i64, next_final_output: O::T, is_final: bool) {
         let arc = self.arcs.last_mut().expect("an arc");
         debug_assert_eq!(arc.label, label);
         arc.target = Some(target);
@@ -226,28 +343,44 @@ impl UnCompiledNode {
         arc.is_final = is_final;
     }
 
-    fn set_last_output(&mut self, label: i32, output: Vec<u8>) {
+    fn set_last_output(&mut self, label: i32, output: O::T) {
         let arc = self.arcs.last_mut().expect("an arc");
         debug_assert_eq!(arc.label, label);
         arc.output = output;
     }
 
-    fn prepend_output(&mut self, prefix: &[u8]) {
+    fn prepend_output(&mut self, prefix: &O::T) {
         for arc in &mut self.arcs {
-            arc.output = add(prefix, &arc.output);
+            arc.output = O::add(prefix, &arc.output);
         }
         if self.is_final {
-            self.output = add(prefix, &self.output);
+            self.output = O::add(prefix, &self.output);
         }
     }
 }
 
-/// FSTCompiler over BYTE1 inputs and ByteSequenceOutputs, without suffix
-/// sharing, fixed-length arcs allowed, the default direct-addressing
-/// oversizing factor. Inputs must be added in sorted order, each once.
-pub struct FstCompiler {
+/// NodeHash while it is exact: the frozen nodes by their arcs, and what
+/// Lucene's RAM estimate of its primary table counts.
+struct NodeHash<T> {
+    nodes: std::collections::HashMap<Vec<(i32, i64, bool, T, T)>, i64>,
+    count: i64,
+    copied_bytes: i64,
+    ram_limit_bytes: i64,
+    overflowed: bool,
+}
+
+/// PackedInts.bitsRequired
+fn bits_required(max_value: i64) -> i64 {
+    (64 - (max_value as u64).leading_zeros() as i64).max(1)
+}
+
+/// FSTCompiler over BYTE1 inputs, fixed-length arcs allowed, the default
+/// direct-addressing oversizing factor; suffixes shared or not. Inputs must
+/// be added in sorted order, each once.
+pub struct FstCompiler<O: Outputs = ByteSequenceOutputs> {
     version: i32,
-    frontier: Vec<UnCompiledNode>,
+    frontier: Vec<UnCompiledNode<O>>,
+    dedup: Option<NodeHash<O::T>>,
     last_input: Vec<u8>,
     padding_byte_pending: bool,
     last_frozen_node: i64,
@@ -259,26 +392,42 @@ pub struct FstCompiler {
     /// the FST bytes (the ReadWriteDataOutput)
     data: Vec<u8>,
     num_bytes_written: i64,
-    empty_output: Option<Vec<u8>>,
+    empty_output: Option<O::T>,
 }
 
 /// A compiled FST: its metadata and node bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fst {
-    pub empty_output: Option<Vec<u8>>,
+pub struct Fst<T = Vec<u8>> {
+    pub empty_output: Option<T>,
     pub start_node: i64,
     pub num_bytes: i64,
     pub bytes: Vec<u8>,
 }
 
-impl FstCompiler {
-    /// `version`: FST.VERSION_90 or VERSION_CONTINUOUS_ARCS (the latter
-    /// writes nodes of consecutive labels as continuous arcs).
+impl FstCompiler<ByteSequenceOutputs> {
+    /// Byte-sequence outputs without suffix sharing. `version`:
+    /// FST.VERSION_90 or VERSION_CONTINUOUS_ARCS (the latter writes nodes
+    /// of consecutive labels as continuous arcs).
     pub fn new(version: i32) -> Self {
+        Self::with_outputs(version, None)
+    }
+}
+
+impl<O: Outputs> FstCompiler<O> {
+    /// `suffix_ram_limit_mb`: FSTCompiler.Builder.suffixRAMLimitMB, None
+    /// for 0 (no suffix sharing); the builder's default is 32.
+    pub fn with_outputs(version: i32, suffix_ram_limit_mb: Option<f64>) -> Self {
         assert!((VERSION_90..=VERSION_CURRENT).contains(&version), "FST version {version}");
         Self {
             version,
             frontier: (0..10).map(UnCompiledNode::new).collect(),
+            dedup: suffix_ram_limit_mb.map(|mb| NodeHash {
+                nodes: std::collections::HashMap::new(),
+                count: 0,
+                copied_bytes: 0,
+                ram_limit_bytes: (mb * 1024.0 * 1024.0) as i64,
+                overflowed: false,
+            }),
             last_input: Vec::new(),
             padding_byte_pending: true,
             last_frozen_node: 0,
@@ -294,9 +443,26 @@ impl FstCompiler {
         }
     }
 
+    /// Whether suffix sharing stopped being exact (NodeHash past half its
+    /// RAM limit): what the compiler built is then not what Lucene builds.
+    pub fn suffix_table_overflowed(&self) -> bool {
+        self.dedup.as_ref().is_some_and(|d| d.overflowed)
+    }
+
     fn compile_node(&mut self, idx: usize) -> i64 {
         let bytes_pos_start = self.num_bytes_written;
-        let node = self.add_node(idx);
+        let node = if self.dedup.is_some() {
+            if self.frontier[idx].arcs.is_empty() {
+                // an end node: no bytes, yet the last frozen node
+                let node = self.add_node(idx);
+                self.last_frozen_node = node;
+                node
+            } else {
+                self.dedup_add(idx)
+            }
+        } else {
+            self.add_node(idx)
+        };
         if self.num_bytes_written != bytes_pos_start {
             self.last_frozen_node = node;
         }
@@ -304,7 +470,28 @@ impl FstCompiler {
         node
     }
 
-    fn should_expand_node_with_fixed_length_arcs(node: &UnCompiledNode) -> bool {
+    /// NodeHash.add: an equal frozen node, or the node written now.
+    fn dedup_add(&mut self, idx: usize) -> i64 {
+        let key = self.frontier[idx].key();
+        if let Some(&address) = self.dedup.as_ref().expect("dedup").nodes.get(&key) {
+            return address;
+        }
+        let address = self.add_node(idx);
+        let node_len = self.scratch.pos as i64;
+        let d = self.dedup.as_mut().expect("dedup");
+        d.nodes.insert(key, address);
+        d.count += 1;
+        d.copied_bytes += node_len;
+        let ram_bytes_used = d.count * 2 * bits_required(address) / 8
+            + d.count * 2 * bits_required(d.copied_bytes) / 8
+            + d.copied_bytes;
+        if ram_bytes_used >= d.ram_limit_bytes / 2 {
+            d.overflowed = true;
+        }
+        address
+    }
+
+    fn should_expand_node_with_fixed_length_arcs(node: &UnCompiledNode<O>) -> bool {
         (node.depth <= FIXED_LENGTH_ARC_SHALLOW_DEPTH && node.arcs.len() >= FIXED_LENGTH_ARC_SHALLOW_NUM_ARCS)
             || node.arcs.len() >= FIXED_LENGTH_ARC_DEEP_NUM_ARCS
     }
@@ -318,7 +505,7 @@ impl FstCompiler {
         address
     }
 
-    fn write_node(&mut self, node_in: &UnCompiledNode) -> i64 {
+    fn write_node(&mut self, node_in: &UnCompiledNode<O>) -> i64 {
         let num_arcs = node_in.arcs.len();
         if num_arcs == 0 {
             return if node_in.is_final { FINAL_END_NODE } else { NON_FINAL_END_NODE };
@@ -343,19 +530,20 @@ impl FstCompiler {
             if self.last_frozen_node == target && !do_fixed_length_arcs {
                 flags += BIT_TARGET_NEXT;
             }
+            let no_output = O::no_output();
             if arc.is_final {
                 flags += BIT_FINAL_ARC;
-                if !arc.next_final_output.is_empty() {
+                if arc.next_final_output != no_output {
                     flags += BIT_ARC_HAS_FINAL_OUTPUT;
                 }
             } else {
-                debug_assert!(arc.next_final_output.is_empty());
+                debug_assert!(arc.next_final_output == no_output);
             }
             let target_has_arcs = target > 0;
             if !target_has_arcs {
                 flags += BIT_STOP_NODE;
             }
-            if !arc.output.is_empty() {
+            if arc.output != no_output {
                 flags += BIT_ARC_HAS_OUTPUT;
             }
             self.scratch.write_u8(flags);
@@ -363,11 +551,11 @@ impl FstCompiler {
             // INPUT_TYPE.BYTE1
             self.scratch.write_u8(arc.label as u8);
             let num_label_bytes = self.scratch.pos - label_start;
-            if !arc.output.is_empty() {
-                write_output(&arc.output, &mut self.scratch);
+            if arc.output != no_output {
+                O::write(&arc.output, &mut self.scratch);
             }
-            if !arc.next_final_output.is_empty() {
-                write_output(&arc.next_final_output, &mut self.scratch);
+            if arc.next_final_output != no_output {
+                O::write(&arc.next_final_output, &mut self.scratch);
             }
             if target_has_arcs && flags & BIT_TARGET_NEXT == 0 {
                 self.scratch.write_vlong(target as u64);
@@ -467,7 +655,7 @@ impl FstCompiler {
 
     fn write_node_for_direct_addressing_or_continuous(
         &mut self,
-        node_in: &UnCompiledNode,
+        node_in: &UnCompiledNode<O>,
         max_bytes_per_arc_without_label: usize,
         label_range: usize,
         continuous: bool,
@@ -520,7 +708,7 @@ impl FstCompiler {
         self.scratch.write_bytes(&arcs);
     }
 
-    fn write_presence_bits(&mut self, node_in: &UnCompiledNode) {
+    fn write_presence_bits(&mut self, node_in: &UnCompiledNode<O>) {
         // the first arc is always present
         let mut presence_bits: u8 = 1;
         let mut presence_index = 0i32;
@@ -553,8 +741,8 @@ impl FstCompiler {
     }
 
     /// FSTCompiler.add: inputs in sorted order, each once.
-    pub fn add(&mut self, input: &[u8], output: &[u8]) {
-        let mut output = output.to_vec();
+    pub fn add(&mut self, input: &[u8], output: &O::T) {
+        let mut output = output.clone();
         debug_assert!(self.last_input.is_empty() || input >= self.last_input.as_slice(), "inputs out of order");
         if input.is_empty() {
             // the empty input: a final root, its output kept apart
@@ -577,24 +765,24 @@ impl FstCompiler {
             self.frontier[idx - 1].add_arc(input[idx - 1] as i32);
         }
         let same_input = self.last_input.len() == input.len() && prefix_len_plus1 == input.len() + 1;
-        assert!(!same_input, "ByteSequenceOutputs cannot merge the outputs of an input added twice");
+        assert!(!same_input, "the outputs of an input added twice cannot be merged");
         let last = input.len();
         self.frontier[last].is_final = true;
-        self.frontier[last].output = Vec::new();
+        self.frontier[last].output = O::no_output();
         // push conflicting outputs forward, only as far as needed
         for idx in 1..prefix_len_plus1 {
             let label = input[idx - 1] as i32;
             let last_output = self.frontier[idx - 1].arcs.last().expect("an arc").output.clone();
-            let common_output_prefix = if !last_output.is_empty() {
-                let common_prefix = common(&output, &last_output);
-                let word_suffix = subtract(&last_output, &common_prefix);
+            let common_output_prefix = if last_output != O::no_output() {
+                let common_prefix = O::common(&output, &last_output);
+                let word_suffix = O::subtract(&last_output, &common_prefix);
                 self.frontier[idx - 1].set_last_output(label, common_prefix.clone());
                 self.frontier[idx].prepend_output(&word_suffix);
                 common_prefix
             } else {
-                Vec::new()
+                O::no_output()
             };
-            output = subtract(&output, &common_output_prefix);
+            output = O::subtract(&output, &common_output_prefix);
         }
         let label = input[prefix_len_plus1 - 1] as i32;
         self.frontier[prefix_len_plus1 - 1].set_last_output(label, output);
@@ -602,7 +790,7 @@ impl FstCompiler {
     }
 
     /// FSTCompiler.compile: None for an FST that accepts nothing.
-    pub fn compile(mut self) -> Option<Fst> {
+    pub fn compile(mut self) -> Option<Fst<O::T>> {
         self.freeze_tail(0);
         if self.frontier[0].arcs.is_empty() {
             self.empty_output.as_ref()?;
@@ -616,18 +804,17 @@ impl FstCompiler {
     }
 }
 
-impl Fst {
+impl<T> Fst<T> {
     /// FST.save: the metadata to `meta_out` (FSTMetadata.save, whose
     /// header always names VERSION_CURRENT), the node bytes to `out`.
-    pub fn save(&self, meta_out: &mut Output, out: &mut Output) {
+    pub fn save<O: Outputs<T = T>>(&self, meta_out: &mut Output, out: &mut Output) {
         meta_out.write_header(FILE_FORMAT_NAME, VERSION_CURRENT);
         match &self.empty_output {
             Some(empty) => {
                 meta_out.write_u8(1);
-                // the empty-string output, reversed
+                // the empty-string output (writeFinalOutput), reversed
                 let mut ros = Output::new();
-                ros.write_vint(empty.len() as u32);
-                ros.write_bytes(empty);
+                O::write(empty, &mut ros);
                 let mut bytes = ros.buf;
                 bytes.reverse();
                 meta_out.write_vint(bytes.len() as u32);
@@ -641,32 +828,46 @@ impl Fst {
         meta_out.write_vlong(self.num_bytes as u64);
         out.write_bytes(&self.bytes);
     }
+
+    /// FST.save(out, out), as the completion dictionary stores it: the
+    /// metadata, then the node bytes, in one output.
+    pub fn save_to<O: Outputs<T = T>>(&self, out: &mut Output) {
+        let mut meta = Output::new();
+        let mut data = Output::new();
+        self.save::<O>(&mut meta, &mut data);
+        out.write_bytes(&meta.buf);
+        out.write_bytes(&data.buf);
+    }
 }
 
 // ---------------- reading ----------------
 
 /// FST.FSTMetadata as FST.readMetadata reads it (BYTE1 inputs only).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FstMetadata {
+pub struct FstMetadata<T = Vec<u8>> {
     pub version: i32,
-    pub empty_output: Option<Vec<u8>>,
+    pub empty_output: Option<T>,
     pub start_node: i64,
     pub num_bytes: i64,
 }
 
 /// FST.readMetadata over ByteSequenceOutputs.
 pub fn read_metadata(input: &mut ByteSliceInput) -> Result<FstMetadata> {
+    read_metadata_with::<ByteSequenceOutputs>(input)
+}
+
+/// FST.readMetadata
+pub fn read_metadata_with<O: Outputs>(input: &mut ByteSliceInput) -> Result<FstMetadata<O::T>> {
     let version = crate::codec_util::check_header(input, FILE_FORMAT_NAME, VERSION_START, VERSION_CURRENT)?;
     let empty_output = if input.read_u8()? == 1 {
         let num_bytes = input.read_vint()? as usize;
         let stored = input.read_bytes(num_bytes)?;
         if num_bytes == 0 {
-            Some(Vec::new())
+            Some(O::no_output())
         } else {
             // written reversed: read backwards from its end
             let mut reader = ReverseReader { data: stored, pos: num_bytes as i64 - 1 };
-            let len = reader.read_vint()? as usize;
-            Some(reader.read_bytes(len)?)
+            Some(O::read(&mut reader)?)
         }
     } else {
         None
@@ -681,13 +882,13 @@ pub fn read_metadata(input: &mut ByteSliceInput) -> Result<FstMetadata> {
 }
 
 /// FST.BytesReader over the node bytes: reads backwards.
-struct ReverseReader<'a> {
+pub struct ReverseReader<'a> {
     data: &'a [u8],
     pos: i64,
 }
 
 impl ReverseReader<'_> {
-    fn read_u8(&mut self) -> Result<u8> {
+    pub fn read_u8(&mut self) -> Result<u8> {
         let b = usize::try_from(self.pos)
             .ok()
             .and_then(|p| self.data.get(p))
@@ -697,7 +898,7 @@ impl ReverseReader<'_> {
         Ok(b)
     }
 
-    fn read_vint(&mut self) -> Result<i32> {
+    pub fn read_vint(&mut self) -> Result<i32> {
         let mut v = 0u32;
         for shift in (0..35).step_by(7) {
             let b = self.read_u8()?;
@@ -709,7 +910,7 @@ impl ReverseReader<'_> {
         Err(CorruptIndex::msg(0, "FST vint too long"))
     }
 
-    fn read_vlong(&mut self) -> Result<i64> {
+    pub fn read_vlong(&mut self) -> Result<i64> {
         let mut v = 0u64;
         for shift in (0..63).step_by(7) {
             let b = self.read_u8()?;
@@ -721,29 +922,34 @@ impl ReverseReader<'_> {
         Err(CorruptIndex::msg(0, "FST vlong too long"))
     }
 
-    fn read_bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+    pub fn read_bytes(&mut self, n: usize) -> Result<Vec<u8>> {
         (0..n).map(|_| self.read_u8()).collect()
-    }
-
-    fn read_output(&mut self) -> Result<Vec<u8>> {
-        let len = self.read_vint()? as usize;
-        self.read_bytes(len)
     }
 }
 
-struct ReadArc {
-    label: u8,
-    flags: u8,
-    output: Vec<u8>,
-    next_final_output: Vec<u8>,
-    target: i64,
+/// An arc as FST.readArc reads it.
+#[derive(Debug, Clone)]
+pub struct ReadArc<T> {
+    pub label: u8,
+    pub flags: u8,
+    pub output: T,
+    pub next_final_output: T,
+    /// the target node: > 0 a node with arcs, FINAL_END_NODE (-1) or
+    /// NON_FINAL_END_NODE (0) none
+    pub target: i64,
+}
+
+impl<T> ReadArc<T> {
+    pub fn is_final(&self) -> bool {
+        self.flags & BIT_FINAL_ARC != 0
+    }
 }
 
 /// FST.readArc after the flags (and the label, for linear and
 /// binary-search nodes).
-fn read_arc_rest(r: &mut ReverseReader, flags: u8, label: u8) -> Result<(ReadArc, bool)> {
-    let output = if flags & BIT_ARC_HAS_OUTPUT != 0 { r.read_output()? } else { Vec::new() };
-    let next_final_output = if flags & BIT_ARC_HAS_FINAL_OUTPUT != 0 { r.read_output()? } else { Vec::new() };
+fn read_arc_rest<O: Outputs>(r: &mut ReverseReader, flags: u8, label: u8) -> Result<(ReadArc<O::T>, bool)> {
+    let output = if flags & BIT_ARC_HAS_OUTPUT != 0 { O::read(r)? } else { O::no_output() };
+    let next_final_output = if flags & BIT_ARC_HAS_FINAL_OUTPUT != 0 { O::read(r)? } else { O::no_output() };
     let mut target_next = false;
     let target = if flags & BIT_STOP_NODE != 0 {
         if flags & BIT_FINAL_ARC != 0 {
@@ -763,7 +969,7 @@ fn read_arc_rest(r: &mut ReverseReader, flags: u8, label: u8) -> Result<(ReadArc
 
 /// The arcs of the node at `address`, in label order (FST.readFirstRealTargetArc
 /// and readNextRealArc over the four node layouts).
-fn read_node(data: &[u8], address: i64) -> Result<Vec<ReadArc>> {
+pub fn read_node<O: Outputs>(data: &[u8], address: i64) -> Result<Vec<ReadArc<O::T>>> {
     let mut r = ReverseReader { data, pos: address };
     let node_flags = r.read_u8()?;
     let mut arcs = Vec::new();
@@ -796,7 +1002,7 @@ fn read_node(data: &[u8], address: i64) -> Result<Vec<ReadArc>> {
                 } else {
                     first_label.wrapping_add(range_index as u8)
                 };
-                let (arc, target_next) = read_arc_rest(&mut a, flags, label)?;
+                let (arc, target_next) = read_arc_rest::<O>(&mut a, flags, label)?;
                 if target_next {
                     return Err(CorruptIndex::msg(0, "a fixed-length arc pointing to the next node"));
                 }
@@ -809,7 +1015,7 @@ fn read_node(data: &[u8], address: i64) -> Result<Vec<ReadArc>> {
             loop {
                 let flags = r.read_u8()?;
                 let label = r.read_u8()?;
-                let (arc, target_next) = read_arc_rest(&mut r, flags, label)?;
+                let (arc, target_next) = read_arc_rest::<O>(&mut r, flags, label)?;
                 if target_next {
                     pending_next.push(arcs.len());
                 }
@@ -829,26 +1035,31 @@ fn read_node(data: &[u8], address: i64) -> Result<Vec<ReadArc>> {
 
 /// Every (input, output) pair of an FST, in input order (BytesRefFSTEnum).
 pub fn entries(meta: &FstMetadata, data: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    entries_with::<ByteSequenceOutputs>(meta, data)
+}
+
+/// Every (input, output) pair of an FST, in input order.
+pub fn entries_with<O: Outputs>(meta: &FstMetadata<O::T>, data: &[u8]) -> Result<Vec<(Vec<u8>, O::T)>> {
     let mut out = Vec::new();
     if let Some(empty) = &meta.empty_output {
         out.push((Vec::new(), empty.clone()));
     }
     if meta.start_node > 0 {
         let mut prefix = Vec::new();
-        collect(data, meta.start_node, &mut prefix, &[], &mut out)?;
+        collect::<O>(data, meta.start_node, &mut prefix, &O::no_output(), &mut out)?;
     }
     Ok(out)
 }
 
-fn collect(data: &[u8], node: i64, prefix: &mut Vec<u8>, acc: &[u8], out: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<()> {
-    for arc in read_node(data, node)? {
+fn collect<O: Outputs>(data: &[u8], node: i64, prefix: &mut Vec<u8>, acc: &O::T, out: &mut Vec<(Vec<u8>, O::T)>) -> Result<()> {
+    for arc in read_node::<O>(data, node)? {
         prefix.push(arc.label);
-        let output = add(acc, &arc.output);
+        let output = O::add(acc, &arc.output);
         if arc.flags & BIT_FINAL_ARC != 0 {
-            out.push((prefix.clone(), add(&output, &arc.next_final_output)));
+            out.push((prefix.clone(), O::add(&output, &arc.next_final_output)));
         }
         if arc.target > 0 {
-            collect(data, arc.target, prefix, &output, out)?;
+            collect::<O>(data, arc.target, prefix, &output, out)?;
         }
         prefix.pop();
     }
@@ -862,7 +1073,7 @@ mod tests {
     fn build(version: i32, pairs: &[(&[u8], &[u8])]) -> Fst {
         let mut c = FstCompiler::new(version);
         for (i, o) in pairs {
-            c.add(i, o);
+            c.add(i, &o.to_vec());
         }
         c.compile().expect("non-empty")
     }
@@ -870,7 +1081,7 @@ mod tests {
     fn round_trip(fst: &Fst) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut meta = Output::new();
         let mut data = Output::new();
-        fst.save(&mut meta, &mut data);
+        fst.save::<ByteSequenceOutputs>(&mut meta, &mut data);
         let m = read_metadata(&mut ByteSliceInput::new(&meta.buf)).unwrap();
         assert_eq!(m.start_node, fst.start_node);
         assert_eq!(m.num_bytes as usize, data.buf.len());
@@ -946,5 +1157,45 @@ mod tests {
         };
         assert_eq!(node_flags(VERSION_CURRENT), ARCS_FOR_CONTINUOUS);
         assert_ne!(node_flags(VERSION_90), ARCS_FOR_CONTINUOUS);
+    }
+
+    type WeightPayload = PairOutputs<PositiveIntOutputs, ByteSequenceOutputs>;
+
+    #[test]
+    fn shared_suffixes_and_pair_outputs_round_trip() {
+        let mut pairs: Vec<(Vec<u8>, (i64, Vec<u8>))> = Vec::new();
+        for (i, w) in ["abc", "abd", "xbc", "xbd", "ybc", "ybd"].iter().enumerate() {
+            let mut input = w.as_bytes().to_vec();
+            input.extend_from_slice(&[0, 0]);
+            pairs.push((input, (100 - i as i64, vec![b'p', i as u8])));
+        }
+        let mut shared = FstCompiler::<WeightPayload>::with_outputs(VERSION_CURRENT, Some(32.0));
+        let mut plain = FstCompiler::<WeightPayload>::with_outputs(VERSION_CURRENT, None);
+        for (i, o) in &pairs {
+            shared.add(i, o);
+            plain.add(i, o);
+        }
+        assert!(!shared.suffix_table_overflowed());
+        let shared = shared.compile().unwrap();
+        let plain = plain.compile().unwrap();
+        assert!(shared.bytes.len() < plain.bytes.len());
+        let mut out = Output::new();
+        shared.save_to::<WeightPayload>(&mut out);
+        let mut input = ByteSliceInput::new(&out.buf);
+        let meta = read_metadata_with::<WeightPayload>(&mut input).unwrap();
+        let data = &out.buf[input.position()..];
+        assert_eq!(meta.num_bytes as usize, data.len());
+        assert_eq!(entries_with::<WeightPayload>(&meta, data).unwrap(), pairs);
+    }
+
+    #[test]
+    fn an_arc_to_a_shared_end_node_compiled_last_targets_the_next_node() {
+        // with suffix sharing, compiling an end node makes it the last
+        // frozen node: the arc to it is written with BIT_TARGET_NEXT too
+        let mut c = FstCompiler::<ByteSequenceOutputs>::with_outputs(VERSION_CURRENT, Some(32.0));
+        c.add(b"a", &b"o".to_vec());
+        let fst = c.compile().unwrap();
+        let flags = BIT_LAST_ARC + BIT_FINAL_ARC + BIT_TARGET_NEXT + BIT_STOP_NODE + BIT_ARC_HAS_OUTPUT;
+        assert_eq!(fst.bytes, vec![0, b'o', 1, b'a', flags]);
     }
 }

@@ -284,11 +284,12 @@ pub fn merge(
     let mut merged: Vec<FieldInfo> = Vec::new();
     for input in inputs.iter() {
         for fi in &input.seg.fields {
-            if fi.store_payloads {
-                return Err(not_supported(format!("merging the payloads of field [{}]", fi.name)));
-            }
-            match merged.iter().find(|m| m.name == fi.name) {
-                Some(m) => verify_same_schema(m, fi)?,
+            match merged.iter_mut().find(|m| m.name == fi.name) {
+                Some(m) => {
+                    verify_same_schema(m, fi)?;
+                    // FieldInfo.setStorePayloads: any input's payloads
+                    m.store_payloads |= fi.store_payloads;
+                }
                 None => {
                     let mut fi = fi.clone();
                     fi.number = numbers.add_or_get(&fi.name, fi.number);
@@ -306,6 +307,7 @@ pub fn merge(
         fd.index_options = index_options(fi.index_options, &fi.name)?;
         fd.omit_norms = fi.omit_norms;
         fd.store_term_vector = fi.store_term_vector;
+        fd.store_payloads = fi.store_payloads;
         fd.soft_deletes = fi.soft_deletes;
         fd.parent_field = fi.parent_field;
         fd.dv_kind = dv_kind(fi.doc_values);
@@ -646,7 +648,7 @@ fn merge_field(
         }
         let norms = input.seg.norms(name)?;
         if fd.index_options != IndexOptions::None {
-            if let Some(terms) = input.seg.all_postings(name)? {
+            if let Some(terms) = input.seg.all_postings_full(name)? {
                 in_postings = true;
                 let mut norm_of = vec![1i64; map.len()];
                 for (d, v) in norms.iter().flatten() {
@@ -656,14 +658,8 @@ fn merge_field(
                 for (term, plist) in terms {
                     let kept: Vec<Posting> = plist
                         .into_iter()
-                        .filter(|(d, ..)| map[*d as usize] >= 0 && filter.is_none_or(|l| l[*d as usize]))
-                        .map(|(d, freq, positions, offsets)| Posting {
-                            doc: map[d as usize],
-                            freq,
-                            positions,
-                            offsets,
-                            norm: norm_of[d as usize],
-                        })
+                        .filter(|p| map[p.doc as usize] >= 0 && filter.is_none_or(|l| l[p.doc as usize]))
+                        .map(|p| Posting { doc: map[p.doc as usize], norm: norm_of[p.doc as usize], ..p })
                         .collect();
                     if !kept.is_empty() {
                         postings.entry(term).or_default().extend(kept);

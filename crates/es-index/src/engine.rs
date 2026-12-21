@@ -466,10 +466,11 @@ fn field_context(mapping: &Mapping, name: &str) -> es_codec::tsdb_pipeline::Fiel
         _ => None,
     };
     match &f.kind {
-        LeafKind::Number { .. } => FieldContext { data_type: Some(DataType::Long), metric_role },
-        LeafKind::FloatingPoint { ty: FloatType::Double, .. } => FieldContext { data_type: Some(DataType::Double), metric_role },
-        LeafKind::FloatingPoint { .. } => FieldContext { data_type: Some(DataType::Float), metric_role },
-        LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None },
+        LeafKind::Number { .. } => FieldContext { data_type: Some(DataType::Long), metric_role, completion: false },
+        LeafKind::FloatingPoint { ty: FloatType::Double, .. } => FieldContext { data_type: Some(DataType::Double), metric_role, completion: false },
+        LeafKind::FloatingPoint { .. } => FieldContext { data_type: Some(DataType::Float), metric_role, completion: false },
+        LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None, completion: false },
+        LeafKind::Completion(_) => FieldContext { completion: true, ..FieldContext::default() },
         _ => FieldContext::default(),
     }
 }

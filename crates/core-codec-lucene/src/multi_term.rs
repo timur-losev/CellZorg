@@ -914,6 +914,7 @@ mod index_tests {
                                     position_increment: 1,
                                     start_offset: offset,
                                     end_offset: offset + t.len(),
+                                    payload: None,
                                 };
                                 offset += t.len() + 1;
                                 tok

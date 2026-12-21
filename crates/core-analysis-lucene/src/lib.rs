@@ -15,6 +15,7 @@
 
 mod ascii_folding_table;
 pub mod chain;
+pub mod concatenate_graph;
 pub mod core;
 pub mod en;
 pub mod graph;

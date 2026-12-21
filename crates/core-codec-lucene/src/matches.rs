@@ -621,7 +621,7 @@ mod tests {
         let tokens = text
             .split(' ')
             .map(|t| {
-                let tok = InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: offset, end_offset: offset + t.len() };
+                let tok = InvertToken { term: t.as_bytes().to_vec(), position_increment: 1, start_offset: offset, end_offset: offset + t.len(), payload: None };
                 offset += t.len() + 1;
                 tok
             })
