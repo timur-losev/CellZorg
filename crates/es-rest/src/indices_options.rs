@@ -107,37 +107,55 @@ impl IndicesOptions {
 
     /// IndicesOptions.fromRequest(request, defaults) -> fromParameters.
     pub fn from_request(req: &RestRequest, defaults: IndicesOptions) -> Result<IndicesOptions, EsException> {
-        let expand_wildcards = req.param("expand_wildcards");
+        let expand_wildcards = req.param("expand_wildcards").map(|v| split_string_by_comma(&v));
         let ignore_unavailable = req.param("ignore_unavailable");
         let allow_no_indices = req.param("allow_no_indices");
         let ignore_throttled = req.param("ignore_throttled");
+        Self::from_parameters(
+            expand_wildcards.as_deref(),
+            ignore_unavailable.as_deref(),
+            allow_no_indices.as_deref(),
+            ignore_throttled.as_deref(),
+            defaults,
+        )
+    }
+
+    /// IndicesOptions.fromParameters: the given values over `defaults`
+    /// (the wildcard states as nodeStringArrayValue reads them, the flags
+    /// as their text).
+    pub fn from_parameters(
+        expand_wildcards: Option<&[String]>,
+        ignore_unavailable: Option<&str>,
+        allow_no_indices: Option<&str>,
+        ignore_throttled: Option<&str>,
+        defaults: IndicesOptions,
+    ) -> Result<IndicesOptions, EsException> {
         if expand_wildcards.is_none() && ignore_unavailable.is_none() && allow_no_indices.is_none() && ignore_throttled.is_none() {
             return Ok(defaults);
         }
         let mut out = defaults;
         // WildcardOptions.parseParameters
-        if let Some(states) = &expand_wildcards {
+        if let Some(states) = expand_wildcards {
             out.expand_states(states)?;
         }
-        if let Some(v) = &allow_no_indices {
+        if let Some(v) = allow_no_indices {
             out.allow_no_indices = node_boolean_value(v, "allow_no_indices")?;
         }
         // GatekeeperOptions.parseParameter
-        if let Some(v) = &ignore_throttled {
+        if let Some(v) = ignore_throttled {
             out.ignore_throttled = node_boolean_value(v, "ignore_throttled")?;
         }
         // ConcreteTargetOptions.fromParameter
-        if let Some(v) = &ignore_unavailable {
+        if let Some(v) = ignore_unavailable {
             out.ignore_unavailable = node_boolean_value(v, "ignore_unavailable")?;
         }
         Ok(out)
     }
 
-    /// WildcardOptions.Builder.matchNone + expandStates over
-    /// nodeStringArrayValue (a comma-separated string).
-    fn expand_states(&mut self, value: &str) -> Result<(), EsException> {
+    /// WildcardOptions.Builder.matchNone + expandStates.
+    fn expand_states(&mut self, states: &[String]) -> Result<(), EsException> {
         self.match_none();
-        for state in split_string_by_comma(value) {
+        for state in states {
             match state.as_str() {
                 "open" => self.match_open = true,
                 "closed" => self.match_closed = true,

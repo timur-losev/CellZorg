@@ -282,7 +282,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery", "indices.reload_search_analyzers",
+    "cat.recovery", "indices.reload_search_analyzers", "msearch",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -778,6 +778,11 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("search", Box::new(|r| self.search_or_count(r, true)))
             }
+            ("GET" | "POST", ["_msearch"]) => ("msearch", Box::new(|r| self.msearch(r))),
+            ("GET" | "POST", [index, "_msearch"]) => {
+                bind(r, &[("index", index)]);
+                ("msearch", Box::new(|r| self.msearch(r)))
+            }
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {
                 bind(r, &[("index", index)]);
@@ -934,7 +939,8 @@ impl Node {
         let r: &RestRequest = r;
         // RestController.dispatchRequest: a body needs a Content-Type the
         // handler takes (RestHandler.mediaTypesValid: an XContent type;
-        // RestBulkAction: one with a bulk separator); browser-safelisted
+        // RestBulkAction, RestMultiSearchAction: one with a bulk
+        // separator); browser-safelisted
         // types are refused as a CSRF safeguard (no handler cz serves opts
         // in to form-encoded bodies)
         if r.has_content() {
@@ -943,7 +949,8 @@ impl Node {
                 .content_type
                 .as_ref()
                 .is_some_and(|p| SAFELISTED_MEDIA_TYPES.contains(&p.media_type_without_parameters().as_str()));
-            let valid = r.media.xcontent_type.is_some_and(|t| api != "bulk" || t.supports_delimited_bulk_requests());
+            let delimited = api == "bulk" || api == "msearch";
+            let valid = r.media.xcontent_type.is_some_and(|t| !delimited || t.supports_delimited_bulk_requests());
             if safelisted || !valid {
                 return Ok(content_type_not_supported(r));
             }

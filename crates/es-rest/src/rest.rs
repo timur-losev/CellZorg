@@ -230,6 +230,28 @@ impl RestRequest {
         })
     }
 
+    /// One request of a multi-request body (an `_msearch` item) as the
+    /// handler of single requests reads it: the parameters the item's
+    /// header and the outer request give, and the item's body. It shares
+    /// the outer request's method and path; its parameters are its own, so
+    /// reading them consumes nothing of the outer request's.
+    pub(crate) fn item(&self, params: BTreeMap<String, String>, body: Vec<u8>) -> RestRequest {
+        RestRequest {
+            method: self.method.clone(),
+            path: self.path.clone(),
+            segments: self.segments.clone(),
+            params,
+            consumed: RefCell::new(BTreeSet::new()),
+            headers: Vec::new(),
+            body,
+            content_consumed: Cell::new(false),
+            media: RequestMediaTypes::default(),
+            bad_request: None,
+            close_connection: false,
+            origin: self.origin,
+        }
+    }
+
     /// A request a node service sends itself on behalf of `origin`
     /// (OriginSettingClient): a JSON body, if any, the URI's query
     /// parameters, read as a channel reads them, and the path parameters

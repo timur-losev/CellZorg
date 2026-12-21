@@ -65,6 +65,7 @@ pub mod legacy_templates;
 pub mod local_node;
 pub mod match_query;
 pub mod media_type;
+pub mod msearch;
 pub mod multi_get;
 pub mod multi_term;
 pub mod nested_helper;

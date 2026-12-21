@@ -1,0 +1,879 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ms1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-msc",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ms1",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ms2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ms3",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.hidden": true
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-msc",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"0\"}}\n{\"k\": \"alpha\", \"n\": 0, \"t\": \"w alpha\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"1\"}}\n{\"k\": \"beta\", \"n\": 1, \"t\": \"w beta\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"2\"}}\n{\"k\": \"gamma\", \"n\": 2, \"t\": \"w gamma\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"3\"}}\n{\"k\": \"delta\", \"n\": 3, \"t\": \"w delta\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"4\"}}\n{\"k\": \"alpha\", \"n\": 4, \"t\": \"w alpha\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"5\"}}\n{\"k\": \"beta\", \"n\": 5, \"t\": \"w beta\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"6\"}}\n{\"k\": \"gamma\", \"n\": 6, \"t\": \"w gamma\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"7\"}}\n{\"k\": \"delta\", \"n\": 7, \"t\": \"w delta\"}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"0\"}}\n{\"k\": \"alpha\", \"n\": 0}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"1\"}}\n{\"k\": \"beta\", \"n\": 10}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"2\"}}\n{\"k\": \"gamma\", \"n\": 20}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"3\"}}\n{\"k\": \"alpha\", \"n\": 30}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"4\"}}\n{\"k\": \"beta\", \"n\": 40}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ms3\", \"_id\": \"h1\"}}\n{\"k\": \"hidden\", \"n\": 1}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-msc\", \"_id\": \"c1\"}}\n{\"k\": \"closed\", \"n\": 1}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-msc/_close",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"term\": {\"k\": \"alpha\"}}, \"sort\": [{\"n\": \"asc\"}]}\n{\"index\": \"zz-ms2\"}\n{\"size\": 2, \"sort\": [{\"n\": \"asc\"}]}\n"
+ },
+ {
+  "method": "GET",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 1, \"sort\": [{\"n\": \"asc\"}]}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "{}\n{\"size\": 2, \"sort\": [{\"n\": \"asc\"}]}\n{\"index\": \"zz-ms2\"}\n{\"size\": 1, \"sort\": [{\"n\": \"asc\"}]}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1,zz-ms2/_msearch",
+  "raw": "{}\n{\"size\": 0, \"aggs\": {\"k\": {\"terms\": {\"field\": \"k\"}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "\n{\"query\": {\"match\": {\"t\": \"beta\"}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "{}\n{}\n{}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "{\"indices\": [\"zz-ms2\"]}\n{\"size\": 0}\n{\"index\": \"zz-ms1,zz-ms2\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "{\"index\": []}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms*\"}\n{\"size\": 0}\n{\"index\": \"_all\"}\n{\"size\": 0}\n{\"index\": \"zz-ms*,-zz-ms2\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"from\": 2, \"size\": 2, \"_source\": [\"k\"], \"sort\": [{\"n\": \"asc\"}]}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0, \"track_total_hits\": 3}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n",
+  "headers": {
+   "content-type": "application/json"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms2\"}\n{\"size\": 1, \"sort\": [{\"n\": \"asc\"}]}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms2\"}\n{\"size\": 0}\n{\"index\": \"zz-ms1\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "\"a\"\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "  \n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "{} \n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ms1/_msearch",
+  "raw": "{}\n{\"size\": 0}  \n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-nope\"}\n{}\n{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": 1}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": [\"zz-ms1\", \"zz-nope\"]}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-msc\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-none*\", \"allow_no_indices\": false}\n{\"size\": 0}\n{\"index\": \"zz-none*\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": [\"zz-ms1\", \"zz-nope\"], \"ignore_unavailable\": true}\n{\"size\": 0}\n{\"index\": \"zz-ms1,zz-nope\", \"ignore_unavailable\": \"true\"}\n{\"size\": 0}\n{\"index\": \"zz-nope\", \"ignore_unavailable\": true}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?ignore_unavailable=true",
+  "raw": "{\"index\": \"zz-ms1,zz-nope\"}\n{\"size\": 0}\n{\"index\": \"zz-ms1,zz-nope\", \"ignore_unavailable\": false}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-msc\", \"ignore_unavailable\": true}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms*\", \"expand_wildcards\": \"all\"}\n{\"size\": 0}\n{\"index\": \"zz-ms*\", \"expand_wildcards\": [\"open\", \"hidden\"]}\n{\"size\": 0}\n{\"index\": \"zz-ms*\", \"expand_wildcards\": \"none\"}\n{\"size\": 0}\n{\"index\": \"zz-ms*\", \"expand_wildcards\": \"none\", \"allow_no_indices\": false}\n{\"size\": 0}\n{\"index\": \"zz-ms*\", \"expand_wildcards\": \"open,closed\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?expand_wildcards=all",
+  "raw": "{\"index\": \"zz-ms*\"}\n{\"size\": 0}\n{\"index\": \"zz-ms*\", \"expand_wildcards\": \"open\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?allow_no_indices=false",
+  "raw": "{\"index\": \"zz-none*\"}\n{\"size\": 0}\n{\"index\": \"zz-none*\", \"allowNoIndices\": true}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms*\", \"expandWildcards\": \"open\", \"ignoreUnavailable\": false}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"expand_wildcards\": null, \"ignore_unavailable\": null}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"search_type\": \"query_then_fetch\"}\n{\"size\": 0}\n{\"index\": \"zz-ms1\", \"searchType\": \"query_then_fetch\"}\n{\"size\": 0}\n{\"index\": \"zz-ms1\", \"search_type\": null}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?search_type=query_then_fetch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"routing\": \"1\"}\n{\"size\": 0}\n{\"index\": \"zz-ms1\", \"routing\": 1}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?routing=1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n{\"index\": \"zz-ms1\", \"routing\": \"2,3\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"request_cache\": false}\n{\"size\": 0}\n{\"index\": \"zz-ms1\", \"requestCache\": \"false\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"ccs_minimize_roundtrips\": false}\n{\"size\": 0}\n{\"index\": \"zz-ms1\", \"ccsMinimizeRoundtrips\": \"true\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?ccs_minimize_roundtrips=false",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?rest_total_hits_as_int=true",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n{\"index\": \"zz-ms2\"}\n{\"size\": 1, \"sort\": [{\"n\": \"asc\"}]}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?rest_total_hits_as_int",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0, \"track_total_hits\": 2}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?rest_total_hits_as_int=true",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0, \"track_total_hits\": false}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_searches=1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_searches=3",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_searches=0",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_searches=-1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_searches=x",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_shard_requests=1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_shard_requests=7",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_shard_requests=0",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_shard_requests=x",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?pre_filter_shard_size=1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"range\": {\"n\": {\"gte\": 5}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?pre_filter_shard_size=2",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"range\": {\"n\": {\"gte\": 5}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?pre_filter_shard_size=0",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"range\": {\"n\": {\"gte\": 5}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?pre_filter_shard_size=x",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"range\": {\"n\": {\"gte\": 5}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?include_named_queries_score=true",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"term\": {\"k\": {\"value\": \"beta\", \"_name\": \"q\"}}}, \"sort\": [{\"n\": \"asc\"}]}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?include_named_queries_score=true",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?scroll=1m",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?size=1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?bogus=1",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{}"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n   \n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{} {}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n[]\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{} {}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "[]\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "[1]\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"foo\": 1}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": null}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"search_type\": \"bogus\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?search_type=bogus",
+  "raw": "{\"search_type\": null}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?search_type=bogus",
+  "raw": ""
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"request_cache\": \"x\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"request_cache\": null}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"allow_partial_search_results\": null}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"ccs_minimize_roundtrips\": null}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"allow_partial_search_results\": \"x\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"ccs_minimize_roundtrips\": \"x\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"ignore_unavailable\": \"x\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"allow_no_indices\": 1}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"expand_wildcards\": \"bogus\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"expand_wildcards\": [\"open\", \"bogus\"]}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?expand_wildcards=bogus",
+  "raw": "{}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?ignore_unavailable=x",
+  "raw": "{}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"bogus\": 1}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-nope\"}\n{}\n{}\n{\"size\": -2}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"slice\": {\"id\": 0, \"max\": 2}}\n{}\n{\"from\": 1, \"search_after\": [1]}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"from\": 1, \"search_after\": [1], \"slice\": {\"id\": 0, \"max\": 2}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"_source\": false, \"stored_fields\": \"_none_\"}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"size\": 0}\n",
+  "headers": {
+   "content-type": "text/plain"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"size\": 0}\n",
+  "headers": {
+   "content-type": "application/x-www-form-urlencoded"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?source=%7B%7D%0A%7B%22size%22%3A0%7D%0A&source_content_type=application/json",
+  "raw": ""
+ },
+ {
+  "method": "GET",
+  "path": "/_msearch?source=%7B%7D%0A%7B%22size%22%3A0%7D%0A",
+  "raw": ""
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "search.default_allow_partial_results": false
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "search.default_allow_partial_results": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "search.default_allow_partial_results": "true"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings?flat_settings=true"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "search.default_allow_partial_results": null
+   },
+   "persistent": {
+    "search.default_allow_partial_results": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1,zz-nope/_search?size=0&ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope/_search?size=0&ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope/_search?size=0&ignore_unavailable=true&allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1,zz-nope/_search?size=0&ignore_unavailable=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-msc/_search?size=0&ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1,zz-msc/_search?size=0&ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-none*/_search?size=0&allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-none*/_search?size=0&allow_no_indices=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_search?size=0&expand_wildcards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_search?size=0&expand_wildcards=open,hidden"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_search?size=0&expand_wildcards=none"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_search?size=0&expand_wildcards=closed"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_search?size=0&expand_wildcards=none&allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_search?size=0&expand_wildcards=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&ignore_unavailable=x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&allow_no_indices="
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&expand_wildcards="
+ },
+ {
+  "method": "GET",
+  "path": "/_all/_search?size=0&expand_wildcards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1,zz-nope/_count?ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope/_count?ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-nope/_count?ignore_unavailable=true&allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1,zz-nope/_count?ignore_unavailable=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-msc/_count?ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1,zz-msc/_count?ignore_unavailable=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-none*/_count?allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-none*/_count?allow_no_indices=true"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_count?expand_wildcards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_count?expand_wildcards=open,hidden"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_count?expand_wildcards=none"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_count?expand_wildcards=closed"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_count?expand_wildcards=none&allow_no_indices=false"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms*/_count?expand_wildcards=bogus"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_count?ignore_unavailable=x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_count?allow_no_indices="
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_count?expand_wildcards="
+ },
+ {
+  "method": "GET",
+  "path": "/_all/_count?expand_wildcards=all"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&max_concurrent_shard_requests=1"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&max_concurrent_shard_requests=0"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&max_concurrent_shard_requests=x"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&search_type=query_then_fetch"
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&search_type=query_then_fetch&scroll=1m",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-msc",
+  "compare": false
+ }
+]

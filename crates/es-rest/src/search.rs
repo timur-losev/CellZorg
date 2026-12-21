@@ -968,6 +968,33 @@ struct ShardRequest {
 }
 
 impl ShardRequest {
+    /// The request of a search's (or count's) parameters, and the
+    /// validation errors of its stored_fields and _source options.
+    fn of(params: &SearchParams, is_search: bool, is_scroll: bool) -> (ShardRequest, Vec<String>) {
+        let stored_errors = crate::fetch_doc_fields::validation_errors(
+            params.stored_fields.as_ref(),
+            params.fetch_source.as_ref().map(|f| f.fetch),
+            params.fetch_fields.is_some(),
+        );
+        let request = ShardRequest {
+            q: params.q.clone(),
+            size: params.size,
+            from: params.from,
+            body: params.body.clone(),
+            is_search,
+            url_sort: params.sort.clone(),
+            url_track_scores: params.track_scores,
+            url_terminate_after: params.terminate_after,
+            url_min_score: params.min_score,
+            docvalue_fields: params.docvalue_fields.clone(),
+            url_stats: params.stats.clone(),
+            scroll: is_scroll,
+            track_total_hits_up_to: params.track_total_hits_up_to,
+            request_cache: params.request_cache,
+        };
+        (request, stored_errors)
+    }
+
     fn body_keys(&self) -> &'static [&'static str] {
         if self.is_search {
             SEARCH_BODY_KEYS
@@ -1008,7 +1035,16 @@ impl ShardRequest {
     /// (the stored_fields checks); a body that does not parse fails in the
     /// REST layer first.
     fn validation_failure(&self, types: &dsl::FieldTypes, extra: &[String]) -> Option<EsException> {
-        let parsed = self.parse(types).ok()?;
+        let errors = self.validation_errors(types, extra);
+        (!errors.is_empty()).then(|| EsException::validation(&errors))
+    }
+
+    /// SearchRequest.validate's errors (none when the body does not parse:
+    /// that failure is raised on its own).
+    fn validation_errors(&self, types: &dsl::FieldTypes, extra: &[String]) -> Vec<String> {
+        let Ok(parsed) = self.parse(types) else {
+            return Vec::new();
+        };
         let mut errors = Vec::new();
         if parsed.retriever {
             let mut specified = Vec::new();
@@ -1059,7 +1095,7 @@ impl ShardRequest {
         if self.scroll && self.request_cache == Some(true) {
             errors.push("[request_cache] cannot be used in a scroll context".to_string());
         }
-        (!errors.is_empty()).then(|| EsException::validation(&errors))
+        errors
     }
 
     /// What one index runs: the query and the knn searches built against
@@ -1408,59 +1444,28 @@ impl Node {
         let is_scroll = !matches!(phase, ScrollPhase::None);
         let continuing = matches!(phase, ScrollPhase::Round(_));
         // RestSearchAction.checkSearchType
-        if is_search && params.not_yet.contains(&"search_type") && body_has_knn(&params.body) {
-            return Err(EsException::illegal_argument(
-                "cannot set [search_type] when using [knn] search, since the search type is determined automatically",
-            ));
+        if is_search && params.search_type_param && body_has_knn(&params.body) {
+            return Err(knn_search_type());
         }
         // a parameter not run here yet is refused once the request has
         // parsed and validated, as Elasticsearch would run it then
         let unsupported = params.check_supported(if is_search { "_search" } else { "_count" }).err();
         // the opening search's request, which each round runs again
         let mut stored_params = matches!(phase, ScrollPhase::Open(_)).then(|| params.clone());
+        let (mut request, stored_errors) = ShardRequest::of(&params, is_search, is_scroll);
         let SearchParams {
-            q,
-            size,
-            from,
             track_total_hits_up_to,
             total_hits_as_int,
             routing,
-            body,
             fetch_source,
             fetch_fields,
             stored_fields,
             docvalue_fields,
-            sort: url_sort,
-            stats: url_stats,
-            track_scores: url_track_scores,
             named_queries_score,
-            terminate_after: url_terminate_after,
-            min_score: url_min_score,
-            request_cache,
             pre_filter_shard_size,
+            indices_options,
             ..
         } = params;
-        let stored_errors = crate::fetch_doc_fields::validation_errors(
-            stored_fields.as_ref(),
-            fetch_source.as_ref().map(|f| f.fetch),
-            fetch_fields.is_some(),
-        );
-        let mut request = ShardRequest {
-            q,
-            size,
-            from,
-            body,
-            is_search,
-            url_sort,
-            url_track_scores,
-            url_terminate_after,
-            url_min_score,
-            docvalue_fields: docvalue_fields.clone(),
-            url_stats,
-            scroll: is_scroll,
-            track_total_hits_up_to,
-            request_cache,
-        };
         // SearchRequest.resolveTrackTotalHitsUpTo: a scroll counts every hit
         let track_total_hits_up_to = if is_scroll { Some(TRACK_TOTAL_HITS_ACCURATE) } else { track_total_hits_up_to };
         // RestSearchAction / RestCountAction parse the body
@@ -1498,7 +1503,9 @@ impl Node {
                 (project, targets, Some(of_context))
             }
             _ => {
-                let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), req.origin.is_some())?;
+                let options = indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
+                let (project, targets) =
+                    self.search_targets(index.as_deref(), routing.as_deref(), options, req.origin.is_some())?;
                 (project, targets, None)
             }
         };
@@ -2196,6 +2203,7 @@ impl Node {
         &self,
         index: Option<&str>,
         routing: Option<&str>,
+        options: IndicesOptions,
         system_access: bool,
     ) -> Result<(Option<Project>, Vec<Target<'_>>), EsException> {
         let expressions = split_string_by_comma(index.unwrap_or(""));
@@ -2219,12 +2227,7 @@ impl Node {
         }
         let mut project = Project::from_node(self)?;
         project.system_access = system_access;
-        let concrete = concrete_index_names(
-            &project,
-            IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED,
-            true,
-            &expressions,
-        )?;
+        let concrete = concrete_index_names(&project, options, true, &expressions)?;
         let resolved = resolve_expressions(&project, &expressions)?;
         let routings = resolve_search_routing(&project, routing, &expressions)?;
         let mut targets = Vec::with_capacity(concrete.len());
@@ -3388,6 +3391,36 @@ fn body_has_knn(body: &[u8]) -> bool {
 /// were reported by search_params' read of the same body).
 fn body_node(body: &[u8]) -> Result<JNode, DslError> {
     es_data::json::parse(body).map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new() })
+}
+
+/// RestSearchAction.checkSearchType's failure.
+fn knn_search_type() -> EsException {
+    EsException::illegal_argument(
+        "cannot set [search_type] when using [knn] search, since the search type is determined automatically",
+    )
+}
+
+/// What the REST layer checks of a search before it runs, for
+/// RestMultiSearchAction, which checks every item before any runs: the
+/// body parses (SearchSourceBuilder.parseXContent) and
+/// RestSearchAction.validateSearchRequest's search type check passes,
+/// else the
+/// request fails; SearchRequest.validate's errors are returned, to be
+/// gathered over the items. A failure only a mapping raises is a shard's,
+/// left to the item's run.
+pub(crate) fn rest_checks(params: &SearchParams) -> Result<Vec<String>, EsException> {
+    if params.search_type_param && body_has_knn(&params.body) {
+        return Err(knn_search_type());
+    }
+    let (request, stored_errors) = ShardRequest::of(params, true, false);
+    let no_mapping = Kinds::new();
+    let types = dsl::FieldTypes::Mapping(&no_mapping);
+    if let Err(e) = request.parse(&types) {
+        if e.error_type != "query_shard_exception" {
+            return Err(e);
+        }
+    }
+    Ok(request.validation_errors(&types, &stored_errors))
 }
 
 /// The body read as JSON the way ES reads it (comments allowed; syntax

@@ -29,6 +29,7 @@ use crate::admin::body_parse_error;
 use crate::fetch_doc_fields::StoredFieldsContext;
 use crate::fetch_fields::{parse_field_list, parse_fields, FieldAndFormat};
 use crate::media_type::XContentType;
+use crate::indices_options::IndicesOptions;
 use crate::rest::RestRequest;
 use crate::source_filter::FetchSourceContext;
 
@@ -47,6 +48,12 @@ pub struct SearchParams {
     pub total_hits_as_int: bool,
     /// the routing values (comma-separated) that pick the shards searched
     pub routing: Option<String>,
+    /// the request has the `search_type` parameter (RestSearchAction's knn
+    /// check reads it)
+    pub search_type_param: bool,
+    /// how the index expressions resolve (SearchRequest.indicesOptions;
+    /// None: SearchRequest.DEFAULT_INDICES_OPTIONS)
+    pub indices_options: Option<IndicesOptions>,
     /// accepted by ES, not run here yet (first one is reported)
     pub not_yet: Vec<&'static str>,
     /// the request body, from the content or the `source` parameter
@@ -98,6 +105,16 @@ pub const TRACK_TOTAL_HITS_DISABLED: i32 = -1;
 pub const DEFAULT_TRACK_TOTAL_HITS_UP_TO: i32 = 10_000;
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
 pub const DEFAULT_PRE_FILTER_SHARD_SIZE: i32 = 128;
+/// SearchRequest.DEFAULT_MAX_CONCURRENT_SHARD_REQUESTS
+pub const DEFAULT_MAX_CONCURRENT_SHARD_REQUESTS: i32 = 5;
+
+/// SearchRequest.setMaxConcurrentShardRequests's check.
+pub fn max_concurrent_shard_requests(n: i32) -> Result<(), EsException> {
+    if n < 1 {
+        return Err(EsException::illegal_argument("maxConcurrentShardRequests must be >= 1"));
+    }
+    Ok(())
+}
 
 /// RestActions.queryStringParams
 const QUERY_STRING_PARAMS: [&str; 5] = ["df", "analyzer", "analyze_wildcard", "lenient", "default_operator"];
@@ -164,17 +181,15 @@ fn url_query(req: &RestRequest) -> Result<Option<serde_json::Value>, EsException
     Ok(Some(serde_json::Value::Object(body)))
 }
 
-/// IndicesOptions.fromRequest (the values are validated when the options
-/// are resolved, which this port does not do yet).
-fn indices_options(req: &RestRequest, not_yet: &mut Vec<&'static str>) {
-    for key in ["expand_wildcards", "ignore_unavailable", "allow_no_indices", "ignore_throttled"] {
-        mark(not_yet, key, req.param(key).is_some());
-    }
+/// IndicesOptions.fromRequest over the search's defaults
+/// (SearchRequest.DEFAULT_INDICES_OPTIONS).
+fn indices_options(req: &RestRequest) -> Result<IndicesOptions, EsException> {
+    IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED)
 }
 
 /// SliceIndexing.parseSearchRoutingOrSliceWithProvenance(request, true):
 /// the routing values, which pick the shards searched.
-fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
+pub(crate) fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
     let routing = req.param("routing");
     if req.has_param("_slice") {
         // the slice feature flag is off in release builds
@@ -237,8 +252,11 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         req.param_as_bool("enable_fields_emulation", false)?;
     }
     if req.has_param("max_concurrent_shard_requests") {
-        req.param_as_int("max_concurrent_shard_requests")?;
-        nv.push("max_concurrent_shard_requests");
+        // SearchRequest.setMaxConcurrentShardRequests: how many shard
+        // requests run at once; the shards run one after another here,
+        // which every limit allows
+        let n = req.param_as_int("max_concurrent_shard_requests")?.unwrap_or(DEFAULT_MAX_CONCURRENT_SHARD_REQUESTS);
+        max_concurrent_shard_requests(n)?;
     }
     if req.has_param("allow_partial_search_results") {
         req.param_as_opt_bool("allow_partial_search_results")?;
@@ -248,7 +266,9 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         if t != "dfs_query_then_fetch" && t != "query_then_fetch" {
             return Err(EsException::illegal_argument(format!("No search type for [{t}]")));
         }
-        nv.push("search_type");
+        p.search_type_param = true;
+        // query_then_fetch is the default; the DFS phase is not run here
+        mark(nv, "search_type", t == "dfs_query_then_fetch");
     }
     // parseSearchSource
     p.q = url_query(req)?;
@@ -353,7 +373,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     p.routing = search_routing(req)?;
     let nv = &mut p.not_yet;
     mark(nv, "preference", req.param("preference").is_some());
-    indices_options(req, nv);
+    p.indices_options = Some(indices_options(req)?);
     // validateSearchRequest: checkRestTotalHits
     p.total_hits_as_int = req.param_as_bool("rest_total_hits_as_int", false)?;
     if p.total_hits_as_int {
@@ -470,7 +490,7 @@ fn body_track_total_hits(v: &Node) -> Result<i32, EsException> {
 pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException> {
     let mut p = SearchParams::default();
     req.param("index");
-    indices_options(req, &mut p.not_yet);
+    p.indices_options = Some(indices_options(req)?);
     p.body = content_or_source_param(req)?;
     // RestActions.getQueryContent: a body holding no token is no query;
     // an object of the query alone (project_routing goes on to the

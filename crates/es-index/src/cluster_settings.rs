@@ -17,7 +17,8 @@
 //     (CLUSTER_ROUTING_ALLOCATION_ENABLE_SETTING, Allocation)
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (SETTING_CLUSTER_MAX_SHARDS_PER_NODE)
 //   server/src/main/java/org/elasticsearch/search/SearchService.java (DEFAULT_KEEPALIVE_SETTING,
-//     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives)
+//     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives,
+//     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java (validateUpdate)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
@@ -64,8 +65,15 @@ pub const DEFAULT_MAX_OPEN_SCROLL_CONTEXT: i64 = 500;
 const DEFAULT_KEEPALIVE_DEFAULT: &str = "5m";
 const MAX_KEEPALIVE_DEFAULT: &str = "24h";
 
+/// SearchService.DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS (boolean, default
+/// true, Dynamic, NodeScope): whether a search whose request does not say
+/// returns the shards that succeeded when others fail. Either way such a
+/// search answers an explicit not-supported error here (partial results
+/// are not served), so the value is validated and kept.
+pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_partial_results";
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 7] = [
+const MODELLED: [&str; 8] = [
     MAX_SYNONYM_RULES,
     DESTRUCTIVE_REQUIRES_NAME,
     ALLOCATION_ENABLE,
@@ -73,6 +81,7 @@ const MODELLED: [&str; 7] = [
     DEFAULT_KEEPALIVE,
     MAX_KEEPALIVE,
     MAX_OPEN_SCROLL_CONTEXT,
+    DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -125,7 +134,7 @@ fn parse_positive_time(text: &str, key: &str) -> Result<i64, EsException> {
 fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
         MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
-        DESTRUCTIVE_REQUIRES_NAME => parse_bool_setting(text).map(|_| ()),
+        DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS => parse_bool_setting(text).map(|_| ()),
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),

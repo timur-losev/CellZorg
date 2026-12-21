@@ -1,0 +1,136 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ms1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-msc",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"0\"}}\n{\"k\": \"alpha\", \"n\": 0, \"t\": \"w alpha\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"1\"}}\n{\"k\": \"beta\", \"n\": 1, \"t\": \"w beta\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"2\"}}\n{\"k\": \"gamma\", \"n\": 2, \"t\": \"w gamma\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"3\"}}\n{\"k\": \"delta\", \"n\": 3, \"t\": \"w delta\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"4\"}}\n{\"k\": \"alpha\", \"n\": 4, \"t\": \"w alpha\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"5\"}}\n{\"k\": \"beta\", \"n\": 5, \"t\": \"w beta\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"6\"}}\n{\"k\": \"gamma\", \"n\": 6, \"t\": \"w gamma\"}\n{\"index\": {\"_index\": \"zz-ms1\", \"_id\": \"7\"}}\n{\"k\": \"delta\", \"n\": 7, \"t\": \"w delta\"}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"0\"}}\n{\"k\": \"alpha\", \"n\": 0}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"1\"}}\n{\"k\": \"beta\", \"n\": 10}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"2\"}}\n{\"k\": \"gamma\", \"n\": 20}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"3\"}}\n{\"k\": \"alpha\", \"n\": 30}\n{\"index\": {\"_index\": \"zz-ms2\", \"_id\": \"4\"}}\n{\"k\": \"beta\", \"n\": 40}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ms3\", \"_id\": \"h1\"}}\n{\"k\": \"hidden\", \"n\": 1}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-msc\", \"_id\": \"c1\"}}\n{\"k\": \"closed\", \"n\": 1}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-msc/_close",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-ms1/_search?size=0&search_type=query_then_fetch&scroll=1m",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{} x\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"size\":\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\":\"a\",}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\":\"a\",\"index\":\"b\"}\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\":\n{}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{}\n{\"query\": {\"bogus\": {}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"query\": {\"range\": {\"n\": {\"gte\": \"x\"}}}}\n{\"index\": \"zz-ms1\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"preference\": \"_local\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"search_type\": \"dfs_query_then_fetch\"}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?typed_keys=true",
+  "raw": "{\"index\": \"zz-ms1\"}\n{\"size\": 0, \"aggs\": {\"k\": {\"terms\": {\"field\": \"k\"}}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"request_cache\": true}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"zz-ms1\", \"allow_partial_search_results\": false}\n{\"size\": 0}\n"
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ms3",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-msc",
+  "compare": false
+ }
+]
