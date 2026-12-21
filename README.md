@@ -21,15 +21,15 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 3cdb05c (YAML run 116), with the health report API (the server's and the modules' health indicators).*
+*Last updated 2026-12-21, at commit 366bf83 (YAML run 117), with snapshot repositories (registering, listing, verifying and cleaning up shared file system repositories).*
 
-*Since then: snapshot repositories (6a5a8c7).*
+*Since then: reading the repository data (05f5344); snapshots in progress.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,773 of 2,595 (68.3%)**, run on 49ebd7f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,783 of 2,595 (68.7%)**, run on 6a5a8c7 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 8 crates, about 207,000 lines of Rust |
+| Code | 8 crates, about 208,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -134,6 +134,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | knn `rescore_vector` | 1737 (66.9%) |
 | 2026-12-21 | cluster allocation explain | 1762 (67.9%) |
 | 2026-12-21 | health report | 1773 (68.3%) |
+| 2026-12-21 | snapshot repositories | 1783 (68.7%) |
 
 ## Milestones
 
