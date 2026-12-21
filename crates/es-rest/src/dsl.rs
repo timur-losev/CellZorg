@@ -319,6 +319,8 @@ pub struct QueryLimits {
     pub highlight_weight_matches: bool,
     /// index.max_slices_per_scroll
     pub max_slices_per_scroll: usize,
+    /// index.max_rescore_window
+    pub max_rescore_window: usize,
     /// index.version.created (IndexSettings.getIndexVersionCreated)
     pub version_created: i32,
 }
@@ -336,6 +338,7 @@ impl Default for QueryLimits {
             highlight_max_fragments: 10_000,
             highlight_weight_matches: true,
             max_slices_per_scroll: 1_024,
+            max_rescore_window: 10_000,
             version_created: es_codec::index_metadata::INDEX_VERSION_CURRENT,
         }
     }

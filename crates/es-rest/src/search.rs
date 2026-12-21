@@ -154,6 +154,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "collapse",
     "version",
     "seq_no_primary_term",
+    "rescore",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -556,6 +557,7 @@ impl Target<'_> {
                     highlight_max_fragments: search_limit(&get, es_index::settings::INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS) as i32,
                     highlight_weight_matches: es_index::settings::highlight_weight_matches(&get),
                     max_slices_per_scroll: search_limit(&get, crate::slice::INDEX_MAX_SLICES_PER_SCROLL) as usize,
+                    max_rescore_window: search_limit(&get, es_index::settings::INDEX_MAX_RESCORE_WINDOW) as usize,
                     version_created: get("index.version.created")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT),
@@ -671,6 +673,8 @@ struct Translated {
     slice: Option<(crate::slice::SliceSpec, crate::slice::Hashing, bool)>,
     /// CollapseBuilder.build on the index (CollapseContext)
     collapse: Option<crate::collapse::CollapsePlan>,
+    /// the rescorers (RescoreContext), in the request's order
+    rescore: Vec<crate::rescore::QueryRescorer>,
 }
 
 /// One inner hits definition as an index runs it
@@ -1124,13 +1128,15 @@ impl ShardRequest {
             if parsed.sort_given {
                 specified.push("sort");
             }
+            if parsed.rescore.is_some() {
+                specified.push("rescore");
+            }
             if !specified.is_empty() {
                 errors.push(format!("cannot specify [retriever] and [{}]", specified.join(", ")));
             }
         }
         if self.scroll {
-            // SearchSourceBuilder.validate in a scroll context (rescore
-            // fails earlier here, as not supported)
+            // SearchSourceBuilder.validate in a scroll context
             if self.track_total_hits_up_to.is_some_and(|t| t != TRACK_TOTAL_HITS_ACCURATE) {
                 errors.push("disabling [track_total_hits] is not allowed in a scroll context".to_string());
             }
@@ -1139,6 +1145,9 @@ impl ShardRequest {
             }
             if parsed.request_size == Some(0) {
                 errors.push("[size] cannot be [0] in a scroll context".to_string());
+            }
+            if parsed.rescore.as_ref().is_some_and(|r| !r.is_empty()) {
+                errors.push("using [rescore] is not allowed in a scroll context".to_string());
             }
             if parsed.search_after.as_ref().is_some_and(|a| !a.is_empty()) {
                 errors.push("[search_after] cannot be used in a scroll context".to_string());
@@ -1271,6 +1280,11 @@ impl ShardRequest {
                  can be set by changing the [{INDEX_MAX_RESULT_WINDOW}] index level setting."
             )));
         }
+        // the rescorers: by score alone, within index.max_rescore_window
+        let rescore = parsed.rescore.clone().unwrap_or_default();
+        if self.is_search && !parsed.suggest_only {
+            crate::rescore::check(&rescore, sort.is_some(), kinds.limits.max_rescore_window)?;
+        }
         if let (Some(slice), true) = (&parsed.slice, self.scroll) {
             slice.check_limit(kinds.limits.max_slices_per_scroll)?;
         }
@@ -1335,7 +1349,12 @@ impl ShardRequest {
             }
             None => None,
         };
+        // MatchedQueriesPhase: the rescore queries' named queries follow
+        for r in &rescore {
+            named.extend(r.named.iter().map(|(n, q)| (n.clone(), Named::Query(q.clone()))));
+        }
         Ok(Translated {
+            rescore,
             slice,
             main,
             alias_filter,
@@ -1958,6 +1977,8 @@ impl Node {
             let query = &query;
             let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
             let mut groups = Vec::new();
+            // QueryPhaseCollectorManager: at least each rescore window
+            let top_n = crate::rescore::num_docs(from + size, &translated.rescore);
             let mut terminated_early = None;
             let (total, aggs);
             if translated.suggest_only {
@@ -2005,7 +2026,7 @@ impl Node {
                     let fd = metrics[s].as_ref().map(|m| &m.field_data);
                     match &translated.sort {
                         _ if translated.collapse.is_some() => {
-                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, from + size)?;
+                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, top_n)?;
                         }
                         Some(sort) => {
                             sort.check_missing()?;
@@ -2019,7 +2040,7 @@ impl Node {
                                 max_score = all.first().map(|h| h.score);
                                 retain_after(&mut all, &after[s]);
                             }
-                            all.truncate(from + size);
+                            all.truncate(top_n);
                             hits = all;
                         }
                     }
@@ -2047,7 +2068,7 @@ impl Node {
                         _ if translated.collapse.is_some() => {
                             let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
                             let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, from + size)?;
+                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, top_n)?;
                         }
                         Some(sort) => {
                             // the comparators exist once the top-docs collector does
@@ -2068,8 +2089,33 @@ impl Node {
                             all.truncate(from + size);
                             hits = all;
                         }
-                        None => hits = search_with(&mut reader, query, from + size, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
+                        None => hits = search_with(&mut reader, query, top_n, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
                     }
+                }
+            }
+            // RescorePhase.execute: the shard's top docs rescored (a search
+            // with hits to return)
+            if is_search && size > 0 && !translated.rescore.is_empty() {
+                let rescore = |reader: &mut IndexReader, hits: Vec<Hit>| {
+                    crate::rescore::rescore(reader, hits, &translated.rescore, ES_DEFAULT_SIMILARITY)
+                };
+                if translated.collapse.is_some() {
+                    // RescorePhase.rewriteTopFieldGroups: the groups in the
+                    // rescored order, their score sort value the new score
+                    let top: Vec<Hit> = sorted.iter().map(|h: &SortedHit| Hit { doc: h.doc, score: h.score }).collect();
+                    let rescored = rescore(&mut reader, top)?;
+                    let mut by_doc: HashMap<i32, (SortedHit, crate::collapse::GroupKey)> =
+                        std::mem::take(&mut sorted).into_iter().zip(std::mem::take(&mut groups)).map(|(h, g)| (h.doc, (h, g))).collect();
+                    for r in &rescored {
+                        let (mut h, g) = by_doc.remove(&r.doc).expect("a rescored group doc");
+                        h.score = r.score;
+                        h.values[0] = SortValue::Float(r.score);
+                        sorted.push(h);
+                        groups.push(g);
+                    }
+                    max_score = rescored.first().map(|h| h.score);
+                } else {
+                    hits = rescore(&mut reader, hits)?;
                 }
             }
             // MatchedQueriesPhase: each named query's weight over the shard
@@ -3414,6 +3460,8 @@ struct Parsed {
     slice: Option<crate::slice::SliceSpec>,
     /// the collapse section (CollapseBuilder)
     collapse: Option<crate::collapse::CollapseSpec>,
+    /// the rescore section (an empty array is a section too)
+    rescore: Option<Vec<crate::rescore::QueryRescorer>>,
 }
 
 /// The URL parameters applied on top of the body's.
@@ -3458,6 +3506,7 @@ fn parse_request(
     let mut suggest = None;
     let mut slice = None;
     let mut collapse = None;
+    let mut rescore = None;
     let mut has_aggs = false;
     let mut pit_given = false;
     if !body.is_empty() {
@@ -3528,6 +3577,8 @@ fn parse_request(
                 "suggest" => suggest = Some(crate::suggest::parse(node)?),
                 "slice" => slice = Some(crate::slice::parse(node)?),
                 "collapse" => collapse = Some(crate::collapse::parse(node)?),
+                // RescorerBuilder.parseFromXContent, each entry in turn
+                "rescore" => rescore = Some(crate::rescore::parse(node, types, &mut usage)?),
                 // PointInTimeBuilder.fromXContent (its id is read when the
                 // search resolves its shards)
                 "pit" => {
@@ -3650,6 +3701,7 @@ fn parse_request(
         suggest,
         slice,
         collapse,
+        rescore,
     })
 }
 
