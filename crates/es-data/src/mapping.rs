@@ -185,6 +185,7 @@ pub enum IndexOptionsParam {
     Docs,
     Freqs,
     Positions,
+    Offsets,
 }
 
 #[derive(Clone, Debug)]
@@ -790,6 +791,10 @@ pub struct ModeDefaults {
     /// (index.use_time_series_doc_values_format, by default on in the
     /// columnar modes): flattened fields keep binary doc values
     pub ts_doc_values_format: bool,
+    /// IndexSettings.USE_ES_812_POSTINGS_FORMAT (index.use_legacy_postings_format,
+    /// by default on in the columnar modes): the postings are written as
+    /// ES812Postings, whose writer here has no offsets (.pay) yet
+    pub es812_postings: bool,
 }
 
 impl Default for FieldLimits {
@@ -2926,10 +2931,7 @@ fn parse_leaf(
                     "docs" => IndexOptionsParam::Docs,
                     "freqs" => IndexOptionsParam::Freqs,
                     "positions" => IndexOptionsParam::Positions,
-                    _ => {
-                        pending.unsupported(format!("[index_options] [offsets] on field [{full}] is not supported yet"));
-                        IndexOptionsParam::Positions
-                    }
+                    _ => IndexOptionsParam::Offsets,
                 }
             }
             ("index_options", LeafKind::Keyword { index_options: io, .. }) => {
@@ -3334,7 +3336,8 @@ fn parse_leaf(
     if let LeafKind::Text { index_options, .. } = f.kind {
         // TextFieldMapper.Builder.buildFieldType (an unindexed field has no
         // index options)
-        if f.echo.position_increment_gap.is_some() && (!f.index || index_options != IndexOptionsParam::Positions) {
+        let positions = matches!(index_options, IndexOptionsParam::Positions | IndexOptionsParam::Offsets);
+        if f.echo.position_increment_gap.is_some() && (!f.index || !positions) {
             pending.build(iae(format!("Cannot set position_increment_gap on field [{name}] without positions enabled")));
         }
     }

@@ -197,6 +197,7 @@ fn index_options(o: FiOptions, field: &str) -> Result<IndexOptions, BoxErr> {
         FiOptions::Docs => IndexOptions::Docs,
         FiOptions::DocsAndFreqs => IndexOptions::DocsAndFreqs,
         FiOptions::DocsAndFreqsAndPositions => IndexOptions::DocsAndFreqsAndPositions,
+        FiOptions::DocsAndFreqsAndPositionsAndOffsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
         other => return Err(not_supported(format!("merging field [{field}] indexed with {other:?}"))),
     })
 }
@@ -655,8 +656,14 @@ fn merge_field(
                 for (term, plist) in terms {
                     let kept: Vec<Posting> = plist
                         .into_iter()
-                        .filter(|(d, _, _)| map[*d as usize] >= 0 && filter.is_none_or(|l| l[*d as usize]))
-                        .map(|(d, freq, positions)| Posting { doc: map[d as usize], freq, positions, norm: norm_of[d as usize] })
+                        .filter(|(d, ..)| map[*d as usize] >= 0 && filter.is_none_or(|l| l[*d as usize]))
+                        .map(|(d, freq, positions, offsets)| Posting {
+                            doc: map[d as usize],
+                            freq,
+                            positions,
+                            offsets,
+                            norm: norm_of[d as usize],
+                        })
                         .collect();
                     if !kept.is_empty() {
                         postings.entry(term).or_default().extend(kept);

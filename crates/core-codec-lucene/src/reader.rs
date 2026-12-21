@@ -208,6 +208,9 @@ pub struct SegmentHandle {
     /// documents of each term, by the term state's doc_start_fp
     derived_postings: BTreeMap<String, Vec<Vec<i32>>>,
     pos_file_cache: BTreeMap<String, Vec<u8>>,
+    /// the .pay files of the postings formats, by suffix (a segment whose
+    /// fields index offsets)
+    pay_file_cache: BTreeMap<String, Vec<u8>>,
     postings_resolver: Option<PostingsResolver>,
     knn_resolver: Option<KnnResolver>,
     centroid_resolver: Option<CentroidResolver>,
@@ -263,6 +266,7 @@ impl SegmentHandle {
             doc_file_cache: BTreeMap::new(),
             derived_postings: BTreeMap::new(),
             pos_file_cache: BTreeMap::new(),
+            pay_file_cache: BTreeMap::new(),
             postings_resolver: None,
             knn_resolver: None,
             centroid_resolver: None,
@@ -683,6 +687,18 @@ impl SegmentHandle {
         state: &IntBlockTermState,
         plist: &[(i32, i32)],
     ) -> Result<Vec<Vec<i32>>, BoxErr> {
+        Ok(self.positions_offsets(name, state, plist)?.0)
+    }
+
+    /// The positions of each posting of a term and, for a field indexing
+    /// offsets, their (start, end) offsets (empty lists otherwise).
+    #[allow(clippy::type_complexity)]
+    pub fn positions_offsets(
+        &mut self,
+        name: &str,
+        state: &IntBlockTermState,
+        plist: &[(i32, i32)],
+    ) -> Result<(Vec<Vec<i32>>, Vec<Vec<(i32, i32)>>), BoxErr> {
         let info = self.field(name).ok_or("unknown field")?.clone();
         let (suffix, codec) = match self.terms_source(&info)? {
             PostingsSource::Lucene104(suffix) => (suffix, None),
@@ -698,9 +714,22 @@ impl SegmentHandle {
             }
             self.pos_file_cache.insert(suffix.clone(), pos);
         }
+        let offsets = info.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
         match codec {
-            Some(c) => c.positions(&self.pos_file_cache[&suffix], &info, state, plist),
-            None => Ok(positions::read_positions(&self.pos_file_cache[&suffix], &info, state, plist)?),
+            Some(c) => {
+                let positions = c.positions(&self.pos_file_cache[&suffix], &info, state, plist)?;
+                let none = vec![Vec::new(); positions.len()];
+                Ok((positions, none))
+            }
+            None => {
+                if offsets && !self.pay_file_cache.contains_key(&suffix) {
+                    let pay = self.load(&format!("_{suffix}.pay"))?;
+                    positions::check_pay_file(&pay, &self.seg_id, &suffix)?;
+                    self.pay_file_cache.insert(suffix.clone(), pay);
+                }
+                let pay = self.pay_file_cache.get(&suffix).map(Vec::as_slice);
+                Ok(positions::read_positions_offsets(&self.pos_file_cache[&suffix], pay, &info, state, plist)?)
+            }
         }
     }
 
@@ -728,7 +757,8 @@ impl SegmentHandle {
     /// segment holds no postings for the field (the field is not among the
     /// postings format's fields).
     #[allow(clippy::type_complexity)]
-    pub fn all_postings(&mut self, name: &str) -> Result<Option<Vec<(Vec<u8>, Vec<(i32, i32, Vec<i32>)>)>>, BoxErr> {
+    #[allow(clippy::type_complexity)]
+    pub fn all_postings(&mut self, name: &str) -> Result<Option<Vec<(Vec<u8>, Vec<(i32, i32, Vec<i32>, Vec<(i32, i32)>)>)>>, BoxErr> {
         let Some(info) = self.field(name).cloned() else {
             return Ok(None);
         };
@@ -747,8 +777,13 @@ impl SegmentHandle {
         let mut out = Vec::with_capacity(states.len());
         for (term, state) in states {
             let plist = self.postings(name, &state)?;
-            let positions = if positional { self.positions(name, &state, &plist)? } else { vec![Vec::new(); plist.len()] };
-            out.push((term, plist.into_iter().zip(positions).map(|((d, f), p)| (d, f, p)).collect()));
+            let (positions, offsets) = if positional {
+                self.positions_offsets(name, &state, &plist)?
+            } else {
+                (vec![Vec::new(); plist.len()], vec![Vec::new(); plist.len()])
+            };
+            let entries = plist.into_iter().zip(positions).zip(offsets).map(|(((d, f), p), o)| (d, f, p, o)).collect();
+            out.push((term, entries));
         }
         Ok(Some(out))
     }

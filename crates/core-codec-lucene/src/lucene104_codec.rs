@@ -56,6 +56,7 @@ fn opts(o: IndexOptions) -> IndexOpts {
         IndexOptions::Docs => IndexOpts::Docs,
         IndexOptions::DocsAndFreqs => IndexOpts::Freqs,
         IndexOptions::DocsAndFreqsAndPositions => IndexOpts::Positions,
+        IndexOptions::DocsAndFreqsAndPositionsAndOffsets => IndexOpts::Offsets,
         IndexOptions::None => unreachable!("not indexed"),
     }
 }
@@ -87,6 +88,9 @@ pub fn write_segment(
         files.push((format!("{seg}_{POSTINGS_SUFFIX}.doc"), g.doc));
         if let Some(pos) = g.pos {
             files.push((format!("{seg}_{POSTINGS_SUFFIX}.pos"), pos));
+        }
+        if let Some(pay) = g.pay {
+            files.push((format!("{seg}_{POSTINGS_SUFFIX}.pay"), pay));
         }
         files.push((format!("{seg}_{POSTINGS_SUFFIX}.psm"), g.psm));
         files.push((format!("{seg}_{POSTINGS_SUFFIX}.tim"), g.tim));
@@ -220,7 +224,7 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
     // temporary files never outlive the flush; the segment's file set (a
     // HashSet) depends on their number only through its capacity, which
     // the postings files that follow always decide.
-    const SORTED_ORDER: [&str; 20] = [
+    const SORTED_ORDER: [&str; 21] = [
         ".nvd",
         ".nvm",
         "_Lucene90_0.dvd",
@@ -238,11 +242,12 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",
+        "_Lucene104_0.pay",
         "_Lucene104_0.tim",
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
     ];
-    const ORDER: [&str; 20] = [
+    const ORDER: [&str; 21] = [
         ".fdm",
         ".fdt",
         ".tvm",
@@ -260,6 +265,7 @@ fn flush_creation_rank(file_suffix: &str, sorted: bool) -> usize {
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",
+        "_Lucene104_0.pay",
         "_Lucene104_0.tim",
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",

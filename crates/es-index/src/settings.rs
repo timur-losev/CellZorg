@@ -758,6 +758,7 @@ pub fn mode_defaults(
             Some(text) => parse_bool_setting(&text)?,
             None => mode.is_columnar(),
         },
+        es812_postings: es812_postings(get)?,
     })
 }
 

@@ -2864,7 +2864,7 @@ mod tests {
                 assert_eq!(format("_id"), "ES87BloomFilter");
                 let body = leaf.seg.all_postings("body").unwrap().unwrap();
                 let common = &body.iter().find(|(t, _)| t == b"common").unwrap().1;
-                assert!(common.iter().all(|(_, freq, positions)| *freq == 2 && positions == &[1, 2]));
+                assert!(common.iter().all(|(_, freq, positions, _)| *freq == 2 && positions == &[1, 2]));
                 let ids = leaf.seg.all_postings("_id").unwrap().unwrap();
                 let tag = leaf.seg.all_postings("tag").unwrap().unwrap();
                 out.push((common.len(), tag.iter().map(|(_, p)| p.len() as i32).collect(), ids.len()));

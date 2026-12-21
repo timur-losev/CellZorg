@@ -133,6 +133,7 @@ fn index_options_name(io: IndexOptionsParam) -> &'static str {
         IndexOptionsParam::Docs => "docs",
         IndexOptionsParam::Freqs => "freqs",
         IndexOptionsParam::Positions => "positions",
+        IndexOptionsParam::Offsets => "offsets",
     }
 }
 

@@ -64,6 +64,7 @@ pub enum IndexOptions {
     Docs,
     DocsAndFreqs,
     DocsAndFreqsAndPositions,
+    DocsAndFreqsAndPositionsAndOffsets,
 }
 
 impl IndexOptions {
@@ -74,6 +75,7 @@ impl IndexOptions {
             IndexOptions::Docs => 1,
             IndexOptions::DocsAndFreqs => 2,
             IndexOptions::DocsAndFreqsAndPositions => 3,
+            IndexOptions::DocsAndFreqsAndPositionsAndOffsets => 4,
         }
     }
 }
@@ -386,6 +388,9 @@ struct DocFieldState {
     /// term -> (start, end) offsets of its occurrences, kept for a term
     /// vector with offsets
     tv_offsets: HashMap<Vec<u8>, Vec<(i32, i32)>>,
+    /// term -> (start, end) offsets of its occurrences, for a field
+    /// indexing offsets in its postings
+    offsets: HashMap<Vec<u8>, Vec<(i32, i32)>>,
     dv_numbers: Vec<i64>,
     dv_terms: Vec<Vec<u8>>,
     dv_binary: Option<Vec<u8>>,
@@ -932,10 +937,15 @@ impl IndexingChain {
                 for term in st.term_order {
                     let positions = &st.terms[&term];
                     let with_pos = fd.index_options >= IndexOptions::DocsAndFreqsAndPositions;
+                    let offsets = match fd.index_options {
+                        IndexOptions::DocsAndFreqsAndPositionsAndOffsets => st.offsets.get(&term).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
                     fd.postings.entry(term.clone()).or_default().push(Posting {
                         doc: doc_id,
                         freq: positions.len() as i32,
                         positions: if with_pos { positions.clone() } else { Vec::new() },
+                        offsets,
                         norm: posting_norm,
                     });
                 }
@@ -1116,6 +1126,9 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
                 let end = st.invert.offset + t.end_offset as i64;
                 if st.tv.store && st.tv.offsets {
                     st.tv_offsets.entry(t.term.clone()).or_default().push((start as i32, end as i32));
+                }
+                if opts == IndexOptions::DocsAndFreqsAndPositionsAndOffsets {
+                    st.offsets.entry(t.term.clone()).or_default().push((start as i32, end as i32));
                 }
                 if start < st.invert.last_start_offset || end < start {
                     return Err(format!(

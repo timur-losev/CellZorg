@@ -3618,6 +3618,15 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         IndexOptionsParam::Docs => IndexOptions::Docs,
                         IndexOptionsParam::Freqs => IndexOptions::DocsAndFreqs,
                         IndexOptionsParam::Positions => IndexOptions::DocsAndFreqsAndPositions,
+                        IndexOptionsParam::Offsets if ctx.mapping.mode.es812_postings => {
+                            return Err(DocError::new(
+                                "feature_not_supported",
+                                format!(
+                                    "[index_options] [offsets] on field [{name}] is not supported yet in an index whose postings format is ES812Postings"
+                                ),
+                            ));
+                        }
+                        IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
                     };
                     field.invert = Some((
                         opts,

@@ -287,6 +287,36 @@ def _custom_bulk():
     return "\n".join(lines) + "\n"
 
 
+# text fields indexing offsets in their postings (the .pay file): one
+# term past a full 256-position block, offset lengths repeating and
+# changing, multi-valued gaps, beside term vectors; a merge re-encodes
+# them
+def _offsets_bulk(start, n):
+    lines = []
+    for i in range(start, start + n):
+        long = " ".join("aa" if k % 3 == 0 else "a" for k in range(300 + i))
+        vals = [long, ["fox jumps", "the lazy fox", ""], "b \u00e9t\u00e9 b", ["x"] * (i % 3 + 1)]
+        v = vals[i % len(vals)]
+        lines.append('{"index":{"_id":"%d"}}' % i)
+        lines.append(json.dumps({"o": v, "ov": v, "p": v}))
+    return "\n".join(lines) + "\n"
+
+
+SCENARIOS["offsets"] = [
+    ("index 0..5", "POST", "/_bulk", None, _offsets_bulk(0, 6)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("index 6..13", "POST", "/_bulk", None, _offsets_bulk(6, 8)),
+    ("refresh", "POST", "/_refresh", None, None),
+    ("forcemerge 1", "POST", "/_forcemerge?max_num_segments=1", None, None),
+    ("flush", "POST", "/_flush", None, None),
+]
+MAPPINGS["offsets"] = {"properties": {
+    "o": {"type": "text", "index_options": "offsets"},
+    "ov": {"type": "text", "index_options": "offsets", "term_vector": "with_positions_offsets", "position_increment_gap": 5},
+    "p": {"type": "text"},
+}}
+
+
 SCENARIOS["custom_analyzers"] = [
     ("index 0..6", "POST", "/_bulk", None, _custom_bulk()),
     ("refresh", "POST", "/_refresh", None, None),

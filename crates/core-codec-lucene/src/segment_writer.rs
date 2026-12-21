@@ -94,6 +94,7 @@ pub fn build_fnm(fields: &[FieldSpec], seg_id: &[u8; ID_LENGTH]) -> Vec<u8> {
 pub struct PostingsGroup {
     pub doc: Vec<u8>,
     pub pos: Option<Vec<u8>>,
+    pub pay: Option<Vec<u8>>,
     pub psm: Vec<u8>,
     pub tim: Vec<u8>,
     pub tip: Vec<u8>,
@@ -130,6 +131,15 @@ pub fn build_postings_group(
     } else {
         None
     };
+    // .pay: a segment whose fields have offsets (FieldInfos.hasOffsets; no
+    // field stores payloads)
+    let mut pay_out = if segment_has_prox && fields.iter().any(|(_, f)| f.opts == IndexOpts::Offsets) {
+        let mut p = Output::new();
+        p.write_index_header("Lucene104PostingsWriterPay", 0, seg_id, suffix);
+        Some(p)
+    } else {
+        None
+    };
 
     struct TermMeta {
         term: Vec<u8>,
@@ -148,7 +158,7 @@ pub fn build_postings_group(
     for (field, input) in fields.iter().filter(|(_, input)| !input.terms.is_empty()) {
         let mut metas = Vec::new();
         {
-            let mut pw = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), input.opts);
+            let mut pw = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), pay_out.as_mut(), input.opts);
             for (term, postings) in &input.terms {
                 let state = pw.write_term(postings);
                 metas.push(TermMeta { term: term.clone(), state });
@@ -166,6 +176,10 @@ pub fn build_postings_group(
         p.write_footer();
         p.len()
     });
+    let pay_len = pay_out.as_mut().map(|p| {
+        p.write_footer();
+        p.len()
+    });
 
     let mut psm = Output::new();
     psm.write_index_header("Lucene104PostingsWriterMeta", 0, seg_id, suffix);
@@ -176,6 +190,9 @@ pub fn build_postings_group(
     psm.write_le_i64(doc_len as i64);
     if let Some(pl) = pos_len {
         psm.write_le_i64(pl as i64);
+        if let Some(pl) = pay_len {
+            psm.write_le_i64(pl as i64);
+        }
     }
     psm.write_footer();
 
@@ -236,6 +253,7 @@ pub fn build_postings_group(
     PostingsGroup {
         doc: doc_out.buf,
         pos: pos_out.map(|p| p.buf),
+        pay: pay_out.map(|p| p.buf),
         psm: psm.buf,
         tim: tim.buf,
         tip: tip.buf,
@@ -1056,6 +1074,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                         doc: doc_id as i32,
                         freq: positions.len() as i32,
                         positions,
+                        offsets: Vec::new(),
                         norm,
                     },
                 );
@@ -1079,6 +1098,7 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
                             doc: *d,
                             freq: 1,
                             positions: vec![],
+                            offsets: Vec::new(),
                             norm: 1,
                         })
                         .collect();
@@ -1104,6 +1124,9 @@ pub fn write_index(dir: &Path, docs: &[WriteDoc]) -> std::io::Result<Vec<String>
     files.push((format!("{seg}_{pf_suffix}.doc"), group.doc));
     if let Some(pos) = group.pos {
         files.push((format!("{seg}_{pf_suffix}.pos"), pos));
+    }
+    if let Some(pay) = group.pay {
+        files.push((format!("{seg}_{pf_suffix}.pay"), pay));
     }
     files.push((format!("{seg}_{pf_suffix}.psm"), group.psm));
     files.push((format!("{seg}_{pf_suffix}.tim"), group.tim));
@@ -1360,7 +1383,7 @@ mod tests {
             opts: IndexOpts::Positions,
             terms: terms
                 .iter()
-                .map(|t| (t.as_bytes().to_vec(), vec![Posting { doc: 0, freq: 1, positions: vec![0], norm: 1 }]))
+                .map(|t| (t.as_bytes().to_vec(), vec![Posting { doc: 0, freq: 1, positions: vec![0], offsets: Vec::new(), norm: 1 }]))
                 .collect(),
         }
     }

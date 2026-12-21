@@ -461,6 +461,13 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 None
             };
+            let pay = if flds.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets) {
+                let p = load_virtual_file(dir, &sci.name, &format!("_{suffix}.pay"), si.is_compound_file, &sci.id)?;
+                positions::check_pay_file(&p, &sci.id, suffix)?;
+                Some(p)
+            } else {
+                None
+            };
 
             let lookup = |num: i32| {
                 fields.iter().find(|f| f.number == num).map(|f| f.index_options)
@@ -516,7 +523,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     );
                     let pos_lists = if is_positional {
                         let pos_file = pos.as_deref().ok_or("positional field but no .pos file")?;
-                        Some(positions::read_positions(pos_file, info, &e.state, &plist)?)
+                        Some(positions::read_positions_offsets(pos_file, pay.as_deref(), info, &e.state, &plist)?)
                     } else {
                         None
                     };
@@ -524,9 +531,16 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         .iter()
                         .enumerate()
                         .map(|(i, (d, f))| match &pos_lists {
-                            Some(pl) => {
-                                let ps: Vec<String> =
-                                    pl[i].iter().map(|p| p.to_string()).collect();
+                            // offsets as position[start-end]
+                            Some((pl, ol)) => {
+                                let ps: Vec<String> = pl[i]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(k, p)| match ol[i].get(k) {
+                                        Some((s, e)) => format!("{p}[{s}-{e}]"),
+                                        None => p.to_string(),
+                                    })
+                                    .collect();
                                 format!("{d}:{f}@{}", ps.join(","))
                             }
                             None if info.index_options == IndexOptions::Docs => d.to_string(),
@@ -635,6 +649,8 @@ fn dump_es812_group(
                     doc: *d,
                     freq: *f,
                     positions: pos_lists.as_ref().map(|pl| pl[i].clone()).unwrap_or_default(),
+                    // ES812 offsets are refused by es812_postings::read_positions
+                    offsets: Vec::new(),
                     norm: norms.get(d).copied().unwrap_or(1),
                 })
                 .collect();

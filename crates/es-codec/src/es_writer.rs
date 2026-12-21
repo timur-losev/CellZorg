@@ -165,6 +165,7 @@ fn opts(o: IndexOptions) -> IndexOpts {
         IndexOptions::Docs => IndexOpts::Docs,
         IndexOptions::DocsAndFreqs => IndexOpts::Freqs,
         IndexOptions::DocsAndFreqsAndPositions => IndexOpts::Positions,
+        IndexOptions::DocsAndFreqsAndPositionsAndOffsets => IndexOpts::Offsets,
         IndexOptions::None => unreachable!("not indexed"),
     }
 }
@@ -207,6 +208,9 @@ fn push_group(
     files.push((format!("{seg}_{suffix}.doc"), g.doc));
     if let Some(pos) = g.pos {
         files.push((format!("{seg}_{suffix}.pos"), pos));
+    }
+    if let Some(pay) = g.pay {
+        files.push((format!("{seg}_{suffix}.pay"), pay));
     }
     files.push((format!("{seg}_{suffix}.psm"), g.psm));
     files.push((format!("{seg}_{suffix}.tim"), g.tim));
@@ -643,7 +647,7 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
 /// points, the vector formats' files (`vector_files`, field number
 /// order), term vectors (.tvx when they finish), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 40] = [
+    const ORDER: [&str; 42] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -652,6 +656,7 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",
+        "_Lucene104_0.pay",
         "_Lucene104_0.tim",
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
@@ -664,6 +669,7 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_0.psm",
         "_0.doc",
         "_0.pos",
+        "_0.pay",
         "_0.tim",
         "_0.tip",
         "_0.tmd",
@@ -736,7 +742,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 40] = [
+        const SORTED_ORDER: [&str; 42] = [
             ".nvd",
             ".nvm",
             "_DV0.0",
@@ -760,6 +766,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
             "_Lucene104_0.psm",
             "_Lucene104_0.doc",
             "_Lucene104_0.pos",
+            "_Lucene104_0.pay",
             "_Lucene104_0.tim",
             "_Lucene104_0.tip",
             "_Lucene104_0.tmd",
@@ -772,6 +779,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
             "_0.psm",
             "_0.doc",
             "_0.pos",
+            "_0.pay",
             "_0.tim",
             "_0.tip",
             "_0.tmd",
@@ -797,7 +805,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
     }
     let skip = |rank: usize| rank + indexing.len();
     // then those the flush writes
-    const ORDER: [&str; 36] = [
+    const ORDER: [&str; 38] = [
         ".nvd",
         ".nvm",
         "_DV0.0",
@@ -817,6 +825,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         "_Lucene104_0.psm",
         "_Lucene104_0.doc",
         "_Lucene104_0.pos",
+        "_Lucene104_0.pay",
         "_Lucene104_0.tim",
         "_Lucene104_0.tip",
         "_Lucene104_0.tmd",
@@ -829,6 +838,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         "_0.psm",
         "_0.doc",
         "_0.pos",
+        "_0.pay",
         "_0.tim",
         "_0.tip",
         "_0.tmd",

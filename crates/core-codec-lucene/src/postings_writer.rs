@@ -5,10 +5,11 @@
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
-// Postings writing for DOCS / DOCS_AND_FREQS / DOCS_AND_FREQS_AND_POSITIONS:
-// group-varint tail blocks, bit-packed 256-doc full blocks with level0 skip
-// entries and impacts, PFOR freq and position blocks, singleton inlining.
-// Explicit limits: no payloads/offsets.
+// Postings writing for DOCS / DOCS_AND_FREQS / DOCS_AND_FREQS_AND_POSITIONS
+// (_AND_OFFSETS): group-varint tail blocks, bit-packed 256-doc full blocks
+// with level0 skip entries and impacts, PFOR freq and position blocks, the
+// offsets' start deltas and lengths as PFOR blocks in .pay, singleton
+// inlining. No field this node maps stores payloads: none are written.
 
 use crate::for_util;
 use crate::impacts::{write_impacts, CompetitiveImpactAccumulator};
@@ -23,6 +24,8 @@ pub enum IndexOpts {
     Docs = 1,
     Freqs = 2,
     Positions = 3,
+    /// positions and offsets
+    Offsets = 4,
 }
 
 /// One posting as fed by the caller: docID, freq, and (for Positions) the
@@ -32,13 +35,27 @@ pub struct Posting {
     pub doc: i32,
     pub freq: i32,
     pub positions: Vec<i32>,
+    /// (start, end) offsets of each position (Offsets only, else empty)
+    pub offsets: Vec<(i32, i32)>,
     /// norm of this doc for the field (1 when norms are omitted)
     pub norm: i64,
+}
+
+/// The positions not yet written: their deltas and, with offsets, the
+/// start offset deltas and lengths (posDeltaBuffer, offsetStartDeltaBuffer,
+/// offsetLengthBuffer).
+#[derive(Default)]
+struct PosBuffer {
+    deltas: Vec<u32>,
+    start_deltas: Vec<u32>,
+    lengths: Vec<u32>,
 }
 
 pub struct PostingsWriter<'a> {
     doc_out: &'a mut Output,
     pos_out: Option<&'a mut Output>,
+    /// .pay (a segment with offsets)
+    pay_out: Option<&'a mut Output>,
     opts: IndexOpts,
     // per-segment-group accumulators for .psm
     pub max_num_impacts_l0: i32,
@@ -48,14 +65,18 @@ pub struct PostingsWriter<'a> {
 }
 
 impl<'a> PostingsWriter<'a> {
-    pub fn new(doc_out: &'a mut Output, pos_out: Option<&'a mut Output>, opts: IndexOpts) -> Self {
-        assert!(
-            (opts == IndexOpts::Positions) == pos_out.is_some() || pos_out.is_some(),
-            "positions need a .pos output"
-        );
+    pub fn new(
+        doc_out: &'a mut Output,
+        pos_out: Option<&'a mut Output>,
+        pay_out: Option<&'a mut Output>,
+        opts: IndexOpts,
+    ) -> Self {
+        assert!(opts < IndexOpts::Positions || pos_out.is_some(), "positions need a .pos output");
+        assert!(opts < IndexOpts::Offsets || pay_out.is_some(), "offsets need a .pay output");
         Self {
             doc_out,
             pos_out,
+            pay_out,
             opts,
             max_num_impacts_l0: 0,
             max_impact_bytes_l0: 0,
@@ -69,7 +90,8 @@ impl<'a> PostingsWriter<'a> {
         let df = postings.len() as i32;
         assert!(df > 0, "empty postings");
         let has_freqs = self.opts >= IndexOpts::Freqs;
-        let has_pos = self.opts == IndexOpts::Positions;
+        let has_pos = self.opts >= IndexOpts::Positions;
+        let has_offsets = self.opts == IndexOpts::Offsets;
         let ttf: i64 = if has_freqs {
             postings.iter().map(|p| p.freq as i64).sum()
         } else {
@@ -78,9 +100,10 @@ impl<'a> PostingsWriter<'a> {
 
         let doc_start_fp = self.doc_out.len();
         let pos_start_fp = self.pos_out.as_ref().map(|p| p.len()).unwrap_or(0);
+        let pay_start_fp = if has_offsets { self.pay_out.as_ref().map_or(0, |p| p.len()) } else { 0 };
 
         // position stream state (buffer spans doc blocks; deltas reset per doc)
-        let mut pos_buffer: Vec<u32> = Vec::with_capacity(BLOCK_SIZE);
+        let mut pos_buffer = PosBuffer::default();
         let mut last_pos_block_offset: i64 = -1;
 
         if df == 1 {
@@ -95,7 +118,7 @@ impl<'a> PostingsWriter<'a> {
                 total_term_freq: ttf,
                 doc_start_fp: doc_start_fp as i64,
                 pos_start_fp: pos_start_fp as i64,
-                pay_start_fp: 0,
+                pay_start_fp: pay_start_fp as i64,
                 singleton_doc_id: postings[0].doc,
                 last_pos_block_offset,
                 skip_offset: -1,
@@ -104,11 +127,13 @@ impl<'a> PostingsWriter<'a> {
 
         let mut level0_last_doc = -1i32;
         let mut level0_last_pos_fp = pos_start_fp;
+        let mut level0_last_pay_fp = pay_start_fp;
         // level1 state (used when df >= 8192): level0 entries buffer, impacts
         let has_level1 = postings.len() >= LEVEL1_NUM_DOCS;
         let mut level1_buf = Output::new();
         let mut level1_last_doc = -1i32;
         let mut level1_last_pos_fp = pos_start_fp;
+        let mut level1_last_pay_fp = pay_start_fp;
         let mut level1_acc = CompetitiveImpactAccumulator::new();
         let mut blocks_in_level1 = 0usize;
         let mut docs_written = 0usize;
@@ -140,8 +165,15 @@ impl<'a> PostingsWriter<'a> {
                     }
                     let pos_fp = self.pos_out.as_ref().expect("pos").len();
                     prefix.write_vlong(pos_fp - level0_last_pos_fp);
-                    prefix.write_u8(pos_buffer.len() as u8);
+                    prefix.write_u8(pos_buffer.deltas.len() as u8);
                     level0_last_pos_fp = pos_fp;
+                    if has_offsets {
+                        // the .pay state, and payloadByteUpto (no payloads)
+                        let pay_fp = self.pay_out.as_ref().expect("pay").len();
+                        prefix.write_vlong(pay_fp - level0_last_pay_fp);
+                        prefix.write_vint(0);
+                        level0_last_pay_fp = pay_fp;
+                    }
                 }
             }
             let mut data = Output::new();
@@ -216,8 +248,14 @@ impl<'a> PostingsWriter<'a> {
                         if has_pos {
                             let pos_fp = self.pos_out.as_ref().expect("pos").len();
                             scratch1.write_vlong(pos_fp - level1_last_pos_fp);
-                            scratch1.write_u8(pos_buffer.len() as u8);
+                            scratch1.write_u8(pos_buffer.deltas.len() as u8);
                             level1_last_pos_fp = pos_fp;
+                            if has_offsets {
+                                let pay_fp = self.pay_out.as_ref().expect("pay").len();
+                                scratch1.write_vlong(pay_fp - level1_last_pay_fp);
+                                scratch1.write_vint(0);
+                                level1_last_pay_fp = pay_fp;
+                            }
                         }
                         let level1_len = 2 * 2 + scratch1.len() + level1_buf.len();
                         self.doc_out.write_vlong(level1_len);
@@ -278,46 +316,75 @@ impl<'a> PostingsWriter<'a> {
             total_term_freq: ttf,
             doc_start_fp: doc_start_fp as i64,
             pos_start_fp: pos_start_fp as i64,
-            pay_start_fp: 0,
+            pay_start_fp: pay_start_fp as i64,
             singleton_doc_id: -1,
             last_pos_block_offset,
             skip_offset: -1,
         }
     }
 
-    /// Buffer one doc's position deltas, flushing full PFOR blocks.
-    fn write_positions(&mut self, p: &Posting, pos_buffer: &mut Vec<u32>) {
+    /// addPosition for one doc's positions (and offsets): the deltas
+    /// buffered, each full block flushed as PFOR blocks (positions to .pos,
+    /// offset start deltas then lengths to .pay).
+    fn write_positions(&mut self, p: &Posting, buf: &mut PosBuffer) {
         assert_eq!(p.positions.len(), p.freq as usize, "positions.len() must equal freq");
-        let mut last = 0i32;
-        for pos in &p.positions {
-            pos_buffer.push((pos - last) as u32);
+        let has_offsets = self.opts == IndexOpts::Offsets;
+        if has_offsets {
+            assert_eq!(p.offsets.len(), p.positions.len(), "an offset pair per position");
+        }
+        let (mut last, mut last_start) = (0i32, 0i32);
+        for (k, pos) in p.positions.iter().enumerate() {
+            buf.deltas.push((pos - last) as u32);
             last = *pos;
-            if pos_buffer.len() == BLOCK_SIZE {
+            if has_offsets {
+                let (start, end) = p.offsets[k];
+                debug_assert!(start >= last_start && end >= start, "offsets go forward");
+                buf.start_deltas.push((start - last_start) as u32);
+                buf.lengths.push((end - start) as u32);
+                last_start = start;
+            }
+            if buf.deltas.len() == BLOCK_SIZE {
                 let mut block = [0u32; BLOCK_SIZE];
-                block.copy_from_slice(pos_buffer);
-                let out = self.pos_out.as_mut().expect("pos");
-                for_util::pfor_encode(&mut block, &mut out.buf);
-                pos_buffer.clear();
+                block.copy_from_slice(&buf.deltas);
+                for_util::pfor_encode(&mut block, &mut self.pos_out.as_mut().expect("pos").buf);
+                buf.deltas.clear();
+                if has_offsets {
+                    let pay = self.pay_out.as_mut().expect("pay");
+                    block.copy_from_slice(&buf.start_deltas);
+                    for_util::pfor_encode(&mut block, &mut pay.buf);
+                    block.copy_from_slice(&buf.lengths);
+                    for_util::pfor_encode(&mut block, &mut pay.buf);
+                    buf.start_deltas.clear();
+                    buf.lengths.clear();
+                }
             }
         }
     }
 
-    /// Flush the vint tail; returns lastPosBlockOffset (-1 when ttf <= 256).
-    fn flush_term_positions(
-        &mut self,
-        pos_buffer: &mut Vec<u32>,
-        ttf: i64,
-        pos_start_fp: u64,
-    ) -> i64 {
+    /// finishTerm's vint tail of the positions (with offsets: the start
+    /// delta shifted left, its low bit set when the length differs from
+    /// the previous one, which follows); returns lastPosBlockOffset (-1
+    /// when ttf <= 256).
+    fn flush_term_positions(&mut self, buf: &mut PosBuffer, ttf: i64, pos_start_fp: u64) -> i64 {
+        let has_offsets = self.opts == IndexOpts::Offsets;
         let out = self.pos_out.as_mut().expect("pos");
-        let last_pos_block_offset = if ttf > BLOCK_SIZE as i64 {
-            (out.len() - pos_start_fp) as i64
-        } else {
-            -1
-        };
-        for d in pos_buffer.drain(..) {
+        let last_pos_block_offset = if ttf > BLOCK_SIZE as i64 { (out.len() - pos_start_fp) as i64 } else { -1 };
+        let mut last_length: i64 = -1;
+        for (k, d) in buf.deltas.drain(..).enumerate() {
             out.write_vint(d);
+            if has_offsets {
+                let (delta, length) = (buf.start_deltas[k], buf.lengths[k]);
+                if length as i64 == last_length {
+                    out.write_vint(delta << 1);
+                } else {
+                    out.write_vint((delta << 1) | 1);
+                    out.write_vint(length);
+                    last_length = length as i64;
+                }
+            }
         }
+        buf.start_deltas.clear();
+        buf.lengths.clear();
         last_pos_block_offset
     }
 }

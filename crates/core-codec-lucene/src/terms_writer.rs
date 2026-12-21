@@ -473,6 +473,7 @@ impl<'a> TermsWriter<'a> {
         let mut absolute = true;
         let mut last_doc_fp = 0u64;
         let mut last_pos_fp = 0u64;
+        let mut last_pay_fp = 0u64;
         let mut last_singleton: i32 = -1;
         let flush_singletons = |stats: &mut Output, singleton_count: &mut u32| {
             if *singleton_count > 0 {
@@ -493,7 +494,8 @@ impl<'a> TermsWriter<'a> {
                     suffixes.write_bytes(&t.term[prefix_length..]);
                     // StatsWriter
                     let docs_only = self.opts == crate::postings_writer::IndexOpts::Docs;
-                    let has_pos = self.opts == crate::postings_writer::IndexOpts::Positions;
+                    let has_pos = self.opts >= crate::postings_writer::IndexOpts::Positions;
+                    let has_offsets = self.opts == crate::postings_writer::IndexOpts::Offsets;
                     let df = t.state.doc_freq;
                     let ttf = t.state.total_term_freq;
                     if df == 1 && (docs_only || ttf == 1) {
@@ -509,6 +511,7 @@ impl<'a> TermsWriter<'a> {
                     if absolute {
                         last_doc_fp = 0;
                         last_pos_fp = 0;
+                        last_pay_fp = 0;
                         last_singleton = -1;
                     }
                     let fp = t.state.doc_start_fp as u64;
@@ -531,6 +534,11 @@ impl<'a> TermsWriter<'a> {
                         let pfp = t.state.pos_start_fp as u64;
                         meta.write_vlong(pfp - last_pos_fp);
                         last_pos_fp = pfp;
+                        if has_offsets {
+                            let pay = t.state.pay_start_fp as u64;
+                            meta.write_vlong(pay - last_pay_fp);
+                            last_pay_fp = pay;
+                        }
                         if ttf > 256 {
                             meta.write_vlong(t.state.last_pos_block_offset as u64);
                         }
