@@ -69,7 +69,13 @@ impl Completion {
 }
 
 /// Builder.parse for a completion mapper named `name` (full path `full`).
-pub(super) fn parse(full: &str, name: &str, obj: &Map<String, Value>, pending: &mut Pending) -> Result<FieldMapping, MappingError> {
+pub(super) fn parse(
+    full: &str,
+    name: &str,
+    obj: &Map<String, Value>,
+    in_multi_field: bool,
+    pending: &mut Pending,
+) -> Result<FieldMapping, MappingError> {
     let seq = pending.next_seq();
     let mut multi_fields = Vec::new();
     let mut source_keep = None;
@@ -83,7 +89,7 @@ pub(super) fn parse(full: &str, name: &str, obj: &Map<String, Value>, pending: &
     };
     let mut meta = None;
     for (k, v) in obj {
-        if builder_param(k, v, full, name, false, &mut multi_fields, &mut source_keep, pending, &unsupported)? {
+        if builder_param(k, v, full, name, in_multi_field, &mut multi_fields, &mut source_keep, pending, &unsupported)? {
             continue;
         }
         let k = k.as_str();

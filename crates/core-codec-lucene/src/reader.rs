@@ -1156,6 +1156,25 @@ impl SegmentHandle {
         }
         Ok(out)
     }
+
+    /// CompletionWeight.bulkScorer's suggester of `field`: None when the
+    /// segment has no terms for it (no field, or no suggester stored); an
+    /// indexed field of another postings format is not a suggest field.
+    pub fn completion_suggester(&self, field: &str) -> Result<Option<crate::completion::Suggester>, BoxErr> {
+        let Some(info) = self.fields.iter().find(|f| f.name == field) else {
+            return Ok(None);
+        };
+        if info.attributes.get("PerFieldPostingsFormat.format").map(String::as_str) != Some(crate::completion::FORMAT_NAME) {
+            return Err(format!("{field} is not a SuggestField").into());
+        }
+        let Some(meta) = self.completion_fields()?.into_iter().find(|(name, _)| name == field).and_then(|(_, m)| m) else {
+            return Ok(None);
+        };
+        let sfx = info.attributes.get("PerFieldPostingsFormat.suffix").ok_or("missing suffix")?;
+        let suffix = format!("{}_{sfx}", crate::completion::FORMAT_NAME);
+        let lkp = self.load(&format!("_{suffix}.{}", crate::completion::DICT_EXTENSION))?;
+        Ok(Some(crate::completion::load_suggester(&lkp, &self.seg_id, &suffix, meta.file_pointer)?))
+    }
 }
 
 /// One searchable leaf: segment + global doc base + live docs (None = all live).

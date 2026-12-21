@@ -2421,7 +2421,7 @@ fn parse_mapper(
         return dense_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if ty == "completion" {
-        return completion::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
+        return completion::parse(full, name, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
@@ -3467,7 +3467,9 @@ fn parse_multi_fields(
             return Err(dense_vector::not_in_multi_fields(sub));
         }
         let sub_full = format!("{full}.{sub}");
-        if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
+        if ty == "completion" {
+            out.push(completion::parse(&sub_full, sub, def, true, pending)?);
+        } else if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
             out.push(parse_leaf(&sub_full, sub, &ty, def, true, pending)?);
         } else {
             pending.unsupported(format!("field type [{ty}] on field [{sub_full}] is not supported yet"));
@@ -3649,6 +3651,18 @@ mod tests {
         assert!(!m.lookup("a.b").unwrap().doc_values);
         assert!(m.lookup("a.c").is_some());
         assert!(matches!(m.lookup("flag").unwrap().kind, LeafKind::Boolean { null_value: Some(true), .. }));
+    }
+
+    #[test]
+    fn completion_multi_fields() {
+        let m = Mapping::parse(&json!({"properties": {
+            "bar": {"type": "text", "fielddata": true, "fields": {"completion": {"type": "completion", "analyzer": "standard"}}}
+        }}))
+        .unwrap();
+        match &m.lookup("bar.completion").unwrap().kind {
+            LeafKind::Completion(c) => assert_eq!(c.analyzer_name(), "standard"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

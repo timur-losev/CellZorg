@@ -1,0 +1,186 @@
+[
+ {
+  "method": "DELETE",
+  "path": "zz-cs-d",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-cs-d",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "s": {
+      "type": "completion"
+     },
+     "k": {
+      "type": "keyword"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "zz-cs-d/_doc/1?refresh=true",
+  "body": {
+   "s": "a",
+   "k": "a"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "text": "x",
+     "completion": {
+      "field": "s",
+      "shard_size": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "text": "x",
+     "completion": {
+      "field": "nope"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "text": "x",
+     "completion": {
+      "field": "k"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "text": "x",
+     "completion": {
+      "field": "s",
+      "analyzer": "nope"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "text": "x",
+     "completion": {
+      "field": "s",
+      "contexts": {
+       "a": "b"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "completion": {
+      "field": "s"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "regex": "x",
+     "completion": {
+      "field": "s",
+      "fuzzy": true
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "prefix": "a\u001fb",
+     "completion": {
+      "field": "s"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "regex": "a\u001eb",
+     "completion": {
+      "field": "s"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "zz-cs-d/_search",
+  "body": {
+   "suggest": {
+    "r": {
+     "regex": "a[",
+     "completion": {
+      "field": "s"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "zz-cs-d",
+  "compare": false
+ }
+]

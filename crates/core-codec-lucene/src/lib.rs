@@ -81,6 +81,7 @@ pub mod java_math;
 pub mod knn;
 pub mod scalar_quantized;
 pub mod vector_util;
+pub mod suggest_lookup;
 
 use input::ByteSliceInput;
 

@@ -355,6 +355,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             BTreeMap::new();
         let mut bloom_suffixes: Vec<(String, Vec<&field_infos::FieldInfo>)> = Vec::new();
         let mut es812_suffixes: BTreeMap<String, Vec<&field_infos::FieldInfo>> = BTreeMap::new();
+        let mut completion_suffixes: Vec<String> = Vec::new();
         for f in &fields {
             if f.index_options == IndexOptions::None {
                 continue;
@@ -365,6 +366,15 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 match fmt.as_str() {
                     "Lucene104" => {
                         work.entry(format!("{fmt}_{sfx}")).or_default().0.push(f);
+                    }
+                    // the delegate's postings under the completion suffix,
+                    // then the suggesters (.cmp / .lkp)
+                    core_codec_lucene::completion::FORMAT_NAME => {
+                        let key = format!("{fmt}_{sfx}");
+                        work.entry(key.clone()).or_default().0.push(f);
+                        if !completion_suffixes.contains(&key) {
+                            completion_suffixes.push(key);
+                        }
                     }
                     es_codec::synthetic_id::FORMAT_NAME => {
                         println!("  (field {}: postings format {} keeps no terms on disk)", f.name, fmt)
@@ -461,7 +471,10 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 None
             };
-            let pay = if flds.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets) {
+            let pay = if flds
+                .iter()
+                .any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets || f.store_payloads)
+            {
                 let p = load_virtual_file(dir, &sci.name, &format!("_{suffix}.pay"), si.is_compound_file, &sci.id)?;
                 positions::check_pay_file(&p, &sci.id, suffix)?;
                 Some(p)
@@ -523,7 +536,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     );
                     let pos_lists = if is_positional {
                         let pos_file = pos.as_deref().ok_or("positional field but no .pos file")?;
-                        Some(positions::read_positions_offsets(pos_file, pay.as_deref(), info, &e.state, &plist)?)
+                        Some(positions::read_positions_full(pos_file, pay.as_deref(), info, &e.state, &plist)?)
                     } else {
                         None
                     };
@@ -531,14 +544,21 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         .iter()
                         .enumerate()
                         .map(|(i, (d, f))| match &pos_lists {
-                            // offsets as position[start-end]
-                            Some((pl, ol)) => {
-                                let ps: Vec<String> = pl[i]
+                            // offsets as position[start-end], payloads as
+                            // position<hex>
+                            Some(tp) => {
+                                let ps: Vec<String> = tp.positions[i]
                                     .iter()
                                     .enumerate()
-                                    .map(|(k, p)| match ol[i].get(k) {
-                                        Some((s, e)) => format!("{p}[{s}-{e}]"),
-                                        None => p.to_string(),
+                                    .map(|(k, p)| {
+                                        let mut one = match tp.offsets.get(i).and_then(|o| o.get(k)) {
+                                            Some((s, e)) => format!("{p}[{s}-{e}]"),
+                                            None => p.to_string(),
+                                        };
+                                        if let Some(pl) = tp.payloads.get(i).and_then(|pl| pl.get(k)).filter(|pl| !pl.is_empty()) {
+                                            one.push_str(&format!("<{}>", hex(pl)));
+                                        }
+                                        one
                                     })
                                     .collect();
                                 format!("{d}:{f}@{}", ps.join(","))
@@ -557,8 +577,49 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         for (suffix, flds) in &es812_suffixes {
             dump_es812_group(dir, &sci.name, &sci.id, si.is_compound_file, si.max_doc, suffix, flds, &fields)?;
         }
+        for suffix in &completion_suffixes {
+            dump_completion(dir, &sci.name, &sci.id, si.is_compound_file, suffix, &fields)?;
+        }
     }
     println!("\nOK: all headers, ids, suffixes and CRC32 footers verified.");
+    Ok(())
+}
+
+/// A completion group's index (.cmp) and each field's suggester (.lkp):
+/// its parameters and the FST's entries, analyzed form -> (weight,
+/// surface form and doc payload).
+fn dump_completion(
+    dir: &std::path::Path,
+    seg: &str,
+    id: &[u8; 16],
+    compound: bool,
+    suffix: &str,
+    fields: &[field_infos::FieldInfo],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use core_codec_lucene::completion;
+    let cmp = load_virtual_file(dir, seg, &format!("_{suffix}.{}", completion::INDEX_EXTENSION), compound, id)?;
+    let lkp = load_virtual_file(dir, seg, &format!("_{suffix}.{}", completion::DICT_EXTENSION), compound, id)?;
+    let metas = completion::read_index(&cmp, id, suffix)?;
+    println!("completion [{suffix}]: {} field(s)", metas.len());
+    for m in &metas {
+        let name = fields.iter().find(|f| f.number == m.number).map_or("?", |f| f.name.as_str());
+        let s = completion::load_suggester(&lkp, id, suffix, m.file_pointer)?;
+        println!(
+            "  field {name}: weights [{}..{}] type {} max_analyzed_paths {} payload_sep {} fst {} bytes",
+            m.min_weight, m.max_weight, m.field_type, s.max_analyzed_paths_per_output, s.payload_sep, s.fst.num_bytes
+        );
+        let meta = core_codec_lucene::fst::FstMetadata {
+            version: 0,
+            empty_output: s.fst.empty_output.clone(),
+            start_node: s.fst.start_node,
+            num_bytes: s.fst.num_bytes,
+        };
+        for (input, (weight, payload)) in
+            core_codec_lucene::fst::entries_with::<completion::WeightPayloadOutputs>(&meta, &s.fst.bytes)?
+        {
+            println!("    {:<24} w={weight:<10} {}", printable(&input), hex(&payload));
+        }
+    }
     Ok(())
 }
 

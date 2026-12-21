@@ -128,6 +128,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "track_total_hits",
     "stored_fields",
     "docvalue_fields",
+    "suggest",
     "retriever",
     "terminate_after",
     "min_score",
@@ -606,6 +607,10 @@ struct Translated {
     limits: Limits,
     /// SearchHighlightContext (the highlight section built on the index)
     highlight: Option<crate::highlight::HighlightContext>,
+    /// SuggestBuilder.build against the index's mapping
+    suggest: Option<crate::suggest::ShardSuggest>,
+    /// the request only suggests (SearchContext.hasOnlySuggest)
+    suggest_only: bool,
     /// the inner hits of the query's nested queries (InnerHitsContext)
     inner_hits: Vec<InnerHitPlan>,
     /// NestedLookup.getNestedParent of each nested path of the mapping
@@ -1061,6 +1066,13 @@ impl ShardRequest {
             Some(values) => Some(ShardSort::after_values(sort.as_ref(), values)?),
             None => None,
         };
+        // SuggestBuilder.build (after the sort and aggregations)
+        let suggest = match &parsed.suggest {
+            Some(section) => {
+                Some(crate::suggest::build_on_shard(section, &types, mapping.clone()).map_err(|e| shard_exception_of(e, target))?)
+            }
+            None => None,
+        };
         // FetchDocValuesContext: the doc-value fields resolved and counted
         if let (Some(fields), Some(mapping), true) = (&self.docvalue_fields, mapping.as_deref(), self.is_search) {
             let count = crate::fetch_doc_fields::resolve_doc_values(mapping, fields).len();
@@ -1074,7 +1086,7 @@ impl ShardRequest {
         // DefaultSearchContext.preProcess (a count asks for no hits)
         let max_result_window = kinds.limits.max_result_window;
         let result_window = parsed.from + parsed.size;
-        if self.is_search && result_window > max_result_window {
+        if self.is_search && !parsed.suggest_only && result_window > max_result_window {
             return Err(EsException::illegal_argument(format!(
                 "Result window is too large, from + size must be less than or equal to: [{max_result_window}] but was \
                  [{result_window}]. See the scroll api for a more efficient way to request large data sets. This limit \
@@ -1145,9 +1157,11 @@ impl ShardRequest {
             named,
             limits: parsed.limits,
             highlight,
+            suggest,
             inner_hits,
             nested_parents,
             knn_in_query: query_knn.len(),
+            suggest_only: parsed.suggest_only,
             knn_exact,
         })
     }
@@ -1213,6 +1227,8 @@ struct ShardResult {
     named: Vec<(String, Vec<std::collections::BTreeMap<i32, f32>>)>,
     /// QuerySearchResult.terminatedEarly (set with terminate_after)
     terminated_early: Option<bool>,
+    /// the suggest phase's suggestions
+    suggest: Vec<crate::suggest::ShardSuggestion>,
 }
 
 /// A hit of the returned window: its shard, doc, score (None renders
@@ -1356,7 +1372,9 @@ impl Node {
         } else {
             DEFAULT_PRE_FILTER_SHARD_SIZE
         };
+        let has_suggest = is_search && body_json.as_ref().is_some_and(|b| b.get("suggest").is_some());
         let pre_filter = !body_has_knn(&request.body)
+            && !has_suggest
             && pre_filter_size < total_shards
             && (can_match::can_rewrite_to_match_none(&source_query) || primary_field_sort);
         let mut skipped = 0;
@@ -1465,7 +1483,10 @@ impl Node {
             let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
             let mut terminated_early = None;
             let (total, aggs);
-            if !translated.limits.none() {
+            if translated.suggest_only {
+                total = 0;
+                aggs = None;
+            } else if !translated.limits.none() {
                 // QueryPhaseCollector: the documents min_score keeps, up to
                 // terminate_after
                 let shape = Shape {
@@ -1534,7 +1555,12 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
             }
-            Ok(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early })
+            // SuggestPhase.execute, after the query
+            let suggest = match &translated.suggest {
+                Some(s) => s.execute(&reader)?,
+                None => Vec::new(),
+            };
+            Ok(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early, suggest })
         };
         // a shard whose query phase fails (a value its sort or aggregation
         // cannot convert, say) is a shard failure beside the others
@@ -1547,12 +1573,12 @@ impl Node {
             shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect();
         for (s, (&(_, t), reader)) in shards.iter().zip(readers).enumerate() {
             if let Some(m) = &metrics[s] {
-                m.pre_query(&groups, false);
+                m.pre_query(&groups, tr(t).suggest_only);
             }
             let query_started = Instant::now();
             let result = query_phase(s, t, reader);
             if let Some(m) = &metrics[s] {
-                m.post_query(&groups, false, query_started.elapsed(), result.is_err());
+                m.post_query(&groups, tr(t).suggest_only, query_started.elapsed(), result.is_err());
             }
             match result {
                 Ok(r) => results.push(r),
@@ -1682,6 +1708,20 @@ impl Node {
         // and, chunked (search.fetch_phase_chunked_enabled, true by
         // default), sends its hits to the coordinating code serialized
         let serialized = total_shards > 1 || body_has_knn(&request.body);
+        // SearchPhaseController.sortDocs: the top docs, then the reduced
+        // completion suggestions' options (ordered by suggestion name)
+        let reduced_suggest = if has_suggest && !results.is_empty() {
+            Some(crate::suggest::reduce(results.iter_mut().map(|r| std::mem::take(&mut r.suggest)).collect()))
+        } else {
+            None
+        };
+        let window_len = window.len();
+        let mut window = window;
+        if let Some(reduced) = &reduced_suggest {
+            for o in reduced.iter().flat_map(|r| &r.options) {
+                window.push(WindowHit { shard: o.shard, doc: o.doc, score: Some(o.score), sort: None });
+            }
+        }
         // FetchSearchPhase fetches from the shards with hits in the window
         let mut fetch_took: Vec<Option<std::time::Duration>> =
             vec![fetch_with_query.then_some(std::time::Duration::ZERO); shards.len()];
@@ -1749,6 +1789,7 @@ impl Node {
                 record_fetch(s, took, false);
             }
         }
+        let option_hits = hit_json.split_off(window_len);
 
         let total_hits = TotalHitsOptions {
             up_to: track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
@@ -1763,12 +1804,12 @@ impl Node {
             total_hits.render(total)
         };
         // SearchPhaseController.newSearchPhaseResults: a request that only
-        // wants an accurate count (size 0, no aggregations, no knn section;
-        // suggest, rank and profile are not served here) is reduced by
+        // wants an accurate count (size 0, no aggregations, no suggest, no
+        // knn section; rank and profile are not served here) is reduced by
         // CountOnlyQueryPhaseResultConsumer, whose terminatedEarly is always
         // set; a search of no shard has no consumer
         let count_only =
-            !shards.is_empty() && size == 0 && !aggs_requested && knn_count == 0 && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE;
+            !shards.is_empty() && size == 0 && !aggs_requested && !has_suggest && knn_count == 0 && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE;
         let terminated_early = match (count_only, terminated) {
             (true, t) => format!(r#""terminated_early":{},"#, t.unwrap_or(false)),
             (false, Some(t)) => format!(r#""terminated_early":{t},"#),
@@ -1784,10 +1825,11 @@ impl Node {
         Ok(Response::json(
             200,
             format!(
-                r#"{{"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}}}"#,
+                r#"{{"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}}}"#,
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
-                aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default()
+                aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
+                reduced_suggest.map(|r| format!(",{}", crate::suggest::render(&r, &option_hits))).unwrap_or_default()
             ),
         ))
     }
@@ -2543,6 +2585,9 @@ struct Parsed {
     main: MainQuery,
     /// a query was given (SearchSourceBuilder's sub-searches)
     has_query: bool,
+    /// SearchSourceBuilder.isSuggestOnly: a suggest section without a
+    /// query, a knn section or aggregations (the shards run no query)
+    suggest_only: bool,
     size: usize,
     from: usize,
     /// the size the knn query's k defaults to (the URL's, else the
@@ -2561,6 +2606,8 @@ struct Parsed {
     limits: Limits,
     /// the highlight section
     highlight: Option<crate::highlight::HighlightRequest>,
+    /// the suggest section
+    suggest: Option<crate::suggest::SuggestSection>,
 }
 
 /// The URL parameters applied on top of the body's.
@@ -2599,6 +2646,8 @@ fn parse_request(
     let mut sort_given = false;
     let mut limits = Limits::default();
     let mut highlight = None;
+    let mut suggest = None;
+    let mut has_aggs = false;
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
         let JVal::Obj(fields) = &root.val else {
@@ -2664,6 +2713,7 @@ fn parse_request(
                 }
                 "min_score" => limits.min_score = Some(float_value(node)?),
                 "highlight" => highlight = Some(crate::highlight::parse(node)?),
+                "suggest" => suggest = Some(crate::suggest::parse(node)?),
                 "size" | "from" => {
                     // XContentParser.intValue of a value token (any other
                     // token is a key the builder does not know for it)
@@ -2710,6 +2760,7 @@ fn parse_request(
                 // (body_aggs keeps the result); _source, fields and
                 // track_total_hits are parsed by search_params
                 "aggs" | "aggregations" => {
+                    has_aggs = true;
                     crate::aggs::parse_aggs(&crate::admin::to_value(node)).map_err(dsl_exception)?;
                 }
                 _ => {}
@@ -2747,6 +2798,7 @@ fn parse_request(
     Ok(Parsed {
         main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new(), Vec::new(), Vec::new())),
         has_query,
+        suggest_only: suggest.is_some() && knn.is_empty() && !has_aggs && !has_query,
         size: request_size.map_or(10, |n| n as usize),
         from: from_param.or(body_from).map_or(0, |n| n as usize),
         request_size,
@@ -2758,6 +2810,7 @@ fn parse_request(
         sort_given,
         limits,
         highlight,
+        suggest,
     })
 }
 

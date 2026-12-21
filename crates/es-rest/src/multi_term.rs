@@ -202,7 +202,7 @@ pub(crate) fn int_value(q: &str, key: &str, v: &Value) -> Result<i32, DslError> 
 
 /// RegexpFlag.resolveValue: flags joined by `|`, upper-cased; none (or
 /// an empty text) is RegExp.ALL, which leaves out the complement.
-fn resolve_flags(flags: Option<&str>) -> Result<i32, DslError> {
+pub(crate) fn resolve_flags(flags: Option<&str>) -> Result<i32, DslError> {
     let Some(flags) = flags.filter(|f| !f.is_empty()) else {
         return Ok(regexp::ALL);
     };
