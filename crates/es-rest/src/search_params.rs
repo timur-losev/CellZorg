@@ -89,6 +89,9 @@ pub struct SearchParams {
     pub request_cache: Option<bool>,
     /// SearchRequest.preFilterShardSize, when the URL sets it
     pub pre_filter_shard_size: Option<i32>,
+    /// SearchRequest.allowPartialSearchResults, when the URL sets it (the
+    /// cluster's default, true, otherwise)
+    pub allow_partial_search_results: Option<bool>,
 }
 
 impl SearchParams {
@@ -268,8 +271,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         max_concurrent_shard_requests(n)?;
     }
     if req.has_param("allow_partial_search_results") {
-        req.param_as_opt_bool("allow_partial_search_results")?;
-        nv.push("allow_partial_search_results");
+        p.allow_partial_search_results = req.param_as_opt_bool("allow_partial_search_results")?;
     }
     if let Some(t) = req.param("search_type") {
         if t != "dfs_query_then_fetch" && t != "query_then_fetch" {

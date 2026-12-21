@@ -1617,6 +1617,7 @@ impl Node {
             named_queries_score,
             pre_filter_shard_size,
             indices_options,
+            allow_partial_search_results,
             ..
         } = params;
         // SearchRequest.resolveTrackTotalHitsUpTo: a scroll counts every hit
@@ -2051,6 +2052,12 @@ impl Node {
             // (a skipped shard counts as successful)
             if shard_failures.len() == shards.len() && skipped == 0 {
                 // every shard failed: the innermost cause (DIVERGENCES D-0001)
+                return Err(first.clone());
+            }
+            // AbstractSearchAsyncAction: without partial results a failed
+            // shard fails the search ("Partial shards failure"), answered
+            // by its cause as above (D-0001)
+            if allow_partial_search_results == Some(false) {
                 return Err(first.clone());
             }
             return Err(EsException::not_supported(format!(
