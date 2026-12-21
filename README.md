@@ -23,7 +23,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 *Last updated 2026-12-21, at commit 1aa1d79 (YAML run 120), with snapshots listed, created, deleted, restored, cloned and their status read in the blob store repository format.*
 
-*Since then: restoring the global state of snapshots in progress.*
+*Since then: restoring the global state of snapshots (df6fc9c): persistent settings and component, composable and legacy templates.*
 
 | Measure | Value |
 |---|---|
@@ -170,7 +170,7 @@ A single node with one copy of each shard (primaries only).
 | Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace, letter, ngram and edge_ngram (with `token_chars`) and the token filters lowercase, uppercase, asciifolding, stop, trim, edge_ngram, ngram, reverse, porter_stem, keyword_marker and shingle (which turns graph queries off as in Elasticsearch); the built-in analyzers and the english analyzer; `index.max_ngram_diff` and `index.max_shingle_diff`; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats) or rules from synonym sets; the synonyms management APIs (sets and rules in the `.synonyms` system index), with the reload of the search analyzers that use a set when it changes, and `_reload_search_analyzers`. Missing: char filters, the other filters and tokenizers, the other language analyzers, synonym filters that read synonym files |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), cluster statistics (`_cluster/stats`: shards, documents, store, segments, mapping, analysis and index version statistics, dense vector telemetry, search usage telemetry, the node figures this node can report), desired nodes, cluster allocation explain (the server's allocation deciders over this node's routing; the disk watermarks are node settings), the health report (the server's and the modules' indicators; x-pack indicators absent), cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation, field data. Missing: nodes, thread pools, circuit breakers, tasks |
-| Snapshots | Started | repositories: `path.repo` and the shared file system type; registering (with verification), listing, verifying, cleaning up and removing repositories, the cat, node statistics and health views of them; listing snapshots from the repository data and snapshot metadata Elasticsearch writes (`GET /_snapshot/{repository}/{snapshot}` with its sorting, paging and filters, and the cat view); creating snapshots in the same blob format, incrementally, with or without the global state (Elasticsearch restores them, and this node appends to repositories Elasticsearch wrote); deleting snapshots and cleaning up stale blobs, leaving the same blobs as Elasticsearch; restoring indices (renamed, with changed settings, over closed indices) from the snapshots either node writes; cloning snapshots within a repository and the snapshot status API. Missing: restoring the global state and feature states, snapshots of data streams, the other repository types |
+| Snapshots | Started | repositories: `path.repo` and the shared file system type; registering (with verification), listing, verifying, cleaning up and removing repositories, the cat, node statistics and health views of them; listing snapshots from the repository data and snapshot metadata Elasticsearch writes (`GET /_snapshot/{repository}/{snapshot}` with its sorting, paging and filters, and the cat view); creating snapshots in the same blob format, incrementally, with or without the global state (Elasticsearch restores them, and this node appends to repositories Elasticsearch wrote); deleting snapshots and cleaning up stale blobs, leaving the same blobs as Elasticsearch; restoring indices (renamed, with changed settings, over closed indices) from the snapshots either node writes; cloning snapshots within a repository and the snapshot status API; restoring the global state (persistent settings and templates). Missing: restoring feature states and the global state's other customs, snapshots of data streams, the other repository types |
 | Not started | | scripting (Painless), ingest, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
@@ -179,17 +179,15 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Snapshots: restoring the global state (persistent settings,
-   templates).
-2. The desired balance and cluster reroute APIs.
-3. Rescore (the `rescore` section and the rescorer retriever).
-4. The shard request cache.
-5. The remaining cat APIs (nodes, thread pools, circuit breakers,
+1. The desired balance and cluster reroute APIs.
+2. Rescore (the `rescore` section and the rescorer retriever).
+3. The shard request cache.
+4. The remaining cat APIs (nodes, thread pools, circuit breakers,
    tasks), as far as this node can report them truthfully.
-6. Passthrough aliases in the remaining queries and aggregations.
-7. HNSW graphs: writing and searching segments of more than 1,042
+5. Passthrough aliases in the remaining queries and aggregations.
+6. HNSW graphs: writing and searching segments of more than 1,042
    vectors.
-8. The columnar and logsdb_columnar index modes (about 110 failing YAML
+7. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
    done.
