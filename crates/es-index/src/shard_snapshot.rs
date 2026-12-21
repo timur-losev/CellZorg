@@ -163,6 +163,11 @@ impl FileInfo {
     }
 }
 
+/// FileInfo.canonicalName: a part blob's file blob name
+pub fn canonical_name(blob: &str) -> &str {
+    blob.find(".part").map_or(blob, |at| &blob[..at])
+}
+
 /// Long.toString(v, 36)
 pub fn to_base36(v: i64) -> String {
     const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -315,6 +320,23 @@ impl ShardSnapshots {
         next
     }
 
+    /// BlobStoreIndexShardSnapshots.withRetainedSnapshots: the snapshots of
+    /// those names, with only the files they use.
+    pub fn with_retained(&self, names: &[&str]) -> ShardSnapshots {
+        let mut next = ShardSnapshots::default();
+        for s in self.snapshots.iter().filter(|s| names.contains(&s.snapshot.as_str())) {
+            for f in &s.files {
+                if next.file(f).is_none() {
+                    if let Some(info) = self.file(f) {
+                        next.files.push(info.clone());
+                    }
+                }
+            }
+            next.snapshots.push(s.clone());
+        }
+        next
+    }
+
     /// BlobStoreIndexShardSnapshots.toXContent, as the blob's body
     pub fn to_smile(&self) -> Vec<u8> {
         let mut g = SmileGenerator::new();
@@ -421,5 +443,26 @@ mod tests {
         );
         let blob = serialize(INDEX_SHARD_SNAPSHOTS_CODEC, &all.to_smile(), false);
         assert_eq!(ShardSnapshots::from_xcontent(&deserialize(INDEX_SHARD_SNAPSHOTS_CODEC, &blob).unwrap()).unwrap(), all);
+    }
+
+    #[test]
+    fn retained_snapshots_keep_only_their_files() {
+        let a = FileInfo { name: "__a".into(), ..segments_file() };
+        let b = FileInfo { name: "__b".into(), ..segments_file() };
+        let c = FileInfo { name: "__c".into(), ..segments_file() };
+        let snap = |name: &str, files: &[&FileInfo]| SnapshotFiles {
+            snapshot: name.into(),
+            files: files.iter().map(|f| f.name.clone()).collect(),
+            shard_state_id: None,
+        };
+        let all = ShardSnapshots::default()
+            .with_added(snap("s1", &[&a, &b]), &[a.clone(), b.clone()])
+            .with_added(snap("s2", &[&b, &c]), &[c.clone()])
+            .with_added(snap("s3", &[&a]), &[]);
+        let kept = all.with_retained(&["s2"]);
+        assert_eq!(kept.snapshots.iter().map(|s| s.snapshot.as_str()).collect::<Vec<_>>(), ["s2"]);
+        assert_eq!(kept.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["__b", "__c"]);
+        assert!(all.with_retained(&["s9"]).snapshots.is_empty());
+        assert_eq!((canonical_name("__x.part3"), canonical_name("__x")), ("__x", "__x"));
     }
 }

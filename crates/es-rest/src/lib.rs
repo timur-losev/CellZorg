@@ -85,6 +85,7 @@ pub mod range_query;
 pub mod recovery;
 pub mod repositories;
 pub mod snapshot_create;
+pub mod snapshot_delete;
 pub mod snapshots;
 pub mod query_builder_json;
 pub mod query_phase;

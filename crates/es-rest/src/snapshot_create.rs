@@ -85,7 +85,7 @@ const SETTING_HISTORY_UUID: &str = "index.history.uuid";
 const INVALID_FILENAME_CHARS: &str = r#"[' ','"','*',',','/','<','>','?','\','|']"#;
 
 /// SnapshotsService's master task queue: one snapshot operation at a time.
-static SNAPSHOT_OPERATIONS: Mutex<()> = Mutex::new(());
+pub(crate) static SNAPSHOT_OPERATIONS: Mutex<()> = Mutex::new(());
 
 /// IndicesOptions.STRICT_EXPAND_OPEN_CLOSED_HIDDEN_FAILURE_NO_SELECTORS
 /// (strictExpandHiddenFailureNoSelectors(), the request's default)
@@ -266,7 +266,7 @@ fn now_millis() -> i64 {
 }
 
 /// A blob of the repository could not be written or read.
-fn blob_io(repo: &FsRepository, what: &str) -> impl Fn(std::io::Error) -> EsException {
+pub(crate) fn blob_io(repo: &FsRepository, what: &str) -> impl Fn(std::io::Error) -> EsException {
     let (name, what) = (repo.name.clone(), what.to_string());
     move |e| repository(Some(&name), &what, Some(io_cause(e)))
 }
@@ -609,6 +609,33 @@ fn create_snapshot(node: &Node, request: &CreateSnapshotRequest) -> Result<Snaps
     Ok(info)
 }
 
+/// BlobStoreRepository.writeIndexGen over `next`, the repository data
+/// written on top of generation `expected_gen`: the pending generation, the
+/// root blob (updateRepositoryData: the cluster's uuid, a repository uuid
+/// once there is one) and index.latest, then the safe generation. Returns
+/// the generation written.
+pub(crate) fn write_index_gen(node: &Node, repo: &FsRepository, next: &mut RepositoryData, expected_gen: i64) -> Result<i64, EsException> {
+    let indices_service = node.indices_service()?;
+    let root = repo.container(None).map_err(blob_io(repo, "failed to create the repository root"))?;
+    let new_gen = indices_service.set_pending_repository_generation(&repo.name, expected_gen)?;
+    let cluster_uuid = indices_service.cluster_uuid();
+    if next.cluster_uuid != cluster_uuid {
+        if next.uuid == MISSING_UUID {
+            next.uuid = random_base64_uuid();
+        }
+        next.cluster_uuid = cluster_uuid;
+    }
+    next.gen_id = new_gen;
+    FsRepository::write_blob_atomic(&root, &format!("index-{new_gen}"), &next.to_json())
+        .map_err(blob_io(repo, "failed to write the repository data"))?;
+    if repo.support_url_repo {
+        // index.latest: failures are only logged
+        let _ = FsRepository::write_blob_atomic_as(&root, "index.latest", &new_gen.to_be_bytes(), false);
+    }
+    indices_service.set_safe_repository_generation(&repo.name, expected_gen, new_gen, &next.uuid)?;
+    Ok(new_gen)
+}
+
 /// BlobStoreRepository.finalizeSnapshot: the metadata blobs, the
 /// SnapshotInfo, the new root blob, then the now unreferenced blobs
 /// removed.
@@ -696,27 +723,8 @@ fn finalize(
     next.index_metadata_lookup.insert(snapshot.uuid.clone(), lookup);
     next.index_metadata_identifiers.extend(new_identifiers);
 
-    // writeIndexGen: the pending generation, the root blob, the safe
-    // generation
     let expected_gen = data.gen_id;
-    let new_gen = indices_service.set_pending_repository_generation(&repo.name, expected_gen)?;
-    // updateRepositoryData: the cluster's uuid, a repository uuid once
-    // there is one
-    let cluster_uuid = indices_service.cluster_uuid();
-    if next.cluster_uuid != cluster_uuid {
-        if next.uuid == MISSING_UUID {
-            next.uuid = random_base64_uuid();
-        }
-        next.cluster_uuid = cluster_uuid;
-    }
-    next.gen_id = new_gen;
-    FsRepository::write_blob_atomic(&root, &format!("index-{new_gen}"), &next.to_json())
-        .map_err(blob_io(repo, "failed to write the repository data"))?;
-    if repo.support_url_repo {
-        // index.latest: failures are only logged
-        let _ = FsRepository::write_blob_atomic_as(&root, "index.latest", &new_gen.to_be_bytes(), false);
-    }
-    indices_service.set_safe_repository_generation(&repo.name, expected_gen, new_gen, &next.uuid)?;
+    let new_gen = write_index_gen(node, repo, &mut next, expected_gen)?;
 
     // cleanupOldMetadata: the root blobs of up to 1000 generations back and
     // the shard generations this one replaced (failures are only logged)

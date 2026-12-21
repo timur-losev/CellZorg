@@ -39,10 +39,9 @@
 // Snapshot repositories: registering, listing, verifying, cleaning up and
 // removing them. The node implements the shared file system type ("fs"),
 // rooted under path.repo. A repository's root (its latest index-N blob,
-// repository_data.rs) is read here; snapshots are listed (snapshots.rs) and
-// created (snapshot_create.rs); deleting snapshots that exist, and a
-// cleanup with anything to remove, answer feature_not_supported
-// (DIVERGENCES D-0062).
+// repository_data.rs) is read here; snapshots are listed (snapshots.rs),
+// created (snapshot_create.rs) and deleted (snapshot_delete.rs, which also
+// runs the cleanup).
 //
 // The repositories a cluster state lists are instantiated per request from
 // their metadata (Elasticsearch keeps live instances per cluster state).
@@ -731,47 +730,20 @@ pub fn cleanup_repository(node: &Node, req: &RestRequest) -> Result<Response, Es
     if is_read_only(&meta.settings)? {
         return Err(EsException::illegal_argument(format!("[{name}] repository is readonly")));
     }
-    // createSnapshotsDeletion: the root blobs and the index containers
-    let io = |e: std::io::Error| repository(Some(&name), "Could not list the repository's blobs", Some(io_cause(e)));
-    let root_blobs = repo.root_blobs("").map_err(io)?;
-    let indices = repo.container(Some("indices")).map_err(io)?;
-    let names: Vec<String> = match fs::read_dir(&indices) {
-        Ok(entries) => entries
-            .filter_map(Result::ok)
-            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    let index_containers: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    // runCleanup: the surviving index ids are the containers, and no root
-    // blob is stale (staleRootBlobs)
-    let snapshot_uuids: std::collections::HashSet<&str> = data.snapshots.iter().map(|s| s.uuid.as_str()).collect();
-    let stale = root_blobs.iter().any(|(blob, _)| {
-        if blob.starts_with("pending-") {
-            return true;
-        }
-        if let Some(rest) = blob.strip_suffix(".dat") {
-            let uuid = rest.strip_prefix("snap-").or_else(|| rest.strip_prefix("meta-"));
-            return uuid.is_some_and(|u| !snapshot_uuids.contains(u));
-        }
-        blob.strip_prefix("index-").and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| data.gen_id > n)
-    });
-    let surviving: std::collections::BTreeSet<&str> = data.indices.iter().map(|i| i.id.as_str()).collect();
-    if stale || index_containers != surviving {
-        return Err(EsException::not_supported(format!(
-            "[{name}] cleaning up a repository with unreferenced blobs is not supported yet (it rewrites the repository data)"
-        )));
-    }
-    // RepositoryCleanupResult(DeleteResult.ZERO)
-    Ok(Response::json(200, r#"{"results":{"deleted_bytes":0,"deleted_blobs":0}}"#.to_string()))
+    // createSnapshotsDeletion (the indices container exists for a
+    // writable store), then runCleanup
+    repo.container(Some("indices")).map_err(|e| repository(Some(&name), "Could not list the repository's blobs", Some(io_cause(e))))?;
+    let _operations = crate::snapshot_create::SNAPSHOT_OPERATIONS.lock().unwrap_or_else(|p| p.into_inner());
+    let (blobs, bytes) = crate::snapshot_delete::cleanup(node, &repo, &data)?;
+    // RepositoryCleanupResult
+    Ok(Response::json(200, format!(r#"{{"results":{{"deleted_bytes":{bytes},"deleted_blobs":{blobs}}}}}"#)))
 }
 
 /// RestDeleteSnapshotAction: DELETE /_snapshot/{repository}/{snapshot}.
 /// The names resolve against the repository's snapshots (no snapshot is
 /// ever in progress here); a concrete name that matches none is missing,
-/// nothing matched completes at once, and deleting a snapshot is not
-/// supported yet.
+/// nothing matched completes at once, and the snapshots matched are
+/// deleted (snapshot_delete.rs) before the answer.
 pub fn delete_snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let name = req.param("repository").unwrap_or_default();
     let snapshots = split_string_by_comma(&req.param("snapshot").unwrap_or_default());
@@ -786,13 +758,18 @@ pub fn delete_snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsEx
     let data = get_repository_data(node, &meta, &repo)?;
     // resolveCompletedSnapshots: the item's matched snapshots and its
     // unmatched names, a HashSet whose first name fails
-    let mut matched = 0;
+    let mut matched: Vec<SnapshotId> = Vec::new();
+    let mut add = |id: &SnapshotId| {
+        if !matched.contains(id) {
+            matched.push(id.clone());
+        }
+    };
     let mut unmatched = core_codec_lucene::java_hash::JavaHashSet::new();
     for s in &snapshots {
         if is_simple_match_pattern(s) {
-            matched += data.snapshots.iter().filter(|id| glob_match(s, &id.name)).count();
-        } else if data.snapshot_named(s).is_some() {
-            matched += 1;
+            data.snapshots.iter().filter(|id| glob_match(s, &id.name)).for_each(&mut add);
+        } else if let Some(id) = data.snapshot_named(s) {
+            add(id);
         } else {
             unmatched.insert(s);
         }
@@ -800,8 +777,18 @@ pub fn delete_snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsEx
     if let Some(first) = unmatched.iter().next() {
         return Err(EsException::new("snapshot_missing_exception", format!("[{name}:{first}] is missing"), 404));
     }
-    if matched > 0 {
-        return Err(EsException::not_supported(format!("[{name}] deleting snapshots is not supported yet")));
+    if !matched.is_empty() {
+        // checked after the names, a no-op deletion being fine
+        if is_read_only(&meta.settings)? {
+            return Err(EsException::illegal_argument(format!("[{name}] repository is readonly")));
+        }
+        let _operations = crate::snapshot_create::SNAPSHOT_OPERATIONS.lock().unwrap_or_else(|p| p.into_inner());
+        // the repository data again, under the operations lock
+        let data = get_repository_data(node, &meta, &repo)?;
+        matched.retain(|id| data.snapshots.contains(id));
+        if !matched.is_empty() {
+            crate::snapshot_delete::delete_snapshots(node, &repo, &data, &matched)?;
+        }
     }
     Ok(Response::json(200, r#"{"acknowledged":true}"#.to_string()))
 }
