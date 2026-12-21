@@ -624,6 +624,15 @@ pub(crate) fn rewrite_from(
 /// SpanMultiTermQueryWrapper.SCORING_SPAN_QUERY_REWRITE: ScoringRewrite's
 /// terms (checkMaxClauseCount overridden: no limit), by term order.
 pub fn span_scoring_terms(reader: &mut IndexReader, field: &str, selector: &TermSelector) -> Result<Vec<Vec<u8>>, BoxErr> {
+    span_scoring_terms_from(reader, field, selector)
+}
+
+/// `span_scoring_terms` over the terms of any source.
+pub(crate) fn span_scoring_terms_from(
+    reader: &mut dyn TermSource,
+    field: &str,
+    selector: &TermSelector,
+) -> Result<Vec<Vec<u8>>, BoxErr> {
     let spec = TermsEnumSpec::new(selector)?;
     Ok(collect_all(reader, field, &spec, usize::MAX)?.into_iter().map(|c| c.term).collect())
 }
@@ -632,6 +641,16 @@ pub fn span_scoring_terms(reader: &mut IndexReader, field: &str, selector: &Term
 /// TopTermsRewrite's terms (getMaxSize Integer.MAX_VALUE), by term order.
 pub fn span_top_terms(
     reader: &mut IndexReader,
+    field: &str,
+    selector: &TermSelector,
+    size: usize,
+) -> Result<Vec<Vec<u8>>, BoxErr> {
+    span_top_terms_from(reader, field, selector, size)
+}
+
+/// `span_top_terms` over the terms of any source.
+pub(crate) fn span_top_terms_from(
+    reader: &mut dyn TermSource,
     field: &str,
     selector: &TermSelector,
     size: usize,

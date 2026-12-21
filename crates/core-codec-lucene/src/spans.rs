@@ -1443,6 +1443,28 @@ pub(crate) fn sloppy_freqs(query: &SpanQuery, leaf: &mut dyn IntervalsLeaf) -> R
     Ok(out)
 }
 
+/// The spans of every document, as WeightedSpanTermExtractor collects
+/// them: (start, end - 1) of each, in the order the spans report them
+/// (the liveDocs of the extractor's one-document reader are null).
+pub(crate) fn span_positions(query: &SpanQuery, leaf: &mut dyn IntervalsLeaf) -> Result<Vec<(i32, i32)>, BoxErr> {
+    let mut out = Vec::new();
+    let Some(mut spans) = query.spans(leaf)? else {
+        return Ok(out);
+    };
+    let mut doc = spans.next_doc();
+    while doc != NO_MORE_DOCS {
+        if !spans.two_phase() || spans.matches() {
+            let mut start = spans.next_start_position();
+            while start != NO_MORE_POSITIONS {
+                out.push((start, spans.end_position() - 1));
+                start = spans.next_start_position();
+            }
+        }
+        doc = spans.next_doc();
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

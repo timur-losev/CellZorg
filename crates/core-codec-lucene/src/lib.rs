@@ -36,6 +36,7 @@ pub mod lucene90_terms;
 pub mod lz4;
 pub mod break_iterator;
 pub mod matches;
+pub mod plain_highlight;
 pub mod uhighlight;
 pub mod memory_index;
 pub mod multi_term;

@@ -124,6 +124,7 @@ pub(crate) struct Options {
     boundary_scanner: Option<BoundaryScanner>,
     boundary_scanner_locale: Option<String>,
     highlighter_type: Option<String>,
+    fragmenter: Option<String>,
     no_match_size: Option<i32>,
     max_analyzed_offset: Option<i32>,
     /// the highlight_query as given (built against each index's mapping)
@@ -252,7 +253,8 @@ fn set_common(o: &mut Options, name: &str, v: &JNode) -> Result<(), Fail> {
         "boundary_max_scan" | "phrase_limit" => {
             int(v)?;
         }
-        "boundary_chars" | "fragmenter" => {}
+        "boundary_chars" => {}
+        "fragmenter" => o.fragmenter = Some(text(v)),
         "boundary_scanner_locale" => o.boundary_scanner_locale = Some(text(v)),
         "type" => o.highlighter_type = Some(text(v)),
         "no_match_size" => o.no_match_size = Some(int(v)?),
@@ -396,6 +398,7 @@ pub(crate) struct FieldOptions {
     boundary_scanner: Option<BoundaryScanner>,
     boundary_scanner_locale: Option<String>,
     highlighter_type: Option<String>,
+    fragmenter: Option<String>,
     no_match_size: i32,
     max_analyzed_offset: Option<i32>,
     matched_fields: Option<Vec<String>>,
@@ -438,6 +441,7 @@ pub(crate) fn build(req: &HighlightRequest, types: &dsl::FieldTypes, limits: &ds
             boundary_scanner: o.boundary_scanner.or(g.boundary_scanner),
             boundary_scanner_locale: o.boundary_scanner_locale.clone().or(g.boundary_scanner_locale.clone()),
             highlighter_type: o.highlighter_type.clone().or(g.highlighter_type.clone()),
+            fragmenter: o.fragmenter.clone().or(g.fragmenter.clone()),
             no_match_size: o.no_match_size.or(g.no_match_size).unwrap_or(DEFAULT_NO_MATCH_SIZE),
             max_analyzed_offset: o.max_analyzed_offset.or(g.max_analyzed_offset),
             matched_fields: f.matched_fields.clone(),
@@ -492,12 +496,23 @@ enum OffsetSource {
 /// options, and what its field type tells the highlighter.
 struct FieldPlan {
     name: String,
+    highlighter: HighlighterKind,
+    /// term vectors with offsets (FastVectorHighlighter.canHighlight)
+    term_vector_offsets: bool,
     options: FieldOptions,
     analyzer: Analyzer,
     position_increment_gap: u32,
     tokenized: bool,
     offset_source: OffsetSource,
     fetcher: FieldFetcher,
+}
+
+/// The highlighters of HighlightPlugin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HighlighterKind {
+    Unified,
+    Plain,
+    Fvh,
 }
 
 /// HighlightPhase.getProcessor on an index: each field pattern's fields.
@@ -523,21 +538,18 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
         };
         for (fm, source_path) in matching {
             let highlighter = options.highlighter_type.as_deref().unwrap_or("unified");
-            match highlighter {
-                "unified" => {}
-                "plain" | "fvh" => {
-                    return Err(EsException::not_supported(format!(
-                        "the [{highlighter}] highlighter is not supported yet (field [{}])",
-                        fm.full_path
-                    )))
-                }
+            let kind = match highlighter {
+                "unified" => HighlighterKind::Unified,
+                "plain" => HighlighterKind::Plain,
+                "fvh" => HighlighterKind::Fvh,
                 other => {
                     return Err(EsException::illegal_argument(format!(
                         "unknown highlighter type [{other}] for the field [{pattern}]"
                     )))
                 }
-            }
+            };
             let type_name = fm.kind.type_name();
+            let term_vector_offsets = matches!(&fm.kind, LeafKind::Text { term_vector, .. } if term_vector.contains("offsets"));
             if wildcard && !matches!(type_name, "text" | "keyword" | "match_only_text" | "pattern_text") {
                 continue;
             }
@@ -584,6 +596,8 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             let fetcher = FieldFetcher::single(mapping, fm, source_path)?;
             let plan = FieldPlan {
                 name: fm.full_path.clone(),
+                highlighter: kind,
+                term_vector_offsets,
                 options: options.clone(),
                 analyzer,
                 position_increment_gap,
@@ -669,6 +683,22 @@ impl HighlightPlan {
         query: &HighlightQuery,
         cache: &mut SegmentDocsCache,
     ) -> Result<Option<Vec<String>>, EsException> {
+        match field.highlighter {
+            HighlighterKind::Plain => return self.highlight_plain(field, input, query),
+            HighlighterKind::Fvh => {
+                if !field.term_vector_offsets {
+                    return Err(EsException::illegal_argument(format!(
+                        "the field [{}] should be indexed with term vector with position offsets to be used with fast vector highlighter",
+                        field.name
+                    )));
+                }
+                return Err(EsException::not_supported(format!(
+                    "the [fvh] highlighter is not supported yet (field [{}])",
+                    field.name
+                )));
+            }
+            HighlighterKind::Unified => {}
+        }
         let o = &field.options;
         // buildHighlighter
         if o.matched_fields.as_ref().is_some_and(|m| !m.is_empty()) {
@@ -764,6 +794,156 @@ impl HighlightPlan {
             snippets.sort_by(|a, b| b.1.total_cmp(&a.1));
         }
         Ok(Some(snippets.into_iter().map(|(text, _)| text).collect()))
+    }
+
+    /// PlainHighlighter.highlight: Lucene's Highlighter over each value
+    /// in turn (core_codec_lucene::plain_highlight), the best fragments of
+    /// them all.
+    fn highlight_plain(
+        &self,
+        field: &FieldPlan,
+        input: &mut HitInput,
+        query: &HighlightQuery,
+    ) -> Result<Option<Vec<String>>, EsException> {
+        use core_codec_lucene::plain_highlight::{best_text_fragments, weighted_span_terms, Fragmenter, Token};
+        let o = &field.options;
+        let query = match query {
+            HighlightQuery::Query(q) => q,
+            HighlightQuery::Knn => {
+                return Err(EsException::not_supported(
+                    "highlighting a query holding a knn search with the plain highlighter is not supported yet",
+                ))
+            }
+        };
+        let fragmenter = if o.number_of_fragments == 0 {
+            Fragmenter::Null
+        } else {
+            match o.fragmenter.as_deref() {
+                None | Some("span") => Fragmenter::Span(o.fragment_size),
+                Some("simple") => Fragmenter::Simple(o.fragment_size),
+                Some(other) => {
+                    return Err(EsException::illegal_argument(format!(
+                        "unknown fragmenter option [{other}] for the field [{}]",
+                        field.name
+                    )))
+                }
+            }
+        };
+        // a HACK to make highlighter do highlighting, even though its
+        // using the single frag list builder
+        let number_of_fragments = if o.number_of_fragments == 0 { 1 } else { o.number_of_fragments as usize };
+        let query_max_offset = o.max_analyzed_offset.map(|m| if m < 0 { self.max_analyzed_offset } else { m });
+        // the index analyzer, in LimitTokenOffsetAnalyzer when the query
+        // sets a max_analyzed_offset
+        let tokens_of = |value: &str| -> Vec<Token> {
+            let mut tokens = Vec::new();
+            for t in field.analyzer.analyze(value).tokens {
+                if query_max_offset.is_some_and(|m| t.start_offset as i64 > m as i64) {
+                    break;
+                }
+                tokens.push(Token {
+                    term: t.term,
+                    position_increment: t.position_increment as i32,
+                    start_offset: t.start_offset as i32,
+                    end_offset: t.end_offset as i32,
+                });
+            }
+            tokens
+        };
+        let encode = |s: &str| -> String {
+            if o.html_encoder {
+                core_codec_lucene::uhighlight::html_encode(s)
+            } else {
+                s.to_string()
+            }
+        };
+        let field_name = o.require_field_match.then_some(field.name.as_str());
+        let values = self.load_values(field, input)?;
+        // (fragment, score, fragment number over all values)
+        let mut frags: Vec<(String, f32, usize)> = Vec::new();
+        let mut frag_num_base = 0;
+        for value in &values {
+            let units: Vec<u16> = value.encode_utf16().collect();
+            let len = units.len() as i64;
+            if query_max_offset.is_none_or(|m| m > self.max_analyzed_offset) && len > self.max_analyzed_offset as i64 {
+                // the message prints the Field object (Object.toString:
+                // its identity hash code, a stand-in here)
+                let hash = core_codec_lucene::java_hash::string_hash_code(&field.name) as u32;
+                return Err(EsException::illegal_argument(format!(
+                    "The length [{len}] of field [org.elasticsearch.search.fetch.subphase.highlight.SearchHighlightContext$Field@{hash:x}] \
+                     in doc[{}]/index[{}] exceeds the [index.highlight.max_analyzed_offset] limit [{}]. To avoid this error, set \
+                     the query parameter [max_analyzed_offset] to a value less than index setting [{}] and this will tolerate long \
+                     field values by truncating them.",
+                    input.hit.id, self.index, self.max_analyzed_offset, self.max_analyzed_offset
+                )));
+            }
+            let tokens = tokens_of(value);
+            // BytesRefHash.MaxBytesLengthExceededException (a term the
+            // MemoryIndex cannot hold): the value is skipped
+            if tokens.iter().any(|t| t.term.len() > es_data::mapping::MAX_TERM_LENGTH) {
+                continue;
+            }
+            let failure = |e: core_codec_lucene::reader::BoxErr| {
+                crate::search::runtime_failure(e.as_ref(), query).unwrap_or_else(|| highlight_failure(e))
+            };
+            let terms = weighted_span_terms(query, field_name, &tokens, input.reader).map_err(failure)?;
+            // cappedNumberOfFragments
+            let max = number_of_fragments.min((units.len()).max(1));
+            let best = best_text_fragments(&tokens, &units, &terms, fragmenter, &o.pre_tag, &o.post_tag, &encode, max)
+                .map_err(|e| EsException::illegal_argument(e.to_string()))?;
+            let count = best.len();
+            for f in best {
+                if f.score > 0.0 {
+                    frags.push((f.text, f.score, f.frag_num + frag_num_base));
+                }
+            }
+            frag_num_base += count;
+        }
+        // one value's fragments are already ordered by score; else by
+        // score or by fragment number (a stable sort)
+        if values.len() > 1 || !o.score_ordered {
+            if o.score_ordered {
+                frags.sort_by(|a, b| b.1.total_cmp(&a.1));
+            } else {
+                frags.sort_by_key(|f| f.2);
+            }
+        }
+        // number_of_fragments 0 on a multi-valued field: every fragment
+        let fragments: Vec<String> = if o.number_of_fragments == 0 && values.len() > 1 && !frags.is_empty() {
+            frags.into_iter().map(|f| f.0).collect()
+        } else {
+            frags.into_iter().take(number_of_fragments).map(|f| f.0).collect()
+        };
+        if !fragments.is_empty() {
+            return Ok(Some(fragments));
+        }
+        // an excerpt of the first value, split on a term boundary
+        // (findGoodEndForNoHighlightExcerpt)
+        if o.no_match_size > 0 && !values.is_empty() {
+            let units: Vec<u16> = values[0].encode_utf16().collect();
+            let no_match_size = o.no_match_size as usize;
+            let mut end: i64 = -1;
+            if units.len() <= no_match_size {
+                end = units.len() as i64;
+            } else {
+                for t in tokens_of(&values[0]) {
+                    let t_end = t.end_offset as usize;
+                    if t_end >= no_match_size {
+                        // the end of this token if it does not go past
+                        // the boundary
+                        if t_end == no_match_size {
+                            end = no_match_size as i64;
+                        }
+                        break;
+                    }
+                    end = t_end as i64;
+                }
+            }
+            if end > 0 {
+                return Ok(Some(vec![String::from_utf16_lossy(&units[..end as usize])]));
+            }
+        }
+        Ok(None)
     }
 
     /// HighlightUtils.loadFieldValues: the field's values from the source
@@ -1161,6 +1341,7 @@ mod tests {
             boundary_scanner: None,
             boundary_scanner_locale: None,
             highlighter_type: None,
+            fragmenter: None,
             no_match_size: 0,
             max_analyzed_offset: None,
             matched_fields: None,

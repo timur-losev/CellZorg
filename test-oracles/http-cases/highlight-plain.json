@@ -1,0 +1,925 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-hl3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hl3",
+  "body": {
+   "mappings": {
+    "properties": {
+     "body": {
+      "type": "text"
+     },
+     "off": {
+      "type": "text",
+      "index_options": "offsets"
+     },
+     "multi": {
+      "type": "text"
+     },
+     "kw": {
+      "type": "keyword"
+     },
+     "syn": {
+      "type": "text",
+      "analyzer": "whitespace"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hl3/_doc/0?refresh=true",
+  "body": {
+   "body": "The quick brown fox jumps over the lazy dog. Mr. Smith saw the fox at 3.14 p.m. yesterday! Did the fox run away? \"Yes,\" said Dr. Jones. (The fox was quick.) It ran far, far away... Then it slept. e.g. the fox sleeps a lot. The END. fox",
+   "off": "The quick brown fox jumps over the lazy dog. Mr. Smith saw the fox at 3.14 p.m. yesterday! Did the fox run away? \"Yes,\" said Dr. Jones. (The fox was quick.) It ran far, far away... Then it slept. e.g. the fox sleeps a lot. The END. fox",
+   "kw": "fox",
+   "multi": [
+    "first fox value. Second sentence here.",
+    "another fox; and more fox text.",
+    "no match here"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hl3/_doc/1?refresh=true",
+  "body": {
+   "body": "Sentence number 0 talks about the fox and other animals in the forest. Sentence number 1 talks about the fox and other animals in the forest. Sentence number 2 talks about the fox and other animals in the forest. Sentence number 3 talks about the fox and other animals in the forest. Sentence number 4 talks about the fox and other animals in the forest. Sentence number 5 talks about the fox and other animals in the forest. Sentence number 6 talks about the fox and other animals in the forest. Sentence number 7 talks about the fox and other animals in the forest. Sentence number 8 talks about the fox and other animals in the forest. Sentence number 9 talks about the fox and other animals in the forest. Sentence number 10 talks about the fox and other animals in the forest. Sentence number 11 talks about the fox and other animals in the forest. Sentence number 12 talks about the fox and other animals in the forest. Sentence number 13 talks about the fox and other animals in the forest. Sentence number 14 talks about the fox and other animals in the forest. Sentence number 15 talks about the fox and other animals in the forest. Sentence number 16 talks about the fox and other animals in the forest. Sentence number 17 talks about the fox and other animals in the forest. Sentence number 18 talks about the fox and other animals in the forest. Sentence number 19 talks about the fox and other animals in the forest. Sentence number 20 talks about the fox and other animals in the forest. Sentence number 21 talks about the fox and other animals in the forest. Sentence number 22 talks about the fox and other animals in the forest. Sentence number 23 talks about the fox and other animals in the forest. Sentence number 24 talks about the fox and other animals in the forest. Sentence number 25 talks about the fox and other animals in the forest. Sentence number 26 talks about the fox and other animals in the forest. Sentence number 27 talks about the fox and other animals in the forest. Sentence number 28 talks about the fox and other animals in the forest. Sentence number 29 talks about the fox and other animals in the forest. Sentence number 30 talks about the fox and other animals in the forest. Sentence number 31 talks about the fox and other animals in the forest. Sentence number 32 talks about the fox and other animals in the forest. Sentence number 33 talks about the fox and other animals in the forest. Sentence number 34 talks about the fox and other animals in the forest. Sentence number 35 talks about the fox and other animals in the forest. Sentence number 36 talks about the fox and other animals in the forest. Sentence number 37 talks about the fox and other animals in the forest. Sentence number 38 talks about the fox and other animals in the forest. Sentence number 39 talks about the fox and other animals in the forest.",
+   "off": "Sentence number 0 talks about the fox and other animals in the forest. Sentence number 1 talks about the fox and other animals in the forest. Sentence number 2 talks about the fox and other animals in the forest. Sentence number 3 talks about the fox and other animals in the forest. Sentence number 4 talks about the fox and other animals in the forest. Sentence number 5 talks about the fox and other animals in the forest. Sentence number 6 talks about the fox and other animals in the forest. Sentence number 7 talks about the fox and other animals in the forest. Sentence number 8 talks about the fox and other animals in the forest. Sentence number 9 talks about the fox and other animals in the forest. Sentence number 10 talks about the fox and other animals in the forest. Sentence number 11 talks about the fox and other animals in the forest. Sentence number 12 talks about the fox and other animals in the forest. Sentence number 13 talks about the fox and other animals in the forest. Sentence number 14 talks about the fox and other animals in the forest. Sentence number 15 talks about the fox and other animals in the forest. Sentence number 16 talks about the fox and other animals in the forest. Sentence number 17 talks about the fox and other animals in the forest. Sentence number 18 talks about the fox and other animals in the forest. Sentence number 19 talks about the fox and other animals in the forest. Sentence number 20 talks about the fox and other animals in the forest. Sentence number 21 talks about the fox and other animals in the forest. Sentence number 22 talks about the fox and other animals in the forest. Sentence number 23 talks about the fox and other animals in the forest. Sentence number 24 talks about the fox and other animals in the forest. Sentence number 25 talks about the fox and other animals in the forest. Sentence number 26 talks about the fox and other animals in the forest. Sentence number 27 talks about the fox and other animals in the forest. Sentence number 28 talks about the fox and other animals in the forest. Sentence number 29 talks about the fox and other animals in the forest. Sentence number 30 talks about the fox and other animals in the forest. Sentence number 31 talks about the fox and other animals in the forest. Sentence number 32 talks about the fox and other animals in the forest. Sentence number 33 talks about the fox and other animals in the forest. Sentence number 34 talks about the fox and other animals in the forest. Sentence number 35 talks about the fox and other animals in the forest. Sentence number 36 talks about the fox and other animals in the forest. Sentence number 37 talks about the fox and other animals in the forest. Sentence number 38 talks about the fox and other animals in the forest. Sentence number 39 talks about the fox and other animals in the forest.",
+   "multi": [
+    "fox"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hl3/_doc/2?refresh=true",
+  "body": {
+   "body": "emoji 😀 fox 𝐀𝐀 fox. 中文 fox。日本語のfox！ Ünïcödé fox.",
+   "off": "short fox",
+   "multi": [
+    "😀fox😀",
+    "x"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-hl3/_doc/3?refresh=true",
+  "body": {
+   "body": "Nothing relevant here at all. Just text without the animal. More words follow to exceed sizes.",
+   "off": "none",
+   "multi": [
+    "a",
+    "b"
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 1,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 3,
+    "fragment_size": 20,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 2,
+    "fragment_size": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 5,
+    "fragment_size": 50,
+    "order": "score",
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "fragmenter": "simple",
+    "number_of_fragments": 4,
+    "fragment_size": 30,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "fragmenter": "span",
+    "number_of_fragments": 4,
+    "fragment_size": 30,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "fragmenter": "bogus",
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "fragment_size": 10,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "fragment_size": 1000,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "multi": "fox"
+    }
+   },
+   "highlight": {
+    "type": "plain",
+    "fields": {
+     "multi": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "multi": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "multi": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "multi": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 2,
+    "fragment_size": 10,
+    "order": "score",
+    "type": "plain",
+    "fields": {
+     "multi": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "multi": "fox"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 5,
+    "fragment_size": 10,
+    "type": "plain",
+    "fields": {
+     "multi": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "zebra"
+    }
+   },
+   "highlight": {
+    "no_match_size": 30,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "highlight": {
+    "no_match_size": 12,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "highlight": {
+    "no_match_size": 8,
+    "type": "plain",
+    "fields": {
+     "multi": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match_all": {}
+   },
+   "highlight": {
+    "no_match_size": 4000,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "body": "lazy dog"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 2,
+    "fragment_size": 20,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "body": "lazy dog"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "body": {
+      "query": "fox jumps",
+      "slop": 2
+     }
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "body": "fo"
+    }
+   },
+   "highlight": {
+    "fragment_size": 40,
+    "number_of_fragments": 3,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "wildcard": {
+     "body": "f*x"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "fuzzy": {
+     "body": "fax"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "terms": {
+     "body": [
+      "fox",
+      "dog"
+     ]
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "smith jones"
+    }
+   },
+   "highlight": {
+    "fragment_size": 15,
+    "number_of_fragments": 3,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "must": [
+      {
+       "match": {
+        "body": "fox"
+       }
+      }
+     ],
+     "should": [
+      {
+       "match": {
+        "body": {
+         "query": "dog",
+         "boost": 3
+        }
+       }
+      }
+     ]
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 3,
+    "fragment_size": 30,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "multi": "fox"
+    }
+   },
+   "highlight": {
+    "require_field_match": false,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "multi": "fox"
+    }
+   },
+   "highlight": {
+    "require_field_match": true,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "span_near": {
+     "clauses": [
+      {
+       "span_term": {
+        "body": "lazy"
+       }
+      },
+      {
+       "span_term": {
+        "body": "dog"
+       }
+      }
+     ],
+     "slop": 0,
+     "in_order": true
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "term": {
+     "kw": "fox"
+    }
+   },
+   "highlight": {
+    "type": "plain",
+    "fields": {
+     "kw": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "encoder": "html",
+    "pre_tags": [
+     "<x>"
+    ],
+    "post_tags": [
+     "</x>"
+    ],
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "fox"
+    }
+   },
+   "highlight": {
+    "max_analyzed_offset": 60,
+    "number_of_fragments": 3,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "number"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 3,
+    "fragment_size": 60,
+    "order": "score",
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "multi_match": {
+     "query": "fox dog",
+     "fields": [
+      "body",
+      "multi"
+     ]
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-hl3/_search",
+  "body": {
+   "query": {
+    "query_string": {
+     "query": "body:(quick OR lazy)"
+    }
+   },
+   "highlight": {
+    "number_of_fragments": 0,
+    "type": "plain",
+    "fields": {
+     "body": {}
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-hl3",
+  "compare": false
+ }
+]
