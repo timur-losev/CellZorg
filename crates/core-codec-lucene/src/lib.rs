@@ -34,6 +34,7 @@ pub mod levenshtein;
 pub mod lucene104_codec;
 pub mod lucene90_terms;
 pub mod lz4;
+pub mod matches;
 pub mod memory_index;
 pub mod multi_term;
 pub mod merge;

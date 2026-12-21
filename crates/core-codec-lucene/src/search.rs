@@ -1443,6 +1443,15 @@ pub fn scores_by_leaf(reader: &mut IndexReader, q: &Query, sim: Similarity) -> R
     Ok(out)
 }
 
+/// The local docIDs of one leaf that match a query already rewritten
+/// against the reader, deleted documents included (a Weight's iterator
+/// over the leaf).
+pub(crate) fn leaf_docs_rewritten(reader: &mut IndexReader, leaf: usize, q: &Query) -> Result<Vec<i32>, BoxErr> {
+    let mut scorers = ScorerMap::new();
+    build_scorers(reader, q, Similarity::LUCENE_BM25, 1.0, &mut scorers)?;
+    Ok(eval_leaf(&mut reader.leaves[leaf].seg, q, &scorers, 1.0)?.into_keys().collect())
+}
+
 /// Live matching local docIDs per leaf (aggregations run over these).
 pub fn matching_docs(reader: &mut IndexReader, q: &Query) -> Result<Vec<Vec<i32>>, BoxErr> {
     let q = &searcher_rewrite(reader, q)?;

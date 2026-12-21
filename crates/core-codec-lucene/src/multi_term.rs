@@ -362,26 +362,49 @@ impl TermStats {
     }
 }
 
+/// The terms a multi-term rewrite enumerates (IndexSearcher.getIndexReader
+/// leaves): each leaf's terms of a field in term order, with the term's
+/// statistics in that leaf.
+pub(crate) trait TermSource {
+    fn visit_terms(
+        &mut self,
+        field: &str,
+        visit: &mut dyn FnMut(&[u8], &IntBlockTermState) -> Result<(), BoxErr>,
+    ) -> Result<(), BoxErr>;
+}
+
+impl TermSource for IndexReader {
+    /// the leaves in order, a leaf without the field skipped
+    fn visit_terms(
+        &mut self,
+        field: &str,
+        visit: &mut dyn FnMut(&[u8], &IntBlockTermState) -> Result<(), BoxErr>,
+    ) -> Result<(), BoxErr> {
+        for leaf in self.leaves.iter_mut() {
+            let Some(data) = leaf.seg.field_data(field)? else {
+                continue;
+            };
+            for (term, state) in &data.terms {
+                visit(term, state)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// TermCollectingRewrite.collectTerms: the leaves in order, each one's
 /// terms of the field (a leaf without the field skipped) in term order,
 /// every term the enum returns handed to the collector with its boost.
 fn collect_terms(
-    reader: &mut IndexReader,
+    reader: &mut dyn TermSource,
     field: &str,
     spec: &TermsEnumSpec,
     collect: &mut dyn FnMut(&[u8], f32, &IntBlockTermState) -> Result<(), BoxErr>,
 ) -> Result<(), BoxErr> {
-    for leaf in reader.leaves.iter_mut() {
-        let Some(data) = leaf.seg.field_data(field)? else {
-            continue;
-        };
-        for (term, state) in &data.terms {
-            if let Some(boost) = spec.accept(term) {
-                collect(term, boost, state)?;
-            }
-        }
-    }
-    Ok(())
+    reader.visit_terms(field, &mut |term, state| match spec.accept(term) {
+        Some(boost) => collect(term, boost, state),
+        None => Ok(()),
+    })
 }
 
 /// A collected term: its bytes, boost and statistics.
@@ -397,7 +420,7 @@ struct Collected {
 /// soon as the count passes the limit (checkMaxClauseCount); by term order
 /// (BytesRefHash.sort).
 fn collect_all(
-    reader: &mut IndexReader,
+    reader: &mut dyn TermSource,
     field: &str,
     spec: &TermsEnumSpec,
     max_clause_count: usize,
@@ -467,7 +490,7 @@ impl Ord for ScoreTerm {
 /// the lesser term), by term order (the timSort of the queue's terms),
 /// each boost truncated to 0 at least.
 fn collect_top(
-    reader: &mut IndexReader,
+    reader: &mut dyn TermSource,
     field: &str,
     spec: &TermsEnumSpec,
     max_size: usize,
@@ -543,6 +566,17 @@ fn truncated(boost: f32) -> f32 {
 /// IndexSearcher.rewrite goes on rewriting the result.
 pub fn rewrite(
     reader: &mut IndexReader,
+    field: &str,
+    selector: &TermSelector,
+    method: RewriteMethod,
+    max_clause_count: usize,
+) -> Result<Query, BoxErr> {
+    rewrite_from(reader, field, selector, method, max_clause_count)
+}
+
+/// `rewrite` over the terms of any source.
+pub(crate) fn rewrite_from(
+    reader: &mut dyn TermSource,
     field: &str,
     selector: &TermSelector,
     method: RewriteMethod,

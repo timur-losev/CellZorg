@@ -179,6 +179,23 @@ pub struct SloppyPhraseMatcher {
     match_length: i32,
     /// the current document's positions, by PhrasePositions ord
     doc_positions: Vec<Vec<i32>>,
+    /// captureLeadMatch (PhraseWeight.matches: exposeOffsets): the
+    /// (start, end) offsets of each position in `doc_positions`
+    doc_offsets: Option<Vec<Vec<(i32, i32)>>>,
+    lead_position: i32,
+    lead_offset: i32,
+    lead_end_offset: i32,
+    lead_ord: usize,
+}
+
+/// One match of a phrase in a document (MatchesIterator): its first and
+/// last positions and the offsets around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhraseMatch {
+    pub start_position: i32,
+    pub end_position: i32,
+    pub start_offset: i32,
+    pub end_offset: i32,
 }
 
 impl SloppyPhraseMatcher {
@@ -217,7 +234,81 @@ impl SloppyPhraseMatcher {
             positioned: false,
             match_length: 0,
             doc_positions: Vec::new(),
+            doc_offsets: None,
+            lead_position: i32::MAX,
+            lead_offset: 0,
+            lead_end_offset: 0,
+            lead_ord: 0,
         }
+    }
+
+    /// PhraseWeight.matches on a document holding every position's
+    /// term(s): the matches within the slop, in match order, from each
+    /// phrase position's sorted (position, start offset, end offset)
+    /// occurrences in the document (a union of terms' occurrences for a
+    /// multi-term position, in UnionFullPostingsEnum's order).
+    pub fn matches(&mut self, occurrences: Vec<Vec<(i32, i32, i32)>>) -> Vec<PhraseMatch> {
+        debug_assert_eq!(occurrences.len(), self.pps.len());
+        self.doc_positions = occurrences.iter().map(|o| o.iter().map(|&(p, _, _)| p).collect()).collect();
+        self.doc_offsets = Some(occurrences.iter().map(|o| o.iter().map(|&(_, s, e)| (s, e)).collect()).collect());
+        self.reset_positions();
+        let mut out = Vec::new();
+        while self.next_match() {
+            out.push(PhraseMatch {
+                start_position: self.start_position(),
+                end_position: self.end_position(),
+                start_offset: self.start_offset(),
+                end_offset: self.end_offset(),
+            });
+        }
+        out
+    }
+
+    /// The offsets of a PhrasePositions' current position (its postings
+    /// enum stays on its last position once exhausted).
+    fn current_offsets(&self, pp: usize) -> (i32, i32) {
+        let offsets = self.doc_offsets.as_ref().expect("offsets captured");
+        let p = &self.pps[pp];
+        offsets[p.ord][p.upto.saturating_sub(1)]
+    }
+
+    /// captureLead: the lead's position and offsets before it is advanced
+    /// (only when matches expose offsets).
+    fn capture_lead(&mut self, pp: usize) {
+        if self.doc_offsets.is_none() {
+            return;
+        }
+        let (start, end) = self.current_offsets(pp);
+        let p = &self.pps[pp];
+        self.lead_ord = p.ord;
+        self.lead_position = p.position.wrapping_add(p.offset);
+        self.lead_offset = start;
+        self.lead_end_offset = end;
+    }
+
+    /// startPosition: the least of the captured lead and every
+    /// PhrasePositions' current position (the queue's top need not be the
+    /// earliest).
+    fn start_position(&self) -> i32 {
+        self.pps.iter().fold(self.lead_position, |m, p| m.min(p.position.wrapping_add(p.offset)))
+    }
+
+    /// endPosition: the greatest of the lead and the other PhrasePositions.
+    fn end_position(&self) -> i32 {
+        self.pps
+            .iter()
+            .filter(|p| p.ord != self.lead_ord)
+            .fold(self.lead_position, |m, p| m.max(p.position.wrapping_add(p.offset)))
+    }
+
+    fn start_offset(&self) -> i32 {
+        (0..self.pps.len()).fold(self.lead_offset, |m, pp| m.min(self.current_offsets(pp).0))
+    }
+
+    fn end_offset(&self) -> i32 {
+        (0..self.pps.len())
+            .filter(|&pp| self.pps[pp].ord != self.lead_ord)
+            .fold(self.lead_end_offset, |m, pp| m.max(self.current_offsets(pp).1))
     }
 
     /// PhraseScorer on a document holding every position's term(s), whose
@@ -246,6 +337,7 @@ impl SloppyPhraseMatcher {
         }
         self.positioned = self.init_phrase_positions();
         self.match_length = i32::MAX;
+        self.lead_position = i32::MAX;
     }
 
     /// sloppyWeight: 1f / (1f + matchLength)
@@ -258,6 +350,7 @@ impl SloppyPhraseMatcher {
             return false;
         }
         let mut pp = self.pq.pop(&self.pps).expect("a full queue when positioned");
+        self.capture_lead(pp);
         self.match_length = self.end.wrapping_sub(self.pps[pp].position);
         let mut next = self.pps[self.pq.top().expect("two or more positions")].position;
         while self.advance_pp(pp) {
@@ -279,6 +372,7 @@ impl SloppyPhraseMatcher {
                     self.match_length = match_length2;
                 }
             }
+            self.capture_lead(pp);
         }
         self.positioned = false;
         self.match_length <= self.slop
