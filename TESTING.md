@@ -250,6 +250,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | typed_keys and the term suggester (7826873) | 1687 (65.0%): no regressions, 1 new pass (suggest/10_basic); typed-keys.json 27 of 27, term-suggest.json 81 of 81 |
 | 2026-12-21 | shingle token filter (ed6c987) | 1687 (65.0%): no regressions, no new passes (the shingle suites are in modules/analysis-common, outside this set); shingle.json 262 of 262 |
 | 2026-12-21 | phrase suggester, allow_partial_search_results (3da7555) | 1691 (65.2%): no regressions, 4 new passes (suggest/30_context, suggest/40_typed_keys, search/500_date_range's two bad-dates tests); phrase.json 218 of 218 |
+| 2026-12-21 | copy_to (7b4c78b) | 1706 (65.7%): no regressions, 15 new passes (indices.create/20_synthetic_source's ten copy_to tests, mapping/10_copy_to, search.vectors/206_dense_vector_copy_to's three, search.vectors/60_dense_vector_dynamic_mapping); copy_to.json 228 of 228 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
