@@ -13,6 +13,8 @@ cr-break-iterator = { path = "../cr-break-iterator" }
 es-codec = { path = "../es-codec" }
 es-data = { path = "../es-data" }
 es-index = { path = "../es-index" }
+# rename_pattern in snapshot restores (the java.util.regex subset it shares)
+regex = "1.13.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.'cfg(unix)'.dependencies]

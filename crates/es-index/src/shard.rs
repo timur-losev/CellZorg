@@ -48,7 +48,7 @@ use crate::engine::{
     lock_index_dir, BoxErr, Engine, EngineError, EngineSettings, IndexOp, IndexResult, Scope, WriteOp, WriteResult,
     INDEX_DIR, LOCAL_CHECKPOINT_KEY, TRANSLOG_DIR, TRANSLOG_UUID_KEY,
 };
-use crate::recovery_state::{RecoverySourceType, RecoveryState, Stage};
+use crate::recovery_state::{RecoverySourceType, RecoveryState, Stage, SnapshotSource};
 use crate::shard_metrics::{OpOutcome, ShardMetrics};
 use crate::translog::Translog;
 
@@ -146,6 +146,62 @@ impl IndexShard {
         let empty = RetentionLeases { primary_term: 1, version: 0, leases: Vec::new() };
         state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, shard_path, &empty.to_bytes())?;
         let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, empty.clone(), empty, recovery);
+        shard.finish_recovery(merge_after_recovery)?;
+        Ok(shard)
+    }
+
+    /// StoreRecovery.recoverFromRepository for a primary restored from a
+    /// snapshot under `primary_term`: `restore_files` fills the copy's
+    /// (empty) index directory from the repository and returns the files it
+    /// wrote (physical name, length); then the files the snapshot does not
+    /// hold go (FileRestoreContext.afterRestore), the store gets a new
+    /// history and an empty translog (bootstrap), empty retention leases are
+    /// persisted, and the engine opens as after a store recovery.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore(
+        shard_path: &Path,
+        index_uuid: &str,
+        node_id: &str,
+        allocation_id: &str,
+        primary_term: i64,
+        mapping: Arc<Mapping>,
+        settings: EngineSettings,
+        merge_after_recovery: bool,
+        source: SnapshotSource,
+        restore_files: &mut dyn FnMut(&Path) -> Result<Vec<(String, i64)>, BoxErr>,
+    ) -> Result<IndexShard, BoxErr> {
+        // the primary of a restored index (addAsNewRestore / addAsRestore):
+        // its unassigned info is a restore's, not a new index's
+        let mut recovery = RecoveryState::start(RecoverySourceType::Snapshot, "UNASSIGNED_EXPECTED");
+        recovery.snapshot = Some(source);
+        let index_dir = shard_path.join(INDEX_DIR);
+        if shard_path.exists() {
+            std::fs::remove_dir_all(shard_path)?;
+        }
+        std::fs::create_dir_all(&index_dir)?;
+        persist_shard_state(shard_path, index_uuid, allocation_id)?;
+        // prepareForIndexRecovery
+        recovery.set_stage(Stage::Index);
+        let files = restore_files(&index_dir)?;
+        recovery.add_restored_files(&files);
+        // afterRestore: what the snapshot does not hold goes
+        for e in std::fs::read_dir(&index_dir)? {
+            let name = e?.file_name().to_string_lossy().into_owned();
+            if name != "write.lock" && !files.iter().any(|(f, _)| *f == name) {
+                std::fs::remove_file(index_dir.join(&name))?;
+            }
+        }
+        Engine::bootstrap_restored(shard_path, primary_term, mapping.clone(), &settings)?;
+        // writeEmptyRetentionLeasesFile
+        let empty = RetentionLeases { primary_term, version: 0, leases: Vec::new() };
+        state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, shard_path, &empty.to_bytes())?;
+        recovery.set_stage(Stage::VerifyIndex);
+        recovery.set_stage(Stage::Translog);
+        let engine = Engine::open(shard_path, primary_term, mapping, settings)?;
+        let replayed = engine.translog_recovery();
+        recovery.set_translog(replayed.total_operations, replayed.recovered_operations);
+        let loaded = load_leases(shard_path)?;
+        let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, loaded.clone(), loaded, recovery);
         shard.finish_recovery(merge_after_recovery)?;
         Ok(shard)
     }

@@ -118,7 +118,7 @@ pub(crate) struct CreateSnapshotRequest {
 
 /// A body value as Object.toString gives it to the boolean and wildcard
 /// parsers; null has no text (a NullPointerException in Elasticsearch).
-fn scalar_text(v: &Value, field: &str) -> Result<String, EsException> {
+pub(crate) fn scalar_text(v: &Value, field: &str) -> Result<String, EsException> {
     match v {
         Value::String(s) => Ok(s.clone()),
         Value::Bool(b) => Ok(b.to_string()),
@@ -128,7 +128,7 @@ fn scalar_text(v: &Value, field: &str) -> Result<String, EsException> {
     }
 }
 
-fn string_list(items: &[Value], field: &str) -> Result<Vec<String>, EsException> {
+pub(crate) fn string_list(items: &[Value], field: &str) -> Result<Vec<String>, EsException> {
     items
         .iter()
         .map(|x| match x {
@@ -140,7 +140,7 @@ fn string_list(items: &[Value], field: &str) -> Result<Vec<String>, EsException>
 
 /// IndicesOptions.fromMap: each option under its snake_case or camelCase
 /// name, over the defaults.
-fn indices_options_from_map(source: &Map<String, Value>, defaults: IndicesOptions) -> Result<IndicesOptions, EsException> {
+pub(crate) fn indices_options_from_map(source: &Map<String, Value>, defaults: IndicesOptions) -> Result<IndicesOptions, EsException> {
     let get = |a: &str, b: &str| if source.contains_key(a) { source.get(a) } else { source.get(b) };
     let wildcards = match get("expand_wildcards", "expandWildcards") {
         None | Some(Value::Null) => None,

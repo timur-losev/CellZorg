@@ -148,6 +148,7 @@ dependencies = [
  "es-data",
  "es-index",
  "libc",
+ "regex",
  "serde_json",
 ]
 

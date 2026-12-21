@@ -3,14 +3,17 @@
 //   server/src/main/java/org/elasticsearch/indices/recovery/RecoveryState.java
 //   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (internalRecoverFromStore, addRecoveredFileDetails)
 //   server/src/main/java/org/elasticsearch/common/lucene/Lucene.java (files)
+//   server/src/main/java/org/elasticsearch/cluster/routing/RecoverySource.java (SnapshotRecoverySource)
+//   server/src/main/java/org/elasticsearch/repositories/blobstore/FileRestoreContext.java (restore)
 // and apache/lucene 10.5.2
 //   lucene/core/src/java/org/apache/lucene/index/SegmentCommitInfo.java (files)
 // Origin license: AGPL-3.0-only (elected from triple license); Lucene: Apache-2.0
 // Method: direct-port
 //
 // The recovery a shard copy went through when this node started it: from
-// an empty store (a new index) or from its existing store (a node restart,
-// an index closed or opened). Elasticsearch keeps one RecoveryState per
+// an empty store (a new index), from its existing store (a node restart,
+// an index closed or opened) or from a snapshot (a restore, whose INDEX
+// stage records the files copied from the repository, none reused). Elasticsearch keeps one RecoveryState per
 // shard copy and reports it through the recovery APIs; the stages, timers
 // and figures here are the ones a store recovery sets, in its order:
 // INIT, INDEX (the commit's files, all of them reused), VERIFY_INDEX,
@@ -31,6 +34,7 @@ use crate::shard::now_millis;
 pub enum RecoverySourceType {
     EmptyStore,
     ExistingStore,
+    Snapshot,
 }
 
 impl RecoverySourceType {
@@ -38,8 +42,22 @@ impl RecoverySourceType {
         match self {
             RecoverySourceType::EmptyStore => "EMPTY_STORE",
             RecoverySourceType::ExistingStore => "EXISTING_STORE",
+            RecoverySourceType::Snapshot => "SNAPSHOT",
         }
     }
+}
+
+/// RecoverySource.SnapshotRecoverySource: where a restored copy's files
+/// came from (its additional fields).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotSource {
+    pub restore_uuid: String,
+    pub repository: String,
+    pub snapshot: String,
+    /// the snapshot's version, as a release version
+    pub version: String,
+    /// the index's name in the snapshot
+    pub index: String,
 }
 
 /// RecoveryState.Stage
@@ -268,6 +286,8 @@ pub struct VerifyIndex {
 #[derive(Debug, Clone)]
 pub struct RecoveryState {
     pub source: RecoverySourceType,
+    /// a SNAPSHOT recovery's source
+    pub snapshot: Option<SnapshotSource>,
     pub stage: Stage,
     pub local_retries: i32,
     pub primary: bool,
@@ -286,6 +306,7 @@ impl RecoveryState {
         timer.start();
         RecoveryState {
             source,
+            snapshot: None,
             stage: Stage::Init,
             local_retries: 0,
             primary: true,
@@ -345,6 +366,26 @@ impl RecoveryState {
             });
         }
         Ok(())
+    }
+
+    /// FileRestoreContext.restore into an empty store: every file of the
+    /// snapshot (physical name, length) recovered from the repository, in
+    /// the order RecoveryFilesDetails' HashMap iterates them.
+    pub fn add_restored_files(&mut self, files: &[(String, i64)]) {
+        let mut map = JavaHashSet::new();
+        for (name, _) in files {
+            map.insert(name);
+        }
+        for name in map.iter() {
+            let length = files.iter().find(|(n, _)| n.as_str() == name).map_or(0, |(_, l)| *l);
+            self.index.files.push(FileDetail {
+                name: name.to_string(),
+                length,
+                reused: false,
+                recovered: length,
+                recovered_from_snapshot: 0,
+            });
+        }
     }
 
     /// Translog.totalOperations / totalOperationsOnStart and the replayed

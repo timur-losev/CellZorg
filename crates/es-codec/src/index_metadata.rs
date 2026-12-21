@@ -380,6 +380,18 @@ impl IndexMetadata {
     /// (`{"<name>": {...}}`). Content this port cannot carry over unchanged
     /// (rollover info, custom metadata, field ranges, stats, forecasts,
     /// inference fields, resharding) is an error, never dropped.
+    /// fromXContent of an index metadata blob of a snapshot (the SNAPSHOT
+    /// context: mappings and alias filters as objects). Its timestamp
+    /// ranges are dropped: a restore replaces them (NO_SHARDS).
+    pub fn from_snapshot_document(doc: &Value) -> Result<IndexMetadata, BoxErr> {
+        let mut doc = doc.clone();
+        if let Some(body) = doc.as_object_mut().and_then(|o| o.values_mut().next()).and_then(Value::as_object_mut) {
+            body.remove("timestamp_range");
+            body.remove("event_ingested_range");
+        }
+        Self::from_gateway_document(&doc, &BTreeMap::new())
+    }
+
     pub fn from_document(doc: &Value) -> Result<IndexMetadata, BoxErr> {
         Self::from_gateway_document(doc, &BTreeMap::new())
     }
@@ -445,9 +457,21 @@ impl IndexMetadata {
                         return Err(unsupported("multiple mappings"));
                     }
                     if let Some(m) = arr.first() {
-                        // binary decodes as base64 text
-                        let blob = base64_std_decode(m.as_str().ok_or("mapping must be binary")?)?;
-                        md.mapping = Some(if blob.starts_with(DEFLATE_HEADER) { uncompress(&blob)? } else { blob });
+                        md.mapping = Some(match m {
+                            // the SNAPSHOT context's mapping object: new
+                            // MappingMetadata(type, mapOrdered) renders it
+                            // as JSON again
+                            Value::Object(_) => serde_json::to_vec(m)?,
+                            _ => {
+                                // binary decodes as base64 text
+                                let blob = base64_std_decode(m.as_str().ok_or("mapping must be binary")?)?;
+                                if blob.starts_with(DEFLATE_HEADER) {
+                                    uncompress(&blob)?
+                                } else {
+                                    blob
+                                }
+                            }
+                        });
                     }
                 }
                 "mappings_hash" => {

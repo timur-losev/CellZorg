@@ -810,6 +810,56 @@ impl Engine {
         Self::open(shard_path, primary_term, mapping, settings)
     }
 
+    /// StoreRecovery.bootstrap for a copy restored from a snapshot:
+    /// Store.bootstrapNewHistory (a new history uuid, with the local
+    /// checkpoint and max seq no of the restored commit), then
+    /// Translog.createEmptyTranslog from that local checkpoint and
+    /// Store.associateIndexWithNewTranslog. Each is a commit of a temporary
+    /// appending writer (Lucene's default policy keeps only the last), with
+    /// the commit's user data as a HashMap holds it.
+    pub fn bootstrap_restored(shard_path: &Path, primary_term: i64, mapping: Arc<Mapping>, settings: &EngineSettings) -> Result<(), BoxErr> {
+        es_codec::register_formats();
+        let index_dir = shard_path.join(INDEX_DIR);
+        let _lock = lock_index_dir(&index_dir)?;
+        let config = WriterConfig {
+            soft_deletes_field: Some(SOFT_DELETES_FIELD.to_string()),
+            retention_field: Some("_seq_no".to_string()),
+            index_sort: settings.index_sort.clone(),
+            parent_field: settings.parent_field.clone(),
+            keep_commits: false,
+        };
+        let codec = Box::new(Es96Codec {
+            compound: settings.compound,
+            options: settings.codec,
+            mapping: Arc::new(RwLock::new(mapping)),
+        });
+        let (mut writer, commit) = IndexWriter::open(&index_dir, codec, config)?;
+        let mut data: Vec<(String, String)> = commit.user_data.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let get = |data: &[(String, String)], k: &str| {
+            data.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).ok_or_else(|| format!("commit has no [{k}] user data"))
+        };
+        let max_seq_no = get(&data, MAX_SEQ_NO)?;
+        let local_checkpoint = get(&data, LOCAL_CHECKPOINT_KEY)?;
+        let put = |data: &mut Vec<(String, String)>, k: &str, v: String| match data.iter_mut().find(|(n, _)| n == k) {
+            Some(e) => e.1 = v,
+            None => data.push((k.to_string(), v)),
+        };
+        put(&mut data, HISTORY_UUID_KEY, crate::uuids::random_base64_uuid());
+        put(&mut data, LOCAL_CHECKPOINT_KEY, local_checkpoint.clone());
+        put(&mut data, MAX_SEQ_NO, max_seq_no);
+        // nothing is buffered: no segment is dropped or merged
+        let mut keep_all = || 0i64;
+        let ordered = |data: &[(String, String)]| hash_map_ordered(data.iter().map(|(k, v)| (k.as_str(), v.clone())).collect());
+        writer.commit(ordered(&data), &mut keep_all)?;
+        let translog_uuid = Translog::create_empty(&shard_path.join(TRANSLOG_DIR), local_checkpoint.parse()?, primary_term)?;
+        if get(&data, TRANSLOG_UUID_KEY).ok().as_deref() == Some(translog_uuid.as_str()) {
+            return Err(format!("a new [{TRANSLOG_UUID_KEY}] can't be equal to existing one. got [{translog_uuid}]").into());
+        }
+        put(&mut data, TRANSLOG_UUID_KEY, translog_uuid);
+        writer.commit(ordered(&data), &mut keep_all)?;
+        Ok(())
+    }
+
     /// Open an existing shard copy: last commit, translog recovery, then the
     /// post-recovery flush.
     pub fn open(

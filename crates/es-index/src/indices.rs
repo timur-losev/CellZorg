@@ -115,6 +115,7 @@ mod update_settings;
 pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
 pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
+use crate::recovery_state::SnapshotSource;
 use crate::shard_metrics::ShardMetrics;
 use crate::node_stats::{IndexShards, NodeIndicesStats, OldShardsStats};
 use crate::stats::{CommonStats, CommonStatsFlags, Flag, NodeMappingStats, ShardStats};
@@ -1333,18 +1334,6 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
     if meta.state != IndexState::Open && meta.setting(VERIFIED_BEFORE_CLOSE) != Some("true") {
         return Err("closed indices not verified before closing are not supported yet".into());
     }
-    // the index.mapping.* settings change how documents are parsed and
-    // mapped (limits, parameter defaults, dynamic strings); those this node
-    // does not implement leave the index read-only
-    if let Some(key) = meta.settings.keys().find(|k| {
-        k.starts_with("index.mapping.")
-            && k.as_str() != RETAINS_UNMAPPED_FIELDS
-            && k.as_str() != crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
-            && !crate::settings::is_supported_index_setting(k)
-    }) {
-        return Err(format!("index setting [{key}] is not supported yet"));
-    }
-    IndexRouting::from_metadata(&meta)?;
     let shards = meta.number_of_shards();
     if meta.primary_terms.len() != shards as usize {
         return Err(format!("{} primary terms for {shards} shards", meta.primary_terms.len()));
@@ -1358,7 +1347,27 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
             return Err(format!("shard {shard} is not on this node"));
         }
     }
-    let mapping = load_mapping(&meta).map_err(|e| e.to_string())?;
+    let mapping = servable_metadata(&meta)?;
+    Ok((meta, mapping))
+}
+
+/// What an index's metadata needs for this node to serve it: its
+/// index.mapping.* settings, routing, mapping and source modes. Returns its
+/// mapping, or why it cannot be served.
+pub(crate) fn servable_metadata(meta: &IndexMetadata) -> Result<Mapping, String> {
+    // the index.mapping.* settings change how documents are parsed and
+    // mapped (limits, parameter defaults, dynamic strings); those this node
+    // does not implement leave the index read-only
+    if let Some(key) = meta.settings.keys().find(|k| {
+        k.starts_with("index.mapping.")
+            && k.as_str() != RETAINS_UNMAPPED_FIELDS
+            && k.as_str() != crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
+            && !crate::settings::is_supported_index_setting(k)
+    }) {
+        return Err(format!("index setting [{key}] is not supported yet"));
+    }
+    IndexRouting::from_metadata(meta)?;
+    let mapping = load_mapping(meta).map_err(|e| e.to_string())?;
     if let Some(reason) = crate::settings::unsupported_source_config(&mapping.source) {
         return Err(reason);
     }
@@ -1372,7 +1381,7 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
             return Err(reason);
         }
     }
-    Ok((meta, mapping))
+    Ok(mapping)
 }
 
 fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
@@ -2543,6 +2552,144 @@ impl IndicesService {
             }
         }
         Ok(true)
+    }
+
+    /// MetadataCreateIndexService.validateIndexName for an index about to
+    /// be created: a valid name that no index or alias takes.
+    pub fn validate_new_index_name(&self, name: &str) -> Result<(), EsException> {
+        validate_index_name(name)?;
+        if let Some(existing) = self.get(name) {
+            return Err(already_exists(name, existing.uuid()));
+        }
+        if let Some(f) = self.foreign.get(name) {
+            return Err(already_exists(name, &f.uuid));
+        }
+        let streams = self.gateway.lock().unwrap().data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        if self.has_alias(name, &streams) {
+            return Err(invalid_index_name(name, "already exists as alias"));
+        }
+        Ok(())
+    }
+
+    /// RestoreSnapshotStateTask.execute, the reroute that assigns the
+    /// restored primaries here and their recoveries from the snapshot
+    /// (StoreRecovery.recoverFromRepository): each target's metadata, as the
+    /// restore computed it, is published with its primaries assigned (a new
+    /// primary term), each shard is filled by `restore_files` (index name,
+    /// shard, the copy's index directory) and opened, and the started copies
+    /// join the in-sync sets. A target that names a closed index replaces
+    /// it, keeping its uuid; any other target is a new index.
+    pub fn restore_indices(
+        &self,
+        targets: Vec<(IndexMetadata, SnapshotSource)>,
+        restore_files: &mut dyn FnMut(&str, u32, &Path) -> Result<Vec<(String, i64)>, BoxErr>,
+    ) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let mut prepared = Vec::with_capacity(targets.len());
+        let mut new_shards = 0i64;
+        for (mut meta, source) in targets {
+            let mapping = servable_metadata(&meta).map_err(|reason| {
+                EsException::not_supported(format!("restoring index [{}] is not supported yet: {reason}", meta.name))
+            })?;
+            let engine_settings = index_engine_settings(&meta, &mapping)?;
+            let replaced = match self.get(&meta.name) {
+                Some(svc) if svc.is_closed() => Some(svc),
+                Some(_) => return Err(EsException::internal(format!("index [{}] is open", meta.name))),
+                None if self.foreign.contains_key(&meta.name) => {
+                    return Err(EsException::not_supported(format!(
+                        "restoring over index [{}], which this node serves read-only, is not supported yet",
+                        meta.name
+                    )))
+                }
+                None => {
+                    // MetadataCreateIndexService.validateIndexName
+                    validate_index_name(&meta.name)?;
+                    if self.has_alias(&meta.name, &streams) {
+                        return Err(invalid_index_name(&meta.name, "already exists as alias"));
+                    }
+                    None
+                }
+            };
+            new_shards += meta.number_of_shards() as i64 * (1 + meta.number_of_replicas() as i64);
+            // the reroute assigns each primary: a new primary term, and the
+            // copies of before are no longer in sync
+            for term in &mut meta.primary_terms {
+                *term += 1;
+            }
+            meta.in_sync_allocations = (0..meta.number_of_shards() as i32).map(|s| (s, Vec::new())).collect();
+            prepared.push((meta, source, Arc::new(mapping), engine_settings, replaced));
+        }
+        self.validate_new_shards(new_shards)?;
+        let metas: Vec<IndexMetadata> = prepared.iter().map(|(m, ..)| m.clone()).collect();
+        let replaced_names: Vec<&str> = prepared.iter().filter(|p| p.4.is_some()).map(|p| p.0.name.as_str()).collect();
+        let mut owned = self.owned_metadata(None, &replaced_names);
+        owned.extend(metas.iter().cloned());
+        validate_project(&self.alias_holders(&owned), &streams)?;
+        gateway.publish(&owned, &[]).map_err(publish_failed)?;
+        let mut services = Vec::with_capacity(prepared.len());
+        for (mut meta, source, mapping, engine_settings, replaced) in prepared {
+            let uuid = meta.uuid().to_string();
+            let path = self.env.index_path(&uuid);
+            let opened = (|| -> Result<IndexService, BoxErr> {
+                if let Some(old) = &replaced {
+                    // the closed copies are removed before the restored ones start
+                    old.closed_shards.lock().unwrap().clear();
+                }
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
+                let merge_after_recovery = merges_after_recovery(&meta);
+                let mut shards = Vec::with_capacity(meta.number_of_shards() as usize);
+                for shard in 0..meta.number_of_shards() {
+                    let allocation_id = random_base64_uuid();
+                    let mut fill = |dir: &Path| restore_files(&meta.name, shard, dir);
+                    shards.push(IndexShard::restore(
+                        &path.join(shard.to_string()),
+                        &uuid,
+                        &self.env.node_id,
+                        &allocation_id,
+                        meta.primary_terms[shard as usize],
+                        mapping.clone(),
+                        engine_settings.clone(),
+                        merge_after_recovery,
+                        source.clone(),
+                        &mut fill,
+                    )?);
+                    meta.in_sync_allocations.insert(shard as i32, vec![allocation_id]);
+                }
+                // the started shards join the in-sync sets
+                meta.version += 1;
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
+                let svc = IndexService::new(meta.clone(), path.clone(), mapping.clone(), shards)?;
+                let reason = if replaced.is_some() { "EXISTING_INDEX_RESTORED" } else { "NEW_INDEX_RESTORED" };
+                svc.initialize_routing(reason, "UNASSIGNED_EXPECTED");
+                Ok(svc)
+            })();
+            match opened {
+                Ok(svc) => services.push(Arc::new(svc)),
+                Err(e) => {
+                    if replaced.is_none() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                    let _ = gateway.publish(&self.owned_metadata(None, &[meta.name.as_str()]), &[]);
+                    if replaced.is_some() {
+                        self.indices.write().unwrap().remove(&meta.name);
+                    }
+                    return Err(EsException::internal(format!("failed to restore index [{}]: {e}", meta.name)));
+                }
+            }
+        }
+        {
+            let mut map = self.indices.write().unwrap();
+            for svc in &services {
+                map.insert(svc.name.clone(), svc.clone());
+            }
+        }
+        gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
+        drop(gateway);
+        for svc in &services {
+            self.run_shard_start_hook(svc).map_err(|e| Self::shards_failed_to_start(svc.name(), e))?;
+        }
+        Ok(())
     }
 
     /// The reroute after indices changed state, and the data node following

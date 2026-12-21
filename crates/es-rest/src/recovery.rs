@@ -141,6 +141,13 @@ fn state_xcontent(b: &mut XContentBuilder, id: u32, s: &RecoveryState, target: &
     if s.source == RecoverySourceType::ExistingStore {
         b.field_bool("bootstrap_new_history_uuid", false);
     }
+    if let Some(src) = &s.snapshot {
+        b.field_str("repository", &src.repository);
+        b.field_str("snapshot", &src.snapshot);
+        b.field_str("version", &src.version);
+        b.field_str("index", &src.index);
+        b.field_str("restoreUUID", &src.restore_uuid);
+    }
     b.end_object();
     b.start_object(Some("target"));
     b.field_str("id", &target.id);
@@ -280,9 +287,17 @@ pub fn cat_recovery(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
                 t.add_cell("n/a");
                 t.add_cell(local.host_name.as_str());
                 t.add_cell(local.name.as_str());
-                // repository, snapshot: not a snapshot recovery
-                t.add_cell("n/a");
-                t.add_cell("n/a");
+                // repository, snapshot: a snapshot recovery's source
+                match &state.snapshot {
+                    Some(src) => {
+                        t.add_cell(src.repository.as_str());
+                        t.add_cell(src.snapshot.as_str());
+                    }
+                    None => {
+                        t.add_cell("n/a");
+                        t.add_cell("n/a");
+                    }
+                }
                 t.add_cell(index_recovery.total_recover_files());
                 t.add_cell(index_recovery.recovered_file_count());
                 t.add_cell(Value::percent_one_decimal(index_recovery.recovered_files_percent() as f64));
