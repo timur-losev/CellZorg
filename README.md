@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 6f93add (YAML run 119), with snapshots listed, created, deleted and restored in the blob store repository format.*
+*Last updated 2026-12-21, at commit 1aa1d79 (YAML run 120), with snapshots listed, created, deleted, restored, cloned and their status read in the blob store repository format.*
 
-*Since then: the snapshot status and clone APIs (b04b1e8): statuses read back from the repository, clones that share the source's files.*
+*Since then: restoring the global state of snapshots in progress.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,804 of 2,595 (69.5%)**, run on 61ede90 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,808 of 2,595 (69.7%)**, run on b04b1e8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 214,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -137,6 +137,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | snapshot repositories | 1783 (68.7%) |
 | 2026-12-21 | listing, creating and deleting snapshots | 1801 (69.4%) |
 | 2026-12-21 | restoring snapshots | 1804 (69.5%) |
+| 2026-12-21 | snapshot status and clone | 1808 (69.7%) |
 
 ## Milestones
 
