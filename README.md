@@ -21,14 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 24762e5 (YAML run 89), with the plain highlighter, and highlighting passages split into sentences and words exactly as the JDK's break iterators do (a clean-room crate).*
-
-*Since then: the fvh highlighter (5bc590c).*
-
+*Last updated 2026-12-21, at commit 7e50773 (YAML run 90), with the fvh highlighter (term vectors with offsets, matched fields, every boundary scanner) after the plain highlighter.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,512 of 2,595 (58.3%)**, run on c3c1a55 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,518 of 2,595 (58.5%)**, run on 5bc590c against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 180,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -108,6 +105,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | search highlighting | 1480 (57.0%) |
 | 2026-12-21 | sentence and word fragments | 1496 (57.6%) |
 | 2026-12-21 | the plain highlighter | 1512 (58.3%) |
+| 2026-12-21 | the fvh highlighter | 1518 (58.5%) |
 
 ## Milestones
 
