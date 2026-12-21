@@ -1,0 +1,1677 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ts1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ts2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ts3",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text"
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "w": {
+      "type": "text",
+      "analyzer": "whitespace"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts3",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/0?routing=r0",
+  "body": {
+   "t": "elasticsearch rocks",
+   "k": "elasticsearch",
+   "n": 0,
+   "w": "elasticsearch rocks"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/1?routing=r1",
+  "body": {
+   "t": "elastic search engine",
+   "k": "elastic",
+   "n": 1,
+   "w": "elastic search engine"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/2?routing=r2",
+  "body": {
+   "t": "plastic bag",
+   "k": "plastic",
+   "n": 2,
+   "w": "plastic bag"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/3?routing=r0",
+  "body": {
+   "t": "elastic band",
+   "k": "elastic",
+   "n": 3,
+   "w": "elastic band"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/4?routing=r1",
+  "body": {
+   "t": "elasticity of demand",
+   "k": "elasticity",
+   "n": 4,
+   "w": "elasticity of demand"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/5?routing=r2",
+  "body": {
+   "t": "the elastic limit",
+   "k": "the",
+   "n": 5,
+   "w": "the elastic limit"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/6?routing=r0",
+  "body": {
+   "t": "search and rescue",
+   "k": "search",
+   "n": 6,
+   "w": "search and rescue"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/7?routing=r1",
+  "body": {
+   "t": "searching for answers",
+   "k": "searching",
+   "n": 7,
+   "w": "searching for answers"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/8?routing=r2",
+  "body": {
+   "t": "seach typo here",
+   "k": "seach",
+   "n": 8,
+   "w": "seach typo here"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/9?routing=r0",
+  "body": {
+   "t": "Elastic Stack",
+   "k": "Elastic",
+   "n": 9,
+   "w": "Elastic Stack"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/10?routing=r1",
+  "body": {
+   "t": "lucene index",
+   "k": "lucene",
+   "n": 10,
+   "w": "lucene index"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/11?routing=r2",
+  "body": {
+   "t": "lucene indexes",
+   "k": "lucene",
+   "n": 11,
+   "w": "lucene indexes"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/12?routing=r0",
+  "body": {
+   "t": "lucid dreams",
+   "k": "lucid",
+   "n": 12,
+   "w": "lucid dreams"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/13?routing=r1",
+  "body": {
+   "t": "lucent technologies",
+   "k": "lucent",
+   "n": 13,
+   "w": "lucent technologies"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/14?routing=r2",
+  "body": {
+   "t": "kibana dashboard",
+   "k": "kibana",
+   "n": 14,
+   "w": "kibana dashboard"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/15?routing=r0",
+  "body": {
+   "t": "kibana dashboards",
+   "k": "kibana",
+   "n": 15,
+   "w": "kibana dashboards"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/16?routing=r1",
+  "body": {
+   "t": "kebab shop",
+   "k": "kebab",
+   "n": 16,
+   "w": "kebab shop"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/17?routing=r2",
+  "body": {
+   "t": "the quick brown fox",
+   "k": "the",
+   "n": 17,
+   "w": "the quick brown fox"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/18?routing=r0",
+  "body": {
+   "t": "quick fix",
+   "k": "quick",
+   "n": 18,
+   "w": "quick fix"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/19?routing=r1",
+  "body": {
+   "t": "quack quack",
+   "k": "quack",
+   "n": 19,
+   "w": "quack quack"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/20?routing=r2",
+  "body": {
+   "t": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds",
+   "k": "\u00dcn\u00efc\u00f6d\u00e9",
+   "n": 20,
+   "w": "\u00dcn\u00efc\u00f6d\u00e9 w\u00f6rds"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/21?routing=r0",
+  "body": {
+   "t": "unicode words",
+   "k": "unicode",
+   "n": 21,
+   "w": "unicode words"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/22?routing=r1",
+  "body": {
+   "t": "na\u00efve caf\u00e9",
+   "k": "na\u00efve",
+   "n": 22,
+   "w": "na\u00efve caf\u00e9"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts1/_doc/23?routing=r2",
+  "body": {
+   "t": "naive cafe",
+   "k": "naive",
+   "n": 23,
+   "w": "naive cafe"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts2/_doc/0",
+  "body": {
+   "t": "elastic search"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts2/_doc/1",
+  "body": {
+   "t": "elastic"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts2/_doc/2",
+  "body": {
+   "t": "lucene"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ts2/_doc/3",
+  "body": {
+   "t": "kibana board"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1,zz-ts2/_refresh",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch lucine kibanna",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "Elastyc SERCH",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search lucene elastik",
+     "term": {
+      "field": "t",
+      "suggest_mode": "missing"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search lucene elastik",
+     "term": {
+      "field": "t",
+      "suggest_mode": "popular"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search lucene elastik",
+     "term": {
+      "field": "t",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search lucene elastik",
+     "term": {
+      "field": "t",
+      "suggest_mode": "ALWAYS"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik",
+     "term": {
+      "field": "t",
+      "sort": "score",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik",
+     "term": {
+      "field": "t",
+      "sort": "frequency",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik lucen kibana",
+     "term": {
+      "field": "t",
+      "string_distance": "internal",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik lucen kibana",
+     "term": {
+      "field": "t",
+      "string_distance": "damerau_levenshtein",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik lucen kibana",
+     "term": {
+      "field": "t",
+      "string_distance": "levenshtein",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik lucen kibana",
+     "term": {
+      "field": "t",
+      "string_distance": "jaro_winkler",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik lucen kibana",
+     "term": {
+      "field": "t",
+      "string_distance": "ngram",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastik serch quik lucen kibana",
+     "term": {
+      "field": "t",
+      "string_distance": "LEVENSHTEIN",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t",
+      "max_edits": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc lastic",
+     "term": {
+      "field": "t",
+      "prefix_length": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t",
+      "prefix_length": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "fox fix quak",
+     "term": {
+      "field": "t",
+      "min_word_length": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "fox fix quak",
+     "term": {
+      "field": "t",
+      "min_word_length": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t",
+      "min_word_length": 10
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t",
+      "min_doc_freq": 0.1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t",
+      "min_doc_freq": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search",
+     "term": {
+      "field": "t",
+      "max_term_freq": 0.5,
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search",
+     "term": {
+      "field": "t",
+      "max_term_freq": 3,
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic search",
+     "term": {
+      "field": "t",
+      "max_term_freq": 1,
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t",
+      "accuracy": 0.9
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t",
+      "accuracy": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t",
+      "size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t",
+      "size": 1,
+      "shard_size": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t",
+      "shard_size": 10,
+      "max_inspections": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t",
+      "max_inspections": 0
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "Elastyc-Serch",
+     "term": {
+      "field": "t",
+      "analyzer": "whitespace"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "Elastyc Serch",
+     "term": {
+      "field": "t",
+      "analyzer": "keyword"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "unic\u00f6de w\u00f6rd naive caf\u00e8",
+     "term": {
+      "field": "t",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "Elastyc Stak",
+     "term": {
+      "field": "w"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "k"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastic",
+     "term": {
+      "field": "k",
+      "suggest_mode": "always"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "12",
+     "term": {
+      "field": "n"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "text": "elastyc serch",
+    "a": {
+     "term": {
+      "field": "t"
+     }
+    },
+    "b": {
+     "term": {
+      "field": "t",
+      "size": 1
+     }
+    },
+    "c": {
+     "text": "lucine",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "a": {
+     "prefix": "elastyc",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "a": {
+     "regex": "elastyc",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "   ",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "the of and",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1,zz-ts2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc lucine kibanna borad",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1,zz-ts2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc lucine kibanna borad",
+     "term": {
+      "field": "t",
+      "sort": "frequency"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts2/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts3/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1,zz-ts3/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "elastyc serch",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search?typed_keys=true",
+  "body": {
+   "size": 1,
+   "query": {
+    "match": {
+     "t": "lucene"
+    }
+   },
+   "suggest": {
+    "s": {
+     "text": "lucine",
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "accuracy": 0.5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": ""
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "accuracy": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "accuracy": "abc"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "accuracy": true
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "max_edits": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "max_edits": "2"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "max_inspections": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "max_term_freq": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "max_term_freq": 1.5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "min_doc_freq": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "min_doc_freq": 2.5
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "prefix_length": -1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "min_word_length": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "size": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "shard_size": 0
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "suggest_mode": "never"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "sort": "random"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "string_distance": "hamming"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "bogus": 1
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "bogus": {
+       "a": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "accuracy": null
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "analyzer": "nope"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "nope"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "term": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t"
+     },
+     "completion": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ts1/_search",
+  "body": {
+   "size": 0,
+   "suggest": {
+    "s": {
+     "text": "x",
+     "term": {
+      "field": "t",
+      "max_term_freq": 3000000000.0
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ts1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ts2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ts3",
+  "compare": false
+ }
+]

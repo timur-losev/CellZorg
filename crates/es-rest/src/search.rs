@@ -1603,6 +1603,9 @@ impl Node {
         // the opening search's request, which each round runs again
         let mut stored_params = matches!(phase, ScrollPhase::Open(_)).then(|| params.clone());
         let (mut request, stored_errors) = ShardRequest::of(&params, index.as_deref(), is_search, is_scroll);
+        // a scroll round's request takes no typed_keys (it is not one of
+        // RestSearchScrollAction's response parameters)
+        let typed_keys_param = if continuing { None } else { params.typed_keys.clone() };
         let SearchParams {
             track_total_hits_up_to,
             total_hits_as_int,
@@ -2002,7 +2005,7 @@ impl Node {
             }
             // SuggestPhase.execute, after the query
             let suggest = match &translated.suggest {
-                Some(s) => s.execute(&reader)?,
+                Some(s) => s.execute(&mut reader)?,
                 None => Vec::new(),
             };
             Ok(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early, suggest })
@@ -2176,14 +2179,14 @@ impl Node {
         // SearchPhaseController.sortDocs: the top docs, then the reduced
         // completion suggestions' options (ordered by suggestion name)
         let reduced_suggest = if has_suggest && !results.is_empty() {
-            Some(crate::suggest::reduce(results.iter_mut().map(|r| std::mem::take(&mut r.suggest)).collect()))
+            Some(crate::suggest::reduce(results.iter_mut().map(|r| std::mem::take(&mut r.suggest)).collect())?)
         } else {
             None
         };
         let window_len = window.len();
         let mut window = window;
         if let Some(reduced) = &reduced_suggest {
-            for o in reduced.iter().flat_map(|r| &r.options) {
+            for o in reduced.iter().flat_map(|r| r.hit_options()) {
                 window.push(WindowHit { shard: o.shard, doc: o.doc, score: Some(o.score), sort: None });
             }
         }
@@ -2358,11 +2361,15 @@ impl Node {
             (false, Some(t)) => format!(r#""terminated_early":{t},"#),
             (false, None) => String::new(),
         };
+        // typed_keys is read when the first aggregation or suggestion is
+        // rendered
+        let renders_typed = !(specs.is_empty() || results.is_empty()) || reduced_suggest.is_some();
+        let typed_keys = renders_typed && crate::rest::value_as_bool(typed_keys_param.as_deref(), false)?;
         let aggs_json = if specs.is_empty() || results.is_empty() {
             None
         } else {
             let shard_aggs: Vec<Vec<ShardAgg>> = results.into_iter().map(|r| r.aggs.expect("collected")).collect();
-            Some(crate::aggs::reduce(&specs, &shard_aggs).map_err(dsl_exception)?)
+            Some(crate::aggs::reduce(&specs, &shard_aggs, typed_keys).map_err(dsl_exception)?)
         };
         let took = started.elapsed().as_millis();
         Ok(Response::json(
@@ -2372,7 +2379,7 @@ impl Node {
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
                 aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
-                reduced_suggest.map(|r| format!(",{}", crate::suggest::render(&r, &option_hits))).unwrap_or_default()
+                reduced_suggest.map(|r| format!(",{}", crate::suggest::render(&r, &option_hits, typed_keys))).unwrap_or_default()
             ),
         ))
     }

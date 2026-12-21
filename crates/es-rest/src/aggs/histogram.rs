@@ -816,7 +816,7 @@ fn long_of(source: Source, v: i64) -> Result<i64, DslError> {
 // --------------------------------------------------------------- reduce
 
 /// InternalHistogram and InternalDateHistogram's leader reducer, final.
-pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<String, DslError> {
+pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: bool) -> Result<String, DslError> {
     type Parts<'a> = (HistFormat, &'a [Bucket<i64>], Option<&'a [ShardAgg]>, Option<(Option<i64>, Option<i64>)>);
     fn parts(a: &ShardAgg) -> Parts<'_> {
         match a {
@@ -843,7 +843,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Str
         let Key::Long(key) = k else { unreachable!("long keys") };
         let count: u64 = held.iter().map(|(c, _)| c).sum();
         let sub_lists: Vec<&[ShardAgg]> = held.into_iter().map(|(_, subs)| subs).collect();
-        let subs = reduce_aggs_hashed(&spec.subs, &sub_lists)?;
+        let subs = reduce_aggs_hashed(&spec.subs, &sub_lists, typed_keys)?;
         if count >= min_doc_count as u64 {
             buckets.push((key, count, subs));
         }
@@ -853,7 +853,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Str
     }
     if min_doc_count == 0 {
         let empty_subs = match empty {
-            Some(list) => reduce_aggs(&spec.subs, &[list])?,
+            Some(list) => reduce_aggs(&spec.subs, &[list], typed_keys)?,
             None => Vec::new(),
         };
         let keys: Vec<i64> = buckets.iter().map(|b| b.0).collect();

@@ -99,7 +99,24 @@ pub(crate) struct Suggestion {
     text: Option<String>,
     prefix: Option<String>,
     regex: Option<String>,
-    completion: CompletionSpec,
+    suggester: Suggester,
+}
+
+/// The suggester of a suggestion.
+#[derive(Clone, Debug)]
+enum Suggester {
+    Completion(CompletionSpec),
+    Term(crate::term_suggest::TermSpec),
+}
+
+impl Suggester {
+    /// SuggestionBuilder's common fields: field, analyzer, size, shard size
+    fn common(&self) -> (&str, Option<&str>, Option<i32>, Option<i32>) {
+        match self {
+            Suggester::Completion(c) => (&c.field, c.analyzer.as_deref(), c.size, c.shard_size),
+            Suggester::Term(t) => (&t.field, t.analyzer.as_deref(), t.size, t.shard_size),
+        }
+    }
 }
 
 /// SuggestBuilder: the global text and the named suggestions, in the
@@ -150,13 +167,14 @@ pub(crate) fn parse(node: &JNode) -> Result<SuggestSection, EsException> {
 fn parse_suggestion(node: &JNode) -> Result<Suggestion, EsException> {
     let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
     let (mut text, mut prefix, mut regex) = (None, None, None);
-    let mut completion = None;
+    let mut suggester = None;
     for (name, v) in fields {
         match &v.val {
             JVal::Obj(_) => {
-                completion = Some(match name.as_str() {
-                    "completion" => parse_completion(v)?,
-                    "term" | "phrase" => {
+                suggester = Some(match name.as_str() {
+                    "completion" => Suggester::Completion(parse_completion(v)?),
+                    "term" => Suggester::Term(crate::term_suggest::parse(v)?),
+                    "phrase" => {
                         return Err(EsException::not_supported(format!("the [{name}] suggester is not supported yet")))
                     }
                     // NamedXContentRegistry.parseNamedObject, where the
@@ -181,10 +199,10 @@ fn parse_suggestion(node: &JNode) -> Result<Suggestion, EsException> {
             }
         }
     }
-    let Some(completion) = completion else {
+    let Some(suggester) = suggester else {
         return Err(EsException::new("parse_exception", "missing suggestion object", 400));
     };
-    Ok(Suggestion { text, prefix, regex, completion })
+    Ok(Suggestion { text, prefix, regex, suggester })
 }
 
 /// A failure of an ObjectParser, where the parser stood.
@@ -406,25 +424,36 @@ struct Context {
     contexts: Option<(Vec<String>, Vec<(usize, String, i32, bool)>)>,
 }
 
+/// A suggestion built on a shard.
+enum Built {
+    Completion(Context),
+    Term(crate::term_suggest::TermContext),
+}
+
 /// SuggestBuilder.build on a shard: each suggestion's context, in the
 /// section's order.
-fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -> Result<Vec<Context>, EsException> {
+fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -> Result<Vec<Built>, EsException> {
     let dsl::FieldTypes::Mapping(map) = types;
     let mut out = Vec::with_capacity(section.suggestions.len());
     for (name, s) in &section.suggestions {
-        let spec = &s.completion;
+        let (field, analyzer, size, shard_size) = s.suggester.common();
         // SuggestionBuilder.populateCommonFields
-        if !types.is_field_mapped(&spec.field) {
-            return Err(EsException::illegal_argument(format!("no mapping found for field [{}]", spec.field)));
+        if !types.is_field_mapped(field) {
+            return Err(EsException::illegal_argument(format!("no mapping found for field [{field}]")));
         }
-        if let Some(analyzer) = &spec.analyzer {
-            if matches!(map.analyzers.get(analyzer), es_data::analysis::Resolved::Missing) {
-                return Err(EsException::illegal_argument(format!("analyzer [{analyzer}] doesn't exists")));
-            }
-        }
-        let field_name = types.resolve(&spec.field).to_string();
-        let size = spec.size.unwrap_or(DEFAULT_SIZE);
-        let shard_size = spec.shard_size.unwrap_or(size.max(5));
+        let named_analyzer = match analyzer {
+            Some(analyzer) => match map.analyzers.get(analyzer) {
+                es_data::analysis::Resolved::Missing => {
+                    return Err(EsException::illegal_argument(format!("analyzer [{analyzer}] doesn't exists")))
+                }
+                es_data::analysis::Resolved::Found(a) => Some(Ok(a)),
+                es_data::analysis::Resolved::NotSupported(e) => Some(Err(e)),
+            },
+            None => None,
+        };
+        let field_name = types.resolve(field).to_string();
+        let size = size.unwrap_or(DEFAULT_SIZE);
+        let shard_size = shard_size.unwrap_or(size.max(5));
         if shard_size <= 0 {
             return Err(EsException::illegal_argument(format!("ShardSize must be positive but was: {shard_size}")));
         }
@@ -437,6 +466,22 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
         } else if s.text.is_none() && s.regex.is_some() {
             text = s.regex.clone();
         }
+        // SuggestBuilder.build: the global text when the suggestion has none
+        let missing_text = || EsException::illegal_argument("The required text option is missing");
+        let spec = match &s.suggester {
+            Suggester::Completion(spec) => spec,
+            Suggester::Term(spec) => {
+                // the analyzer named, else the field's search analyzer
+                let analyzer = match named_analyzer {
+                    Some(Ok(a)) => a.analyzer.clone(),
+                    Some(Err(e)) => return Err(EsException::not_supported(e.to_string())),
+                    None => term_search_analyzer(types, &field_name)?,
+                };
+                let text = text.or_else(|| section.global_text.clone()).ok_or_else(missing_text)?;
+                out.push(Built::Term(crate::term_suggest::build(name, spec, field_name, analyzer, text, size as usize, shard_size)));
+                continue;
+            }
+        };
         // CompletionSuggestionBuilder.build
         let completion = match mapping.lookup(&field_name).map(|f| &f.kind) {
             Some(LeafKind::Completion(c)) => c,
@@ -465,12 +510,8 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
             }
             (None, None) => None,
         };
-        // SuggestBuilder.build: the global text when the suggestion has none
-        let text = match text.or_else(|| section.global_text.clone()) {
-            Some(t) => t,
-            None => return Err(EsException::illegal_argument("The required text option is missing")),
-        };
-        out.push(Context {
+        let text = text.or_else(|| section.global_text.clone()).ok_or_else(missing_text)?;
+        out.push(Built::Completion(Context {
             name: name.clone(),
             field: FieldInfo {
                 name: field_name,
@@ -487,9 +528,29 @@ fn build(section: &SuggestSection, types: &dsl::FieldTypes, mapping: &Mapping) -
             regex_options: spec.regex.clone(),
             skip_duplicates: spec.skip_duplicates,
             contexts,
-        });
+        }));
     }
     Ok(out)
+}
+
+/// TextSearchInfo.searchAnalyzer of the field a term suggestion reads: a
+/// text field's search analyzer, a keyword field's (its normalizer, or
+/// the keyword analyzer), Lucene.KEYWORD_ANALYZER for the numeric, date,
+/// boolean and ip types (SIMPLE_MATCH_ONLY / SIMPLE_MATCH_WITHOUT_TERMS).
+fn term_search_analyzer(types: &dsl::FieldTypes, field: &str) -> Result<core_analysis_lucene::Analyzer, EsException> {
+    use core_analysis_lucene::Analyzer;
+    let unsupported = |ty: &str| EsException::not_supported(format!("term suggestions on a field of type [{ty}] are not supported yet"));
+    let Some(f) = types.mapped(field) else {
+        return Err(unsupported("flattened key"));
+    };
+    match f.type_name {
+        "text" if f.kind != dsl::FieldKind::Unsupported => Ok(f.search_analyzer.clone()),
+        "keyword" => Ok(f.keyword_search.as_ref().map_or(Analyzer::Keyword, |a| a.analyzer.clone())),
+        "long" | "integer" | "short" | "byte" | "double" | "float" | "half_float" | "unsigned_long" | "scaled_float" | "date"
+        | "date_nanos" | "boolean" | "ip" => Ok(Analyzer::Keyword),
+        "" => Err(unsupported("unknown")),
+        other => Err(unsupported(other)),
+    }
 }
 
 /// CompletionSuggestionBuilder.parseContextBytes: each named context's
@@ -713,7 +774,7 @@ fn parse_precision(v: &JNode) -> Result<i32, EsException> {
 
 /// A built section, ready to run on the shard's reader.
 pub(crate) struct ShardSuggest {
-    contexts: Vec<Context>,
+    contexts: Vec<Built>,
     mapping: std::sync::Arc<Mapping>,
 }
 
@@ -777,9 +838,25 @@ fn named_contexts(names: &[String], raw: &[String]) -> Vec<(String, Vec<String>)
         .collect()
 }
 
+/// A shard's suggestion.
+#[derive(Clone, Debug)]
+pub(crate) enum ShardSuggestion {
+    Completion(CompletionShard),
+    Term(crate::term_suggest::TermSuggestion),
+}
+
+impl ShardSuggestion {
+    fn name(&self) -> &str {
+        match self {
+            ShardSuggestion::Completion(c) => &c.name,
+            ShardSuggestion::Term(t) => &t.name,
+        }
+    }
+}
+
 /// A shard's CompletionSuggestion: one entry.
 #[derive(Clone, Debug)]
-pub(crate) struct ShardSuggestion {
+pub(crate) struct CompletionShard {
     name: String,
     text: String,
     size: usize,
@@ -883,10 +960,17 @@ fn to_query(mapping: &Mapping, ctx: &Context) -> Result<(Automaton, CompletionWe
 
 impl ShardSuggest {
     /// SuggestPhase.execute: each suggestion over the shard's reader.
-    pub(crate) fn execute(&self, reader: &IndexReader) -> Result<Vec<ShardSuggestion>, EsException> {
+    pub(crate) fn execute(&self, reader: &mut IndexReader) -> Result<Vec<ShardSuggestion>, EsException> {
         let mut out = Vec::with_capacity(self.contexts.len());
-        for ctx in &self.contexts {
-            let mut suggestion = ShardSuggestion {
+        for built in &self.contexts {
+            let ctx = match built {
+                Built::Completion(ctx) => ctx,
+                Built::Term(term) => {
+                    out.push(ShardSuggestion::Term(term.execute(reader)?));
+                    continue;
+                }
+            };
+            let mut suggestion = CompletionShard {
                 name: ctx.name.clone(),
                 text: ctx.text.clone(),
                 size: ctx.size,
@@ -897,7 +981,7 @@ impl ShardSuggest {
             if reader.num_docs() > 0 {
                 suggestion.options = self.lookup(ctx, reader)?;
             }
-            out.push(suggestion);
+            out.push(ShardSuggestion::Completion(suggestion));
         }
         Ok(out)
     }
@@ -960,6 +1044,10 @@ impl suggest_lookup::CollectHook for TopSuggestGroupDocsCollector {
     }
 }
 
+/// CompletionSuggestionBuilder.SUGGESTION_NAME, the writeable name of a
+/// CompletionSuggestion
+const SUGGESTION_NAME: &str = "completion";
+
 /// A reduced option: the shard it comes from with its document.
 #[derive(Clone, Debug)]
 pub(crate) struct ReducedOption {
@@ -970,9 +1058,34 @@ pub(crate) struct ReducedOption {
     pub(crate) contexts: Vec<(String, Vec<String>)>,
 }
 
-/// A reduced suggestion, its options' hits to fetch.
+/// A reduced suggestion.
 #[derive(Clone, Debug)]
-pub(crate) struct Reduced {
+pub(crate) enum Reduced {
+    Completion(ReducedCompletion),
+    Term(crate::term_suggest::TermSuggestion),
+}
+
+impl Reduced {
+    fn name(&self) -> &str {
+        match self {
+            Reduced::Completion(c) => &c.name,
+            Reduced::Term(t) => &t.name,
+        }
+    }
+
+    /// The options whose hits the fetch phase loads (a completion
+    /// suggestion's).
+    pub(crate) fn hit_options(&self) -> &[ReducedOption] {
+        match self {
+            Reduced::Completion(c) => &c.options,
+            Reduced::Term(_) => &[],
+        }
+    }
+}
+
+/// A reduced completion suggestion, its options' hits to fetch.
+#[derive(Clone, Debug)]
+pub(crate) struct ReducedCompletion {
     name: String,
     text: String,
     pub(crate) options: Vec<ReducedOption>,
@@ -985,86 +1098,120 @@ fn option_compare(a: &ReducedOption, b: &ReducedOption) -> std::cmp::Ordering {
 }
 
 /// SearchPhaseController.reducedQueryPhase's suggestions: grouped by
-/// name, each reduced (CompletionSuggestion.reduce), sorted by name (new
-/// Suggest).
-pub(crate) fn reduce(per_shard: Vec<Vec<ShardSuggestion>>) -> Vec<Reduced> {
+/// name, each reduced (CompletionSuggestion.reduce, Suggestion.reduce),
+/// sorted by name (new Suggest).
+pub(crate) fn reduce(per_shard: Vec<Vec<ShardSuggestion>>) -> Result<Vec<Reduced>, EsException> {
     let mut grouped: Vec<(String, Vec<(usize, ShardSuggestion)>)> = Vec::new();
     for (shard, suggestions) in per_shard.into_iter().enumerate() {
         for s in suggestions {
-            match grouped.iter_mut().find(|(n, _)| *n == s.name) {
+            match grouped.iter_mut().find(|(n, _)| n == s.name()) {
                 Some((_, list)) => list.push((shard, s)),
-                None => grouped.push((s.name.clone(), vec![(shard, s)])),
+                None => grouped.push((s.name().to_string(), vec![(shard, s)])),
             }
         }
     }
-    let mut out: Vec<Reduced> = grouped
-        .into_iter()
-        .map(|(name, list)| {
-            let (leader_shard, leader) = &list[0];
-            let with_shard = |shard: usize, o: &ShardOption| ReducedOption {
-                shard,
-                doc: o.doc,
-                text: o.text.clone(),
-                score: o.score,
-                contexts: o.contexts.clone(),
-            };
-            if list.len() == 1 {
-                let options = leader.options.iter().map(|o| with_shard(*leader_shard, o)).collect();
-                return Reduced { name, text: leader.text.clone(), options };
+    let mut out: Vec<Reduced> = Vec::with_capacity(grouped.len());
+    for (name, list) in grouped {
+        let list: Vec<(usize, CompletionShard)> = match list[0].1 {
+            ShardSuggestion::Term(_) => {
+                let terms = list
+                    .into_iter()
+                    .map(|(_, s)| match s {
+                        ShardSuggestion::Term(t) => t,
+                        ShardSuggestion::Completion(_) => unreachable!("one suggester per name"),
+                    })
+                    .collect();
+                out.push(Reduced::Term(crate::term_suggest::reduce(terms)?));
+                continue;
             }
-            // OptionPriorityQueue over each shard's options in order
-            let mut cursors: Vec<(usize, std::iter::Peekable<std::slice::Iter<ShardOption>>)> =
-                list.iter().map(|(shard, s)| (*shard, s.options.iter().peekable())).collect();
-            let mut seen = std::collections::HashSet::new();
-            let mut options = Vec::new();
-            loop {
-                let mut best: Option<(usize, ReducedOption)> = None;
-                for (i, (shard, it)) in cursors.iter_mut().enumerate() {
-                    if let Some(o) = it.peek() {
-                        let candidate = with_shard(*shard, o);
-                        let better = match &best {
-                            None => true,
-                            Some((_, b)) => match option_compare(&candidate, b) {
-                                std::cmp::Ordering::Less => true,
-                                std::cmp::Ordering::Greater => false,
-                                std::cmp::Ordering::Equal => {
-                                    (candidate.shard, candidate.doc) < (b.shard, b.doc)
-                                }
-                            },
-                        };
-                        if better {
-                            best = Some((i, candidate));
+            ShardSuggestion::Completion(_) => list
+                .into_iter()
+                .map(|(shard, s)| match s {
+                    ShardSuggestion::Completion(c) => (shard, c),
+                    ShardSuggestion::Term(_) => unreachable!("one suggester per name"),
+                })
+                .collect(),
+        };
+        out.push(Reduced::Completion(reduce_completion(name, list)));
+    }
+    out.sort_by(|a, b| a.name().encode_utf16().cmp(b.name().encode_utf16()));
+    Ok(out)
+}
+
+/// CompletionSuggestion.reduce of one name's shard suggestions.
+fn reduce_completion(name: String, list: Vec<(usize, CompletionShard)>) -> ReducedCompletion {
+    let (leader_shard, leader) = &list[0];
+    let with_shard = |shard: usize, o: &ShardOption| ReducedOption {
+        shard,
+        doc: o.doc,
+        text: o.text.clone(),
+        score: o.score,
+        contexts: o.contexts.clone(),
+    };
+    if list.len() == 1 {
+        let options = leader.options.iter().map(|o| with_shard(*leader_shard, o)).collect();
+        return ReducedCompletion { name, text: leader.text.clone(), options };
+    }
+    // OptionPriorityQueue over each shard's options in order
+    let mut cursors: Vec<(usize, std::iter::Peekable<std::slice::Iter<ShardOption>>)> =
+        list.iter().map(|(shard, s)| (*shard, s.options.iter().peekable())).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut options = Vec::new();
+    loop {
+        let mut best: Option<(usize, ReducedOption)> = None;
+        for (i, (shard, it)) in cursors.iter_mut().enumerate() {
+            if let Some(o) = it.peek() {
+                let candidate = with_shard(*shard, o);
+                let better = match &best {
+                    None => true,
+                    Some((_, b)) => match option_compare(&candidate, b) {
+                        std::cmp::Ordering::Less => true,
+                        std::cmp::Ordering::Greater => false,
+                        std::cmp::Ordering::Equal => {
+                            (candidate.shard, candidate.doc) < (b.shard, b.doc)
                         }
-                    }
-                }
-                let Some((i, current)) = best else { break };
-                cursors[i].1.next();
-                if !leader.skip_duplicates || seen.insert(current.text.clone()) {
-                    options.push(current);
-                    if options.len() >= leader.size {
-                        break;
-                    }
+                    },
+                };
+                if better {
+                    best = Some((i, candidate));
                 }
             }
-            Reduced { name, text: leader.text.clone(), options }
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
-    out
+        }
+        let Some((i, current)) = best else { break };
+        cursors[i].1.next();
+        if !leader.skip_duplicates || seen.insert(current.text.clone()) {
+            options.push(current);
+            if options.len() >= leader.size {
+                break;
+            }
+        }
+    }
+    ReducedCompletion { name, text: leader.text.clone(), options }
 }
 
 /// Suggest.toXContent: each suggestion's entry with its options, each
 /// option's text before its hit (`hits`: the fetched hits of the options,
 /// in order, as SearchHit renders them).
-pub(crate) fn render(reduced: &[Reduced], hits: &[String]) -> String {
+pub(crate) fn render(reduced: &[Reduced], hits: &[String], typed_keys: bool) -> String {
     let mut hits = hits.iter();
     let mut out = String::from(r#""suggest":{"#);
     for (i, s) in reduced.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
+        let s = match s {
+            Reduced::Completion(s) => s,
+            // Suggestion.toXContent: `term#name` with typed_keys
+            Reduced::Term(t) => {
+                let key = if typed_keys { format!("{}#{}", crate::term_suggest::SUGGESTION_NAME, t.name) } else { t.name.clone() };
+                out.push_str(&crate::term_suggest::render(t, &key));
+                continue;
+            }
+        };
         let length = s.text.encode_utf16().count();
-        out.push_str(&format!(r#"{}:[{{"text":{},"offset":0,"length":{length},"options":["#, string(&s.name), string(&s.text)));
+        // Suggestion.toXContent: `completion#name` with typed_keys
+        let key = if typed_keys { format!("{}#{}", SUGGESTION_NAME, s.name) } else { s.name.clone() };
+        out.push_str(&format!(r#"{}:[{{"text":{},"offset":0,"length":{length},"options":["#, string(&key), string(&s.text)));
         for (j, o) in s.options.iter().enumerate() {
             if j > 0 {
                 out.push(',');
@@ -1124,9 +1271,10 @@ mod tests {
         assert_eq!(s.suggestions.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
         let b = &s.suggestions[1].1;
         assert_eq!(b.prefix.as_deref(), Some("x"));
-        assert_eq!(b.completion.size, Some(3));
-        assert!(b.completion.skip_duplicates);
-        assert_eq!(b.completion.fuzzy, Some(FuzzyOptions::default()));
+        let Suggester::Completion(c) = &b.suggester else { panic!("a completion suggester") };
+        assert_eq!(c.size, Some(3));
+        assert!(c.skip_duplicates);
+        assert_eq!(c.fuzzy, Some(FuzzyOptions::default()));
     }
 
     #[test]
@@ -1148,7 +1296,7 @@ mod tests {
     #[test]
     fn reduce_merges_shards_by_score_then_text() {
         let shard = |opts: &[(i32, &str, f32)]| {
-            vec![ShardSuggestion {
+            vec![ShardSuggestion::Completion(CompletionShard {
                 name: "s".into(),
                 text: "b".into(),
                 size: 3,
@@ -1157,12 +1305,12 @@ mod tests {
                     .iter()
                     .map(|&(doc, t, score)| ShardOption { doc, text: t.into(), score, contexts: Vec::new() })
                     .collect(),
-            }]
+            })]
         };
-        let r = reduce(vec![shard(&[(0, "bar", 3.0), (1, "baz", 1.0)]), shard(&[(0, "bar", 3.0), (5, "bat", 2.0)])]);
-        let got: Vec<(usize, i32, &str)> = r[0].options.iter().map(|o| (o.shard, o.doc, o.text.as_str())).collect();
+        let r = reduce(vec![shard(&[(0, "bar", 3.0), (1, "baz", 1.0)]), shard(&[(0, "bar", 3.0), (5, "bat", 2.0)])]).unwrap();
+        let got: Vec<(usize, i32, &str)> = r[0].hit_options().iter().map(|o| (o.shard, o.doc, o.text.as_str())).collect();
         assert_eq!(got, vec![(0, 0, "bar"), (1, 5, "bat"), (0, 1, "baz")]);
-        let json = render(&r, &[r#"{"_index":"i","_id":"1","_score":3.0}"#.to_string()]);
+        let json = render(&r, &[r#"{"_index":"i","_id":"1","_score":3.0}"#.to_string()], false);
         assert!(json.starts_with(r#""suggest":{"s":[{"text":"b","offset":0,"length":1,"options":[{"text":"bar","_index":"i","_id":"1","_score":3.0}"#));
     }
 }

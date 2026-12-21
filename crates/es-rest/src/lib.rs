@@ -98,6 +98,7 @@ pub mod settings_xcontent;
 pub mod simulate_templates;
 pub mod sort;
 pub(crate) mod suggest;
+mod term_suggest;
 pub mod source_filter;
 mod synthetic_vectors;
 pub mod synonyms;

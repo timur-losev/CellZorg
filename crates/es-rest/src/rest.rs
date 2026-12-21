@@ -124,6 +124,16 @@ fn has_text(s: &str) -> bool {
     s.chars().any(|c| !java_is_whitespace(c))
 }
 
+/// RestRequest.paramAsBoolean(key, boolean) over a parameter's value: an
+/// empty value is true, a blank one the default.
+pub fn value_as_bool(value: Option<&str>, default: bool) -> Result<bool, EsException> {
+    match value {
+        Some("") => Ok(true),
+        Some(v) if has_text(v) => parse_boolean(v),
+        _ => Ok(default),
+    }
+}
+
 /// Booleans.parseBoolean(String)
 pub fn parse_boolean(value: &str) -> Result<bool, EsException> {
     match value {
@@ -327,11 +337,7 @@ impl RestRequest {
 
     /// paramAsBoolean(key, boolean): an empty value means true.
     pub fn param_as_bool(&self, key: &str, default: bool) -> Result<bool, EsException> {
-        match self.param(key) {
-            Some(v) if v.is_empty() => Ok(true),
-            Some(v) if has_text(&v) => parse_boolean(&v),
-            _ => Ok(default),
-        }
+        value_as_bool(self.param(key).as_deref(), default)
     }
 
     /// paramAsBoolean(key, Boolean): no empty-means-true rule.

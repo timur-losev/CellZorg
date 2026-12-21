@@ -254,7 +254,7 @@ impl Ord for PathKey {
 }
 
 /// Float.compare: by value, -0.0 before 0.0, NaN last
-fn java_float_compare(a: f32, b: f32) -> Ordering {
+pub(crate) fn java_float_compare(a: f32, b: f32) -> Ordering {
     match a.partial_cmp(&b) {
         Some(Ordering::Equal) | None => {
             let bits = |f: f32| if f.is_nan() { 0x7fc0_0000i32 } else { f.to_bits() as i32 };

@@ -74,6 +74,9 @@ pub struct SearchParams {
     pub track_scores: Option<bool>,
     /// include_named_queries_score: matched queries with their scores
     pub named_queries_score: bool,
+    /// typed_keys, a response parameter: read (as a boolean) only when
+    /// aggregations or suggestions are rendered
+    pub typed_keys: Option<String>,
     /// the `terminate_after` URL parameter (replaces the body's; a count
     /// always sets it, 0 being none)
     pub terminate_after: Option<i32>,
@@ -89,6 +92,12 @@ pub struct SearchParams {
 }
 
 impl SearchParams {
+    /// paramAsBoolean(typed_keys, false), as InternalAggregation and
+    /// Suggestion.toXContent read it
+    pub fn typed_keys(&self) -> Result<bool, EsException> {
+        crate::rest::value_as_bool(self.typed_keys.as_deref(), false)
+    }
+
     /// The refusal for the first parameter this port cannot run yet.
     pub fn check_supported(&self, api: &str) -> Result<(), EsException> {
         match self.not_yet.first() {
@@ -397,7 +406,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     req.param_as_bool("force_synthetic_source", false)?;
     mark(nv, "force_synthetic_source", synthetic);
     // the remaining response parameter, consumed by rendering
-    mark(nv, "typed_keys", req.param("typed_keys").is_some());
+    p.typed_keys = req.param("typed_keys");
     Ok(p)
 }
 
