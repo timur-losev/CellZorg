@@ -244,6 +244,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | sliced scroll: the search body's `slice` by `_id` terms or a numeric doc-values field, `index.max_slices_per_scroll` (7aa6896) | 1667 (64.2%): no regressions, 3 new passes (scroll/12_slices); sliced-scroll.json 132 of 132 |
 | 2026-12-21 | terms aggregation options: shard_size, min_doc_count, shard_min_doc_count, show_term_doc_count_error, execution_hint, collect_mode (1e5de28) | 1667 (64.2%): no regressions, no new passes; terms-options.json 325 of 325 |
 | 2026-12-21 | terms aggregations: include and exclude (patterns, values, partitions) and boolean fields (1cee430) | 1667 (64.2%): no regressions, no new passes (the runner covers the rest-api-spec suite, whose aggregation tests need other features); include-exclude.json 434 of 434, bool-terms.json 88 of 88 |
+| 2026-12-21 | `missing` on terms aggregations; multi-search, and indices options on search and count (27491fe) | 1674 (64.5%): no regressions, 7 new passes (msearch/10_basic, 11_status, 40_routing; search/80_indices_options closed and missing index); msearch.json 149 of 149 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
